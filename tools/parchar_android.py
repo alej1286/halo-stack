@@ -58,3 +58,61 @@ print(s)
 # MainActivity debe estar en el paquete del namespace
 ns = re.search(r'namespace\s*=\s*"([^"]+)"', s).group(1)
 print("namespace:", ns)
+
+# MainActivity propia: canal "halo/audio" para silenciar los pitidos del reconocedor de voz
+# durante una llamada (y devolver siempre el sonido, aunque la app se cierre a medias).
+actividad = '''package %s
+
+import android.content.Context
+import android.media.AudioManager
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    private var silenciado = false
+    private val flujos = intArrayOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_NOTIFICATION,
+        AudioManager.STREAM_SYSTEM)
+
+    private fun silenciar(si: Boolean) {
+        if (si == silenciado) return
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val dir = if (si) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
+        for (f in flujos) {
+            try { am.adjustStreamVolume(f, dir, 0) } catch (e: Exception) { }
+        }
+        silenciado = si
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/audio").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "silenciarPitidos" -> {
+                    silenciar(call.argument<Boolean>("si") ?: false)
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onPause() {
+        silenciar(false)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        silenciar(false)
+        super.onDestroy()
+    }
+}
+''' % ns
+principal = app / "android" / "app" / "src" / "main"
+destinos = list(principal.rglob("MainActivity.kt")) + list(principal.rglob("MainActivity.java"))
+for d in destinos:
+    d.unlink()
+carpeta = principal.joinpath("kotlin", *ns.split("."))
+carpeta.mkdir(parents=True, exist_ok=True)
+(carpeta / "MainActivity.kt").write_text(actividad)
+print("MainActivity escrita en", carpeta)

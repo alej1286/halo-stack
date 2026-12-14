@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'pantallas/ajustes_pantalla.dart';
 import 'pantallas/chat.dart';
+import 'pantallas/llamada_pantalla.dart';
 import 'pantallas/memoria_pantalla.dart';
 import 'servicios/ajustes.dart';
 import 'servicios/conexion.dart';
@@ -101,6 +102,9 @@ class _InicioState extends State<Inicio> {
 
   /// Las actualizaciones de la app se descargan de tu propia PC (por Tailscale).
   Future<void> _revisarVersion() async {
+    if (widget.s.conexion.estado == EstadoConexion.conectado && widget.s.ajustes.llamadasPendientes.isNotEmpty) {
+      unawaited(LlamadaPantalla.guardarPendientes(widget.s));
+    }
     if (_revisado || widget.s.conexion.estado != EstadoConexion.conectado) return;
     _revisado = true;
     try {

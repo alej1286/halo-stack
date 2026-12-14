@@ -58,18 +58,29 @@ TIPOS = ("persona", "lugar", "organizacion", "mascota", "objeto", "evento", "tem
 USUARIO = "usuario"
 
 PROMPT_ENLAZAR = """Extrae las entidades y relaciones de este recuerdo del usuario.
-Entidades: personas, lugares, organizaciones, mascotas, objetos, eventos, temas (oficios, gustos).
+Entidades: personas, lugares, organizaciones, mascotas, objetos, eventos, temas (oficios, gustos, comidas).
 "El usuario" es la entidad "Usuario". Usa nombres propios cuando existan.
-Relaciones cortas en espanol con guion bajo: esposa_de, hermano_de, hijo_de, jefe_de, trabaja_en,
-vive_en, tiene_mascota, le_gusta, trabaja_como, nacio_en, estudia_en, es_parte_de, etc.
+"su/sus" se refiere a la persona nombrada justo antes. Solo lo que dice el texto, sin inventar.
+Relaciones cortas en espanol con guion bajo, de quien hacia quien: esposa_de, hijo_de, padre_de,
+madre_de, hermano_de, jefe_de, doctor_de, pediatra_de, trabaja_en, trabaja_como, vive_en, compra_en,
+tiene_mascota, le_gusta, nacio_en, estudia_en, es_parte_de.
 
-Ejemplo
+Ejemplo 1
 Recuerdo: La esposa del usuario se llama Ana y es estilista; tienen un perro llamado Max.
 JSON: {{"entidades":[["Usuario","persona"],["Ana","persona"],["estilista","tema"],["Max","mascota"]],
 "relaciones":[["Ana","esposa_de","Usuario"],["Ana","trabaja_como","estilista"],["Usuario","tiene_mascota","Max"]]}}
 
+Ejemplo 2
+Recuerdo: El usuario trabaja en Acme; sus jefes son Laura Perez y su madre Rosa Perez. Compra en Publix y la
+doctora de su hija Sofia es Ana Diaz.
+JSON: {{"entidades":[["Usuario","persona"],["Acme","organizacion"],["Laura Perez","persona"],["Rosa Perez","persona"],
+["Publix","organizacion"],["Sofia","persona"],["Ana Diaz","persona"]],
+"relaciones":[["Usuario","trabaja_en","Acme"],["Laura Perez","jefe_de","Usuario"],["Rosa Perez","jefe_de","Usuario"],
+["Rosa Perez","madre_de","Laura Perez"],["Usuario","compra_en","Publix"],["Sofia","hijo_de","Usuario"],
+["Ana Diaz","doctor_de","Sofia"]]}}
+
 Recuerdo: {texto}
-JSON:"""
+Responde solo el JSON."""
 
 _VACIAS = {"de", "del", "la", "el", "los", "las", "y", "en", "mi", "mis", "tu", "su", "un", "una", "que", "con",
            "por", "para", "como", "donde", "quien", "cual", "cuando", "esta", "este", "eso", "esa", "hoy"}
@@ -211,7 +222,7 @@ class Conocimiento:
 
     async def enlazar(self, recuerdo: int, texto: str, completar) -> dict:
         """Pide al modelo local las entidades y relaciones de un recuerdo y las guarda."""
-        salida = await completar(PROMPT_ENLAZAR.format(texto=texto[:600]), 300)
+        salida = await completar(PROMPT_ENLAZAR.format(texto=texto[:600]), 300, formato="json")
         return self.guardar(recuerdo, leer_json(salida))
 
     def limpiar_huerfanas(self) -> int:

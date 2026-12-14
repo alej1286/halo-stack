@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import '../main.dart';
 import '../servicios/conexion.dart';
 import '../servicios/halo.dart';
+import 'llamada_pantalla.dart';
 
 class Mensaje {
   final bool usuario;
@@ -72,7 +73,11 @@ class _ChatPantallaState extends State<ChatPantalla> {
         final foto = m['foto'] as String?;
         previos.add(Mensaje(true, m['pregunta'] as String,
             fotoUrl: foto != null ? _c.urlFoto(foto) : null,
-            detalle: m['origen'] == 'halo' ? 'desde los lentes' : null));
+            detalle: switch (m['origen']) {
+              'halo' => 'desde los lentes',
+              'llamada' => 'en llamada',
+              _ => null,
+            }));
         previos.add(Mensaje(false, m['respuesta'] as String, detalle: m['proveedor'] as String?));
       }
       if (mounted) setState(() => _mensajes.insertAll(0, previos));
@@ -169,6 +174,16 @@ class _ChatPantallaState extends State<ChatPantalla> {
     }
   }
 
+  Future<void> _llamar() async {
+    await widget.s.voz.callar();
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => LlamadaPantalla(widget.s)));
+    if (!mounted) return;
+    setState(() => _mensajes.clear()); // la llamada queda en el historial del chat
+    _historialCargado = false;
+    await _cargarHistorial();
+  }
+
   Future<void> _camara() async {
     final img = await ImagePicker().pickImage(
         source: ImageSource.camera, maxWidth: 1280, maxHeight: 1280, imageQuality: 80);
@@ -216,6 +231,11 @@ class _ChatPantallaState extends State<ChatPantalla> {
         Expanded(
           child: Text(lentes == null ? txt : '$txt · $lentes',
               style: Theme.of(context).textTheme.bodySmall, overflow: TextOverflow.ellipsis),
+        ),
+        IconButton(
+          tooltip: 'Llamar (conversar por voz)',
+          icon: const Icon(Icons.call, color: Colors.greenAccent),
+          onPressed: c.estado == EstadoConexion.conectado ? _llamar : null,
         ),
         _selectorModelo(),
       ]),

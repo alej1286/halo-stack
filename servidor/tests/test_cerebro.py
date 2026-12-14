@@ -34,7 +34,11 @@ class OllamaFalso(BaseHTTPRequestHandler):
         cuerpo = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         PEDIDOS.append(cuerpo)
         ultimo = cuerpo["messages"][-1]["content"]
-        if "Extrae las entidades" in ultimo:
+        if "Transcripcion de una llamada" in ultimo:
+            texto = json.dumps({"resumen": "Hablaron de la hija del usuario y de su viaje a Orlando.",
+                                "hechos": ["La hija del usuario se llama Sofia",
+                                           "El usuario planea viajar a Orlando en enero"]})
+        elif "Extrae las entidades" in ultimo:
             rec = ultimo.rsplit("Recuerdo:", 1)[1]
             if "Ana" in rec and "esposa" in rec:
                 d = {"entidades": [["Usuario", "persona"], ["Ana", "persona"], ["estilista", "tema"]],
@@ -394,3 +398,31 @@ def test_memoria_hibrida_grafo(entorno):
     asyncio.run(m.editar(otro["id"], "El hermano de Ana se llama Pedro y vive en Orlando"))
     assert m.grafo.estadisticas()["por_enlazar"] == 1 and m.grafo.estadisticas()["relaciones"] == 2
     assert m.grafo.limpiar_huerfanas() >= 1  # Max y Tampa quedaron sueltos
+
+
+def test_llamada_y_memorias_al_colgar(entorno):
+    cfg, est, c, _ = entorno
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    desde = time.time()
+    PEDIDOS.clear()
+    with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
+        ws.receive_text()
+        for i, t in enumerate(["hola, ¿cómo estás?", "mi hija se llama Sofía", "y en enero me voy a Orlando"]):
+            ws.send_text(json.dumps({"t": "pregunta", "id": str(i), "texto": t, "origen": "llamada"}))
+            assert recibir_hasta_fin(ws)[-1]["t"] == "fin"
+    sistema = PEDIDOS[-1]["messages"][0]["content"]
+    assert "llamada de voz" in sistema and "espanol latino" in sistema
+    assert est.asistente._pendientes == []  # en llamada no se aprende turno por turno
+    PEDIDOS.clear()
+    r = c.post("/llamada/fin", json={"desde": desde}, headers=h).json()
+    assert r["turnos"] == 3 and r["recuerdos_nuevos"] == 3 and "Orlando" in r["resumen"], r
+    assert PEDIDOS[-1].get("format") == "json"
+    textos = [x["texto"] for x in est.mem.listar()]
+    assert "La hija del usuario se llama Sofia" in textos
+    assert any(t.startswith("Llamada del") and "Orlando" in t for t in textos)
+    # colgar dos veces no duplica
+    r2 = c.post("/llamada/fin", json={"desde": desde}, headers=h).json()
+    assert r2 == r and len(est.mem.listar()) == 3
+    # sin turnos no inventa nada; datos malos -> 400
+    assert c.post("/llamada/fin", json={"desde": time.time() + 999}, headers=h).json()["turnos"] == 0
+    assert c.post("/llamada/fin", json={}, headers=h).status_code == 400
