@@ -70,6 +70,7 @@ def entorno(tmp_path, monkeypatch):
     monkeypatch.setenv("HALO_STACK_DIR", str(tmp_path))
     cfg = Config()
     cfg["proveedores"]["local"]["url"] = f"http://127.0.0.1:{srv.server_port}"
+    cfg["proveedores"]["rapido"]["url"] = f"http://127.0.0.1:{srv.server_port}"
     cfg["memoria"]["embeddings"] = "prueba:hash"
     cfg["memoria"]["minutos_de_contexto"] = 0
     whisper = WhisperFalso()
@@ -102,7 +103,7 @@ def test_token(entorno):
     assert c.get("/estado").status_code == 401
     assert c.get("/estado", headers={"Authorization": "Bearer malo"}).status_code == 401
     r = c.get("/estado", headers={"Authorization": f"Bearer {cfg['servidor']['token']}"})
-    assert r.status_code == 200 and r.json()["principal"] == "local"
+    assert r.status_code == 200 and r.json()["principal"] == "rapido"
     assert "api_key" not in json.dumps(r.json()["proveedores"]["openai"]).replace("api_key_final", "").replace(
         "tiene_api_key", "")
 
@@ -112,7 +113,7 @@ def test_pregunta_streaming_y_memoria(entorno):
     tok = cfg["servidor"]["token"]
     with c.websocket_connect(f"/ws?token={tok}") as ws:
         hola = json.loads(ws.receive_text())
-        assert hola["t"] == "hola" and hola["proveedores"]["local"]["listo"]
+        assert hola["t"] == "hola" and hola["proveedores"]["rapido"]["listo"]
         ws.send_text(json.dumps({"t": "pregunta", "id": "1", "texto": "hola, mi perro se llama Max"}))
         ev = recibir_hasta_fin(ws)
         deltas = [e for e in ev if e["t"] == "delta"]
@@ -122,8 +123,8 @@ def test_pregunta_streaming_y_memoria(entorno):
         ws.send_text(json.dumps({"t": "pregunta", "id": "2", "texto": "Recuerda que mi esposa se llama Ana"}))
         ev = recibir_hasta_fin(ws)
         assert ev[-1]["texto"].startswith("Anotado")
-    # aprendizaje en segundo plano
-    asyncio.run(asyncio.sleep(0))
+    # aprendizaje diferido (en calma): lo ejecutamos directo
+    asyncio.run(est.asistente._aprender("hola, mi perro se llama Max", "Hola"))
     for _ in range(50):
         textos = [m["texto"] for m in est.mem.listar()]
         if any("Max" in t for t in textos):
@@ -140,7 +141,8 @@ def test_pregunta_streaming_y_memoria(entorno):
         ws.receive_text()
         ws.send_text(json.dumps({"t": "pregunta", "id": "3", "texto": "¿Cómo se llama mi esposa?"}))
         recibir_hasta_fin(ws)
-    assert "Ana" in PEDIDOS[-1]["messages"][0]["content"]
+    assert "Ana" in PEDIDOS[-1]["messages"][-1]["content"]  # recuerdos en el ultimo mensaje
+    assert "Ana" not in PEDIDOS[-1]["messages"][0]["content"]  # sistema estable (cache)
     assert PEDIDOS[-1]["keep_alive"] == -1 and PEDIDOS[-1]["think"] is False
 
 
@@ -202,3 +204,37 @@ def test_config_api_keys(entorno):
     assert Config(cfg.ruta)["proveedores"]["groq"]["api_key"] == "gsk_123456789abcd"  # persistido
     assert c.put("/config/principal", json={"nombre": "openai"}, headers=h).status_code == 400
     assert c.put("/config/principal", json={"nombre": "groq"}, headers=h).json()["principal"] == "groq"
+
+
+def test_migracion_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("HALO_STACK_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[servidor]\ntoken = "abc"\n[modelo]\nprincipal = "local"\n'
+        '[proveedores.local]\ntipo = "ollama"\nurl = "http://127.0.0.1:11434"\nmodelo = "qwen3.5:9b"\ncontexto = 8192\n')
+    cfg = Config()
+    assert cfg["modelo"]["principal"] == "rapido"
+    assert cfg["proveedores"]["local"]["contexto"] == 4096
+    assert cfg["proveedores"]["rapido"]["modelo"] == "qwen3.5:4b"
+    assert Config()["version"] == 2
+
+
+def test_app_sin_token(entorno):
+    cfg, est, c, _ = entorno
+    assert c.get("/app/version").json() == {"version": 0, "disponible": False}
+    (cfg.carpeta / "app").mkdir()
+    (cfg.carpeta / "app" / "HaloStack.apk").write_bytes(b"PK123")
+    (cfg.carpeta / "app" / "version.txt").write_text("3")
+    assert c.get("/app/version").json() == {"version": 3, "disponible": True}
+    assert c.get("/app/HaloStack.apk").content == b"PK123"
+    assert "Descargar" in c.get("/app").text
+
+
+def test_claude_code_streaming(entorno, monkeypatch):
+    cfg, est, c, _ = entorno
+    import os
+    monkeypatch.setenv("PATH", "/tmp/fakebin:" + os.environ["PATH"])
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    r = c.post("/probar/claude_pro", headers=h).json()
+    assert r["ok"] and r["respuesta"] == "Canberra es la capital.", r
+    r = c.post("/probar/rapido", headers=h).json()
+    assert r["ok"], r

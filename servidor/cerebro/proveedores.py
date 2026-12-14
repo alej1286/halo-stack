@@ -74,6 +74,11 @@ class _SinPensamiento:
         return r
 
 
+def _opciones_ollama(p: dict) -> dict:
+    # SIEMPRE las mismas opciones de carga: si cambian, Ollama recarga el modelo (segundos perdidos)
+    return {"num_ctx": int(p.get("contexto", 4096)), "num_batch": 512}
+
+
 async def _ollama(p, mensajes, foto, max_tokens, temperatura):
     msgs = [dict(m) for m in mensajes]
     if foto:
@@ -81,8 +86,7 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura):
     cuerpo = {
         "model": p["modelo"], "messages": msgs, "stream": True, "think": False,
         "keep_alive": -1,  # el modelo se queda cargado en la GPU: respuestas al instante
-        "options": {"num_ctx": int(p.get("contexto", 8192)), "num_predict": max_tokens,
-                    "temperature": temperatura},
+        "options": {**_opciones_ollama(p), "num_predict": max_tokens, "temperature": temperatura},
     }
     limpiar = _SinPensamiento()
     async with _http.stream("POST", f"{p['url'].rstrip('/')}/api/chat", json=cuerpo) as r:
@@ -172,7 +176,8 @@ async def _claude_code(p, mensajes, foto):
     prompt = (f"{sistema}\n\n" + (f"Conversacion reciente:\n{charla}\n\n" if charla else "")
               + f"Responde al ultimo mensaje del usuario, sin usar herramientas.\nUsuario: {mensajes[-1]['content']}")
     with tempfile.TemporaryDirectory() as carpeta:
-        args = [exe, "-p", "--output-format", "json"]
+        args = [exe, "-p", "--output-format", "stream-json", "--verbose",
+                "--include-partial-messages", "--max-turns", "2"]
         if p.get("modelo"):
             args += ["--model", p["modelo"]]
         if foto:
@@ -184,15 +189,41 @@ async def _claude_code(p, mensajes, foto):
         env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}  # usar la sesion Pro
         proc = await asyncio.create_subprocess_exec(
             *args, cwd=carpeta, env=env, stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        out, err = await asyncio.wait_for(proc.communicate(prompt.encode()), timeout=240)
-    if proc.returncode != 0:
-        raise ErrorProveedor(f"Claude Code fallo: {(err or out).decode(errors='ignore')[:300]}")
-    try:
-        texto = json.loads(out.decode()).get("result", "")
-    except json.JSONDecodeError:
-        texto = out.decode(errors="ignore")
-    yield texto.strip()
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
+        proc.stdin.write(prompt.encode())
+        await proc.stdin.drain()
+        proc.stdin.close()
+        dio_texto = False
+        final = ""
+        try:
+            while True:
+                linea = await asyncio.wait_for(proc.stdout.readline(), timeout=60)
+                if not linea:
+                    break
+                try:
+                    d = json.loads(linea)
+                except json.JSONDecodeError:
+                    continue
+                if d.get("type") == "stream_event":
+                    ev = d.get("event") or {}
+                    delta = ev.get("delta") or {}
+                    if ev.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
+                        dio_texto = True
+                        yield delta.get("text", "")
+                elif d.get("type") == "result":
+                    final = d.get("result") or ""
+                    if d.get("is_error"):
+                        raise ErrorProveedor(f"Claude: {final or d.get('subtype')}")
+        except asyncio.TimeoutError:
+            proc.kill()
+            raise ErrorProveedor("Claude Code no respondio en 60 s (¿iniciaste sesion con /login en la PC?)")
+        await proc.wait()
+        if proc.returncode not in (0, None) and not dio_texto and not final:
+            err = (await proc.stderr.read()).decode(errors="ignore")
+            raise ErrorProveedor(f"Claude Code fallo: {err[:300] or 'sin detalle'}")
+    if not dio_texto and final:
+        yield final.strip()
 
 
 async def modelos(p: dict) -> list[str]:
@@ -221,6 +252,7 @@ async def precalentar(p: dict):
     if p["tipo"] == "ollama":
         try:
             await _http.post(f"{p['url'].rstrip('/')}/api/generate",
-                             json={"model": p["modelo"], "prompt": "", "keep_alive": -1}, timeout=300)
+                             json={"model": p["modelo"], "prompt": "", "keep_alive": -1,
+                                   "options": _opciones_ollama(p)}, timeout=300)
         except Exception as e:
             print(f"[modelo] no pude precargar {p['modelo']}: {e}")

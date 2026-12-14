@@ -82,7 +82,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         ip = request.client.host if request.client else ""
         if not ip_permitida(ip, cfg["servidor"].get("acceso", "tailscale")):
             return JSONResponse({"error": "red no permitida"}, status_code=403)
-        abiertas = request.url.path in ("/salud",) or (
+        # /app: descarga de la app Android (solo desde tus dispositivos de Tailscale)
+        abiertas = request.url.path in ("/salud", "/app", "/app/version", "/app/HaloStack.apk") or (
             request.url.path == "/vincular" and ip in ("127.0.0.1", "::1", "testclient"))
         if not abiertas:
             auth = request.headers.get("authorization", "")
@@ -131,6 +132,26 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         except Exception as e:
             raise HTTPException(502, f"no pude listar modelos: {e}")
 
+    @app.post("/probar/{nombre}")
+    async def probar(nombre: str):
+        """Prueba un modelo con una pregunta corta y mide el tiempo."""
+        p = cfg.proveedores_activos().get(nombre)
+        if not p:
+            raise HTTPException(400, "ese modelo no esta listo (falta API key, modelo o instalacion)")
+        t0 = time.perf_counter()
+        primero, partes = None, []
+        try:
+            async for t in proveedores.responder(
+                    p, [{"role": "system", "content": "Responde en espanol en una sola frase corta."},
+                        {"role": "user", "content": "¿Cual es la capital de Australia?"}], None, 60, 0.2):
+                if primero is None:
+                    primero = time.perf_counter() - t0
+                partes.append(t)
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:300], "segundos": round(time.perf_counter() - t0, 2)}
+        return {"ok": True, "respuesta": "".join(partes).strip(), "primera_palabra_s": round(primero or 0, 2),
+                "segundos": round(time.perf_counter() - t0, 2)}
+
     # ------------------------------------------------------------------ memoria
     @app.get("/memorias")
     async def memorias(q: str = "", limite: int = 100, desde: int = 0, tipo: str | None = None):
@@ -175,6 +196,42 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     @app.post("/mantenimiento")
     async def mantenimiento_ya():
         return await mantenimiento.ejecutar(cfg, estado.mem, estado.asistente)
+
+    # ------------------------------------------------------------------ app Android
+    def _apk():
+        ruta = cfg.carpeta / "app" / "HaloStack.apk"
+        return ruta if ruta.is_file() else None
+
+    def _version_apk() -> int:
+        try:
+            return int((cfg.carpeta / "app" / "version.txt").read_text().strip())
+        except Exception:
+            return 0
+
+    @app.get("/app/version")
+    async def app_version():
+        return {"version": _version_apk(), "disponible": _apk() is not None}
+
+    @app.get("/app/HaloStack.apk")
+    async def app_apk():
+        ruta = _apk()
+        if not ruta:
+            raise HTTPException(404, "todavia no hay APK en la PC")
+        return FileResponse(ruta, media_type="application/vnd.android.package-archive",
+                            filename=f"HaloStack-{_version_apk()}.apk")
+
+    @app.get("/app", response_class=HTMLResponse)
+    async def app_pagina():
+        v = _version_apk()
+        boton = ('<a href="/app/HaloStack.apk" style="display:inline-block;padding:18px 28px;background:#2E7D6B;'
+                 'color:#fff;border-radius:14px;font-size:20px;text-decoration:none">Descargar Halo Stack '
+                 f'(version {v})</a>') if _apk() else "<p>Todavia no hay APK en la PC.</p>"
+        return f"""<!doctype html><html lang="es"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Halo Stack</title>
+<body style="font-family:system-ui;text-align:center;padding:40px 16px;background:#111;color:#eee">
+<h2>Halo Stack para Android</h2>{boton}
+<p style="color:#aaa;margin-top:24px">Al abrir el archivo, Android pedira permiso para instalar apps de esta fuente.</p>
+</body></html>"""
 
     # ------------------------------------------------------------------ vincular
     @app.get("/vincular", response_class=HTMLResponse)

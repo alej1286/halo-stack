@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'pantallas/ajustes_pantalla.dart';
 import 'pantallas/chat.dart';
@@ -59,18 +61,40 @@ class Inicio extends StatefulWidget {
 
 class _InicioState extends State<Inicio> {
   int _pestana = 0;
+  int? _nuevaVersion;
+  bool _revisado = false;
 
   @override
   void initState() {
     super.initState();
     widget.s.halo.addListener(_haloCambio);
+    widget.s.conexion.addListener(_revisarVersion);
     if (!widget.s.ajustes.configurado) _pestana = 2;
   }
 
   @override
   void dispose() {
     widget.s.halo.removeListener(_haloCambio);
+    widget.s.conexion.removeListener(_revisarVersion);
     super.dispose();
+  }
+
+  /// Las actualizaciones de la app se descargan de tu propia PC (por Tailscale).
+  Future<void> _revisarVersion() async {
+    if (_revisado || widget.s.conexion.estado != EstadoConexion.conectado) return;
+    _revisado = true;
+    try {
+      final info = await PackageInfo.fromPlatform();
+      final mia = int.tryParse(info.buildNumber) ?? 0;
+      final r = await widget.s.conexion.get('/app/version');
+      final v = (r['version'] as num?)?.toInt() ?? 0;
+      if (r['disponible'] == true && v > mia && mounted) setState(() => _nuevaVersion = v);
+    } catch (_) {}
+  }
+
+  Future<void> _actualizar() async {
+    final url = Uri.parse('${widget.s.ajustes.servidor}/app/HaloStack.apk');
+    await launchUrl(url, mode: LaunchMode.externalApplication);
   }
 
   void _haloCambio() {
@@ -90,7 +114,19 @@ class _InicioState extends State<Inicio> {
       AjustesPantalla(widget.s),
     ];
     return Scaffold(
-      body: SafeArea(child: IndexedStack(index: _pestana, children: paginas)),
+      body: SafeArea(
+        child: Column(children: [
+          if (_nuevaVersion != null)
+            MaterialBanner(
+              content: Text('Hay una version nueva de Halo Stack ($_nuevaVersion)'),
+              actions: [
+                TextButton(onPressed: () => setState(() => _nuevaVersion = null), child: const Text('Luego')),
+                FilledButton(onPressed: _actualizar, child: const Text('Actualizar')),
+              ],
+            ),
+          Expanded(child: IndexedStack(index: _pestana, children: paginas)),
+        ]),
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _pestana,
         onDestinationSelected: (i) => setState(() => _pestana = i),

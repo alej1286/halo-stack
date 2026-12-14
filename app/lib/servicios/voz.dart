@@ -42,7 +42,7 @@ class Voz {
     await _stt.listen(
       localeId: _idioma,
       listenOptions: SpeechListenOptions(partialResults: true, cancelOnError: true, listenMode: ListenMode.dictation),
-      pauseFor: const Duration(seconds: 2),
+      pauseFor: const Duration(milliseconds: 1100),
       listenFor: const Duration(seconds: 60),
       onResult: (SpeechRecognitionResult r) {
         ultimo = r.recognizedWords;
@@ -66,13 +66,63 @@ class Voz {
 
   Future<void> pararEscucha() => _stt.stop();
 
-  Future<void> hablar(String texto) async {
+  bool _ttsListo = false;
+  final StringBuffer _pendiente = StringBuffer();
+  final List<String> _cola = [];
+  bool _hablando = false;
+
+  Future<void> _prepararTts() async {
+    if (_ttsListo) return;
     await _tts.setLanguage('es-US');
-    await _tts.setSpeechRate(ajustes.velocidadVoz);
-    await _tts.speak(_limpiar(texto));
+    await _tts.awaitSpeakCompletion(true);
+    _ttsListo = true;
   }
 
-  Future<void> callar() => _tts.stop();
+  Future<void> hablar(String texto) async {
+    await callar();
+    alimentar(texto);
+    terminarFrases();
+  }
+
+  /// Recibe la respuesta mientras llega y empieza a hablar con la primera frase completa.
+  void alimentar(String trozo) {
+    _pendiente.write(trozo);
+    final t = _pendiente.toString();
+    final fin = RegExp(r'[.!?\n](\s|$)').allMatches(t).lastOrNull;
+    if (fin == null) return;
+    final frase = t.substring(0, fin.end).trim();
+    _pendiente
+      ..clear()
+      ..write(t.substring(fin.end));
+    if (frase.isNotEmpty) _encolar(frase);
+  }
+
+  void terminarFrases() {
+    final resto = _pendiente.toString().trim();
+    _pendiente.clear();
+    if (resto.isNotEmpty) _encolar(resto);
+  }
+
+  void _encolar(String frase) {
+    _cola.add(_limpiar(frase));
+    if (!_hablando) _decir();
+  }
+
+  Future<void> _decir() async {
+    _hablando = true;
+    await _prepararTts();
+    await _tts.setSpeechRate(ajustes.velocidadVoz);
+    while (_cola.isNotEmpty) {
+      await _tts.speak(_cola.removeAt(0));
+    }
+    _hablando = false;
+  }
+
+  Future<void> callar() async {
+    _cola.clear();
+    _pendiente.clear();
+    await _tts.stop();
+  }
 
   static String _limpiar(String t) => t
       .replaceAllMapped(RegExp(r'\[(.*?)\]\(.*?\)'), (m) => m.group(1) ?? '')
