@@ -28,10 +28,16 @@ try {
     [Environment]::SetEnvironmentVariable("OLLAMA_KEEP_ALIVE", "-1", "User")
     $env:OLLAMA_FLASH_ATTENTION = "1"; $env:OLLAMA_KV_CACHE_TYPE = "q8_0"
     $env:OLLAMA_MAX_LOADED_MODELS = "1"; $env:OLLAMA_KEEP_ALIVE = "-1"
-    Get-Process "ollama app", "ollama" -ErrorAction SilentlyContinue | Stop-Process -Force
+    $reiniciar = $true
+    Get-Process "ollama app", "ollama" -ErrorAction SilentlyContinue | ForEach-Object {
+        try { Stop-Process -Id $_.Id -Force -ErrorAction Stop } catch { $reiniciar = $false }
+    }
+    if (-not $reiniciar) { Write-Host "    Ollama corre como administrador: los ajustes aplican al reiniciar la PC" -ForegroundColor Yellow }
     Start-Sleep -Seconds 2
     $ollamaApp = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama app.exe"
-    if (Test-Path $ollamaApp) { Start-Process $ollamaApp } else { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden }
+    # se abre a traves de explorer para que Ollama corra como tu usuario normal (no administrador)
+    $vivo = $false; try { Invoke-RestMethod http://127.0.0.1:11434/api/tags -TimeoutSec 2 | Out-Null; $vivo = $true } catch {}
+    if ($vivo) { } elseif (Test-Path $ollamaApp) { Start-Process explorer.exe -ArgumentList "`"$ollamaApp`"" } else { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden }
     foreach ($i in 1..30) { try { Invoke-RestMethod http://127.0.0.1:11434/api/tags -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep 1 } }
     & ollama pull qwen3.5:4b
     Ok "Ollama reiniciado con los ajustes rapidos"
@@ -44,6 +50,8 @@ try {
         Copy-Item (Join-Path $origen "app\version.txt") (Join-Path $base "app\version.txt") -Force
         Ok "lista en http://<tu PC>:8765/app"
     }
+
+    Copy-Item (Join-Path $PSScriptRoot "conectar-claude-pro.bat") (Join-Path $base "conectar-claude-pro.bat") -Force -ErrorAction SilentlyContinue
 
     Paso "Reiniciando el cerebro"
     $pythonw = Join-Path $app ".venv\Scripts\pythonw.exe"

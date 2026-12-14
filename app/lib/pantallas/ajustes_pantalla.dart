@@ -1,7 +1,6 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../main.dart';
 import '../servicios/conexion.dart';
@@ -44,17 +43,22 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
 
   // ------------------------------------------------------------------ vincular
   Future<void> _escanear() async {
+    final permiso = await Permission.camera.request();
+    if (!permiso.isGranted) {
+      _aviso('Halo Stack necesita la camara para leer el codigo. Activala en Ajustes de Android.');
+      if (permiso.isPermanentlyDenied) await openAppSettings();
+      return;
+    }
+    if (!mounted) return;
     final datos = await Navigator.push<String>(
       context,
       MaterialPageRoute(builder: (_) => const _Escaner()),
     );
     if (datos == null) return;
-    try {
-      final d = jsonDecode(datos) as Map<String, dynamic>;
-      await widget.s.ajustes.vincular(d['u'] as String, d['t'] as String);
+    if (await widget.s.ajustes.vincularDesde(datos)) {
       await _c.reiniciar();
       _aviso('Vinculado. Conectando...');
-    } catch (_) {
+    } else {
       _aviso('Ese codigo no es de Halo Stack');
     }
   }
@@ -326,24 +330,51 @@ class _Escaner extends StatefulWidget {
 }
 
 class _EscanerState extends State<_Escaner> {
+  final _control = MobileScannerController(formats: const [BarcodeFormat.qrCode]);
   bool _listo = false;
+
+  @override
+  void dispose() {
+    _control.dispose();
+    super.dispose();
+  }
+
+  bool _esDeHalo(String v) => v.startsWith('halostack://') || v.contains('"t"');
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Escanea el codigo de tu PC')),
       body: MobileScanner(
+        controller: _control,
         onDetect: (captura) {
           if (_listo) return;
           for (final b in captura.barcodes) {
             final v = b.rawValue;
-            if (v != null && v.contains('"t"')) {
+            if (v != null && _esDeHalo(v)) {
               _listo = true;
               Navigator.pop(context, v);
               return;
             }
           }
         },
+        errorBuilder: (context, error) => Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            const Icon(Icons.no_photography_outlined, size: 48),
+            const SizedBox(height: 12),
+            const Text('No se pudo abrir la camara aqui.', textAlign: TextAlign.center),
+            const SizedBox(height: 8),
+            Text('Usa la camara normal del telefono para escanear el codigo de la PC: '
+                'te abre Halo Stack ya vinculado.',
+                textAlign: TextAlign.center),
+            const SizedBox(height: 12),
+            Text('(${error.errorCode.name}${error.errorDetails?.message != null ? ': ${error.errorDetails!.message}' : ''})',
+                textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+            const SizedBox(height: 16),
+            FilledButton(onPressed: () => _control.start(), child: const Text('Reintentar')),
+          ]),
+        ),
       ),
     );
   }

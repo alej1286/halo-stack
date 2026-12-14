@@ -61,17 +61,35 @@ def main(argv=None):
         return
 
     if args.cmd == "vigilar":
-        # proceso vigilante: si el servidor se cae por cualquier motivo, lo levanta de nuevo
+        # vigilante: si el servidor se cae lo levanta, y si llega codigo nuevo lo reinicia solo
         import subprocess
         import time
+        from pathlib import Path
 
         _bitacora(cfg)
+        codigo = Path(__file__).parent
+
+        def huella():
+            return max((f.stat().st_mtime for f in codigo.glob("*.py")), default=0)
+
         while True:
-            inicio = time.time()
-            codigo = subprocess.call([sys.executable, "-m", "cerebro", "servir"],
-                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            print(f"[vigilante] el servidor termino (codigo {codigo}); reiniciando")
-            time.sleep(3 if time.time() - inicio > 60 else 15)
+            inicio, vista = time.time(), huella()
+            proc = subprocess.Popen([sys.executable, "-m", "cerebro", "servir"],
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            while proc.poll() is None:
+                time.sleep(5)
+                if huella() != vista:
+                    time.sleep(3)  # dejar terminar de copiar
+                    print("[vigilante] codigo nuevo: reiniciando el servidor")
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                    break
+            else:
+                print(f"[vigilante] el servidor termino (codigo {proc.returncode}); reiniciando")
+                time.sleep(3 if time.time() - inicio > 60 else 15)
 
     _bitacora(cfg)
     import uvicorn

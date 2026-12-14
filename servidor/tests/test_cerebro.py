@@ -233,7 +233,13 @@ def test_claude_code_streaming(entorno, monkeypatch):
     cfg, est, c, _ = entorno
     import os
     monkeypatch.setenv("PATH", "/tmp/fakebin:" + os.environ["PATH"])
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.z.ai/api/anthropic")
     h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    assert c.post("/probar/claude_pro", headers=h).status_code == 400  # sin sesion Pro todavia
+    from cerebro.proveedores import carpeta_claude_pro, entorno_claude_pro
+    open(os.path.join(carpeta_claude_pro(), ".credentials.json"), "w").write("{}")
+    env = entorno_claude_pro()
+    assert "ANTHROPIC_BASE_URL" not in env and env["CLAUDE_CONFIG_DIR"].endswith("claude-pro")
     r = c.post("/probar/claude_pro", headers=h).json()
     assert r["ok"] and r["respuesta"] == "Canberra es la capital.", r
     r = c.post("/probar/rapido", headers=h).json()

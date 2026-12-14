@@ -9,6 +9,7 @@ import contextlib
 import hmac
 import ipaddress
 import json
+from urllib.parse import urlencode
 import time
 
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -239,12 +240,13 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         from .red import direcciones, qr_svg
 
         dirs = direcciones(cfg["servidor"]["puerto"])
-        datos = json.dumps({"u": dirs[0] if dirs else "", "t": cfg["servidor"]["token"]})
+        datos = "halostack://vincular?" + urlencode({"u": dirs[0] if dirs else "", "t": cfg["servidor"]["token"]})
         lista = "".join(f"<li><code>{d}</code></li>" for d in dirs) or "<li>Tailscale no esta conectado</li>"
         return f"""<!doctype html><html lang="es"><meta charset="utf-8"><title>Vincular Halo Stack</title>
 <body style="font-family:system-ui;max-width:560px;margin:40px auto;text-align:center">
-<h2>Vincular tu telefono</h2><p>Abre la app <b>Halo Stack</b> en el telefono &rarr; Ajustes &rarr;
-<b>Escanear codigo</b>.</p>{qr_svg(datos)}<p>Direcciones de esta PC:</p><ul style="list-style:none;padding:0">{lista}</ul>
+<h2>Vincular tu telefono</h2><p>Con la app <b>Halo Stack</b> ya instalada, apunta la <b>camara normal</b>
+del telefono a este codigo y toca el enlace que aparece: la app se abre ya vinculada.<br>
+<span style="color:#888">(Tambien sirve: app Halo Stack &rarr; Ajustes &rarr; Escanear codigo.)</span></p>{qr_svg(datos)}<p>Direcciones de esta PC:</p><ul style="list-style:none;padding:0">{lista}</ul>
 <p style="color:#888">Token: <code>{cfg["servidor"]["token"]}</code></p></body></html>"""
 
     # ------------------------------------------------------------------ conversacion

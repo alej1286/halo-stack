@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -19,6 +20,27 @@ class Ajustes extends ChangeNotifier {
   String? get ultimoHalo => _p.getString('ultimo_halo');
 
   bool get configurado => servidor.isNotEmpty && token.isNotEmpty;
+
+  /// Acepta lo que traiga el QR: el enlace halostack://vincular?u=...&t=... o el JSON viejo.
+  /// Devuelve true si eran datos de Halo Stack y quedo vinculado.
+  Future<bool> vincularDesde(String datos) async {
+    String? u, t;
+    final texto = datos.trim();
+    final enlace = Uri.tryParse(texto);
+    if (enlace != null && enlace.scheme == 'halostack') {
+      u = enlace.queryParameters['u'];
+      t = enlace.queryParameters['t'];
+    } else if (texto.startsWith('{')) {
+      try {
+        final d = jsonDecode(texto) as Map<String, dynamic>;
+        u = d['u'] as String?;
+        t = d['t'] as String?;
+      } catch (_) {}
+    }
+    if (u == null || t == null || u.isEmpty || t.isEmpty) return false;
+    await vincular(u, t);
+    return true;
+  }
 
   Future<void> vincular(String servidor, String token) async {
     var s = servidor.trim();

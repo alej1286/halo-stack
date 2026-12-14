@@ -163,12 +163,41 @@ async def _anthropic(p, mensajes, foto, max_tokens, temperatura):
                 raise ErrorProveedor(d["error"].get("message", "error"))
 
 
+# Variables que desvian Claude Code a otra cuenta o a otro proveedor (por ejemplo GLM de z.ai)
+_VARS_AJENAS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
+                "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL", "API_TIMEOUT_MS", "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CONFIG_DIR")
+
+
+def carpeta_claude_pro() -> str:
+    """Configuracion propia de Claude Code para el cerebro, separada de la tuya,
+    asi la sesion de Claude Pro no se mezcla con otras cuentas o proveedores."""
+    from .config import carpeta
+
+    c = carpeta() / "claude-pro"
+    c.mkdir(exist_ok=True)
+    return str(c)
+
+
+def entorno_claude_pro() -> dict:
+    env = {k: v for k, v in os.environ.items() if k not in _VARS_AJENAS}
+    env["CLAUDE_CONFIG_DIR"] = carpeta_claude_pro()
+    return env
+
+
+def claude_pro_con_sesion() -> bool:
+    return os.path.exists(os.path.join(carpeta_claude_pro(), ".credentials.json"))
+
+
 async def _claude_code(p, mensajes, foto):
     """Usa Claude Code oficial instalado en esta PC con tu sesion de Claude Pro.
     Solo para ti y en tu PC; consume tus limites de la suscripcion."""
     exe = shutil.which("claude")
     if not exe:
-        raise ErrorProveedor("Claude Code no esta instalado en la PC (npm i -g @anthropic-ai/claude-code)")
+        raise ErrorProveedor("Claude Code no esta instalado en la PC")
+    if not claude_pro_con_sesion():
+        raise ErrorProveedor("Falta iniciar sesion con tu Claude Pro: en la PC abre conectar-claude-pro.bat")
     sistema = "\n\n".join(m["content"] for m in mensajes if m["role"] == "system")
     charla = "\n".join(
         f"{'Usuario' if m['role'] == 'user' else 'Asistente'}: {m['content']}"
@@ -186,7 +215,7 @@ async def _claude_code(p, mensajes, foto):
                 f.write(foto)
             prompt += f"\n(La foto esta en {ruta}; puedes leerla.)"
             args += ["--allowedTools", "Read"]
-        env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}  # usar la sesion Pro
+        env = entorno_claude_pro()
         proc = await asyncio.create_subprocess_exec(
             *args, cwd=carpeta, env=env, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -217,7 +246,7 @@ async def _claude_code(p, mensajes, foto):
                         raise ErrorProveedor(f"Claude: {final or d.get('subtype')}")
         except asyncio.TimeoutError:
             proc.kill()
-            raise ErrorProveedor("Claude Code no respondio en 60 s (¿iniciaste sesion con /login en la PC?)")
+            raise ErrorProveedor("Claude Code no respondio en 60 s (revisa la sesion con conectar-claude-pro.bat)")
         await proc.wait()
         if proc.returncode not in (0, None) and not dio_texto and not final:
             err = (await proc.stderr.read()).decode(errors="ignore")
