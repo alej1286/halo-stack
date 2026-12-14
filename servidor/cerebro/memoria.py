@@ -3,15 +3,25 @@
 - WAL + synchronous=NORMAL: escrituras rapidas y sin corrupcion si se va la luz.
 - Busqueda hibrida: vectores int8 en RAM (milisegundos) + FTS5/BM25, fusionados con RRF.
 - Sin duplicados: un recuerdo casi igual a otro refuerza el existente en vez de repetirse.
-- Crece poco: las conversaciones viejas se resumen por dia, las fotos se guardan en
-  WebP reducidas y caducan, y la base se compacta sola.
+- Crece poco sin perder nada: las conversaciones viejas se resumen por dia (para buscar)
+  y el texto completo se guarda comprimido en el archivo; las fotos viejas se reducen
+  en vez de borrarse; la base se compacta sola.
+- Se puede exportar e importar entera (un .zip con la base y las fotos).
 """
 from __future__ import annotations
 
 import io
+import json
+import re
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
+import unicodedata
+import zipfile
+import zlib
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -49,6 +59,14 @@ CREATE TABLE IF NOT EXISTS conversaciones (
 );
 CREATE INDEX IF NOT EXISTS conversaciones_ts ON conversaciones(ts);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+-- conversaciones viejas: un registro por dia, texto completo comprimido (zlib)
+CREATE TABLE IF NOT EXISTS archivo (
+    id INTEGER PRIMARY KEY,
+    dia TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    datos BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS archivo_dia ON archivo(dia);
 """
 
 FTS = """
@@ -66,6 +84,18 @@ CREATE TRIGGER IF NOT EXISTS r_au AFTER UPDATE OF texto ON recuerdos BEGIN
 DUPLICADO = 0.90
 MINIMO = 0.30
 RRF_K = 60
+FORMATO_PAQUETE = 1
+
+
+def _clave(texto: str) -> set[str]:
+    """Palabras con contenido (sin acentos ni mayusculas) para comparar detalles."""
+    t = unicodedata.normalize("NFKD", texto.lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return {w for w in re.findall(r"[a-z0-9]+", t) if len(w) > 2 or w.isdigit()}
+
+
+def _nombre_seguro(nombre: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z0-9._-]{1,120}", nombre)) and not nombre.startswith(".")
 
 
 class Memoria:
@@ -76,6 +106,10 @@ class Memoria:
         self.emb = emb
         self.lado_foto = lado_foto
         self._lock = threading.RLock()
+        self._tiempos = deque(maxlen=50)  # ms de las ultimas busquedas
+        self._abrir()
+
+    def _abrir(self):
         nueva = not (self.carpeta / "memoria.db").exists()
         self.db = sqlite3.connect(self.carpeta / "memoria.db", check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -89,6 +123,7 @@ class Memoria:
             self.fts = False
         self._ids = np.zeros(0, dtype=np.int64)
         self._mat = np.zeros((0, 0), dtype=np.int8)
+        self._matf = None
         self._cargar_indice()
 
     # ------------------------------------------------------------ indice en RAM
@@ -103,6 +138,7 @@ class Memoria:
             else:
                 self._ids = np.zeros(0, dtype=np.int64)
                 self._mat = np.zeros((0, 0), dtype=np.int8)
+            self._matf = None
 
     def _indice_agregar(self, id_: int, vec8: bytes):
         v = np.frombuffer(vec8, dtype=np.int8)[None, :]
@@ -111,15 +147,19 @@ class Memoria:
         elif self._mat.shape[1] == v.shape[1]:
             self._mat = np.vstack([self._mat, v])
             self._ids = np.append(self._ids, id_)
+        self._matf = None
 
     def _indice_quitar(self, id_: int):
         m = self._ids != id_
         self._ids, self._mat = self._ids[m], self._mat[m] if self._mat.size else self._mat
+        self._matf = None
 
     def _similares(self, q: np.ndarray, k: int) -> list[tuple[int, float]]:
         if self._mat.size == 0 or self._mat.shape[1] != q.shape[0]:
             return []
-        sims = (self._mat.astype(np.float32) @ q) / 127.0
+        if self._matf is None:  # copia en float32 lista para multiplicar (se arma una sola vez)
+            self._matf = self._mat.astype(np.float32) / 127.0
+        sims = self._matf @ q.astype(np.float32)
         k = min(k, len(sims))
         top = np.argpartition(-sims, k - 1)[:k]
         top = top[np.argsort(-sims[top])]
@@ -151,8 +191,18 @@ class Memoria:
                         self._indice_quitar(pid)
                         self._indice_agregar(pid, vec8)
                         return pid
-                    self.db.execute("UPDATE recuerdos SET peso=peso+1, usado=? WHERE id=?", (ahora, pid))
-                    return None
+                    previo = self.db.execute("SELECT texto FROM recuerdos WHERE id=?", (pid,)).fetchone()
+                    viejas, nuevas = _clave(previo["texto"]) if previo else set(), _clave(texto)
+                    if nuevas <= viejas:  # no aporta nada nuevo: solo lo refuerza
+                        self.db.execute("UPDATE recuerdos SET peso=peso+1, usado=? WHERE id=?", (ahora, pid))
+                        return None
+                    if viejas <= nuevas:  # mismo recuerdo con mas detalle: se queda la version completa
+                        self.db.execute("UPDATE recuerdos SET texto=?, usado=?, peso=peso+1, vec=? WHERE id=?",
+                                        (texto, ahora, vec8, pid))
+                        self._indice_quitar(pid)
+                        self._indice_agregar(pid, vec8)
+                        return pid
+                    # parecido pero con un detalle distinto: se guarda aparte para no perderlo
             cur = self.db.execute(
                 "INSERT INTO recuerdos (creado, usado, texto, tipo, origen, fijo, modelo_vec, vec) VALUES (?,?,?,?,?,?,?,?)",
                 (ahora, ahora, texto, tipo, origen, int(fijo), self.emb.nombre if vec8 else None, vec8))
@@ -165,6 +215,7 @@ class Memoria:
         if not consulta or k <= 0:
             return []
         m = await self.emb.vectores([consulta])
+        t0 = time.perf_counter()
         puntos: dict[int, float] = {}
         sim_de: dict[int, float] = {}
         with self._lock:
@@ -182,6 +233,7 @@ class Memoria:
             filas = {f["id"]: f for f in self.db.execute(
                 f"SELECT id, texto, tipo, origen, fijo, creado FROM recuerdos WHERE id IN ({marcas})", mejores)}
             self.db.execute(f"UPDATE recuerdos SET usado=? WHERE id IN ({marcas})", [time.time(), *mejores])
+        self._tiempos.append((time.perf_counter() - t0) * 1000)
         return [dict(filas[i], similitud=round(sim_de.get(i, 0.0), 3)) for i in mejores if i in filas]
 
     def _palabras(self, consulta: str, k: int) -> list[int]:
@@ -241,9 +293,14 @@ class Memoria:
         with self._lock:
             return [dict(f) for f in self.db.execute(sql, [*args, limite, desde])]
 
-    async def revectorizar(self) -> int:
+    async def revectorizar(self, solo_pendientes: bool = False) -> int:
         with self._lock:
-            filas = self.db.execute("SELECT id, texto FROM recuerdos").fetchall()
+            sql = "SELECT id, texto FROM recuerdos"
+            args: tuple = ()
+            if solo_pendientes:
+                sql += " WHERE vec IS NULL OR modelo_vec IS NOT ?"
+                args = (self.emb.nombre,)
+            filas = self.db.execute(sql, args).fetchall()
         n = 0
         for i in range(0, len(filas), 64):
             lote = filas[i:i + 64]
@@ -264,7 +321,7 @@ class Memoria:
             pendientes = self.db.execute(
                 "SELECT count(*) FROM recuerdos WHERE modelo_vec IS NOT ? ", (self.emb.nombre,)).fetchone()[0]
         if pendientes and self.emb.activo:
-            await self.revectorizar()
+            await self.revectorizar(solo_pendientes=True)
 
     # ------------------------------------------------------------ conversaciones
     def guardar_foto(self, jpeg: bytes) -> str | None:
@@ -311,13 +368,307 @@ class Memoria:
 
     def estadisticas(self) -> dict:
         with self._lock:
-            r = self.db.execute("SELECT count(*), coalesce(sum(fijo),0) FROM recuerdos").fetchone()
-            c = self.db.execute("SELECT count(*) FROM conversaciones").fetchone()[0]
-        db = sum(p.stat().st_size for p in self.carpeta.glob("memoria.db*") if p.is_file())
-        fotos = sum(p.stat().st_size for p in self.fotos.glob("*") if p.is_file())
-        return {"recuerdos": r[0], "fijos": r[1], "conversaciones": c,
-                "mb_base": round(db / 1e6, 2), "mb_fotos": round(fotos / 1e6, 2),
-                "embeddings": self.emb.nombre}
+            r = self.db.execute("SELECT count(*), coalesce(sum(fijo),0), min(creado) FROM recuerdos").fetchone()
+            tipos = {f[0]: f[1] for f in self.db.execute("SELECT tipo, count(*) FROM recuerdos GROUP BY tipo")}
+            c = self.db.execute("SELECT count(*), min(ts) FROM conversaciones").fetchone()
+            a = self.db.execute("SELECT count(*), coalesce(sum(n),0), coalesce(sum(length(datos)),0), min(dia) "
+                                "FROM archivo").fetchone()
+            sin_vector = self.db.execute("SELECT count(*) FROM recuerdos WHERE vec IS NULL OR modelo_vec IS NOT ?",
+                                         (self.emb.nombre,)).fetchone()[0]
+
+        def peso(patron, carpeta=self.carpeta):
+            return sum(p.stat().st_size for p in carpeta.glob(patron) if p.is_file())
+
+        base = peso("memoria.db")
+        wal = peso("memoria.db-*")
+        fotos = peso("*", self.fotos)
+        n_fotos = sum(1 for p in self.fotos.glob("*") if p.is_file())
+        respaldos = peso("*", self.carpeta / "respaldos") if (self.carpeta / "respaldos").is_dir() else 0
+        desde = min([x for x in (r[2], c[1]) if x] or [None]) if (r[2] or c[1]) else None
+        if a[3]:
+            d = datetime.strptime(a[3], "%Y-%m-%d").timestamp()
+            desde = min(desde, d) if desde else d
+        tiempos = list(self._tiempos)
+        return {
+            "recuerdos": r[0], "fijos": r[1], "por_tipo": tipos, "sin_vector": sin_vector,
+            "conversaciones": c[0], "dias_archivados": a[0], "conversaciones_archivadas": a[1],
+            "fotos": n_fotos,
+            "bytes": {"base": base, "wal": wal, "fotos": fotos, "respaldos": respaldos,
+                      "archivo": a[2], "total": base + wal + fotos},
+            "indice_ram_kb": round((self._mat.nbytes + (self._matf.nbytes if self._matf is not None else 0)) / 1024, 1),
+            "ms_busqueda": round(sum(tiempos) / len(tiempos), 2) if tiempos else None,
+            "desde": desde,
+            "embeddings": self.emb.nombre,
+            # compatibilidad con la app vieja
+            "mb_base": round((base + wal) / 1e6, 2), "mb_fotos": round(fotos / 1e6, 2),
+        }
+
+    # ------------------------------------------------------------ archivo comprimido
+    def archivar_dia(self, dia: str, convs: list[dict]):
+        """Guarda el texto completo de un dia de conversaciones, comprimido (~4x mas chico)."""
+        datos = zlib.compress(json.dumps(convs, ensure_ascii=False, separators=(",", ":")).encode(), 9)
+        with self._lock:
+            self.db.execute("INSERT INTO archivo (dia, n, datos) VALUES (?,?,?)", (dia, len(convs), datos))
+
+    def archivo_dia(self, dia: str) -> list[dict]:
+        with self._lock:
+            filas = self.db.execute("SELECT datos FROM archivo WHERE dia=? ORDER BY id", (dia,)).fetchall()
+        salida: list[dict] = []
+        for f in filas:
+            salida += json.loads(zlib.decompress(f["datos"]))
+        return salida
+
+    def dias_archivados(self) -> list[dict]:
+        with self._lock:
+            return [dict(f) for f in self.db.execute(
+                "SELECT dia, sum(n) AS n FROM archivo GROUP BY dia ORDER BY dia DESC")]
+
+    # ------------------------------------------------------------ mapa (grafo)
+    def grafo(self, maximo: int = 300, vecinos: int = 3, umbral: float = 0.5) -> dict:
+        """Mapa de tus recuerdos: cada punto es un recuerdo, las lineas unen los que hablan
+        de lo mismo (por significado). La posicion se calcula aqui (rapido, con numpy)."""
+        with self._lock:
+            firma = (maximo, *self.db.execute(
+                "SELECT count(*), coalesce(max(id),0), coalesce(sum(length(texto)),0) FROM recuerdos").fetchone())
+        guardado = getattr(self, "_grafo_cache", None)
+        if guardado and guardado[0] == firma:
+            return guardado[1]
+        resultado = self._grafo(maximo, vecinos, umbral)
+        self._grafo_cache = (firma, resultado)
+        return resultado
+
+    def _grafo(self, maximo: int, vecinos: int, umbral: float) -> dict:
+        with self._lock:
+            filas = self.db.execute(
+                "SELECT id, texto, tipo, peso, fijo, creado, vec FROM recuerdos "
+                "WHERE vec IS NOT NULL AND modelo_vec = ? ORDER BY fijo DESC, peso DESC, usado DESC LIMIT ?",
+                (self.emb.nombre, int(maximo))).fetchall()
+        n = len(filas)
+        if n == 0:
+            return {"nodos": [], "aristas": [], "grupos": []}
+        V = np.stack([np.frombuffer(f["vec"], dtype=np.int8) for f in filas]).astype(np.float32) / 127.0
+        S = V @ V.T
+        np.fill_diagonal(S, -1)
+        aristas: dict[tuple[int, int], float] = {}
+        if n > 1:
+            k = min(vecinos, n - 1)
+            cerca = np.argpartition(-S, k - 1, axis=1)[:, :k]
+            for i in range(n):
+                for j in cerca[i]:
+                    s = float(S[i, j])
+                    if s >= umbral:
+                        aristas[(min(i, int(j)), max(i, int(j)))] = s
+
+        # grupos: union-find sobre las uniones fuertes
+        padre = list(range(n))
+
+        def raiz(x):
+            while padre[x] != x:
+                padre[x] = padre[padre[x]]
+                x = padre[x]
+            return x
+
+        for (a, b), s in aristas.items():
+            if s >= umbral + 0.1:
+                padre[raiz(a)] = raiz(b)
+        miembros: dict[int, list[int]] = {}
+        for i in range(n):
+            miembros.setdefault(raiz(i), []).append(i)
+        orden = sorted(miembros.values(), key=len, reverse=True)
+        grupo = [0] * n
+        grupos = []
+        for g, idx in enumerate(orden):
+            for i in idx:
+                grupo[i] = g
+            central = max(idx, key=lambda i: (filas[i]["peso"], filas[i]["fijo"]))
+            grupos.append({"id": g, "tamano": len(idx), "nombre": filas[central]["texto"][:48]})
+
+        pos = self._acomodar(V, aristas)
+        nodos = [{"id": f["id"], "texto": f["texto"], "tipo": f["tipo"], "peso": f["peso"], "fijo": f["fijo"],
+                  "creado": f["creado"], "grupo": grupo[i], "x": round(float(pos[i, 0]), 4),
+                  "y": round(float(pos[i, 1]), 4)} for i, f in enumerate(filas)]
+        return {"nodos": nodos,
+                "aristas": [{"a": a, "b": b, "s": round(s, 3)} for (a, b), s in aristas.items()],
+                "grupos": grupos}
+
+    @staticmethod
+    def _acomodar(V: np.ndarray, aristas: dict, vueltas: int = 90) -> np.ndarray:
+        """Posiciones 2D: empieza por PCA (lo parecido queda cerca) y lo afina con fuerzas."""
+        n = len(V)
+        if n == 1:
+            return np.array([[0.5, 0.5]])
+        rng = np.random.default_rng(7)
+        c = V - V.mean(axis=0)
+        try:
+            u, sv, _ = np.linalg.svd(c, full_matrices=False)
+            pos = u[:, :2] * sv[:2]
+        except np.linalg.LinAlgError:
+            pos = rng.random((n, 2))
+        pos = pos + rng.normal(0, 1e-3, pos.shape)
+        pos = (pos - pos.min(0)) / (np.ptp(pos, 0) + 1e-9)
+        k = np.sqrt(1.0 / n)
+        a = np.array([e[0] for e in aristas], dtype=np.int64)
+        b = np.array([e[1] for e in aristas], dtype=np.int64)
+        w = np.array(list(aristas.values()), dtype=np.float32)
+        pos = pos.astype(np.float32)
+        temp = 0.1
+        enfriar = 0.02 ** (1 / vueltas)
+        for _ in range(vueltas):
+            d = pos[:, None, :] - pos[None, :, :]
+            d2 = np.einsum("ijk,ijk->ij", d, d) + 1e-8
+            disp = np.einsum("ij,ijk->ik", (k * k) / d2, d)
+            if len(a):
+                da = pos[a] - pos[b]
+                dl = np.sqrt(np.einsum("ij,ij->i", da, da)) + 1e-4
+                f = (dl / k * w)[:, None] * da
+                np.add.at(disp, a, -f)
+                np.add.at(disp, b, f)
+            disp -= (pos - 0.5) * (0.05 * n)  # gravedad suave al centro
+            largo = np.sqrt(np.einsum("ij,ij->i", disp, disp)) + 1e-9
+            pos += disp * (np.minimum(largo, temp) / largo)[:, None]
+            temp *= enfriar
+        pos = (pos - pos.min(0)) / (np.ptp(pos, 0) + 1e-9)
+        return 0.04 + pos * 0.92
+
+    # ------------------------------------------------------------ exportar / importar
+    def exportar(self, destino: Path, fotos: bool = True) -> Path:
+        """Toda la memoria en un .zip: la base SQLite completa (recuerdos, vectores,
+        conversaciones, archivo) + las fotos + un manifiesto."""
+        destino = Path(destino)
+        with tempfile.TemporaryDirectory() as tmp:
+            copia = Path(tmp) / "memoria.db"
+            with self._lock:
+                self.db.execute("VACUUM INTO ?", (str(copia),))
+            manifiesto = {"formato": FORMATO_PAQUETE, "creado": datetime.now().isoformat(timespec="seconds"),
+                          "embeddings": self.emb.nombre, **{k: v for k, v in self.estadisticas().items()
+                                                            if k in ("recuerdos", "conversaciones",
+                                                                     "conversaciones_archivadas", "fotos")}}
+            with zipfile.ZipFile(destino, "w") as z:
+                z.writestr("manifest.json", json.dumps(manifiesto, ensure_ascii=False, indent=1))
+                z.write(copia, "memoria.db", compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+                if fotos:
+                    for f in sorted(self.fotos.glob("*")):
+                        if f.is_file() and _nombre_seguro(f.name):
+                            z.write(f, f"fotos/{f.name}", compress_type=zipfile.ZIP_STORED)  # webp ya comprimido
+        return destino
+
+    @staticmethod
+    def _abrir_paquete(origen: Path, tmp: Path) -> tuple[Path, Path]:
+        """Saca la base y las fotos de un .zip exportado (o acepta un .db suelto). Valida todo."""
+        origen = Path(origen)
+        db = tmp / "memoria.db"
+        fotos = tmp / "fotos"
+        fotos.mkdir()
+        with open(origen, "rb") as f:
+            cabecera = f.read(16)
+        if cabecera.startswith(b"SQLite format 3"):
+            shutil.copyfile(origen, db)
+        elif zipfile.is_zipfile(origen):
+            with zipfile.ZipFile(origen) as z:
+                if "memoria.db" not in z.namelist():
+                    raise ValueError("el .zip no tiene memoria.db")
+                for nombre in z.namelist():
+                    if nombre == "memoria.db":
+                        with z.open(nombre) as src, open(db, "wb") as dst:
+                            shutil.copyfileobj(src, dst, 1 << 20)
+                    elif nombre.startswith("fotos/") and _nombre_seguro(nombre[6:]):
+                        with z.open(nombre) as src, open(fotos / nombre[6:], "wb") as dst:
+                            shutil.copyfileobj(src, dst, 1 << 20)
+        else:
+            raise ValueError("no es un archivo de memoria de Halo Stack (.zip o .db)")
+        con = sqlite3.connect(db)
+        try:
+            if con.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise ValueError("la base esta danada")
+            tablas = {f[0] for f in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "recuerdos" not in tablas:
+                raise ValueError("no es una memoria de Halo Stack")
+        finally:
+            con.close()
+        return db, fotos
+
+    async def importar(self, origen: Path, modo: str = "combinar") -> dict:
+        """modo 'combinar': suma lo importado a lo que ya hay (sin duplicar).
+        modo 'reemplazar': deja exactamente lo importado (antes guarda una copia de lo actual)."""
+        if modo not in ("combinar", "reemplazar"):
+            raise ValueError("modo debe ser combinar o reemplazar")
+        with tempfile.TemporaryDirectory() as t:
+            db, fotos = self._abrir_paquete(Path(origen), Path(t))
+            if modo == "reemplazar":
+                respaldos = self.carpeta / "respaldos"
+                respaldos.mkdir(exist_ok=True)
+                copia = self.exportar(respaldos / f"antes-de-importar-{datetime.now():%Y%m%d-%H%M%S}.zip")
+                with self._lock:
+                    self.db.close()
+                    for extra in ("memoria.db-wal", "memoria.db-shm"):
+                        (self.carpeta / extra).unlink(missing_ok=True)
+                    shutil.copyfile(db, self.carpeta / "memoria.db")
+                    for f in self.fotos.glob("*"):
+                        f.unlink(missing_ok=True)
+                    for f in fotos.glob("*"):
+                        shutil.copyfile(f, self.fotos / f.name)
+                    self._abrir()
+                    if self.fts:
+                        self.db.execute("INSERT INTO recuerdos_fts(recuerdos_fts) VALUES('rebuild')")
+                rep = {"modo": modo, "copia_anterior": copia.name}
+            else:
+                rep = {"modo": modo, **self._combinar(db, fotos)}
+        rep["revectorizados"] = await self.revectorizar(solo_pendientes=True) if self.emb.activo else 0
+        rep.update({k: v for k, v in self.estadisticas().items() if k in ("recuerdos", "conversaciones", "fotos")})
+        return rep
+
+    def _combinar(self, db: Path, fotos: Path) -> dict:
+        otra = sqlite3.connect(db)
+        otra.row_factory = sqlite3.Row
+        tablas = {f[0] for f in otra.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        rep = {"recuerdos_nuevos": 0, "conversaciones_nuevas": 0, "dias_archivo_nuevos": 0, "fotos_nuevas": 0}
+        try:
+            with self._lock:
+                self.db.execute("BEGIN")
+                try:
+                    for f in otra.execute("SELECT * FROM recuerdos"):
+                        f = dict(f)
+                        if self.db.execute("SELECT 1 FROM recuerdos WHERE lower(texto)=lower(?)",
+                                           (f["texto"],)).fetchone():
+                            continue
+                        vec = f.get("vec") if f.get("modelo_vec") == self.emb.nombre else None
+                        cur = self.db.execute(
+                            "INSERT INTO recuerdos (creado, usado, texto, tipo, origen, peso, fijo, modelo_vec, vec) "
+                            "VALUES (?,?,?,?,?,?,?,?,?)",
+                            (f.get("creado") or time.time(), f.get("usado") or time.time(), f["texto"],
+                             f.get("tipo") or "hecho", f.get("origen") or "auto", f.get("peso") or 1,
+                             f.get("fijo") or 0, self.emb.nombre if vec else None, vec))
+                        if vec:
+                            self._indice_agregar(cur.lastrowid, vec)
+                        rep["recuerdos_nuevos"] += 1
+                    if "conversaciones" in tablas:
+                        for f in otra.execute("SELECT ts, origen, proveedor, pregunta, respuesta, foto, ms "
+                                              "FROM conversaciones"):
+                            if self.db.execute("SELECT 1 FROM conversaciones WHERE ts=? AND pregunta=?",
+                                               (f["ts"], f["pregunta"])).fetchone():
+                                continue
+                            self.db.execute("INSERT INTO conversaciones (ts, origen, proveedor, pregunta, respuesta, "
+                                            "foto, ms) VALUES (?,?,?,?,?,?,?)", tuple(f))
+                            rep["conversaciones_nuevas"] += 1
+                    if "archivo" in tablas:
+                        for f in otra.execute("SELECT dia, n, datos FROM archivo"):
+                            if self.db.execute("SELECT 1 FROM archivo WHERE dia=? AND datos=?",
+                                               (f["dia"], f["datos"])).fetchone():
+                                continue
+                            self.db.execute("INSERT INTO archivo (dia, n, datos) VALUES (?,?,?)", tuple(f))
+                            rep["dias_archivo_nuevos"] += 1
+                    self.db.execute("COMMIT")
+                except Exception:
+                    self.db.execute("ROLLBACK")
+                    self._cargar_indice()
+                    raise
+        finally:
+            otra.close()
+        for f in fotos.glob("*"):
+            if not (self.fotos / f.name).exists():
+                shutil.copyfile(f, self.fotos / f.name)
+                rep["fotos_nuevas"] += 1
+        return rep
 
     def meta(self, k: str, v: str | None = None) -> str | None:
         with self._lock:

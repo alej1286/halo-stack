@@ -18,7 +18,7 @@ INSTRUCCIONES = (
     "recuerdos. Si te pasan una foto, es lo que el usuario esta viendo ahora mismo."
 )
 
-VERSION_CONFIG = 2
+VERSION_CONFIG = 3
 
 DEFAULTS: dict = {
     "version": VERSION_CONFIG,
@@ -39,7 +39,7 @@ DEFAULTS: dict = {
                    "contexto": 4096, "nombre": "Local rapido (Qwen 3.5 4B)"},
         "local": {"tipo": "ollama", "url": "http://127.0.0.1:11434", "modelo": "qwen3.5:9b",
                   "contexto": 4096, "nombre": "Local inteligente (Qwen 3.5 9B)"},
-        "claude_pro": {"tipo": "claude_code", "modelo": "", "nombre": "Claude (tu suscripcion Pro)"},
+        "claude_pro": {"tipo": "claude_code", "modelo": "haiku", "nombre": "Claude (tu suscripcion Pro)"},
         "anthropic": {"tipo": "anthropic", "api_key": "", "modelo": "claude-haiku-5-5",
                       "nombre": "Claude API"},
         "openai": {"tipo": "openai", "url": "https://api.openai.com/v1", "api_key": "", "modelo": "",
@@ -61,7 +61,8 @@ DEFAULTS: dict = {
         "minutos_de_contexto": 45,
         "aprender": True,
         "dias_conversaciones": 60,   # despues se resumen por dia y se borra el texto crudo
-        "dias_fotos": 30,            # fotos sin marcar se borran despues de esto
+        "dias_fotos": 30,            # despues de esto las fotos se reducen (no se borran)
+        "lado_foto_vieja": 512,      # px del lado mayor de las fotos viejas
         "lado_foto": 1024,           # px del lado mayor al guardar (WebP)
         "copias_seguridad": 3,
         "hora_mantenimiento": 3,
@@ -120,6 +121,11 @@ class Config:
             for nombre in ("local", "rapido"):
                 self.datos["proveedores"][nombre]["contexto"] = 4096
             self.datos["proveedores"]["local"]["nombre"] = DEFAULTS["proveedores"]["local"]["nombre"]
+        if desde < 3:
+            # v3: Claude Pro con Haiku por defecto (el mas rapido); se cambia desde el telefono
+            cp = self.datos["proveedores"].get("claude_pro")
+            if cp is not None and not cp.get("modelo"):
+                cp["modelo"] = "haiku"
         self.datos["version"] = VERSION_CONFIG
         self.guardar()
 

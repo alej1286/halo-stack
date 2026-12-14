@@ -189,11 +189,86 @@ def test_mantenimiento_compacta(entorno):
         m.guardar_intercambio(f"pregunta {i} sobre mi perro", "respuesta", "telefono", "local")
     with m._lock:
         m.db.execute("UPDATE conversaciones SET ts=?", (viejo,))
+    foto = io.BytesIO()
+    Image.new("RGB", (1024, 768), (200, 30, 30)).save(foto, "WEBP")
+    (m.fotos / "vieja.webp").write_bytes(foto.getvalue())
+    import os
+    os.utime(m.fotos / "vieja.webp", (viejo, viejo))
     rep = asyncio.run(mantenimiento.ejecutar(cfg, m, est.asistente))
-    assert rep["dias_resumidos"] == 1 and rep["conversaciones_borradas"] == 30
+    assert rep["dias_resumidos"] == 1 and rep["conversaciones_archivadas"] == 30
     diarios = m.listar(tipo="diario")
     assert diarios and "perro" in diarios[0]["texto"]
     assert list((cfg.carpeta / "respaldos").glob("memoria-*.db"))
+    # nada se pierde: el texto completo queda en el archivo comprimido
+    dia = m.dias_archivados()[0]["dia"]
+    completas = m.archivo_dia(dia)
+    assert len(completas) == 30 and completas[7]["pregunta"] == "pregunta 7 sobre mi perro"
+    # la foto vieja se achica pero sigue ahi
+    assert rep["fotos_reducidas"] == 1
+    with Image.open(m.fotos / "vieja.webp") as img:
+        assert max(img.size) == 512
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    e = c.get("/memoria/estadisticas", headers=h).json()
+    assert e["conversaciones_archivadas"] == 30 and e["fotos"] == 1 and e["bytes"]["total"] > 0
+    assert len(c.get(f"/memoria/archivo?dia={dia}", headers=h).json()["conversaciones"]) == 30
+
+
+def test_recuerdos_sin_perder_detalle(entorno):
+    cfg, est, c, _ = entorno
+    m = est.mem
+    a = asyncio.run(m.agregar("Mi hermano se llama Luis"))
+    # mismo recuerdo, nada nuevo -> solo se refuerza
+    m._similares = lambda q, k: [(a, 0.95)]
+    assert asyncio.run(m.agregar("mi hermano se llama luis.")) is None
+    # mismo recuerdo con mas detalle -> se queda la version completa
+    assert asyncio.run(m.agregar("Mi hermano se llama Luis y vive en Tampa")) == a
+    assert m.listar()[0]["texto"] == "Mi hermano se llama Luis y vive en Tampa"
+    # parecido pero con otro detalle -> se guarda aparte
+    b = asyncio.run(m.agregar("Mi hermano se llama Luis y trabaja en Orlando"))
+    assert b and b != a and len(m.listar()) == 2
+
+
+def test_grafo_exportar_importar(entorno, tmp_path):
+    cfg, est, c, _ = entorno
+    m = est.mem
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    for t in ["Mi perro se llama Max", "Max es un perro labrador", "Trabajo en Acme Logistics",
+              "Mi jefe en Acme Logistics es Roberto", "Me gusta el cafe cubano"]:
+        asyncio.run(m.agregar(t, origen="usuario"))
+    m.guardar_intercambio("hola", "hola!", "telefono", "rapido")
+    g = c.get("/memoria/grafo", headers=h).json()
+    assert len(g["nodos"]) == 5 and g["grupos"]
+    assert all(0 <= n["x"] <= 1 and 0 <= n["y"] <= 1 for n in g["nodos"])
+    (m.fotos / "f1.webp").write_bytes(b"RIFFfoto")
+    r = c.get("/memoria/exportar", headers=h)
+    assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+    paquete = r.content
+    import zipfile
+    assert {"manifest.json", "memoria.db", "fotos/f1.webp"} <= set(zipfile.ZipFile(io.BytesIO(paquete)).namelist())
+    # borrar todo y combinar desde el paquete
+    for x in m.listar():
+        m.borrar(x["id"])
+    (m.fotos / "f1.webp").unlink()
+    asyncio.run(m.agregar("Recuerdo nuevo que no estaba", origen="usuario"))
+    rep = c.post("/memoria/importar?modo=combinar", content=paquete, headers=h).json()
+    assert rep["recuerdos_nuevos"] == 5 and rep["fotos_nuevas"] == 1 and rep["recuerdos"] == 6, rep
+    assert m.buscar  # el indice sigue funcionando
+    assert asyncio.run(m.buscar("perro Max"))[0]["texto"].startswith(("Mi perro", "Max"))
+    # reemplazar: queda exactamente lo importado y se guarda copia de lo anterior
+    rep = c.post("/memoria/importar?modo=reemplazar", content=paquete, headers=h).json()
+    assert rep["recuerdos"] == 5 and rep["copia_anterior"].startswith("antes-de-importar"), rep
+    assert asyncio.run(m.buscar("cafe cubano"))[0]["texto"] == "Me gusta el cafe cubano"
+    # enlaces de un solo uso para el navegador del telefono (sin token en la URL)
+    ruta = c.post("/memoria/enlace?accion=exportar", headers=h).json()["ruta"]
+    assert c.get(ruta).status_code == 200 and c.get(ruta).status_code == 404  # solo una vez
+    ruta = c.post("/memoria/enlace?accion=importar", headers=h).json()["ruta"]
+    assert "Importar memoria" in c.get(ruta).text
+    assert c.post(ruta + "?modo=combinar", content=paquete).json()["modo"] == "combinar"
+    assert c.post(ruta + "?modo=combinar", content=paquete).status_code == 404
+    assert c.get("/memoria/x/inventado").status_code == 404
+    assert c.get("/memoria/estadisticas").status_code == 401  # lo demas sigue pidiendo token
+    # archivos que no son memoria se rechazan
+    assert c.post("/memoria/importar", content=b"no soy un zip", headers=h).status_code == 400
 
 
 def test_config_api_keys(entorno):
@@ -215,7 +290,7 @@ def test_migracion_config(tmp_path, monkeypatch):
     assert cfg["modelo"]["principal"] == "rapido"
     assert cfg["proveedores"]["local"]["contexto"] == 4096
     assert cfg["proveedores"]["rapido"]["modelo"] == "qwen3.5:4b"
-    assert Config()["version"] == 2
+    assert Config()["version"] == 3
 
 
 def test_app_sin_token(entorno):
@@ -240,7 +315,19 @@ def test_claude_code_streaming(entorno, monkeypatch):
     open(os.path.join(carpeta_claude_pro(), ".credentials.json"), "w").write("{}")
     env = entorno_claude_pro()
     assert "ANTHROPIC_BASE_URL" not in env and env["CLAUDE_CONFIG_DIR"].endswith("claude-pro")
+    open("/tmp/fakebin/llamadas", "w").close()
     r = c.post("/probar/claude_pro", headers=h).json()
     assert r["ok"] and r["respuesta"] == "Canberra es la capital.", r
+    r = c.post("/probar/claude_pro", headers=h).json()  # usa el proceso que quedo esperando
+    assert r["ok"] and r["respuesta"] == "Canberra es la capital.", r
+    llamadas = [json.loads(x) for x in open("/tmp/fakebin/llamadas")]
+    assert all("--system-prompt" in a and "--tools" in a and "haiku" in a for a in llamadas), llamadas
+    # Claude Code viejo que no conoce --tools: reintenta sin ese ajuste
+    from cerebro import proveedores
+    monkeypatch.setenv("FAKE_VIEJO", "1")
+    proveedores.caliente._sin_extras = False
+    r = c.post("/probar/claude_pro", headers=h).json()
+    assert r["ok"] and r["respuesta"] == "Canberra es la capital.", r
+    assert proveedores.caliente._sin_extras
     r = c.post("/probar/rapido", headers=h).json()
     assert r["ok"], r

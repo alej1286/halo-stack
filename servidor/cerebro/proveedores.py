@@ -183,6 +183,11 @@ def carpeta_claude_pro() -> str:
 def entorno_claude_pro() -> dict:
     env = {k: v for k, v in os.environ.items() if k not in _VARS_AJENAS}
     env["CLAUDE_CONFIG_DIR"] = carpeta_claude_pro()
+    # Respuestas al grano: sin "pensar" antes de hablar y sin trafico extra al arrancar.
+    # Solo afecta al Claude Code que usa Halo Stack, no al tuyo.
+    env.update({"MAX_THINKING_TOKENS": "0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                "DISABLE_TELEMETRY": "1", "DISABLE_AUTOUPDATER": "1",
+                "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1"})
     return env
 
 
@@ -190,69 +195,212 @@ def claude_pro_con_sesion() -> bool:
     return os.path.exists(os.path.join(carpeta_claude_pro(), ".credentials.json"))
 
 
-async def _claude_code(p, mensajes, foto):
-    """Usa Claude Code oficial instalado en esta PC con tu sesion de Claude Pro.
-    Solo para ti y en tu PC; consume tus limites de la suscripcion."""
-    exe = shutil.which("claude")
-    if not exe:
-        raise ErrorProveedor("Claude Code no esta instalado en la PC")
-    if not claude_pro_con_sesion():
-        raise ErrorProveedor("Falta iniciar sesion con tu Claude Pro: en la PC abre conectar-claude-pro.bat")
+def _prompt_claude(mensajes) -> str:
     sistema = "\n\n".join(m["content"] for m in mensajes if m["role"] == "system")
     charla = "\n".join(
         f"{'Usuario' if m['role'] == 'user' else 'Asistente'}: {m['content']}"
         for m in mensajes[:-1] if m["role"] != "system")
-    prompt = (f"{sistema}\n\n" + (f"Conversacion reciente:\n{charla}\n\n" if charla else "")
-              + f"Responde al ultimo mensaje del usuario, sin usar herramientas.\nUsuario: {mensajes[-1]['content']}")
+    return (f"{sistema}\n\n" + (f"Conversacion reciente:\n{charla}\n\n" if charla else "")
+            + f"Responde al ultimo mensaje del usuario.\nUsuario: {mensajes[-1]['content']}")
+
+
+# Instrucciones minimas en lugar del enorme prompt de programador de Claude Code:
+# menos texto que leer = primera palabra mucho antes.
+_SISTEMA_CLAUDE = ("Eres el asistente personal del usuario dentro de Halo Stack. "
+                   "Responde en el idioma del usuario, breve y directo, sin usar herramientas.")
+
+
+class _ClaudeCaliente:
+    """Claude Code tarda 1-3 s solo en arrancar. Aqui siempre hay uno ya arrancado y
+    esperando: al llegar tu pregunta se la pasamos al instante, y enseguida se prepara
+    el siguiente. Cada proceso responde una sola pregunta (no acumula nada)."""
+
+    def __init__(self):
+        self._proc = None
+        self._firma = None
+        self._sin_extras = False  # por si esta version de Claude Code no conoce algun ajuste
+        self._lock = None
+        self._bucle = None
+
+    def _args(self, exe: str, modelo: str) -> list[str]:
+        args = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+                "--verbose", "--include-partial-messages", "--max-turns", "1",
+                "--system-prompt", _SISTEMA_CLAUDE]
+        if not self._sin_extras:
+            args += ["--strict-mcp-config", "--tools", ""]
+        if modelo:
+            args += ["--model", modelo]
+        return args
+
+    async def _lanzar(self, modelo: str):
+        exe = shutil.which("claude")
+        if not exe or not claude_pro_con_sesion():
+            return None
+        carpeta = tempfile.mkdtemp(prefix="halo-claude-")
+        proc = await asyncio.create_subprocess_exec(
+            *self._args(exe, modelo), cwd=carpeta, env=entorno_claude_pro(),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
+        return proc
+
+    async def preparar(self, modelo: str):
+        """Deja un Claude Code arrancado y esperando (se llama en segundo plano)."""
+        self._olvidar_si_otro_bucle()
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        async with self._lock:
+            await self._preparar(modelo)
+
+    async def _preparar(self, modelo: str):
+        if self._proc and self._proc.returncode is None and self._firma == (modelo, self._sin_extras):
+            return
+        await self.soltar()
+        self._proc = await self._lanzar(modelo)
+        self._firma = (modelo, self._sin_extras)
+        self._bucle = asyncio.get_running_loop()
+
+    def _olvidar_si_otro_bucle(self):
+        """Un proceso creado en otro bucle de eventos no se puede usar aqui (pasa en pruebas)."""
+        bucle = asyncio.get_running_loop()
+        if self._bucle is not None and self._bucle is not bucle:
+            if self._proc is not None:
+                with __import__("contextlib").suppress(Exception):
+                    os.kill(self._proc.pid, 9)
+            self._proc, self._lock, self._bucle = None, None, None
+
+    async def soltar(self):
+        proc, self._proc = self._proc, None
+        if proc and proc.returncode is None:
+            with __import__("contextlib").suppress(Exception):
+                proc.kill()
+                await proc.wait()
+
+    async def tomar(self, modelo: str):
+        """Devuelve un proceso listo (el caliente si sirve; si no, uno nuevo)."""
+        self._olvidar_si_otro_bucle()
+        proc = self._proc
+        self._proc = None
+        if proc is None or proc.returncode is not None or self._firma != (modelo, self._sin_extras):
+            if proc is not None and proc.returncode is not None:
+                err = (await proc.stderr.read()).decode(errors="ignore")
+                if "unknown option" in err.lower() and not self._sin_extras:
+                    self._sin_extras = True  # version vieja: sin ajustes extra
+            if proc is not None and proc.returncode is None:
+                proc.kill()
+            proc = await self._lanzar(modelo)
+        return proc
+
+
+caliente = _ClaudeCaliente()
+
+
+async def _leer_claude(proc, timeout: float = 60):
+    dio_texto = False
+    final = ""
+    try:
+        while True:
+            linea = await asyncio.wait_for(proc.stdout.readline(), timeout=timeout)
+            if not linea:
+                break
+            try:
+                d = json.loads(linea)
+            except json.JSONDecodeError:
+                continue
+            if d.get("type") == "stream_event":
+                ev = d.get("event") or {}
+                delta = ev.get("delta") or {}
+                if ev.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
+                    dio_texto = True
+                    yield delta.get("text", "")
+            elif d.get("type") == "result":
+                final = d.get("result") or ""
+                if d.get("is_error") and not dio_texto:
+                    raise ErrorProveedor(f"Claude: {final or d.get('subtype')}")
+                break
+    except asyncio.TimeoutError:
+        proc.kill()
+        raise ErrorProveedor("Claude Code no respondio en 60 s (revisa la sesion con conectar-claude-pro.bat)")
+    if not dio_texto:
+        if final:
+            yield final.strip()
+            return
+        with __import__("contextlib").suppress(Exception):
+            await asyncio.wait_for(proc.wait(), 5)
+        err = (await proc.stderr.read()).decode(errors="ignore")
+        raise ErrorProveedor(f"Claude Code fallo: {err[:300] or 'sin detalle'}")
+
+
+async def _claude_code(p, mensajes, foto):
+    """Usa Claude Code oficial instalado en esta PC con tu sesion de Claude Pro.
+    Solo para ti y en tu PC; consume tus limites de la suscripcion."""
+    if not shutil.which("claude"):
+        raise ErrorProveedor("Claude Code no esta instalado en la PC")
+    if not claude_pro_con_sesion():
+        raise ErrorProveedor("Falta iniciar sesion con tu Claude Pro: en la PC abre conectar-claude-pro.bat")
+    modelo = p.get("modelo") or ""
+    if foto:
+        async for t in _claude_code_con_foto(p, mensajes, foto):
+            yield t
+        return
+    for intento in (1, 2):
+        proc = await caliente.tomar(modelo)
+        if proc is None:
+            raise ErrorProveedor("No se pudo abrir Claude Code")
+        try:
+            mensaje = {"type": "user", "message": {"role": "user", "content": _prompt_claude(mensajes)}}
+            try:
+                proc.stdin.write((json.dumps(mensaje, ensure_ascii=False) + "\n").encode())
+                await proc.stdin.drain()
+                proc.stdin.close()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # se cerro antes de tiempo: el error real sale al leer
+            async for t in _leer_claude(proc):
+                yield t
+            return
+        except ErrorProveedor as e:
+            if intento == 1 and "unknown option" in str(e).lower() and not caliente._sin_extras:
+                caliente._sin_extras = True  # Claude Code viejo: reintentar sin los ajustes extra
+                continue
+            raise
+        finally:
+            # cerrar el proceso sin hacerte esperar (tarda ~1 s en apagarse)
+            asyncio.get_running_loop().create_task(_cerrar_claude(proc, modelo))
+
+
+async def _cerrar_claude(proc, modelo):
+    try:
+        if proc.returncode is None:
+            with __import__("contextlib").suppress(Exception):
+                await asyncio.wait_for(proc.wait(), 3)
+        if proc.returncode is None:
+            proc.kill()
+    finally:
+        # el proximo ya queda arrancando mientras lees la respuesta
+        asyncio.get_running_loop().create_task(caliente.preparar(modelo))
+
+
+async def _claude_code_con_foto(p, mensajes, foto):
+    """Con foto hace falta la herramienta de lectura: aqui se abre un Claude Code aparte."""
+    exe = shutil.which("claude")
     with tempfile.TemporaryDirectory() as carpeta:
+        ruta = os.path.join(carpeta, "foto.jpg")
+        with open(ruta, "wb") as f:
+            f.write(foto)
+        prompt = _prompt_claude(mensajes) + f"\n(La foto esta en {ruta}; leela con Read.)"
         args = [exe, "-p", "--output-format", "stream-json", "--verbose",
-                "--include-partial-messages", "--max-turns", "2"]
+                "--include-partial-messages", "--max-turns", "3", "--allowedTools", "Read"]
         if p.get("modelo"):
             args += ["--model", p["modelo"]]
-        if foto:
-            ruta = os.path.join(carpeta, "foto.jpg")
-            with open(ruta, "wb") as f:
-                f.write(foto)
-            prompt += f"\n(La foto esta en {ruta}; puedes leerla.)"
-            args += ["--allowedTools", "Read"]
-        env = entorno_claude_pro()
         proc = await asyncio.create_subprocess_exec(
-            *args, cwd=carpeta, env=env, stdin=asyncio.subprocess.PIPE,
+            *args, cwd=carpeta, env=entorno_claude_pro(), stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
         proc.stdin.write(prompt.encode())
         await proc.stdin.drain()
         proc.stdin.close()
-        dio_texto = False
-        final = ""
-        try:
-            while True:
-                linea = await asyncio.wait_for(proc.stdout.readline(), timeout=60)
-                if not linea:
-                    break
-                try:
-                    d = json.loads(linea)
-                except json.JSONDecodeError:
-                    continue
-                if d.get("type") == "stream_event":
-                    ev = d.get("event") or {}
-                    delta = ev.get("delta") or {}
-                    if ev.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
-                        dio_texto = True
-                        yield delta.get("text", "")
-                elif d.get("type") == "result":
-                    final = d.get("result") or ""
-                    if d.get("is_error"):
-                        raise ErrorProveedor(f"Claude: {final or d.get('subtype')}")
-        except asyncio.TimeoutError:
-            proc.kill()
-            raise ErrorProveedor("Claude Code no respondio en 60 s (revisa la sesion con conectar-claude-pro.bat)")
+        async for t in _leer_claude(proc, timeout=90):
+            yield t
         await proc.wait()
-        if proc.returncode not in (0, None) and not dio_texto and not final:
-            err = (await proc.stderr.read()).decode(errors="ignore")
-            raise ErrorProveedor(f"Claude Code fallo: {err[:300] or 'sin detalle'}")
-    if not dio_texto and final:
-        yield final.strip()
 
 
 async def modelos(p: dict) -> list[str]:
@@ -278,6 +426,10 @@ async def modelos(p: dict) -> list[str]:
 
 async def precalentar(p: dict):
     """Carga el modelo local en la GPU al arrancar para que la primera respuesta sea rapida."""
+    if p["tipo"] == "claude_code":
+        with __import__("contextlib").suppress(Exception):
+            await caliente.preparar(p.get("modelo") or "")
+        return
     if p["tipo"] == "ollama":
         try:
             await _http.post(f"{p['url'].rstrip('/')}/api/generate",

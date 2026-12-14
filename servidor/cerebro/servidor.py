@@ -7,8 +7,10 @@ import asyncio
 import base64
 import contextlib
 import hmac
+import secrets
 import ipaddress
 import json
+from datetime import datetime
 from urllib.parse import urlencode
 import time
 
@@ -47,6 +49,34 @@ class Estado:
         self.inicio = time.time()
 
 
+PAGINA_IMPORTAR = """<!doctype html><html lang="es"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Importar memoria</title>
+<body style="font-family:system-ui;max-width:520px;margin:24px auto;padding:0 16px;background:#111;color:#eee">
+<h2>Importar memoria a Halo Stack</h2>
+<p>Elige el archivo <b>.zip</b> que exportaste (o un <b>.db</b>).</p>
+<input id="f" type="file" accept=".zip,.db,application/zip,application/octet-stream" style="margin:12px 0">
+<p><label><input type="radio" name="m" value="combinar" checked> <b>Combinar</b>: sumar a lo que ya hay
+(sin duplicar)</label><br><br>
+<label><input type="radio" name="m" value="reemplazar"> <b>Reemplazar</b>: dejar solo lo importado
+(antes se guarda una copia de lo actual en la PC)</label></p>
+<button id="b" style="font-size:18px;padding:10px 20px">Importar</button>
+<pre id="r" style="white-space:pre-wrap;margin-top:16px"></pre>
+<script>
+b.onclick = async () => {
+  if (!f.files.length) { r.textContent = 'Primero elige un archivo.'; return; }
+  const modo = document.querySelector('input[name=m]:checked').value;
+  if (modo === 'reemplazar' && !confirm('Se reemplaza toda la memoria actual. ¿Seguir?')) return;
+  b.disabled = true; r.textContent = 'Subiendo ' + (f.files[0].size / 1e6).toFixed(1) + ' MB...';
+  try {
+    const res = await fetch(location.pathname + '?modo=' + modo, {method: 'POST', body: f.files[0]});
+    const d = await res.json();
+    r.textContent = res.ok ? 'Listo. Ya puedes volver a la app.\n\n' + JSON.stringify(d, null, 1)
+                           : 'No se pudo: ' + (d.detail || JSON.stringify(d));
+  } catch (e) { r.textContent = 'Error: ' + e; }
+};
+</script></body></html>"""
+
+
 def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     cfg = estado.cfg
 
@@ -60,6 +90,9 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                     await estado.mem.preparar()
                     _, p = estado.asistente.proveedor(None)
                     await proveedores.precalentar(p)
+                    for q in cfg.proveedores_activos().values():
+                        if q["tipo"] == "claude_code":  # Claude Pro ya arrancado y esperando
+                            await proveedores.precalentar(q)
                     await estado.whisper.precargar()
                     print("[cerebro] listo")
                 except Exception as e:
@@ -71,6 +104,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         for t in tareas:
             t.cancel()
         await estado.asistente.terminar()
+        await proveedores.caliente.soltar()
         estado.mem.cerrar()
 
     app = FastAPI(title="Halo Stack", version=VERSION, docs_url=None, redoc_url=None, lifespan=ciclo)
@@ -85,7 +119,9 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             return JSONResponse({"error": "red no permitida"}, status_code=403)
         # /app: descarga de la app Android (solo desde tus dispositivos de Tailscale)
         abiertas = request.url.path in ("/salud", "/app", "/app/version", "/app/HaloStack.apk") or (
-            request.url.path == "/vincular" and ip in ("127.0.0.1", "::1", "testclient"))
+            request.url.path == "/vincular" and ip in ("127.0.0.1", "::1", "testclient")) or (
+            # enlaces de un solo uso (10 min) para bajar/subir la memoria desde el navegador del telefono
+            request.url.path.startswith("/memoria/x/"))
         if not abiertas:
             auth = request.headers.get("authorization", "")
             if not token_ok(auth.removeprefix("Bearer ").strip() or request.query_params.get("token")):
@@ -113,6 +149,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             if k in datos:
                 provs[nombre][k] = datos[k]
         cfg.guardar()
+        if provs[nombre]["tipo"] == "claude_code" and nombre in cfg.proveedores_activos():
+            asyncio.get_running_loop().create_task(proveedores.precalentar(provs[nombre]))
         return cfg.publico()
 
     @app.put("/config/principal")
@@ -193,6 +231,85 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         if ruta.parent != estado.mem.fotos.resolve() or not ruta.is_file():
             raise HTTPException(404, "no existe")
         return FileResponse(ruta, media_type="image/webp")
+
+    @app.get("/memoria/estadisticas")
+    async def memoria_estadisticas():
+        e = estado.mem.estadisticas()
+        e["ultimo_mantenimiento"] = estado.mem.meta("ultimo_mantenimiento")
+        return e
+
+    @app.get("/memoria/grafo")
+    async def memoria_grafo(maximo: int = 300):
+        return await asyncio.to_thread(estado.mem.grafo, max(10, min(maximo, 500)))
+
+    @app.get("/memoria/archivo")
+    async def memoria_archivo(dia: str | None = None):
+        if dia:
+            return {"dia": dia, "conversaciones": estado.mem.archivo_dia(dia)}
+        return {"dias": estado.mem.dias_archivados()}
+
+    @app.get("/memoria/exportar")
+    async def memoria_exportar(fotos: bool = True):
+        carpeta = cfg.carpeta / "exportados"
+        carpeta.mkdir(exist_ok=True)
+        for viejo in carpeta.glob("*.zip"):  # solo se guarda el ultimo
+            viejo.unlink(missing_ok=True)
+        nombre = f"HaloStack-memoria-{datetime.now():%Y%m%d-%H%M}.zip"
+        ruta = await asyncio.to_thread(estado.mem.exportar, carpeta / nombre, fotos)
+        return FileResponse(ruta, media_type="application/zip", filename=nombre)
+
+    @app.post("/memoria/importar")
+    async def memoria_importar(request: Request, modo: str = "combinar"):
+        carpeta = cfg.carpeta / "exportados"
+        carpeta.mkdir(exist_ok=True)
+        ruta = carpeta / f"importando-{int(time.time())}.bin"
+        try:
+            with open(ruta, "wb") as f:
+                async for trozo in request.stream():
+                    f.write(trozo)
+            if ruta.stat().st_size == 0:
+                raise HTTPException(400, "archivo vacio")
+            try:
+                return await estado.mem.importar(ruta, modo)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+        finally:
+            ruta.unlink(missing_ok=True)
+
+    # --- enlaces de un solo uso: el navegador del telefono baja o sube el archivo
+    enlaces: dict[str, tuple[str, float]] = {}
+
+    def _enlace_valido(codigo: str, accion: str) -> bool:
+        ahora = time.time()
+        for k in [k for k, (_, vence) in enlaces.items() if vence < ahora]:
+            enlaces.pop(k, None)
+        dato = enlaces.get(codigo)
+        return bool(dato) and dato[0] == accion
+
+    @app.post("/memoria/enlace")
+    async def memoria_enlace(accion: str = "exportar"):
+        if accion not in ("exportar", "importar"):
+            raise HTTPException(400, "accion desconocida")
+        codigo = secrets.token_urlsafe(24)
+        enlaces[codigo] = (accion, time.time() + 600)
+        return {"ruta": f"/memoria/x/{codigo}", "vence_en_s": 600}
+
+    @app.get("/memoria/x/{codigo}")
+    async def memoria_enlace_abrir(codigo: str):
+        if _enlace_valido(codigo, "exportar"):
+            enlaces.pop(codigo, None)
+            return await memoria_exportar(True)
+        if _enlace_valido(codigo, "importar"):
+            return HTMLResponse(PAGINA_IMPORTAR.replace("{{codigo}}", codigo))
+        return HTMLResponse("<meta name=viewport content='width=device-width'><p style='font-family:system-ui'>"
+                            "Este enlace ya se uso o vencio. Pide otro desde la app.</p>", status_code=404)
+
+    @app.post("/memoria/x/{codigo}")
+    async def memoria_enlace_subir(codigo: str, request: Request, modo: str = "combinar"):
+        if not _enlace_valido(codigo, "importar"):
+            raise HTTPException(404, "enlace vencido")
+        enlaces.pop(codigo, None)
+        return await memoria_importar(request, modo)
 
     @app.post("/mantenimiento")
     async def mantenimiento_ya():
