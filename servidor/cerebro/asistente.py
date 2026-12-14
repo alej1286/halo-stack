@@ -17,8 +17,9 @@ DIAS = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"
 
 ESTILO = {
     "halo": "La respuesta se lee en la pantalla redonda de unos lentes: 1 a 3 frases cortas, sin listas ni markdown.",
-    "voz": "La respuesta se va a leer en voz alta: frases naturales, sin listas ni markdown.",
-    "telefono": "La respuesta se lee en el telefono: puedes usar listas cortas si ayudan.",
+    "voz": "La respuesta se va a leer en voz alta: 1 o 2 frases naturales, sin listas ni markdown.",
+    "telefono": ("Responde en 1 o 2 frases cortas y directas, sin markdown ni negritas, "
+                 "salvo que el usuario pida detalle, pasos o una lista."),
 }
 
 PROMPT_APRENDER = """Del siguiente intercambio, extrae SOLO hechos duraderos que el usuario dijo
@@ -84,6 +85,7 @@ class Asistente:
 
         nombre, p = self.proveedor(proveedor)
         mensajes = await self._contexto(pregunta, origen)
+        ms_contexto = int((time.perf_counter() - t0) * 1000)
         partes: list[str] = []
         primer = None
         m = self.cfg["modelo"]
@@ -95,7 +97,8 @@ class Asistente:
         respuesta = "".join(partes).strip() or "No tengo respuesta para eso."
         ms = int((time.perf_counter() - t0) * 1000)
         self.mem.guardar_intercambio(pregunta, respuesta, origen, nombre, ruta_foto, ms)
-        yield {"t": "fin", "texto": respuesta, "proveedor": nombre, "ms": ms, "ms_primer": primer}
+        yield {"t": "fin", "texto": respuesta, "proveedor": nombre, "ms": ms, "ms_primer": primer,
+               "ms_contexto": ms_contexto, "ms_busqueda": getattr(self, "ms_busqueda", 0)}
 
         self._ultima = time.monotonic()
         if self.cfg["memoria"].get("aprender", True) and PERSONAL.search(plano(pregunta)):
@@ -123,7 +126,9 @@ class Asistente:
         ahora = datetime.now()
         cm = self.cfg["memoria"]
         sistema = f"{self.cfg['modelo']['instrucciones']}\n{ESTILO.get(origen, ESTILO['telefono'])}"
+        t = time.perf_counter()
         recuerdos = await self.mem.buscar(pregunta, k=int(cm.get("recuerdos_por_pregunta", 6)))
+        self.ms_busqueda = int((time.perf_counter() - t) * 1000)
         contexto = f"Ahora: {DIAS[ahora.weekday()]} {ahora:%d/%m/%Y %H:%M}."
         if recuerdos:
             contexto += "\nLo que sabes del usuario:\n" + "\n".join(

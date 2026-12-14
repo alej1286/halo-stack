@@ -289,11 +289,19 @@ class Memoria:
                 (time.time(), origen, proveedor, pregunta, respuesta, foto, ms)).lastrowid
 
     def recientes(self, minutos: float, maximo: int = 8) -> list[dict]:
+        """Ultimos intercambios para dar contexto. La ventana avanza a saltos (de 4 en 4)
+        y no de uno en uno: asi el inicio de la conversacion queda igual varias preguntas
+        seguidas y el modelo reutiliza su cache en vez de releerlo todo (respuesta mas rapida)."""
         with self._lock:
             filas = self.db.execute(
-                "SELECT pregunta, respuesta FROM conversaciones WHERE ts>=? ORDER BY ts DESC LIMIT ?",
+                "SELECT id, pregunta, respuesta FROM conversaciones WHERE ts>=? ORDER BY id DESC LIMIT ?",
                 (time.time() - minutos * 60, maximo)).fetchall()
-        return [dict(f) for f in reversed(filas)]
+        if not filas:
+            return []
+        salto = max(1, maximo // 2)
+        ancla = ((filas[0]["id"] - salto) // salto) * salto + 1
+        return [{"pregunta": f["pregunta"], "respuesta": f["respuesta"]}
+                for f in reversed(filas) if f["id"] >= ancla]
 
     def historial(self, limite: int = 50, antes: float | None = None) -> list[dict]:
         with self._lock:

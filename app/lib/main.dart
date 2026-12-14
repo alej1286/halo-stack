@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -63,17 +66,34 @@ class _InicioState extends State<Inicio> {
   int _pestana = 0;
   int? _nuevaVersion;
   bool _revisado = false;
+  StreamSubscription<Uri>? _enlaces;
 
   @override
   void initState() {
     super.initState();
+    _enlaces = AppLinks().uriLinkStream.listen(_abrirEnlace);
     widget.s.halo.addListener(_haloCambio);
     widget.s.conexion.addListener(_revisarVersion);
     if (!widget.s.ajustes.configurado) _pestana = 2;
   }
 
+  /// La camara del telefono abre halostack://vincular?u=...&t=... -> queda vinculado solo.
+  Future<void> _abrirEnlace(Uri uri) async {
+    if (uri.scheme != 'halostack') return;
+    final ok = await widget.s.ajustes.vincularDesde(uri.toString());
+    if (!mounted) return;
+    if (ok) {
+      await widget.s.conexion.reiniciar();
+      if (!mounted) return;
+      setState(() => _pestana = 0);
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(ok ? 'Vinculado con tu PC. Conectando...' : 'Ese enlace no es de Halo Stack')));
+  }
+
   @override
   void dispose() {
+    _enlaces?.cancel();
     widget.s.halo.removeListener(_haloCambio);
     widget.s.conexion.removeListener(_revisarVersion);
     super.dispose();
