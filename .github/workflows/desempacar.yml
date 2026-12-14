@@ -1,0 +1,37 @@
+name: Desempacar codigo
+
+# When the code arrives as a single archive (codigo.tar.gz), this workflow unpacks it
+# into the repo, commits it and starts the APK build.
+on:
+  push:
+    branches: [main]
+    paths: ["codigo.tar.gz"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  desempacar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Desempacar
+        run: |
+          test -f codigo.tar.gz || exit 0
+          rm -rf app servidor tools instalar
+          tar -xzf codigo.tar.gz
+          git rm -q --cached codigo.tar.gz
+          rm -f codigo.tar.gz
+          git config user.name "halo-stack-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Unpack uploaded code archive" || echo "sin cambios"
+          git push
+
+      - name: Compilar APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run apk.yml --ref main --repo ${{ github.repository }}
