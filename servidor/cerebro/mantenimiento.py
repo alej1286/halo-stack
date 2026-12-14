@@ -1,0 +1,107 @@
+"""Mantenimiento nocturno: mantiene la memoria chica, rapida y respaldada.
+
+1. Conversaciones mas viejas que N dias -> un resumen por dia (recuerdo tipo
+   'diario', con vector) y se borra el texto crudo.
+2. Fotos que caducaron (y no estan en una conversacion reciente) se borran.
+3. Compacta la base (incremental_vacuum, optimize, checkpoint del WAL).
+4. Copia de seguridad compacta (VACUUM INTO), se guardan las ultimas N.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+PROMPT_DIA = """Resume en un parrafo (maximo 80 palabras, en espanol, tercera persona) lo
+importante que el usuario hizo, pregunto o conto el {fecha}. Solo lo util para recordar
+despues; omite saludos y preguntas triviales. Si no hay nada util responde: NADA
+
+{charla}
+"""
+
+
+async def ejecutar(cfg, mem, asistente) -> dict:
+    inicio = time.perf_counter()
+    cm = cfg["memoria"]
+    rep = {"dias_resumidos": 0, "conversaciones_borradas": 0, "fotos_borradas": 0}
+
+    # 1) resumir dias viejos
+    limite = time.time() - float(cm.get("dias_conversaciones", 60)) * 86400
+    with mem._lock:
+        filas = [dict(f) for f in mem.db.execute(
+            "SELECT id, ts, pregunta, respuesta, foto FROM conversaciones WHERE ts < ? ORDER BY ts", (limite,))]
+    por_dia: dict[str, list[dict]] = {}
+    for f in filas:
+        por_dia.setdefault(datetime.fromtimestamp(f["ts"]).strftime("%Y-%m-%d"), []).append(f)
+    for dia, convs in por_dia.items():
+        charla = "\n".join(f"U: {c['pregunta'][:300]}\nA: {c['respuesta'][:300]}" for c in convs)[:6000]
+        try:
+            resumen = (await asistente.completar(PROMPT_DIA.format(fecha=dia, charla=charla), 200)).strip()
+        except Exception as e:
+            print(f"[mantenimiento] sin modelo, lo intento manana: {e}")
+            break
+        if resumen and "NADA" not in resumen.upper()[:10]:
+            rid = await mem.agregar(f"{dia}: {resumen}", origen="auto", tipo="diario")
+            if rid:
+                with mem._lock:  # fecha real del dia, no la de hoy
+                    ts = datetime.strptime(dia, "%Y-%m-%d").timestamp()
+                    mem.db.execute("UPDATE recuerdos SET creado=?, usado=? WHERE id=?", (ts, ts, rid))
+        ids = [c["id"] for c in convs]
+        with mem._lock:
+            mem.db.execute(f"DELETE FROM conversaciones WHERE id IN ({','.join('?' * len(ids))})", ids)
+        for c in convs:
+            if c["foto"]:
+                (mem.fotos / c["foto"]).unlink(missing_ok=True)
+        rep["dias_resumidos"] += 1
+        rep["conversaciones_borradas"] += len(ids)
+
+    # 2) fotos caducadas
+    limite_fotos = time.time() - float(cm.get("dias_fotos", 30)) * 86400
+    with mem._lock:
+        en_uso = {f[0] for f in mem.db.execute("SELECT foto FROM conversaciones WHERE foto IS NOT NULL AND ts >= ?",
+                                               (limite_fotos,))}
+    for foto in mem.fotos.glob("*"):
+        if foto.is_file() and foto.name not in en_uso and foto.stat().st_mtime < limite_fotos:
+            foto.unlink(missing_ok=True)
+            rep["fotos_borradas"] += 1
+    with mem._lock:  # quitar referencias a fotos ya borradas
+        mem.db.execute("UPDATE conversaciones SET foto=NULL WHERE foto IS NOT NULL AND ts < ?", (limite_fotos,))
+
+    # 3) vectores pendientes (si los embeddings estuvieron caidos) y compactar
+    await mem.preparar()
+    with mem._lock:
+        mem.db.execute("PRAGMA incremental_vacuum")
+        mem.db.execute("PRAGMA optimize")
+        mem.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    # 4) respaldo
+    copias = cfg.carpeta / "respaldos"
+    copias.mkdir(exist_ok=True)
+    destino = copias / f"memoria-{datetime.now():%Y%m%d}.db"
+    if not destino.exists():
+        with mem._lock:
+            mem.db.execute("VACUUM INTO ?", (str(destino),))
+    for viejo in sorted(copias.glob("memoria-*.db"))[: -int(cm.get("copias_seguridad", 3)) or None]:
+        viejo.unlink(missing_ok=True)
+
+    mem.meta("ultimo_mantenimiento", datetime.now().isoformat(timespec="seconds"))
+    rep["segundos"] = round(time.perf_counter() - inicio, 2)
+    rep.update(mem.estadisticas())
+    print(f"[mantenimiento] {rep}")
+    return rep
+
+
+async def programar(cfg, mem, asistente):
+    """Corre todos los dias a la hora configurada (por defecto 3 am)."""
+    while True:
+        hora = int(cfg["memoria"].get("hora_mantenimiento", 3))
+        ahora = datetime.now()
+        prox = ahora.replace(hour=hora, minute=7, second=0, microsecond=0)
+        if prox <= ahora:
+            prox += timedelta(days=1)
+        await asyncio.sleep((prox - ahora).total_seconds())
+        try:
+            await ejecutar(cfg, mem, asistente)
+        except Exception as e:
+            print(f"[mantenimiento] error: {e!r}")

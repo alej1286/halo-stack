@@ -1,0 +1,226 @@
+"""Router de modelos: local (Ollama), cualquier API compatible con OpenAI
+(OpenAI, Gemini, Groq, OpenRouter, LM Studio...), Anthropic y Claude Code
+(tu suscripcion, solo en esta PC). Todos devuelven el texto en streaming."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import shutil
+import tempfile
+from typing import AsyncIterator
+
+import httpx
+
+_http = httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10))
+
+
+class ErrorProveedor(Exception):
+    pass
+
+
+async def responder(p: dict, mensajes: list[dict], foto: bytes | None, max_tokens: int,
+                    temperatura: float) -> AsyncIterator[str]:
+    """mensajes: [{"role": "system"|"user"|"assistant", "content": str}]"""
+    tipo = p["tipo"]
+    if tipo == "ollama":
+        gen = _ollama(p, mensajes, foto, max_tokens, temperatura)
+    elif tipo == "openai":
+        gen = _openai(p, mensajes, foto, max_tokens, temperatura)
+    elif tipo == "anthropic":
+        gen = _anthropic(p, mensajes, foto, max_tokens, temperatura)
+    elif tipo == "claude_code":
+        gen = _claude_code(p, mensajes, foto)
+    else:
+        raise ErrorProveedor(f"tipo de proveedor desconocido: {tipo}")
+    async for trozo in gen:
+        yield trozo
+
+
+class _SinPensamiento:
+    """Filtro en streaming que quita <think>...</think> (qwen, deepseek)."""
+
+    def __init__(self):
+        self.dentro = False
+        self.buf = ""
+
+    def __call__(self, t: str) -> str:
+        self.buf += t
+        out = ""
+        while True:
+            if self.dentro:
+                i = self.buf.find("</think>")
+                if i == -1:
+                    self.buf = self.buf[-7:]
+                    return out
+                self.buf, self.dentro = self.buf[i + 8:].lstrip(), False
+            else:
+                i = self.buf.find("<think>")
+                if i != -1:
+                    out += self.buf[:i]
+                    self.buf, self.dentro = self.buf[i + 7:], True
+                    continue
+                j = self.buf.rfind("<")
+                if j != -1 and "<think>".startswith(self.buf[j:]):
+                    out, self.buf = out + self.buf[:j], self.buf[j:]
+                else:
+                    out, self.buf = out + self.buf, ""
+                return out
+
+    def resto(self) -> str:
+        r = "" if self.dentro else self.buf
+        self.buf = ""
+        return r
+
+
+async def _ollama(p, mensajes, foto, max_tokens, temperatura):
+    msgs = [dict(m) for m in mensajes]
+    if foto:
+        msgs[-1]["images"] = [base64.b64encode(foto).decode()]
+    cuerpo = {
+        "model": p["modelo"], "messages": msgs, "stream": True, "think": False,
+        "keep_alive": -1,  # el modelo se queda cargado en la GPU: respuestas al instante
+        "options": {"num_ctx": int(p.get("contexto", 8192)), "num_predict": max_tokens,
+                    "temperature": temperatura},
+    }
+    limpiar = _SinPensamiento()
+    async with _http.stream("POST", f"{p['url'].rstrip('/')}/api/chat", json=cuerpo) as r:
+        if r.status_code >= 400:
+            raise ErrorProveedor(f"Ollama {r.status_code}: {(await r.aread()).decode()[:200]}")
+        async for linea in r.aiter_lines():
+            if not linea:
+                continue
+            d = json.loads(linea)
+            if d.get("error"):
+                raise ErrorProveedor(d["error"])
+            t = limpiar(d.get("message", {}).get("content", ""))
+            if t:
+                yield t
+    if r := limpiar.resto():
+        yield r
+
+
+async def _openai(p, mensajes, foto, max_tokens, temperatura):
+    msgs = [dict(m) for m in mensajes]
+    if foto:
+        b64 = base64.b64encode(foto).decode()
+        msgs[-1]["content"] = [
+            {"type": "text", "text": msgs[-1]["content"]},
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+        ]
+    cuerpo = {"model": p["modelo"], "messages": msgs, "stream": True,
+              "max_tokens": max_tokens, "temperature": temperatura}
+    headers = {"Authorization": f"Bearer {p.get('api_key') or 'local'}"}
+    limpiar = _SinPensamiento()
+    async with _http.stream("POST", f"{p['url'].rstrip('/')}/chat/completions", json=cuerpo, headers=headers) as r:
+        if r.status_code >= 400:
+            raise ErrorProveedor(f"{p.get('nombre', 'API')} {r.status_code}: {(await r.aread()).decode()[:300]}")
+        async for linea in r.aiter_lines():
+            if not linea.startswith("data:"):
+                continue
+            dato = linea[5:].strip()
+            if dato == "[DONE]":
+                break
+            try:
+                d = json.loads(dato)
+            except json.JSONDecodeError:
+                continue
+            for ch in d.get("choices") or []:
+                t = limpiar((ch.get("delta") or {}).get("content") or "")
+                if t:
+                    yield t
+    if r := limpiar.resto():
+        yield r
+
+
+async def _anthropic(p, mensajes, foto, max_tokens, temperatura):
+    sistema = "\n\n".join(m["content"] for m in mensajes if m["role"] == "system")
+    msgs = [{"role": m["role"], "content": m["content"]} for m in mensajes if m["role"] != "system"]
+    if foto:
+        msgs[-1]["content"] = [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                         "data": base64.b64encode(foto).decode()}},
+            {"type": "text", "text": msgs[-1]["content"]},
+        ]
+    cuerpo = {"model": p["modelo"], "system": sistema, "messages": msgs, "max_tokens": max_tokens,
+              "temperature": temperatura, "stream": True}
+    headers = {"x-api-key": p["api_key"], "anthropic-version": "2023-06-01"}
+    async with _http.stream("POST", "https://api.anthropic.com/v1/messages", json=cuerpo, headers=headers) as r:
+        if r.status_code >= 400:
+            raise ErrorProveedor(f"Anthropic {r.status_code}: {(await r.aread()).decode()[:300]}")
+        async for linea in r.aiter_lines():
+            if not linea.startswith("data:"):
+                continue
+            d = json.loads(linea[5:])
+            if d.get("type") == "content_block_delta" and d["delta"].get("type") == "text_delta":
+                yield d["delta"]["text"]
+            elif d.get("type") == "error":
+                raise ErrorProveedor(d["error"].get("message", "error"))
+
+
+async def _claude_code(p, mensajes, foto):
+    """Usa Claude Code oficial instalado en esta PC con tu sesion de Claude Pro.
+    Solo para ti y en tu PC; consume tus limites de la suscripcion."""
+    exe = shutil.which("claude")
+    if not exe:
+        raise ErrorProveedor("Claude Code no esta instalado en la PC (npm i -g @anthropic-ai/claude-code)")
+    sistema = "\n\n".join(m["content"] for m in mensajes if m["role"] == "system")
+    charla = "\n".join(
+        f"{'Usuario' if m['role'] == 'user' else 'Asistente'}: {m['content']}"
+        for m in mensajes[:-1] if m["role"] != "system")
+    prompt = (f"{sistema}\n\n" + (f"Conversacion reciente:\n{charla}\n\n" if charla else "")
+              + f"Responde al ultimo mensaje del usuario, sin usar herramientas.\nUsuario: {mensajes[-1]['content']}")
+    with tempfile.TemporaryDirectory() as carpeta:
+        args = [exe, "-p", "--output-format", "json"]
+        if p.get("modelo"):
+            args += ["--model", p["modelo"]]
+        if foto:
+            ruta = os.path.join(carpeta, "foto.jpg")
+            with open(ruta, "wb") as f:
+                f.write(foto)
+            prompt += f"\n(La foto esta en {ruta}; puedes leerla.)"
+            args += ["--allowedTools", "Read"]
+        env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}  # usar la sesion Pro
+        proc = await asyncio.create_subprocess_exec(
+            *args, cwd=carpeta, env=env, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        out, err = await asyncio.wait_for(proc.communicate(prompt.encode()), timeout=240)
+    if proc.returncode != 0:
+        raise ErrorProveedor(f"Claude Code fallo: {(err or out).decode(errors='ignore')[:300]}")
+    try:
+        texto = json.loads(out.decode()).get("result", "")
+    except json.JSONDecodeError:
+        texto = out.decode(errors="ignore")
+    yield texto.strip()
+
+
+async def modelos(p: dict) -> list[str]:
+    """Modelos que ofrece un proveedor (para elegir desde el telefono)."""
+    if p["tipo"] == "ollama":
+        r = await _http.get(f"{p['url'].rstrip('/')}/api/tags")
+        r.raise_for_status()
+        return sorted(m["name"] for m in r.json().get("models", []))
+    if p["tipo"] == "openai":
+        r = await _http.get(f"{p['url'].rstrip('/')}/models",
+                            headers={"Authorization": f"Bearer {p.get('api_key') or 'local'}"})
+        r.raise_for_status()
+        return sorted(m["id"] for m in r.json().get("data", []))
+    if p["tipo"] == "anthropic":
+        r = await _http.get("https://api.anthropic.com/v1/models?limit=100",
+                            headers={"x-api-key": p["api_key"], "anthropic-version": "2023-06-01"})
+        r.raise_for_status()
+        return [m["id"] for m in r.json().get("data", [])]
+    if p["tipo"] == "claude_code":
+        return ["", "sonnet", "opus", "haiku"]
+    return []
+
+
+async def precalentar(p: dict):
+    """Carga el modelo local en la GPU al arrancar para que la primera respuesta sea rapida."""
+    if p["tipo"] == "ollama":
+        try:
+            await _http.post(f"{p['url'].rstrip('/')}/api/generate",
+                             json={"model": p["modelo"], "prompt": "", "keep_alive": -1}, timeout=300)
+        except Exception as e:
+            print(f"[modelo] no pude precargar {p['modelo']}: {e}")

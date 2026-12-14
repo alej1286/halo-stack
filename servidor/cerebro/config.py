@@ -1,0 +1,147 @@
+"""Configuracion del cerebro. Vive en ~/HaloStack/config.toml (se crea sola)."""
+from __future__ import annotations
+
+import copy
+import os
+import secrets
+import shutil
+import threading
+import tomllib
+from pathlib import Path
+
+import tomli_w
+
+INSTRUCCIONES = (
+    "Eres un asistente personal. Hablas espanol natural, con calidez y sin rodeos. "
+    "Responde directo y breve a menos que te pidan detalle. Sin markdown cuando la respuesta "
+    "vaya a los lentes. Usa lo que sabes del usuario solo cuando venga al caso y nunca inventes "
+    "recuerdos. Si te pasan una foto, es lo que el usuario esta viendo ahora mismo."
+)
+
+DEFAULTS: dict = {
+    "servidor": {
+        "puerto": 8765,
+        "token": "",
+        # quien puede conectarse ademas de esta PC: "tailscale" o "tailscale+lan"
+        "acceso": "tailscale",
+    },
+    "modelo": {
+        "principal": "local",
+        "instrucciones": INSTRUCCIONES,
+        "max_tokens": 700,
+        "temperatura": 0.6,
+    },
+    "proveedores": {
+        "local": {"tipo": "ollama", "url": "http://127.0.0.1:11434", "modelo": "qwen3.5:9b",
+                  "contexto": 8192, "nombre": "Local (Qwen 3.5 9B)"},
+        "claude_pro": {"tipo": "claude_code", "modelo": "", "nombre": "Claude (tu suscripcion Pro)"},
+        "anthropic": {"tipo": "anthropic", "api_key": "", "modelo": "claude-haiku-5-5",
+                      "nombre": "Claude API"},
+        "openai": {"tipo": "openai", "url": "https://api.openai.com/v1", "api_key": "", "modelo": "",
+                   "nombre": "OpenAI"},
+        "gemini": {"tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                   "api_key": "", "modelo": "", "nombre": "Google Gemini"},
+        "groq": {"tipo": "openai", "url": "https://api.groq.com/openai/v1", "api_key": "", "modelo": "",
+                 "nombre": "Groq (rapido, con nivel gratis)"},
+        "openrouter": {"tipo": "openai", "url": "https://openrouter.ai/api/v1", "api_key": "", "modelo": "",
+                       "nombre": "OpenRouter"},
+        "lmstudio": {"tipo": "openai", "url": "http://127.0.0.1:1234/v1", "api_key": "lm-studio",
+                     "modelo": "", "nombre": "LM Studio (local)", "activado": False},
+    },
+    "memoria": {
+        # "fastembed:<modelo>" corre en el CPU (deja la GPU libre para el modelo)
+        # "ollama:<modelo>" usa Ollama
+        "embeddings": "fastembed:sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+        "recuerdos_por_pregunta": 6,
+        "minutos_de_contexto": 45,
+        "aprender": True,
+        "dias_conversaciones": 60,   # despues se resumen por dia y se borra el texto crudo
+        "dias_fotos": 30,            # fotos sin marcar se borran despues de esto
+        "lado_foto": 1024,           # px del lado mayor al guardar (WebP)
+        "copias_seguridad": 3,
+        "hora_mantenimiento": 3,
+    },
+    "voz": {
+        "whisper": "small",
+        "dispositivo": "cpu",        # cpu deja la GPU libre para el modelo
+        "idioma": "es",
+    },
+}
+
+_lock = threading.Lock()
+
+
+def carpeta() -> Path:
+    p = Path(os.environ.get("HALO_STACK_DIR") or Path.home() / "HaloStack")
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _merge(base: dict, extra: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in extra.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+class Config:
+    def __init__(self, ruta: Path | None = None):
+        self.ruta = ruta or carpeta() / "config.toml"
+        self.datos: dict = {}
+        self.cargar()
+
+    def cargar(self):
+        guardado = {}
+        if self.ruta.is_file():
+            with open(self.ruta, "rb") as f:
+                guardado = tomllib.load(f)
+        self.datos = _merge(DEFAULTS, guardado)
+        if not self.datos["servidor"]["token"]:
+            self.datos["servidor"]["token"] = secrets.token_urlsafe(24)
+            self.guardar()
+        elif not self.ruta.is_file():
+            self.guardar()
+
+    def guardar(self):
+        with _lock:
+            tmp = self.ruta.with_suffix(".tmp")
+            with open(tmp, "wb") as f:
+                tomli_w.dump(self.datos, f)
+            os.replace(tmp, self.ruta)  # escritura atomica: nunca queda a medias
+
+    def __getitem__(self, k):
+        return self.datos[k]
+
+    @property
+    def carpeta(self) -> Path:
+        return self.ruta.parent
+
+    def proveedores_activos(self) -> dict[str, dict]:
+        """Proveedores listos para usarse (con api key si la necesitan)."""
+        out = {}
+        for nombre, p in self.datos["proveedores"].items():
+            if p.get("activado") is False:
+                continue
+            if p["tipo"] in ("anthropic", "openai") and not p.get("api_key"):
+                continue
+            if p["tipo"] == "openai" and not p.get("modelo"):
+                continue
+            if p["tipo"] == "claude_code" and not shutil.which("claude"):
+                continue
+            out[nombre] = p
+        return out
+
+    def publico(self) -> dict:
+        """Config para el telefono: sin mostrar api keys completas."""
+        prov = {}
+        for n, p in self.datos["proveedores"].items():
+            q = {k: v for k, v in p.items() if k != "api_key"}
+            clave = p.get("api_key") or ""
+            q["tiene_api_key"] = bool(clave) and p["tipo"] != "ollama"
+            q["api_key_final"] = clave[-4:] if len(clave) > 8 else ""
+            q["listo"] = n in self.proveedores_activos()
+            prov[n] = q
+        return {"principal": self.datos["modelo"]["principal"], "proveedores": prov}

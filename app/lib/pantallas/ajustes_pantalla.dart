@@ -1,0 +1,335 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+
+import '../main.dart';
+import '../servicios/conexion.dart';
+import '../servicios/halo.dart';
+
+class AjustesPantalla extends StatefulWidget {
+  final Servicios s;
+  const AjustesPantalla(this.s, {super.key});
+
+  @override
+  State<AjustesPantalla> createState() => _AjustesPantallaState();
+}
+
+class _AjustesPantallaState extends State<AjustesPantalla> {
+  Conexion get _c => widget.s.conexion;
+
+  @override
+  void initState() {
+    super.initState();
+    _c.addListener(_cambio);
+    widget.s.halo.addListener(_cambio);
+    widget.s.ajustes.addListener(_cambio);
+  }
+
+  @override
+  void dispose() {
+    _c.removeListener(_cambio);
+    widget.s.halo.removeListener(_cambio);
+    widget.s.ajustes.removeListener(_cambio);
+    super.dispose();
+  }
+
+  void _cambio() {
+    if (mounted) setState(() {});
+  }
+
+  void _aviso(String t) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
+  }
+
+  // ------------------------------------------------------------------ vincular
+  Future<void> _escanear() async {
+    final datos = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const _Escaner()),
+    );
+    if (datos == null) return;
+    try {
+      final d = jsonDecode(datos) as Map<String, dynamic>;
+      await widget.s.ajustes.vincular(d['u'] as String, d['t'] as String);
+      await _c.reiniciar();
+      _aviso('Vinculado. Conectando...');
+    } catch (_) {
+      _aviso('Ese codigo no es de Halo Stack');
+    }
+  }
+
+  Future<void> _manual() async {
+    final url = TextEditingController(text: widget.s.ajustes.servidor);
+    final tok = TextEditingController(text: widget.s.ajustes.token);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Vincular a mano'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(controller: url, decoration: const InputDecoration(labelText: 'Direccion (ej. http://mi-pc:8765)')),
+          TextField(controller: tok, decoration: const InputDecoration(labelText: 'Token')),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Guardar')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await widget.s.ajustes.vincular(url.text, tok.text);
+    await _c.reiniciar();
+  }
+
+  // ------------------------------------------------------------------ proveedores
+  Future<void> _configurarProveedor(String nombre, Map p) async {
+    final clave = TextEditingController();
+    String modelo = (p['modelo'] ?? '').toString();
+    List<String> modelos = [];
+    String? errorModelos;
+    final necesitaClave = p['tipo'] == 'openai' || p['tipo'] == 'anthropic';
+
+    Future<void> cargarModelos(StateSetter set) async {
+      try {
+        final r = await _c.get('/modelos/$nombre');
+        set(() => modelos = List<String>.from(r['modelos'] as List));
+      } catch (e) {
+        set(() => errorModelos = 'Guarda la API key primero para ver los modelos');
+      }
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, set) {
+        if (modelos.isEmpty && errorModelos == null && (p['listo'] == true || !necesitaClave)) {
+          cargarModelos(set);
+        }
+        return AlertDialog(
+          title: Text((p['nombre'] ?? nombre).toString()),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (necesitaClave)
+                TextField(
+                  controller: clave,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: 'API key',
+                    helperText: p['tiene_api_key'] == true ? 'Guardada (termina en ${p['api_key_final']})' : 'Se guarda solo en tu PC',
+                  ),
+                ),
+              const SizedBox(height: 12),
+              if (modelos.isNotEmpty)
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  value: modelos.contains(modelo) ? modelo : null,
+                  decoration: const InputDecoration(labelText: 'Modelo'),
+                  items: [for (final m in modelos) DropdownMenuItem(value: m, child: Text(m.isEmpty ? '(por defecto)' : m, overflow: TextOverflow.ellipsis))],
+                  onChanged: (v) => set(() => modelo = v ?? ''),
+                )
+              else
+                TextFormField(
+                  initialValue: modelo,
+                  decoration: InputDecoration(labelText: 'Modelo', helperText: errorModelos),
+                  onChanged: (v) => modelo = v,
+                ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar')),
+            FilledButton(
+              onPressed: () async {
+                try {
+                  final r = await _c.put('/config/proveedor/$nombre', {
+                    if (clave.text.trim().isNotEmpty) 'api_key': clave.text.trim(),
+                    'modelo': modelo,
+                  });
+                  _c.actualizarProveedores(r as Map<String, dynamic>);
+                  if (clave.text.trim().isNotEmpty && modelos.isEmpty) {
+                    clave.clear();
+                    errorModelos = null;
+                    await cargarModelos(set);
+                    return;
+                  }
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } catch (e) {
+                  _aviso('$e');
+                }
+              },
+              child: const Text('Guardar'),
+            ),
+          ],
+        );
+      }),
+    );
+  }
+
+  Future<void> _principal(String nombre) async {
+    try {
+      final r = await _c.put('/config/principal', {'nombre': nombre});
+      _c.actualizarProveedores(r as Map<String, dynamic>);
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final a = widget.s.ajustes;
+    final h = widget.s.halo;
+    final conectado = _c.estado == EstadoConexion.conectado;
+    final titulo = Theme.of(context).textTheme.titleMedium;
+    return ListView(padding: const EdgeInsets.all(12), children: [
+      Text('Tu PC', style: titulo),
+      Card(
+        child: Column(children: [
+          ListTile(
+            leading: Icon(Icons.computer, color: conectado ? Colors.greenAccent : null),
+            title: Text(a.servidor.isEmpty ? 'Sin vincular' : a.servidor),
+            subtitle: Text(switch (_c.estado) {
+              EstadoConexion.conectado => 'Conectada',
+              EstadoConexion.conectando => 'Conectando...',
+              EstadoConexion.desconectado => _c.error ?? 'Sin conexion (¿Tailscale activo en el telefono?)',
+              EstadoConexion.sinConfigurar => 'En la PC abre "Vincular telefono" y escanea el codigo',
+            }),
+          ),
+          OverflowBar(alignment: MainAxisAlignment.end, children: [
+            TextButton(onPressed: _manual, child: const Text('A mano')),
+            FilledButton.icon(onPressed: _escanear, icon: const Icon(Icons.qr_code_scanner), label: const Text('Escanear codigo')),
+          ]),
+        ]),
+      ),
+      const SizedBox(height: 12),
+      Text('Lentes Halo', style: titulo),
+      Card(
+        child: Column(children: [
+          ListTile(
+            leading: Icon(Icons.visibility, color: h.conectado ? Colors.greenAccent : null),
+            title: Text(switch (h.estado) {
+              EstadoHalo.desconectado => 'Desconectados',
+              EstadoHalo.buscando => 'Buscando...',
+              EstadoHalo.conectando => 'Conectando...',
+              EstadoHalo.error => 'Error',
+              _ => 'Conectados',
+            }),
+            subtitle: Text(h.mensaje ??
+                'Clic: hablar · Doble clic: foto + pregunta · Clic largo: siguiente pagina'),
+          ),
+          if (h.ultimaPregunta.isNotEmpty)
+            ListTile(dense: true, title: Text('Tu: ${h.ultimaPregunta}'), subtitle: Text(h.ultimaRespuesta)),
+          ListTile(
+            title: const Text('Ganancia del microfono'),
+            subtitle: Slider(
+              value: a.gananciaMic.toDouble(),
+              min: -10,
+              max: 10,
+              divisions: 20,
+              label: '${a.gananciaMic}',
+              onChanged: (v) => a.setGananciaMic(v.round()),
+            ),
+          ),
+          SwitchListTile(
+            title: const Text('Mantener conectado con la pantalla apagada'),
+            value: a.segundoPlano,
+            onChanged: a.setSegundoPlano,
+          ),
+          OverflowBar(alignment: MainAxisAlignment.end, children: [
+            if (h.conectado)
+              TextButton(onPressed: h.desconectar, child: const Text('Desconectar'))
+            else
+              FilledButton.icon(
+                onPressed: (h.estado == EstadoHalo.buscando || h.estado == EstadoHalo.conectando) ? null : h.conectar,
+                icon: const Icon(Icons.bluetooth),
+                label: const Text('Conectar lentes'),
+              ),
+          ]),
+        ]),
+      ),
+      const SizedBox(height: 12),
+      Text('Modelos', style: titulo),
+      if (!conectado) const Card(child: ListTile(title: Text('Conecta con tu PC para configurar los modelos'))),
+      if (conectado)
+        Card(
+          child: Column(children: [
+            for (final e in _c.proveedores.entries)
+              ListTile(
+                leading: Radio<String>(
+                  value: e.key,
+                  groupValue: _c.principal,
+                  onChanged: (e.value as Map)['listo'] == true ? (v) => _principal(v!) : null,
+                ),
+                title: Text(((e.value as Map)['nombre'] ?? e.key).toString()),
+                subtitle: Text((e.value as Map)['listo'] == true
+                    ? 'Listo · ${((e.value as Map)['modelo'] ?? '').toString().isEmpty ? 'modelo por defecto' : (e.value as Map)['modelo']}'
+                    : ((e.value as Map)['tipo'] == 'claude_code' ? 'Instala Claude Code en la PC' : 'Falta API key o modelo')),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _configurarProveedor(e.key, e.value as Map),
+              ),
+          ]),
+        ),
+      const SizedBox(height: 12),
+      Text('Voz', style: titulo),
+      Card(
+        child: Column(children: [
+          SwitchListTile(
+            title: const Text('Leer las respuestas en voz alta'),
+            value: a.hablarRespuestas,
+            onChanged: a.setHablar,
+          ),
+          ListTile(
+            title: const Text('Velocidad de la voz'),
+            subtitle: Slider(value: a.velocidadVoz, min: 0.3, max: 0.9, onChanged: a.setVelocidadVoz),
+          ),
+        ]),
+      ),
+      const SizedBox(height: 12),
+      if (conectado)
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.cleaning_services_outlined),
+            title: const Text('Optimizar memoria ahora'),
+            subtitle: const Text('Se hace solo cada noche a las 3 am'),
+            onTap: () async {
+              _aviso('Optimizando...');
+              try {
+                final r = await _c.post('/mantenimiento', {}, espera: const Duration(minutes: 10));
+                _aviso('Listo: ${r['recuerdos']} recuerdos, ${r['mb_base']} MB');
+              } catch (e) {
+                _aviso('$e');
+              }
+            },
+          ),
+        ),
+    ]);
+  }
+}
+
+class _Escaner extends StatefulWidget {
+  const _Escaner();
+
+  @override
+  State<_Escaner> createState() => _EscanerState();
+}
+
+class _EscanerState extends State<_Escaner> {
+  bool _listo = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Escanea el codigo de tu PC')),
+      body: MobileScanner(
+        onDetect: (captura) {
+          if (_listo) return;
+          for (final b in captura.barcodes) {
+            final v = b.rawValue;
+            if (v != null && v.contains('"t"')) {
+              _listo = true;
+              Navigator.pop(context, v);
+              return;
+            }
+          }
+        },
+      ),
+    );
+  }
+}

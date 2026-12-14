@@ -1,0 +1,27 @@
+[project]
+name = "halo-stack-cerebro"
+version = "1.0.0"
+description = "Cerebro de Halo Stack: modelo local, memoria optimizada y API para el telefono"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "httpx>=0.27",
+    "numpy>=1.26",
+    "pillow>=10",
+    "tomli-w>=1.0",
+    "segno>=1.6",
+    "psutil>=5.9",
+    "fastembed>=0.5",
+    "faster-whisper>=1.1",
+]
+
+[project.optional-dependencies]
+prueba = ["pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["cerebro"]

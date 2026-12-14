@@ -1,0 +1,202 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../main.dart';
+import '../servicios/conexion.dart';
+
+class MemoriaPantalla extends StatefulWidget {
+  final Servicios s;
+  const MemoriaPantalla(this.s, {super.key});
+
+  @override
+  State<MemoriaPantalla> createState() => _MemoriaPantallaState();
+}
+
+class _MemoriaPantallaState extends State<MemoriaPantalla> {
+  final _buscar = TextEditingController();
+  List<dynamic> _items = [];
+  Map<String, dynamic>? _stats;
+  bool _cargando = false;
+  String? _error;
+  Timer? _espera;
+
+  Conexion get _c => widget.s.conexion;
+
+  @override
+  void initState() {
+    super.initState();
+    _c.addListener(_conexionCambio);
+    _cargar();
+  }
+
+  @override
+  void dispose() {
+    _c.removeListener(_conexionCambio);
+    _espera?.cancel();
+    super.dispose();
+  }
+
+  void _conexionCambio() {
+    if (_c.estado == EstadoConexion.conectado && _items.isEmpty && !_cargando) _cargar();
+  }
+
+  Future<void> _cargar() async {
+    if (_c.estado != EstadoConexion.conectado) return;
+    setState(() {
+      _cargando = true;
+      _error = null;
+    });
+    try {
+      final q = _buscar.text.trim();
+      final r = await _c.get('/memorias', {if (q.isNotEmpty) 'q': q, 'limite': '200'});
+      final e = q.isEmpty ? await _c.get('/estado') : null;
+      if (!mounted) return;
+      setState(() {
+        _items = r['memorias'] as List;
+        if (e != null) _stats = e['memoria'] as Map<String, dynamic>?;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _cargando = false);
+    }
+  }
+
+  Future<void> _editar({Map<String, dynamic>? item}) async {
+    final ctrl = TextEditingController(text: item?['texto'] as String? ?? '');
+    final texto = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(item == null ? 'Nuevo recuerdo' : 'Editar recuerdo'),
+        content: TextField(controller: ctrl, autofocus: true, maxLines: 4, minLines: 1),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('Guardar')),
+        ],
+      ),
+    );
+    if (texto == null || texto.isEmpty) return;
+    try {
+      if (item == null) {
+        await _c.post('/memorias', {'texto': texto});
+      } else {
+        await _c.put('/memorias/${item['id']}', {'texto': texto});
+      }
+      await _cargar();
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  Future<void> _borrar(Map<String, dynamic> item) async {
+    try {
+      await _c.borrar('/memorias/${item['id']}');
+      setState(() => _items.remove(item));
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  Future<void> _fijar(Map<String, dynamic> item) async {
+    final nuevo = !((item['fijo'] ?? 0) == 1 || item['fijo'] == true);
+    try {
+      await _c.put('/memorias/${item['id']}', {'fijo': nuevo});
+      setState(() => item['fijo'] = nuevo ? 1 : 0);
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  void _aviso(String t) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = _stats;
+    return Scaffold(
+      floatingActionButton: FloatingActionButton(
+        onPressed: _c.estado == EstadoConexion.conectado ? () => _editar() : null,
+        child: const Icon(Icons.add),
+      ),
+      body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+          child: TextField(
+            controller: _buscar,
+            onChanged: (_) {
+              _espera?.cancel();
+              _espera = Timer(const Duration(milliseconds: 350), _cargar);
+            },
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search),
+              hintText: 'Buscar en tu memoria',
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
+            ),
+          ),
+        ),
+        if (st != null && _buscar.text.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Text(
+              '${st['recuerdos']} recuerdos · ${st['conversaciones']} conversaciones · '
+              '${st['mb_base']} MB base · ${st['mb_fotos']} MB fotos',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        if (_cargando) const LinearProgressIndicator(),
+        if (_error != null) Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: _cargar,
+            child: ListView.builder(
+              itemCount: _items.length,
+              itemBuilder: (_, i) {
+                final it = _items[i] as Map<String, dynamic>;
+                final fijo = it['fijo'] == 1 || it['fijo'] == true;
+                final diario = it['tipo'] == 'diario';
+                return Dismissible(
+                  key: ValueKey(it['id']),
+                  direction: DismissDirection.endToStart,
+                  background: Container(
+                    color: Colors.red.shade900,
+                    alignment: Alignment.centerRight,
+                    padding: const EdgeInsets.only(right: 20),
+                    child: const Icon(Icons.delete),
+                  ),
+                  confirmDismiss: (_) async => await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: const Text('¿Borrar este recuerdo?'),
+                      content: Text(it['texto'] as String),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('No')),
+                        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Borrar')),
+                      ],
+                    ),
+                  ),
+                  onDismissed: (_) => _borrar(it),
+                  child: ListTile(
+                    leading: Icon(diario ? Icons.calendar_today : Icons.lightbulb_outline, size: 20),
+                    title: Text(it['texto'] as String),
+                    subtitle: Text([
+                      if (diario) 'resumen del dia',
+                      if (it['origen'] == 'usuario') 'lo dijiste tu' else 'aprendido',
+                    ].join(' · ')),
+                    trailing: IconButton(
+                      icon: Icon(fijo ? Icons.push_pin : Icons.push_pin_outlined),
+                      tooltip: 'Fijar (nunca se resume ni caduca)',
+                      onPressed: () => _fijar(it),
+                    ),
+                    onTap: () => _editar(item: it),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
