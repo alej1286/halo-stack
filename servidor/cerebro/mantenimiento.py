@@ -1,9 +1,10 @@
 """Mantenimiento nocturno: mantiene la memoria chica, rapida y respaldada.
 
 1. Conversaciones mas viejas que N dias -> un resumen por dia (recuerdo tipo
-   'diario', con vector) y se borra el texto crudo.
-2. Fotos que caducaron (y no estan en una conversacion reciente) se borran.
-3. Compacta la base (incremental_vacuum, optimize, checkpoint del WAL).
+   'diario', con vector, para que el asistente lo encuentre) y el texto completo
+   pasa al archivo comprimido (zlib, ~4x mas chico). No se pierde nada.
+2. Fotos viejas: se reducen (lado 512, WebP) en vez de borrarse.
+3. Compacta la base (incremental_vacuum, FTS optimize, optimize, checkpoint del WAL).
 4. Copia de seguridad compacta (VACUUM INTO), se guardan las ultimas N.
 """
 from __future__ import annotations
@@ -21,10 +22,32 @@ despues; omite saludos y preguntas triviales. Si no hay nada util responde: NADA
 """
 
 
+def _reducir_foto(ruta: Path, lado: int) -> bool:
+    """Achica una foto vieja (si aun es grande). Devuelve True si la cambio."""
+    try:
+        from PIL import Image
+
+        with Image.open(ruta) as img:
+            if max(img.size) <= lado:
+                return False
+            img = img.convert("RGB")
+            img.thumbnail((lado, lado))
+            tmp = ruta.with_suffix(".tmp")
+            img.save(tmp, "WEBP", quality=60, method=6)
+        mtime = ruta.stat().st_mtime
+        tmp.replace(ruta)
+        import os
+        os.utime(ruta, (mtime, mtime))
+        return True
+    except Exception as e:
+        print(f"[mantenimiento] no pude reducir {ruta.name}: {e}")
+        return False
+
+
 async def ejecutar(cfg, mem, asistente) -> dict:
     inicio = time.perf_counter()
     cm = cfg["memoria"]
-    rep = {"dias_resumidos": 0, "conversaciones_borradas": 0, "fotos_borradas": 0}
+    rep = {"dias_resumidos": 0, "conversaciones_archivadas": 0, "fotos_reducidas": 0}
 
     # 1) resumir dias viejos
     limite = time.time() - float(cm.get("dias_conversaciones", 60)) * 86400
@@ -49,29 +72,34 @@ async def ejecutar(cfg, mem, asistente) -> dict:
                     mem.db.execute("UPDATE recuerdos SET creado=?, usado=? WHERE id=?", (ts, ts, rid))
         ids = [c["id"] for c in convs]
         with mem._lock:
-            mem.db.execute(f"DELETE FROM conversaciones WHERE id IN ({','.join('?' * len(ids))})", ids)
-        for c in convs:
-            if c["foto"]:
-                (mem.fotos / c["foto"]).unlink(missing_ok=True)
+            completas = [dict(f) for f in mem.db.execute(
+                f"SELECT ts, origen, proveedor, pregunta, respuesta, foto, ms FROM conversaciones "
+                f"WHERE id IN ({','.join('?' * len(ids))}) ORDER BY ts", ids)]
+            mem.db.execute("BEGIN")
+            try:
+                mem.archivar_dia(dia, completas)
+                mem.db.execute(f"DELETE FROM conversaciones WHERE id IN ({','.join('?' * len(ids))})", ids)
+                mem.db.execute("COMMIT")
+            except Exception:
+                mem.db.execute("ROLLBACK")
+                raise
         rep["dias_resumidos"] += 1
-        rep["conversaciones_borradas"] += len(ids)
+        rep["conversaciones_archivadas"] += len(ids)
 
-    # 2) fotos caducadas
+    # 2) fotos viejas: mas chicas, pero se conservan
     limite_fotos = time.time() - float(cm.get("dias_fotos", 30)) * 86400
-    with mem._lock:
-        en_uso = {f[0] for f in mem.db.execute("SELECT foto FROM conversaciones WHERE foto IS NOT NULL AND ts >= ?",
-                                               (limite_fotos,))}
+    lado = int(cm.get("lado_foto_vieja", 512))
     for foto in mem.fotos.glob("*"):
-        if foto.is_file() and foto.name not in en_uso and foto.stat().st_mtime < limite_fotos:
-            foto.unlink(missing_ok=True)
-            rep["fotos_borradas"] += 1
-    with mem._lock:  # quitar referencias a fotos ya borradas
-        mem.db.execute("UPDATE conversaciones SET foto=NULL WHERE foto IS NOT NULL AND ts < ?", (limite_fotos,))
+        if foto.is_file() and foto.stat().st_mtime < limite_fotos:
+            if await asyncio.to_thread(_reducir_foto, foto, lado):
+                rep["fotos_reducidas"] += 1
 
     # 3) vectores pendientes (si los embeddings estuvieron caidos) y compactar
     await mem.preparar()
     with mem._lock:
         mem.db.execute("PRAGMA incremental_vacuum")
+        if mem.fts:
+            mem.db.execute("INSERT INTO recuerdos_fts(recuerdos_fts) VALUES('optimize')")
         mem.db.execute("PRAGMA optimize")
         mem.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 

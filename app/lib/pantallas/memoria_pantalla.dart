@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../main.dart';
 import '../servicios/conexion.dart';
+import 'espacio_pantalla.dart';
 
 class MemoriaPantalla extends StatefulWidget {
   final Servicios s;
@@ -50,11 +51,18 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
     try {
       final q = _buscar.text.trim();
       final r = await _c.get('/memorias', {if (q.isNotEmpty) 'q': q, 'limite': '200'});
-      final e = q.isEmpty ? await _c.get('/estado') : null;
+      Map<String, dynamic>? e;
+      if (q.isEmpty) {
+        try {
+          e = Map<String, dynamic>.from(await _c.get('/memoria/estadisticas') as Map);
+        } catch (_) {
+          e = Map<String, dynamic>.from((await _c.get('/estado'))['memoria'] as Map);
+        }
+      }
       if (!mounted) return;
       setState(() {
         _items = r['memorias'] as List;
-        if (e != null) _stats = e['memoria'] as Map<String, dynamic>?;
+        if (e != null) _stats = e;
       });
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
@@ -108,6 +116,17 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
     }
   }
 
+  String _ocupa(Map<String, dynamic> st) {
+    final b = st['bytes'];
+    if (b is Map) return 'ocupa ${tamano((b['total'] as num?) ?? 0)}';
+    return '${st['mb_base']} MB base · ${st['mb_fotos']} MB fotos';
+  }
+
+  Future<void> _abrir(Widget pantalla) async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => pantalla));
+    _cargar();
+  }
+
   void _aviso(String t) {
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
   }
@@ -138,12 +157,32 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
         ),
         if (st != null && _buscar.text.isEmpty)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Text(
-              '${st['recuerdos']} recuerdos · ${st['conversaciones']} conversaciones · '
-              '${st['mb_base']} MB base · ${st['mb_fotos']} MB fotos',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+            padding: const EdgeInsets.fromLTRB(12, 4, 8, 0),
+            child: Row(children: [
+              Expanded(
+                child: InkWell(
+                  onTap: () => _abrir(EspacioPantalla(widget.s)),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Text(
+                      '${st['recuerdos']} recuerdos · ${_ocupa(st)}'
+                      '${st['ms_busqueda'] != null ? ' · busca en ${st['ms_busqueda']} ms' : ''}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Mapa de recuerdos',
+                icon: const Icon(Icons.hub_outlined),
+                onPressed: () => _abrir(MapaPantalla(widget.s)),
+              ),
+              IconButton(
+                tooltip: 'Espacio, exportar e importar',
+                icon: const Icon(Icons.storage_outlined),
+                onPressed: () => _abrir(EspacioPantalla(widget.s)),
+              ),
+            ]),
           ),
         if (_cargando) const LinearProgressIndicator(),
         if (_error != null) Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
@@ -186,7 +225,7 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
                     ].join(' · ')),
                     trailing: IconButton(
                       icon: Icon(fijo ? Icons.push_pin : Icons.push_pin_outlined),
-                      tooltip: 'Fijar (nunca se resume ni caduca)',
+                      tooltip: 'Fijar (siempre a mano y arriba)',
                       onPressed: () => _fijar(it),
                     ),
                     onTap: () => _editar(item: it),
