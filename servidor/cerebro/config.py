@@ -18,7 +18,7 @@ INSTRUCCIONES = (
     "recuerdos. Si te pasan una foto, es lo que el usuario esta viendo ahora mismo."
 )
 
-VERSION_CONFIG = 3
+VERSION_CONFIG = 4
 
 DEFAULTS: dict = {
     "version": VERSION_CONFIG,
@@ -68,9 +68,11 @@ DEFAULTS: dict = {
         "hora_mantenimiento": 3,
     },
     "voz": {
-        "whisper": "small",
-        "dispositivo": "cpu",        # cpu deja la GPU libre para el modelo
+        "whisper": "large-v3-turbo",  # el que mejor entiende espanol; en la GPU tarda ~0.3 s
+        "whisper_cpu": "small",       # respaldo si la GPU no esta disponible
+        "dispositivo": "auto",        # auto = GPU si se puede, si no CPU
         "idioma": "es",
+        "beam": 1,
     },
 }
 
@@ -121,6 +123,11 @@ class Config:
             for nombre in ("local", "rapido"):
                 self.datos["proveedores"][nombre]["contexto"] = 4096
             self.datos["proveedores"]["local"]["nombre"] = DEFAULTS["proveedores"]["local"]["nombre"]
+        if desde < 4:
+            # v4: voz con large-v3-turbo en la GPU (antes small en CPU: entendia peor)
+            v = self.datos.setdefault("voz", {})
+            if v.get("whisper") in (None, "small") and v.get("dispositivo") in (None, "cpu"):
+                v.update({"whisper": "large-v3-turbo", "whisper_cpu": "small", "dispositivo": "auto"})
         if desde < 3:
             # v3: Claude Pro con Haiku por defecto (el mas rapido); se cambia desde el telefono
             cp = self.datos["proveedores"].get("claude_pro")

@@ -87,7 +87,7 @@ try {
     # 4) modelos de memoria y voz (se descargan una vez)
     Paso "Modelos de memoria y voz"
     Push-Location $app
-    uv run python -c "from fastembed import TextEmbedding; TextEmbedding('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2'); from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8'); print('ok')" | Out-Host
+    uv run python -c "from fastembed import TextEmbedding; TextEmbedding('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2'); from faster_whisper.utils import download_model; download_model('large-v3-turbo'); download_model('small'); print('ok')" | Out-Host
     Pop-Location
     Ok "listos"
 

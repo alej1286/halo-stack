@@ -308,7 +308,8 @@ def test_migracion_config(tmp_path, monkeypatch):
     assert cfg["modelo"]["principal"] == "rapido"
     assert cfg["proveedores"]["local"]["contexto"] == 4096
     assert cfg["proveedores"]["rapido"]["modelo"] == "qwen3.5:4b"
-    assert Config()["version"] == 3
+    assert Config()["version"] == 4
+    assert cfg["voz"]["whisper"] == "large-v3-turbo" and cfg["voz"]["dispositivo"] == "auto"
 
 
 def test_app_sin_token(entorno):
@@ -426,3 +427,38 @@ def test_llamada_y_memorias_al_colgar(entorno):
     # sin turnos no inventa nada; datos malos -> 400
     assert c.post("/llamada/fin", json={"desde": time.time() + 999}, headers=h).json()["turnos"] == 0
     assert c.post("/llamada/fin", json={}, headers=h).status_code == 400
+
+
+def test_voz_respaldo_y_alucinaciones(monkeypatch):
+    import ctranslate2
+    import faster_whisper
+    import numpy as np
+    from cerebro import voz
+
+    class Seg:
+        def __init__(self, t, ns=0.1, lp=-0.2):
+            self.text, self.no_speech_prob, self.avg_logprob = t, ns, lp
+
+    usados = []
+
+    class Falso:
+        def __init__(self, nombre, device, compute_type, cpu_threads):
+            usados.append((nombre, device))
+            if device == "cuda":
+                raise RuntimeError("cublas64_12.dll no encontrada")
+            self.kw = {}
+
+        def transcribe(self, audio, **kw):
+            self.kw = kw
+            return iter([Seg(" Hola Halo,"), Seg(" mi esposa se llama Ana."), Seg(" eh", ns=0.9, lp=-1.5),
+                         Seg(" Subtítulos realizados por la comunidad de Amara.org")]), None
+
+    monkeypatch.setattr(faster_whisper, "WhisperModel", Falso)
+    monkeypatch.setattr(ctranslate2, "get_cuda_device_count", lambda: 1)
+    w = voz.Whisper({"whisper": "large-v3-turbo", "dispositivo": "auto", "idioma": "es"},
+                    nombres=lambda: ["Ana", "Tú"])
+    pcm = (np.sin(np.arange(16000) * 0.05) * 8000).astype(np.int16).tobytes()
+    assert asyncio.run(w.transcribir(pcm)) == "Hola Halo, mi esposa se llama Ana."
+    assert usados == [("large-v3-turbo", "cuda"), ("small", "cpu")] and "CPU" in w.descripcion
+    assert "Ana" in w._m.kw["initial_prompt"] and "Tú" not in w._m.kw["initial_prompt"]
+    assert asyncio.run(w.transcribir(bytes(32000))) == ""  # silencio: ni se le pregunta a Whisper

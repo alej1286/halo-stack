@@ -15,6 +15,11 @@ class Ajustes extends ChangeNotifier {
   bool get hablarRespuestas => _p.getBool('hablar') ?? false;
   bool get segundoPlano => _p.getBool('segundo_plano') ?? true;
   String get proveedor => _p.getString('proveedor') ?? '';
+  /// Segundos de silencio que esperar antes de contestar en una llamada.
+  double get pausaLlamada => _p.getDouble('pausa_llamada') ?? 1.3;
+  /// Interrumpir a Halo hablando encima (mejor con audifonos).
+  bool get interrumpirConVoz => _p.getBool('interrumpir_voz') ?? false;
+
   /// Modelo para las llamadas ('' = el mas rapido disponible).
   String get proveedorLlamada => _p.getString('proveedor_llamada') ?? '';
   double get velocidadVoz => _p.getDouble('velocidad_voz') ?? 0.55;
@@ -75,6 +80,16 @@ class Ajustes extends ChangeNotifier {
   Future<void> quitarLlamadaPendiente(double desde) async {
     final l = (_p.getStringList('llamadas_pendientes') ?? [])..removeWhere((x) => double.tryParse(x) == desde);
     await _p.setStringList('llamadas_pendientes', l);
+  }
+
+  Future<void> setPausaLlamada(double v) async {
+    await _p.setDouble('pausa_llamada', v);
+    notifyListeners();
+  }
+
+  Future<void> setInterrumpirConVoz(bool v) async {
+    await _p.setBool('interrumpir_voz', v);
+    notifyListeners();
   }
 
   Future<void> setProveedorLlamada(String v) async {

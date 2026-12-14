@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../main.dart';
 import '../servicios/conexion.dart';
+import '../servicios/microfono.dart';
 
 enum _Fase { iniciando, escuchando, pensando, hablando, silenciada, reconectando, guardando, terminada }
 
@@ -15,8 +17,13 @@ class _Turno {
   _Turno(this.usuario, this.texto);
 }
 
-/// Llamada de voz manos libres con el asistente: hablas, te contesta en voz alta,
-/// y al colgar se guarda un resumen y lo que contaste en la memoria.
+/// Llamada de voz manos libres con Halo.
+///
+/// El microfono queda abierto toda la llamada y un detector de voz propio decide cuando
+/// terminaste de hablar (espera una pausa real, no corta a media frase). Tu voz se
+/// transcribe en la PC con Whisper (mucho mas preciso que el reconocedor del telefono).
+/// Si sigues hablando mientras Halo piensa, junta todo en una sola frase en vez de
+/// interrumpirte. Al colgar se guarda un resumen y lo que contaste.
 class LlamadaPantalla extends StatefulWidget {
   final Servicios s;
   const LlamadaPantalla(this.s, {super.key});
@@ -42,14 +49,30 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   final DateTime _inicio = DateTime.now();
   final List<_Turno> _turnos = [];
   final _scroll = ScrollController();
-  String _parcial = '';
+  final _mic = Microfono();
+  late final DetectorVoz _det;
+  Timer? _vigia;
   String? _aviso;
-  Timer? _reloj;
   bool _activa = true;
-  bool _silenciada = false;
-  int _silencios = 0;
-  int _fallosRapidos = 0;
-  void Function()? _interrumpir;
+  double _nivel = 0;
+
+  // turno en curso
+  BytesBuilder? _grabando; // audio de lo que estas diciendo ahora
+  Uint8List? _ultimoAudio; // ultimo turno enviado (por si sigues hablando y hay que juntarlo)
+  bool _continuando = false; // empezaste a hablar mientras Halo pensaba
+  String? _idActual;
+  StreamSubscription<Evento>? _sub;
+  bool _respuestaTerminada = true;
+  _Turno? _turnoUsuario;
+  _Turno? _turnoHalo;
+  Uint8List? _pendienteEnvio; // turno que no se pudo mandar por falta de conexion
+  DateTime _ignorarHasta = DateTime.now();
+  DateTime _ultimaVoz = DateTime.now();
+  bool _preguntoSiSigue = false;
+  bool _reemplazarUsuario = false; // al juntar dos partes, se reemplaza el texto anterior
+  bool _despidiendo = false;
+  DateTime _hablandoDesde = DateTime.now();
+
   Map<String, dynamic>? _resultado;
   String? _errorGuardar;
 
@@ -58,17 +81,23 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   @override
   void initState() {
     super.initState();
+    _det = DetectorVoz(silencioFin: Duration(milliseconds: (widget.s.ajustes.pausaLlamada * 1000).round()))
+      ..alEmpezar = _alEmpezar
+      ..alConfirmar = _alConfirmar
+      ..alAudio = (t) => _grabando?.add(t)
+      ..alTerminar = _alTerminar
+      ..alNivel = (n) {
+        if ((n - _nivel).abs() > 0.05 && mounted) setState(() => _nivel = n);
+      };
     WakelockPlus.enable().catchError((_) {});
-    _reloj = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _activa) setState(() {});
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) => _bucle());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _empezar());
   }
 
   @override
   void dispose() {
-    _reloj?.cancel();
+    _vigia?.cancel();
     if (_activa) unawaited(_colgar(desdeDispose: true));
+    unawaited(_mic.liberar());
     WakelockPlus.disable().catchError((_) {});
     super.dispose();
   }
@@ -89,166 +118,253 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   String _nombreModelo(String k) =>
       k.isEmpty ? 'Principal' : ((_c.proveedores[k] as Map?)?['nombre'] ?? k).toString();
 
-  // ------------------------------------------------------------------ bucle de la llamada
-  Future<void> _bucle() async {
-    try {
-      if (!await widget.s.voz.iniciarReconocimiento()) {
-        _set(() => _aviso = 'Este telefono no tiene reconocimiento de voz disponible.');
-        return;
-      }
-    } catch (e) {
-      _set(() => _aviso = 'Activa el permiso del microfono para Halo Stack.');
+  // ------------------------------------------------------------------ arranque
+  Future<void> _empezar() async {
+    if (!await _mic.permiso()) {
+      _set(() => _aviso = 'Halo Stack necesita permiso de microfono. Activalo en Ajustes de Android.');
       return;
     }
-    if (await _esperarConexion()) {
-      _set(() => _fase = _Fase.hablando);
-      await widget.s.voz.decirYEsperar('Hola, te escucho.');
+    try {
+      await _mic.abrir((datos) {
+        if (!_activa || _fase == _Fase.silenciada || DateTime.now().isBefore(_ignorarHasta)) return;
+        if (_fase == _Fase.hablando && !widget.s.ajustes.interrumpirConVoz) return; // no confundir su propia voz
+        _det.agregar(datos);
+      });
+    } catch (e) {
+      _set(() => _aviso = 'No pude abrir el microfono: $e');
+      return;
     }
-    while (_activa && mounted) {
-      if (_silenciada) {
-        await Future.delayed(const Duration(milliseconds: 250));
-        continue;
+    _vigia = Timer.periodic(const Duration(milliseconds: 100), (_) => _vigilar());
+    _decir('Hola, te escucho.');
+  }
+
+  /// Habla una frase local (saludo, avisos) y luego vuelve a escuchar.
+  void _decir(String texto) {
+    _respuestaTerminada = true;
+    _hablandoDesde = DateTime.now();
+    _set(() => _fase = _Fase.hablando);
+    _det
+      ..reiniciar()
+      ..estricto = true;
+    unawaited(widget.s.voz.hablar(texto));
+  }
+
+  // ------------------------------------------------------------------ detector de voz
+  void _alEmpezar(Uint8List previo) {
+    _ultimaVoz = DateTime.now();
+    _grabando = BytesBuilder(copy: false)..add(previo);
+    if (_fase == _Fase.pensando) _continuando = true; // puede que solo estes terminando la idea
+  }
+
+  void _alConfirmar() {
+    _ultimaVoz = DateTime.now();
+    if (_fase == _Fase.pensando && _continuando) {
+      // seguias hablando: se cancela la respuesta y se junta todo en un solo turno
+      _cancelarRespuesta();
+      final antes = _ultimoAudio;
+      if (antes != null) {
+        final junto = BytesBuilder(copy: false)
+          ..add(antes)
+          ..add(Uint8List(6400)) // 200 ms de pausa entre las dos partes
+          ..add(_grabando?.takeBytes() ?? Uint8List(0));
+        _grabando = junto;
       }
-      if (!await _esperarConexion()) continue;
       _set(() {
+        if (_turnoHalo != null) _turnos.remove(_turnoHalo);
+        _turnoHalo = null;
+        final previos = _turnos.where((t) => t.usuario);
+        if (previos.isNotEmpty) {
+          _turnoUsuario = previos.last;
+          _reemplazarUsuario = true;
+        }
         _fase = _Fase.escuchando;
-        _parcial = '';
       });
-      final t0 = DateTime.now();
-      String texto;
-      try {
-        texto = await widget.s.voz.escuchar((p) => _set(() => _parcial = p), sinPitidos: true,
-            pausa: const Duration(milliseconds: 1200));
-      } catch (e) {
-        _set(() => _aviso = '$e');
-        await Future.delayed(const Duration(seconds: 1));
-        continue;
-      }
-      if (!_activa || !mounted) break;
-      _set(() => _parcial = '');
-      if (_silenciada) continue;
-      texto = texto.trim();
-      if (texto.isEmpty) {
-        // el microfono se cerro sin oir nada: reintento sin quedar en un bucle loco
-        if (DateTime.now().difference(t0).inMilliseconds < 600) {
-          _fallosRapidos++;
-          await Future.delayed(Duration(milliseconds: 300 * _fallosRapidos.clamp(1, 10)));
-          if (_fallosRapidos == 8) {
-            _set(() => _aviso = 'El microfono esta ocupado por otra app. Cierrala y sigue hablando.');
-          }
-          continue;
-        }
-        _fallosRapidos = 0;
-        _silencios++;
-        if (_silencios == 10) {
-          _set(() => _fase = _Fase.hablando);
-          await widget.s.voz.decirYEsperar('¿Sigues ahí?');
-        } else if (_silencios >= 16) {
-          _set(() => _fase = _Fase.hablando);
-          await widget.s.voz.decirYEsperar('Bueno, cuelgo por ahora. ¡Hasta luego!');
-          await _colgar();
-          break;
-        }
-        continue;
-      }
-      _fallosRapidos = 0;
-      _silencios = 0;
-      _set(() {
-        _aviso = null;
-        _turnos.add(_Turno(true, texto));
-      });
-      _abajo();
-      if (_esDespedida(texto)) {
-        _set(() => _fase = _Fase.hablando);
-        await widget.s.voz.decirYEsperar('¡Hasta luego! Ya guardo lo que hablamos.');
-        await _colgar();
-        break;
-      }
-      await _responder(texto);
+    } else if (_fase == _Fase.hablando) {
+      // interrupcion con la voz (solo si la activaste)
+      HapticFeedback.lightImpact();
+      _cancelarRespuesta();
+      _set(() => _fase = _Fase.escuchando);
     }
   }
 
-  /// Espera a la PC (hasta 20 s); avisa si no llega.
-  Future<bool> _esperarConexion() async {
-    if (_c.estado == EstadoConexion.conectado) return true;
-    _set(() => _fase = _Fase.reconectando);
-    for (var i = 0; i < 80 && _activa; i++) {
-      if (_c.estado == EstadoConexion.conectado) {
-        _set(() => _aviso = null);
-        return true;
-      }
-      if (i == 0 && _c.estado == EstadoConexion.desconectado) unawaited(_c.reiniciar());
-      await Future.delayed(const Duration(milliseconds: 250));
-    }
-    if (_activa) {
-      _set(() => _aviso = 'No llego a tu PC. Revisa que este encendida y con Tailscale.');
-      await widget.s.voz.decirYEsperar('No logro conectar con tu computadora, sigo intentando.');
-    }
-    return false;
+  void _alTerminar(bool valido) {
+    final audio = _grabando?.takeBytes();
+    _grabando = null;
+    final continuacion = _continuando;
+    _continuando = false;
+    if (!valido || audio == null) return; // tos, golpe, ruido corto
+    if (_fase == _Fase.pensando && continuacion) return; // ruido mientras pensaba: sigue la respuesta
+    if (_fase != _Fase.escuchando) return;
+    _enviar(audio);
   }
 
-  Future<void> _responder(String texto) async {
-    _set(() => _fase = _Fase.pensando);
-    final turno = _Turno(false, '');
-    _set(() => _turnos.add(turno));
+  // ------------------------------------------------------------------ enviar y recibir
+  void _enviar(Uint8List audio) {
+    _ultimoAudio = audio;
+    _preguntoSiSigue = false;
+    if (_c.estado != EstadoConexion.conectado) {
+      _pendienteEnvio = audio;
+      _set(() => _fase = _Fase.reconectando);
+      if (_c.estado == EstadoConexion.desconectado) unawaited(_c.reiniciar());
+      return;
+    }
+    _respuestaTerminada = false;
+    _set(() {
+      _fase = _Fase.pensando;
+      if (_reemplazarUsuario && _turnoUsuario != null) {
+        _turnoUsuario!.texto = '…';
+      } else {
+        _turnoUsuario = _Turno(true, '…');
+        _turnos.add(_turnoUsuario!);
+      }
+      _reemplazarUsuario = false;
+    });
+    _abajo();
+    final (id, eventos) = _c.audioInicio(origen: 'llamada', proveedor: _modelo());
+    _idActual = id;
+    for (var i = 0; i < audio.length; i += 32000) {
+      _c.audio(Uint8List.sublistView(audio, i, i + 32000 > audio.length ? audio.length : i + 32000));
+    }
+    _c.audioFin(id);
     final voz = widget.s.voz;
-    final (id, eventos) = _c.preguntar(texto, origen: 'llamada', proveedor: _modelo());
-    final listo = Completer<void>();
-    var interrumpida = false;
-    String? error;
-    _interrumpir = () {
-      interrumpida = true;
-      _c.cancelar(id);
-      unawaited(voz.callar());
-      if (!listo.isCompleted) listo.complete();
-    };
-    final sub = eventos.listen((ev) {
-      if (interrumpida) return;
+    unawaited(_sub?.cancel());
+    _sub = eventos.listen((ev) {
+      if (id != _idActual) return;
       switch (ev.tipo) {
+        case 'transcripcion':
+          final texto = ev.texto.trim();
+          if (texto.isEmpty) {
+            _set(() {
+              _turnos.remove(_turnoUsuario);
+              _turnoUsuario = null;
+            });
+            return;
+          }
+          _set(() => _turnoUsuario?.texto = texto);
+          _turnoUsuario = null; // el proximo turno es nuevo (salvo que se junte)
+          if (_esDespedida(texto)) {
+            _cancelarRespuesta();
+            _despedirse();
+          }
+          break;
         case 'delta':
-          if (_fase == _Fase.pensando) _set(() => _fase = _Fase.hablando);
+          if (_turnoHalo == null) {
+            _turnoHalo = _Turno(false, '');
+            _set(() => _turnos.add(_turnoHalo!));
+          }
           voz.alimentar(ev.texto);
-          _set(() => turno.texto += ev.texto);
+          _set(() => _turnoHalo!.texto += ev.texto);
           _abajo();
           break;
         case 'fin':
-          if (turno.texto.isEmpty && ev.texto.isNotEmpty) {
-            voz.alimentar(ev.texto);
-            _set(() => turno.texto = ev.texto);
-          }
           voz.terminarFrases();
-          if (!listo.isCompleted) listo.complete();
+          _respuestaTerminada = true;
+          _turnoHalo = null;
+          if (ev.texto.isEmpty && !voz.hablando) _volverAEscuchar(); // no se oyo nada claro
           break;
         case 'error':
-          error = ev.texto;
-          if (!listo.isCompleted) listo.complete();
+          _respuestaTerminada = true;
+          _turnoHalo = null;
+          _set(() => _aviso = ev.texto);
+          _decir(_c.estado == EstadoConexion.conectado
+              ? 'Perdón, no te entendí bien. ¿Me lo repites?'
+              : 'Se cortó la conexión con tu computadora. Dame un momento.');
           break;
         case 'cancelado':
-          if (!listo.isCompleted) listo.complete();
           break;
       }
-    }, onDone: () {
-      if (!listo.isCompleted) listo.complete();
     });
-    await listo.future;
-    await sub.cancel();
-    if (error != null && !interrumpida) {
-      _set(() => turno.texto = error!);
-      await voz.callar();
-      await voz.decirYEsperar(_c.estado == EstadoConexion.conectado
-          ? 'Perdón, tuve un problema para responder. ¿Me lo repites?'
-          : 'Se cortó la conexión con tu computadora. Dame un momento.');
-    } else if (!interrumpida) {
-      if (_fase == _Fase.pensando) _set(() => _fase = _Fase.hablando);
-      await voz.terminado();
+  }
+
+  void _cancelarRespuesta() {
+    final id = _idActual;
+    if (id != null) _c.cancelar(id);
+    _idActual = null;
+    _respuestaTerminada = true;
+    unawaited(_sub?.cancel());
+    _sub = null;
+    unawaited(widget.s.voz.callar());
+  }
+
+  void _volverAEscuchar() {
+    _det
+      ..reiniciar()
+      ..estricto = false;
+    _ignorarHasta = DateTime.now().add(const Duration(milliseconds: 250)); // cola del eco
+    _ultimaVoz = DateTime.now();
+    _set(() => _fase = _Fase.escuchando);
+  }
+
+  /// Cada 100 ms: pasa de "pensando" a "hablando" cuando suena la voz, vuelve a escuchar
+  /// cuando termina, reintenta envios sin conexion y pregunta si sigues ahi.
+  void _vigilar() {
+    if (!_activa || _despidiendo) return;
+    final voz = widget.s.voz;
+    switch (_fase) {
+      case _Fase.iniciando:
+        break;
+      case _Fase.pensando:
+        if (voz.hablando) {
+          _det
+            ..reiniciar()
+            ..estricto = true;
+          _grabando = null;
+          _continuando = false;
+          _hablandoDesde = DateTime.now();
+          _set(() => _fase = _Fase.hablando);
+        }
+        break;
+      case _Fase.hablando:
+        // margen para que el motor de voz alcance a empezar antes de volver a escuchar
+        if (!voz.hablando && _respuestaTerminada &&
+            DateTime.now().difference(_hablandoDesde) > const Duration(milliseconds: 700)) {
+          _volverAEscuchar();
+        }
+        break;
+      case _Fase.reconectando:
+        if (_c.estado == EstadoConexion.conectado) {
+          final a = _pendienteEnvio;
+          _pendienteEnvio = null;
+          _set(() => _aviso = null);
+          if (a != null) {
+            _set(() => _fase = _Fase.escuchando);
+            _enviar(a);
+          } else {
+            _volverAEscuchar();
+          }
+        }
+        break;
+      case _Fase.escuchando:
+        if (_c.estado != EstadoConexion.conectado) {
+          _set(() => _fase = _Fase.reconectando);
+          break;
+        }
+        if (_det.hablando) break;
+        final callado = DateTime.now().difference(_ultimaVoz);
+        if (callado > const Duration(seconds: 60) && !_preguntoSiSigue) {
+          _preguntoSiSigue = true;
+          _decir('¿Sigues ahí?');
+        } else if (callado > const Duration(seconds: 100) && _preguntoSiSigue) {
+          _despedirse(texto: 'Bueno, cuelgo por ahora. ¡Hasta luego!');
+        }
+        break;
+      default:
+        break;
     }
-    if (interrumpida && turno.texto.isNotEmpty) _set(() => turno.texto += ' …');
-    _interrumpir = null;
+  }
+
+  Future<void> _despedirse({String texto = '¡Hasta luego! Ya guardo lo que hablamos.'}) async {
+    if (!_activa || _despidiendo) return;
+    _despidiendo = true;
+    _set(() => _fase = _Fase.hablando);
+    _det.reiniciar();
+    await widget.s.voz.decirYEsperar(texto);
+    await _colgar();
   }
 
   static final _despedida = RegExp(
-      r'^(ok(ay)?,? )?(bueno,? )?(adios|adiós|chao|chau|bye|hasta luego|hasta pronto|nos vemos|cuelga|puedes colgar|'
-      r'eso es todo|ya terminé|ya termine|termina la llamada|colgar)\b',
+      r'^(ok(ay)?,? )?(bueno,? )?(gracias,? )?(adios|adiós|chao|chau|bye|hasta luego|hasta pronto|nos vemos|'
+      r'cuelga|puedes colgar|eso es todo|ya terminé|ya termine|termina la llamada|colgar)\b',
       caseSensitive: false);
 
   bool _esDespedida(String t) {
@@ -260,36 +376,33 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   void _tocar() {
     if (_fase == _Fase.pensando || _fase == _Fase.hablando) {
       HapticFeedback.lightImpact();
-      _interrumpir?.call();
-      unawaited(widget.s.voz.callar());
+      _cancelarRespuesta();
+      _volverAEscuchar();
     }
   }
 
-  Future<void> _silenciar() async {
+  void _silenciar() {
     HapticFeedback.selectionClick();
-    final nuevo = !_silenciada;
-    _set(() {
-      _silenciada = nuevo;
-      _fase = nuevo ? _Fase.silenciada : _Fase.escuchando;
-    });
-    if (nuevo) {
-      _interrumpir?.call();
-      await widget.s.voz.cancelarEscucha();
-      await widget.s.voz.callar();
+    if (_fase == _Fase.silenciada) {
+      _volverAEscuchar();
+    } else {
+      _cancelarRespuesta();
+      _grabando = null;
+      _det.reiniciar();
+      _set(() => _fase = _Fase.silenciada);
     }
   }
 
   Future<void> _colgar({bool desdeDispose = false}) async {
     if (!_activa) return;
     _activa = false;
-    _reloj?.cancel();
+    _vigia?.cancel();
     if (!desdeDispose) HapticFeedback.mediumImpact();
-    _interrumpir?.call();
-    await widget.s.voz.cancelarEscucha();
+    _cancelarRespuesta();
+    await _mic.cerrar();
     await widget.s.voz.callar();
     final desde = _inicio.millisecondsSinceEpoch / 1000.0;
-    final hubo = _turnos.any((t) => t.usuario);
-    if (!hubo) {
+    if (!_turnos.any((t) => t.usuario && t.texto != '…')) {
       _set(() => _fase = _Fase.terminada);
       return;
     }
@@ -325,6 +438,70 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     return '${d.inMinutes.toString().padLeft(2, '0')}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
   }
 
+  Future<void> _opciones() async {
+    final a = widget.s.ajustes;
+    await showModalBottomSheet(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, refrescar) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Esperar al terminar de hablar: ${a.pausaLlamada.toStringAsFixed(1)} s',
+                  style: Theme.of(ctx).textTheme.titleSmall),
+              const Text('Si te corta, sube este valor. Si tarda en contestar, bajalo.'),
+              Slider(
+                value: a.pausaLlamada,
+                min: 0.8,
+                max: 3.0,
+                divisions: 11,
+                label: '${a.pausaLlamada.toStringAsFixed(1)} s',
+                onChanged: (v) async {
+                  await a.setPausaLlamada(v);
+                  _det.silencioFin = Duration(milliseconds: (v * 1000).round());
+                  refrescar(() {});
+                },
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Interrumpir a Halo hablando'),
+                subtitle: const Text('Mejor con audifonos. Sin audifonos, toca la pantalla para interrumpir.'),
+                value: a.interrumpirConVoz,
+                onChanged: (v) async {
+                  await a.setInterrumpirConVoz(v);
+                  refrescar(() {});
+                },
+              ),
+              const Divider(),
+              Text('Modelo', style: Theme.of(ctx).textTheme.titleSmall),
+              Wrap(spacing: 8, children: [
+                ChoiceChip(
+                  label: const Text('Automatico'),
+                  selected: a.proveedorLlamada.isEmpty,
+                  onSelected: (_) async {
+                    await a.setProveedorLlamada('');
+                    refrescar(() {});
+                    _set(() {});
+                  },
+                ),
+                for (final e in _c.proveedoresListos)
+                  ChoiceChip(
+                    label: Text(_nombreModelo(e.key)),
+                    selected: a.proveedorLlamada == e.key,
+                    onSelected: (_) async {
+                      await a.setProveedorLlamada(e.key);
+                      refrescar(() {});
+                      _set(() {});
+                    },
+                  ),
+              ]),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
   // ------------------------------------------------------------------ pantalla
   @override
   Widget build(BuildContext context) {
@@ -344,55 +521,57 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
 
   Widget _enLlamada(BuildContext context) {
     final tema = Theme.of(context);
+    final hablas = _fase == _Fase.escuchando && _det.hablando;
     final (icono, estado, color) = switch (_fase) {
       _Fase.iniciando => (Icons.call, 'Llamando...', Colors.white70),
-      _Fase.escuchando => (Icons.mic, 'Te escucho...', Colors.greenAccent),
+      _Fase.escuchando => hablas
+          ? (Icons.mic, 'Te escucho... sigue hablando', Colors.greenAccent)
+          : (Icons.mic_none, 'Te escucho', Colors.greenAccent),
       _Fase.pensando => (Icons.more_horiz, 'Pensando...  (toca para interrumpir)', Colors.amberAccent),
       _Fase.hablando => (Icons.graphic_eq, 'Hablando...  (toca para interrumpir)', Colors.lightBlueAccent),
       _Fase.silenciada => (Icons.mic_off, 'Microfono silenciado', Colors.redAccent),
       _Fase.reconectando => (Icons.wifi_find, 'Conectando con tu PC...', Colors.orangeAccent),
       _ => (Icons.call_end, '', Colors.white70),
     };
+    final lado = 128.0 + (_fase == _Fase.escuchando ? _nivel * 40 : (_fase == _Fase.hablando ? 16 : 0));
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: _tocar,
       child: Column(children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 0),
           child: Row(children: [
             Text(_duracion, style: tema.textTheme.titleMedium?.copyWith(color: Colors.white70)),
             const Spacer(),
-            PopupMenuButton<String>(
-              tooltip: 'Modelo de la llamada',
-              onSelected: (v) async {
-                await widget.s.ajustes.setProveedorLlamada(v);
-                _set(() {});
-              },
-              itemBuilder: (_) => [
-                PopupMenuItem(value: '', child: Text('Automatico (${_nombreModelo(_modelo())})')),
-                for (final e in _c.proveedoresListos) PopupMenuItem(value: e.key, child: Text(_nombreModelo(e.key))),
-              ],
-              child: Chip(
-                visualDensity: VisualDensity.compact,
-                avatar: const Icon(Icons.memory, size: 16),
-                label: Text(_nombreModelo(_modelo())),
-              ),
+            ActionChip(
+              visualDensity: VisualDensity.compact,
+              avatar: const Icon(Icons.memory, size: 16),
+              label: Text(_nombreModelo(_modelo())),
+              onPressed: _opciones,
             ),
+            IconButton(
+                tooltip: 'Opciones de la llamada',
+                onPressed: _opciones,
+                icon: const Icon(Icons.tune, color: Colors.white70)),
           ]),
         ),
-        const SizedBox(height: 24),
-        AnimatedContainer(
-          duration: const Duration(milliseconds: 300),
-          width: _fase == _Fase.hablando ? 150 : 132,
-          height: _fase == _Fase.hablando ? 150 : 132,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: color.withValues(alpha: 0.14),
-            border: Border.all(color: color.withValues(alpha: 0.8), width: 3),
+        const SizedBox(height: 20),
+        SizedBox(
+          height: 180,
+          child: Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              width: lado,
+              height: lado,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: color.withValues(alpha: 0.14),
+                border: Border.all(color: color.withValues(alpha: 0.8), width: 3),
+              ),
+              child: Icon(icono, size: 56, color: color),
+            ),
           ),
-          child: Icon(icono, size: 56, color: color),
         ),
-        const SizedBox(height: 14),
         Text('Halo', style: tema.textTheme.headlineSmall?.copyWith(color: Colors.white)),
         const SizedBox(height: 4),
         Text(estado, style: tema.textTheme.bodyMedium?.copyWith(color: color)),
@@ -407,7 +586,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
             controller: _scroll,
             padding: const EdgeInsets.symmetric(horizontal: 20),
             children: [
-              for (final t in _turnos.length > 12 ? _turnos.sublist(_turnos.length - 12) : _turnos)
+              for (final t in _turnos.length > 14 ? _turnos.sublist(_turnos.length - 14) : _turnos)
                 if (t.texto.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 5),
@@ -417,13 +596,6 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
                       style: TextStyle(color: t.usuario ? Colors.white : Colors.white70, fontSize: 15),
                     ),
                   ),
-              if (_parcial.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 5),
-                  child: Text(_parcial,
-                      textAlign: TextAlign.right,
-                      style: const TextStyle(color: Colors.white54, fontSize: 15, fontStyle: FontStyle.italic)),
-                ),
             ],
           ),
         ),
@@ -431,10 +603,10 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
           padding: const EdgeInsets.fromLTRB(32, 8, 32, 28),
           child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
             _boton(
-              icono: _silenciada ? Icons.mic_off : Icons.mic_none,
-              texto: _silenciada ? 'Activar' : 'Silenciar',
-              color: _silenciada ? Colors.white : Colors.white24,
-              colorIcono: _silenciada ? Colors.black : Colors.white,
+              icono: _fase == _Fase.silenciada ? Icons.mic_off : Icons.mic_none,
+              texto: _fase == _Fase.silenciada ? 'Activar' : 'Silenciar',
+              color: _fase == _Fase.silenciada ? Colors.white : Colors.white24,
+              colorIcono: _fase == _Fase.silenciada ? Colors.black : Colors.white,
               alTocar: _silenciar,
             ),
             _boton(
