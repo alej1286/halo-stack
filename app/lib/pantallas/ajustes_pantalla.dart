@@ -136,6 +136,21 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar')),
+            if (p['listo'] == true)
+              TextButton(
+                onPressed: () async {
+                  _aviso('Probando...');
+                  try {
+                    final r = await _c.post('/probar/$nombre', {}, espera: const Duration(seconds: 90));
+                    _aviso(r['ok'] == true
+                        ? '${r['segundos']} s · ${r['respuesta']}'
+                        : 'No funciona: ${r['error']}');
+                  } catch (e) {
+                    _aviso('$e');
+                  }
+                },
+                child: const Text('Probar'),
+              ),
             FilledButton(
               onPressed: () async {
                 try {

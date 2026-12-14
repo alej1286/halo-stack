@@ -60,7 +60,7 @@ try {
     Ok "Python y librerias instaladas"
 
     # 3) Ollama + modelo local
-    Paso "Modelo local (Ollama + Qwen 3.5 9B)"
+    Paso "Modelos locales (Ollama + Qwen 3.5 4B rapido y 9B inteligente)"
     Refrescar-Path
     $ollama = (Get-Command ollama -ErrorAction SilentlyContinue).Source
     if (-not $ollama) {
@@ -76,6 +76,11 @@ try {
         Start-Process $ollama -ArgumentList "serve" -WindowStyle Hidden
         Start-Sleep -Seconds 5
     }
+    [Environment]::SetEnvironmentVariable("OLLAMA_FLASH_ATTENTION", "1", "User")
+    [Environment]::SetEnvironmentVariable("OLLAMA_KV_CACHE_TYPE", "q8_0", "User")
+    [Environment]::SetEnvironmentVariable("OLLAMA_MAX_LOADED_MODELS", "1", "User")
+    [Environment]::SetEnvironmentVariable("OLLAMA_KEEP_ALIVE", "-1", "User")
+    & $ollama pull qwen3.5:4b
     & $ollama pull qwen3.5:9b
     Ok "modelo descargado"
 

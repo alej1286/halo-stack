@@ -18,7 +18,10 @@ INSTRUCCIONES = (
     "recuerdos. Si te pasan una foto, es lo que el usuario esta viendo ahora mismo."
 )
 
+VERSION_CONFIG = 2
+
 DEFAULTS: dict = {
+    "version": VERSION_CONFIG,
     "servidor": {
         "puerto": 8765,
         "token": "",
@@ -26,14 +29,16 @@ DEFAULTS: dict = {
         "acceso": "tailscale",
     },
     "modelo": {
-        "principal": "local",
+        "principal": "rapido",
         "instrucciones": INSTRUCCIONES,
         "max_tokens": 700,
         "temperatura": 0.6,
     },
     "proveedores": {
+        "rapido": {"tipo": "ollama", "url": "http://127.0.0.1:11434", "modelo": "qwen3.5:4b",
+                   "contexto": 4096, "nombre": "Local rapido (Qwen 3.5 4B)"},
         "local": {"tipo": "ollama", "url": "http://127.0.0.1:11434", "modelo": "qwen3.5:9b",
-                  "contexto": 8192, "nombre": "Local (Qwen 3.5 9B)"},
+                  "contexto": 4096, "nombre": "Local inteligente (Qwen 3.5 9B)"},
         "claude_pro": {"tipo": "claude_code", "modelo": "", "nombre": "Claude (tu suscripcion Pro)"},
         "anthropic": {"tipo": "anthropic", "api_key": "", "modelo": "claude-haiku-5-5",
                       "nombre": "Claude API"},
@@ -99,11 +104,24 @@ class Config:
             with open(self.ruta, "rb") as f:
                 guardado = tomllib.load(f)
         self.datos = _merge(DEFAULTS, guardado)
+        if guardado and int(guardado.get("version", 1)) < VERSION_CONFIG:
+            self._migrar(int(guardado.get("version", 1)))
         if not self.datos["servidor"]["token"]:
             self.datos["servidor"]["token"] = secrets.token_urlsafe(24)
             self.guardar()
         elif not self.ruta.is_file():
             self.guardar()
+
+    def _migrar(self, desde: int):
+        if desde < 2:
+            # v2: modelo rapido (4B) como principal, contexto 4096 (cabe entero en la GPU)
+            if self.datos["modelo"]["principal"] == "local":
+                self.datos["modelo"]["principal"] = "rapido"
+            for nombre in ("local", "rapido"):
+                self.datos["proveedores"][nombre]["contexto"] = 4096
+            self.datos["proveedores"]["local"]["nombre"] = DEFAULTS["proveedores"]["local"]["nombre"]
+        self.datos["version"] = VERSION_CONFIG
+        self.guardar()
 
     def guardar(self):
         with _lock:

@@ -51,6 +51,10 @@ class Asistente:
         self.cfg = cfg
         self.mem = memoria
         self._tareas: set[asyncio.Task] = set()
+        self._pendientes: list[tuple[str, str]] = []
+        self._ultima = 0.0
+        self._aprendiendo: asyncio.Task | None = None
+        self._vigilante: asyncio.Task | None = None
 
     def proveedor(self, nombre: str | None) -> tuple[str, dict]:
         activos = self.cfg.proveedores_activos()
@@ -65,6 +69,9 @@ class Asistente:
                         proveedor: str | None = None) -> AsyncIterator[dict]:
         """Genera eventos: {"t":"delta","texto"} ... {"t":"fin","texto","proveedor","ms"}"""
         t0 = time.perf_counter()
+        self._ultima = time.monotonic()
+        if self._aprendiendo and not self._aprendiendo.done():
+            self._aprendiendo.cancel()  # tu pregunta tiene prioridad sobre aprender
         pregunta = unicodedata.normalize("NFC", pregunta.strip())
         ruta_foto = await asyncio.to_thread(self.mem.guardar_foto, foto) if foto else None
 
@@ -90,10 +97,11 @@ class Asistente:
         self.mem.guardar_intercambio(pregunta, respuesta, origen, nombre, ruta_foto, ms)
         yield {"t": "fin", "texto": respuesta, "proveedor": nombre, "ms": ms, "ms_primer": primer}
 
+        self._ultima = time.monotonic()
         if self.cfg["memoria"].get("aprender", True) and PERSONAL.search(plano(pregunta)):
-            t = asyncio.create_task(self._aprender(pregunta, respuesta))
-            self._tareas.add(t)
-            t.add_done_callback(self._tareas.discard)
+            self._pendientes.append((pregunta, respuesta))
+            if not self._vigilante or self._vigilante.done():
+                self._vigilante = asyncio.create_task(self._aprender_en_calma())
 
     async def _comando(self, pregunta: str) -> str | None:
         p = plano(pregunta)
@@ -109,27 +117,50 @@ class Asistente:
         return None
 
     async def _contexto(self, pregunta: str, origen: str) -> list[dict]:
+        """El mensaje de sistema y la conversacion previa no cambian entre preguntas,
+        asi el modelo reutiliza su cache (KV) y solo procesa lo nuevo. La fecha y los
+        recuerdos van en el ultimo mensaje."""
         ahora = datetime.now()
         cm = self.cfg["memoria"]
-        sistema = (f"{self.cfg['modelo']['instrucciones']}\n{ESTILO.get(origen, ESTILO['telefono'])}\n"
-                   f"Ahora: {DIAS[ahora.weekday()]} {ahora:%d/%m/%Y %H:%M}.")
+        sistema = f"{self.cfg['modelo']['instrucciones']}\n{ESTILO.get(origen, ESTILO['telefono'])}"
         recuerdos = await self.mem.buscar(pregunta, k=int(cm.get("recuerdos_por_pregunta", 6)))
+        contexto = f"Ahora: {DIAS[ahora.weekday()]} {ahora:%d/%m/%Y %H:%M}."
         if recuerdos:
-            sistema += "\n\nLo que sabes del usuario:\n" + "\n".join(
+            contexto += "\nLo que sabes del usuario:\n" + "\n".join(
                 f"- {r['texto']}" + (f" ({datetime.fromtimestamp(r['creado']):%d/%m/%Y})" if r["tipo"] == "diario" else "")
                 for r in recuerdos)
         mensajes = [{"role": "system", "content": sistema}]
         for c in self.mem.recientes(float(cm.get("minutos_de_contexto", 45))):
             mensajes += [{"role": "user", "content": c["pregunta"]}, {"role": "assistant", "content": c["respuesta"]}]
-        mensajes.append({"role": "user", "content": pregunta})
+        mensajes.append({"role": "user", "content": f"[contexto]\n{contexto}\n[/contexto]\n\n{pregunta}"})
         return mensajes
 
     async def completar(self, prompt: str, max_tokens: int = 400) -> str:
         """Llamada simple (sin streaming hacia afuera) al modelo principal local."""
-        _, p = self.proveedor(None)
+        locales = {k: v for k, v in self.cfg.proveedores_activos().items() if v["tipo"] == "ollama"}
+        p = locales.get(self.cfg["modelo"]["principal"]) or next(iter(locales.values()), None)
+        if p is None:
+            _, p = self.proveedor(None)
         partes = [t async for t in proveedores.responder(p, [{"role": "user", "content": prompt}], None,
                                                            max_tokens, 0.1)]
         return "".join(partes)
+
+    async def _aprender_en_calma(self):
+        """Aprende de las conversaciones cuando llevas 20 s sin preguntar nada."""
+        while self._pendientes:
+            espera = 20 - (time.monotonic() - self._ultima)
+            if espera > 0:
+                await asyncio.sleep(espera)
+                continue
+            pregunta, respuesta = self._pendientes[0]
+            self._aprendiendo = asyncio.create_task(self._aprender(pregunta, respuesta))
+            try:
+                await self._aprendiendo
+                self._pendientes.pop(0)
+            except asyncio.CancelledError:
+                if self._vigilante and self._vigilante.cancelling():
+                    raise
+                # llego una pregunta: se reintenta despues
 
     async def _aprender(self, pregunta: str, respuesta: str):
         try:
@@ -139,12 +170,14 @@ class Asistente:
                 pregunta=pregunta, respuesta=respuesta[:800]), max_tokens=250)
             for hecho in leer_lista(salida)[:5]:
                 await self.mem.agregar(hecho, origen="auto")
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             print(f"[memoria] no pude aprender: {e}")
 
     async def terminar(self):
-        if self._tareas:
-            await asyncio.wait(self._tareas, timeout=30)
+        if self._vigilante and not self._vigilante.done():
+            self._vigilante.cancel()
 
 
 def leer_lista(texto: str) -> list[str]:

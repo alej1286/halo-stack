@@ -105,6 +105,8 @@ class _ChatPantallaState extends State<ChatPantalla> {
       _foto = null;
     });
     _abajo();
+    final hablar = widget.s.ajustes.hablarRespuestas;
+    if (hablar) await widget.s.voz.callar();
     final (id, eventos) = _c.preguntar(texto, foto: foto, proveedor: widget.s.ajustes.proveedor);
     _trabajo = id;
     await for (final ev in eventos) {
@@ -113,6 +115,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
         switch (ev.tipo) {
           case 'delta':
             respuesta.texto += ev.texto;
+            if (hablar) widget.s.voz.alimentar(ev.texto);
             break;
           case 'fin':
             respuesta.texto = ev.texto.isEmpty ? respuesta.texto : ev.texto;
@@ -136,8 +139,12 @@ class _ChatPantallaState extends State<ChatPantalla> {
     _trabajo = null;
     respuesta.cargando = false;
     if (mounted) setState(() {});
-    if (!respuesta.error && widget.s.ajustes.hablarRespuestas && respuesta.texto.isNotEmpty) {
-      widget.s.voz.hablar(respuesta.texto);
+    if (hablar) {
+      if (respuesta.error) {
+        await widget.s.voz.callar();
+      } else {
+        widget.s.voz.terminarFrases();
+      }
     }
   }
 
