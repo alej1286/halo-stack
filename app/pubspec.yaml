@@ -33,6 +33,7 @@ dependencies:
   url_launcher: ^6.3.1
   package_info_plus: ^8.1.0
   wakelock_plus: ^1.2.8
+  record: ^7.0.0
 
 dev_dependencies:
   flutter_test:

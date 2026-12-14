@@ -375,6 +375,14 @@ class Conocimiento:
                 "WHERE m.entidad=? ORDER BY r.usado DESC LIMIT 50", (entidad,))]
         return {"entidad": dict(e), "relaciones": rels, "recuerdos": recs}
 
+    def nombres_conocidos(self, n: int = 40) -> list[str]:
+        """Nombres propios guardados (para que el reconocimiento de voz los escriba bien)."""
+        with self.mem._lock:
+            return [f[0] for f in self.mem.db.execute(
+                "SELECT nombre FROM entidades WHERE clave != ? AND tipo IN "
+                "('persona','lugar','organizacion','mascota','evento') ORDER BY usado DESC LIMIT ?",
+                (USUARIO, n))]
+
     def estadisticas(self) -> dict:
         with self.mem._lock:
             db = self.mem.db

@@ -20,6 +20,13 @@ try {
     Pop-Location
     Ok "listo"
 
+    Paso "Voz: Whisper large-v3-turbo (en la GPU entiende mucho mejor el espanol)"
+    try {
+        Push-Location $app
+        uv run python -c "from faster_whisper.utils import download_model; download_model('large-v3-turbo'); from cerebro.voz import Whisper; w = Whisper({'whisper': 'large-v3-turbo', 'dispositivo': 'auto', 'idioma': 'es'}); w._cargar(); print('    voz lista:', w.descripcion)" | Out-Host
+    } catch { Write-Host "    no pude preparar la voz nueva; sigue la anterior" -ForegroundColor Yellow }
+    finally { Pop-Location }
+
     Paso "Ajustes de velocidad de Ollama"
     # atencion rapida, cache del contexto en 8 bits y un solo modelo en la GPU a la vez
     [Environment]::SetEnvironmentVariable("OLLAMA_FLASH_ATTENTION", "1", "User")

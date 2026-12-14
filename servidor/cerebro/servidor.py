@@ -45,7 +45,7 @@ class Estado:
         self.emb = emb or Embeddings(cfg["memoria"]["embeddings"])
         self.mem = Memoria(cfg.carpeta, self.emb, int(cfg["memoria"].get("lado_foto", 1024)))
         self.asistente = Asistente(cfg, self.mem)
-        self.whisper = whisper or Whisper(cfg["voz"])
+        self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos())
         self.inicio = time.time()
 
 
@@ -138,6 +138,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     async def estado_get():
         return {"version": VERSION, "activo_desde": estado.inicio, **cfg.publico(),
                 "memoria": estado.mem.estadisticas(),
+                "voz": getattr(estado.whisper, "descripcion", ""),
                 "ultimo_mantenimiento": estado.mem.meta("ultimo_mantenimiento")}
 
     # ------------------------------------------------------------------ config
@@ -443,6 +444,8 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                     await enviar({"t": "fin", "id": id_, "texto": "", "proveedor": "", "ms": 0})
                     return
                 await atender(id_, texto or "¿Qué estoy viendo?", foto, origen, prov)
+            except asyncio.CancelledError:
+                await enviar({"t": "cancelado", "id": id_})
             except Exception as e:
                 await enviar({"t": "error", "id": id_, "mensaje": f"voz: {e}"})
             finally:

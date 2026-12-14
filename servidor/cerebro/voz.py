@@ -1,42 +1,132 @@
 """Voz a texto con Whisper local (faster-whisper). Recibe PCM 16 bits mono 16 kHz.
-El telefono ya decodifica el audio de los lentes (LC3) antes de mandarlo."""
+
+- En la GPU (RTX) usa large-v3-turbo: entiende mucho mejor el espanol y tarda ~0.3 s.
+- Si la GPU no esta disponible, cae solo a 'small' en la CPU (no se rompe nada).
+- Le pasa a Whisper los nombres que ya conoce (tu esposa, tu trabajo...) para que los
+  escriba bien, y descarta las "alucinaciones" tipicas de Whisper en silencio.
+"""
 from __future__ import annotations
 
 import asyncio
+import glob
+import logging
+import os
+import re
+import sys
+import time
 
 import numpy as np
 
 TASA = 16000
+log = logging.getLogger("cerebro")
+
+ALUCINACIONES = re.compile(
+    r"(subt[ií]tulo|amara\.org|gracias por ver|suscr[ií]bete|dale like|gracias por su atenci[oó]n|"
+    r"m[uú]sica de fondo|♪|\[m[uú]sica\]|transcripci[oó]n)", re.I)
+
+
+def _preparar_cuda():
+    """En Windows las DLL de CUDA vienen en los paquetes nvidia-* de pip: se agregan a la busqueda."""
+    if sys.platform != "win32":
+        return
+    for base in list(sys.path):
+        for carpeta in glob.glob(os.path.join(base, "nvidia", "*", "bin")):
+            try:
+                os.add_dll_directory(carpeta)
+            except (OSError, AttributeError):
+                pass
+            if carpeta not in os.environ.get("PATH", ""):
+                os.environ["PATH"] = carpeta + os.pathsep + os.environ.get("PATH", "")
 
 
 class Whisper:
-    def __init__(self, cfg: dict):
+    def __init__(self, cfg: dict, nombres=None):
         self.cfg = cfg
+        self.nombres = nombres  # funcion que devuelve nombres conocidos (para escribirlos bien)
         self._m = None
+        self.descripcion = "sin cargar"
         self._lock = asyncio.Lock()
+        self._carga = None
+
+    def _intentos(self) -> list[tuple[str, str, str]]:
+        disp = self.cfg.get("dispositivo", "auto")
+        modelo = self.cfg.get("whisper", "large-v3-turbo")
+        intentos = []
+        if disp in ("auto", "cuda"):
+            intentos.append((modelo, "cuda", "int8_float16"))
+        if disp in ("auto", "cpu"):
+            intentos.append((modelo if disp == "cpu" else self.cfg.get("whisper_cpu", "small"), "cpu", "int8"))
+        return intentos
 
     def _cargar(self):
-        if self._m is None:
-            from faster_whisper import WhisperModel
+        if self._m is not None:
+            return self._m
+        from faster_whisper import WhisperModel
 
-            disp = self.cfg.get("dispositivo", "cpu")
-            tipo = "int8" if disp == "cpu" else "int8_float16"
-            self._m = WhisperModel(self.cfg.get("whisper", "small"), device=disp, compute_type=tipo,
-                                   cpu_threads=6 if disp == "cpu" else 0)
-        return self._m
+        errores = []
+        for nombre, disp, tipo in self._intentos():
+            try:
+                if disp == "cuda":
+                    _preparar_cuda()
+                    import ctranslate2
+
+                    if ctranslate2.get_cuda_device_count() == 0:
+                        raise RuntimeError("no hay GPU CUDA")
+                m = WhisperModel(nombre, device=disp, compute_type=tipo, cpu_threads=6 if disp == "cpu" else 0)
+                # prueba real: las DLL de CUDA a veces fallan recien al usarlas
+                list(m.transcribe(np.zeros(TASA, dtype=np.float32), language="es", beam_size=1)[0])
+                self._m, self.descripcion = m, f"{nombre} en {'GPU' if disp == 'cuda' else 'CPU'}"
+                log.info("[voz] whisper listo: %s", self.descripcion)
+                return m
+            except Exception as e:  # sigue con la siguiente opcion
+                errores.append(f"{nombre}/{disp}: {e}")
+                log.warning("[voz] no pude usar %s en %s: %s", nombre, disp, e)
+        raise RuntimeError("Whisper no pudo cargar: " + " | ".join(errores))
 
     async def precargar(self):
-        await asyncio.to_thread(self._cargar)
+        if self._carga is None:
+            self._carga = asyncio.ensure_future(asyncio.to_thread(self._cargar))
+        try:
+            await self._carga
+        except Exception:
+            self._carga = None
+            raise
+
+    def _prompt(self) -> str:
+        base = "Conversación en español latino con Halo, el asistente."
+        try:
+            nombres = [n for n in (self.nombres() if self.nombres else []) if n and n != "Tú"][:40]
+        except Exception:
+            nombres = []
+        return base + (" Nombres: " + ", ".join(nombres) + "." if nombres else "")
 
     async def transcribir(self, pcm16: bytes) -> str:
-        if len(pcm16) < TASA * 2 * 0.3:
+        if len(pcm16) < TASA * 2 * 0.25:
             return ""
         audio = np.frombuffer(pcm16[: len(pcm16) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768.0
+        if float(np.sqrt(np.mean(audio ** 2))) < 0.002:  # silencio total
+            return ""
+        prompt = self._prompt()
         async with self._lock:
-            return await asyncio.to_thread(self._transcribir, audio)
+            await self.precargar()
+            return await asyncio.to_thread(self._transcribir, audio, prompt)
 
-    def _transcribir(self, audio) -> str:
+    def _transcribir(self, audio, prompt: str) -> str:
+        t0 = time.perf_counter()
         segs, _ = self._cargar().transcribe(
-            audio, language=self.cfg.get("idioma") or None, vad_filter=True, beam_size=1,
-            condition_on_previous_text=False)
-        return " ".join(s.text.strip() for s in segs).strip()
+            audio, language=self.cfg.get("idioma") or None, beam_size=int(self.cfg.get("beam", 1)),
+            vad_filter=True, vad_parameters={"min_silence_duration_ms": 700, "speech_pad_ms": 300},
+            condition_on_previous_text=False, initial_prompt=prompt, without_timestamps=True)
+        partes = []
+        for s in segs:
+            if s.no_speech_prob > 0.6 and s.avg_logprob < -1.0:
+                continue  # Whisper no esta seguro de que haya voz
+            t = s.text.strip()
+            if t and not (ALUCINACIONES.search(t) and len(t) < 80):
+                partes.append(t)
+        texto = " ".join(partes).strip()
+        if texto and texto.strip(" .,¿?¡!") == "":
+            texto = ""
+        log.info("[voz] %.0f ms (%.1f s de audio): %s", (time.perf_counter() - t0) * 1000, len(audio) / TASA,
+                 texto[:80])
+        return texto
