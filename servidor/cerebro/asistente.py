@@ -103,8 +103,7 @@ class Asistente:
         self._ultima = time.monotonic()
         if self.cfg["memoria"].get("aprender", True) and PERSONAL.search(plano(pregunta)):
             self._pendientes.append((pregunta, respuesta))
-            if not self._vigilante or self._vigilante.done():
-                self._vigilante = asyncio.create_task(self._aprender_en_calma())
+            self.despertar()
 
     async def _comando(self, pregunta: str) -> str | None:
         p = plano(pregunta)
@@ -112,6 +111,7 @@ class Asistente:
         if m:
             texto = pregunta[m.start(1):].strip().rstrip(".")
             await self.mem.agregar(texto[:1].upper() + texto[1:], origen="usuario")
+            self.despertar()
             return f"Anotado: {texto}."
         m = RE_OLVIDA.match(p)
         if m:
@@ -127,13 +127,15 @@ class Asistente:
         cm = self.cfg["memoria"]
         sistema = f"{self.cfg['modelo']['instrucciones']}\n{ESTILO.get(origen, ESTILO['telefono'])}"
         t = time.perf_counter()
-        recuerdos = await self.mem.buscar(pregunta, k=int(cm.get("recuerdos_por_pregunta", 6)))
+        recuerdos, hechos = await self.mem.buscar_hibrido(pregunta, k=int(cm.get("recuerdos_por_pregunta", 6)))
         self.ms_busqueda = int((time.perf_counter() - t) * 1000)
         contexto = f"Ahora: {DIAS[ahora.weekday()]} {ahora:%d/%m/%Y %H:%M}."
         if recuerdos:
             contexto += "\nLo que sabes del usuario:\n" + "\n".join(
                 f"- {r['texto']}" + (f" ({datetime.fromtimestamp(r['creado']):%d/%m/%Y})" if r["tipo"] == "diario" else "")
                 for r in recuerdos)
+        if hechos:  # del grafo: relaciones exactas (Tu = el usuario)
+            contexto += "\nRelaciones que conoces (Tu = el usuario):\n" + "\n".join(f"- {h}" for h in hechos[:10])
         mensajes = [{"role": "system", "content": sistema}]
         for c in self.mem.recientes(float(cm.get("minutos_de_contexto", 45))):
             mensajes += [{"role": "user", "content": c["pregunta"]}, {"role": "assistant", "content": c["respuesta"]}]
@@ -150,22 +152,49 @@ class Asistente:
                                                            max_tokens, 0.1)]
         return "".join(partes)
 
+    def despertar(self):
+        """Hay trabajo de fondo (aprender o enlazar recuerdos al grafo): se hace en calma."""
+        if not self._vigilante or self._vigilante.done():
+            self._vigilante = asyncio.create_task(self._aprender_en_calma())
+
     async def _aprender_en_calma(self):
-        """Aprende de las conversaciones cuando llevas 20 s sin preguntar nada."""
-        while self._pendientes:
+        """Cuando llevas 20 s sin preguntar nada: aprende de las conversaciones y enlaza
+        recuerdos nuevos al grafo (entidades y relaciones). Una pregunta lo interrumpe."""
+        fallos = 0
+        while True:
             espera = 20 - (time.monotonic() - self._ultima)
             if espera > 0:
                 await asyncio.sleep(espera)
                 continue
-            pregunta, respuesta = self._pendientes[0]
-            self._aprendiendo = asyncio.create_task(self._aprender(pregunta, respuesta))
+            es_aprender = bool(self._pendientes)
+            if es_aprender:
+                pregunta, respuesta = self._pendientes[0]
+                trabajo = self._aprender(pregunta, respuesta)
+            else:
+                pend = await asyncio.to_thread(self.mem.grafo.pendientes, 1)
+                if not pend or fallos >= 3:
+                    return
+                trabajo = self._enlazar(*pend[0])
+            self._aprendiendo = asyncio.create_task(trabajo)
             try:
-                await self._aprendiendo
-                self._pendientes.pop(0)
+                ok = await self._aprendiendo
+                if es_aprender and self._pendientes:
+                    self._pendientes.pop(0)
+                fallos = 0 if ok is not False else fallos + 1
             except asyncio.CancelledError:
                 if self._vigilante and self._vigilante.cancelling():
                     raise
                 # llego una pregunta: se reintenta despues
+
+    async def _enlazar(self, recuerdo: int, texto: str):
+        try:
+            await self.mem.grafo.enlazar(recuerdo, texto, self.completar)
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"[grafo] no pude enlazar el recuerdo {recuerdo}: {e}")
+            return False
 
     async def _aprender(self, pregunta: str, respuesta: str):
         try:
@@ -175,6 +204,7 @@ class Asistente:
                 pregunta=pregunta, respuesta=respuesta[:800]), max_tokens=250)
             for hecho in leer_lista(salida)[:5]:
                 await self.mem.agregar(hecho, origen="auto")
+            return True
         except asyncio.CancelledError:
             raise
         except Exception as e:

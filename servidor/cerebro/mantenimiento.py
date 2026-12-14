@@ -94,7 +94,18 @@ async def ejecutar(cfg, mem, asistente) -> dict:
             if await asyncio.to_thread(_reducir_foto, foto, lado):
                 rep["fotos_reducidas"] += 1
 
-    # 3) vectores pendientes (si los embeddings estuvieron caidos) y compactar
+    # 3) grafo: enlazar recuerdos que quedaron pendientes y quitar entidades sueltas
+    rep["recuerdos_enlazados"] = 0
+    for rid, texto in await asyncio.to_thread(mem.grafo.pendientes, int(cm.get("enlazar_por_noche", 300))):
+        try:
+            await mem.grafo.enlazar(rid, texto, asistente.completar)
+            rep["recuerdos_enlazados"] += 1
+        except Exception as e:
+            print(f"[mantenimiento] grafo: lo intento manana ({e})")
+            break
+    rep["entidades_sueltas_borradas"] = mem.grafo.limpiar_huerfanas()
+
+    # 4) vectores pendientes (si los embeddings estuvieron caidos) y compactar
     await mem.preparar()
     with mem._lock:
         mem.db.execute("PRAGMA incremental_vacuum")
@@ -103,7 +114,7 @@ async def ejecutar(cfg, mem, asistente) -> dict:
         mem.db.execute("PRAGMA optimize")
         mem.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
-    # 4) respaldo
+    # 5) respaldo
     copias = cfg.carpeta / "respaldos"
     copias.mkdir(exist_ok=True)
     destino = copias / f"memoria-{datetime.now():%Y%m%d}.db"

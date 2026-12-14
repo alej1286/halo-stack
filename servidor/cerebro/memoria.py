@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import re
@@ -125,6 +126,8 @@ class Memoria:
         self._mat = np.zeros((0, 0), dtype=np.int8)
         self._matf = None
         self._cargar_indice()
+        from .conocimiento import Conocimiento
+        self.grafo = Conocimiento(self)
 
     # ------------------------------------------------------------ indice en RAM
     def _cargar_indice(self):
@@ -211,13 +214,22 @@ class Memoria:
             return cur.lastrowid
 
     async def buscar(self, consulta: str, k: int = 6) -> list[dict]:
+        return (await self.buscar_hibrido(consulta, k))[0]
+
+    async def buscar_hibrido(self, consulta: str, k: int = 6) -> tuple[list[dict], list[str]]:
+        """Lo mejor de los dos mundos, fusionado con RRF:
+        - vectores (significado: "algo parecido a esto"),
+        - palabras exactas (FTS5: nombres, numeros, siglas),
+        - grafo (quien es quien y relaciones encadenadas).
+        Devuelve (recuerdos, hechos del grafo para el contexto)."""
         consulta = consulta.strip()
         if not consulta or k <= 0:
-            return []
+            return [], []
         m = await self.emb.vectores([consulta])
         t0 = time.perf_counter()
         puntos: dict[int, float] = {}
         sim_de: dict[int, float] = {}
+        hechos: list[str] = []
         with self._lock:
             if m is not None:
                 for rango, (id_, s) in enumerate(self._similares(m[0], k * 3)):
@@ -226,15 +238,24 @@ class Memoria:
                         sim_de[id_] = s
             for rango, id_ in enumerate(self._palabras(consulta, k * 3)):
                 puntos[id_] = puntos.get(id_, 0) + 1 / (RRF_K + rango)
+            cercanos = sorted(puntos, key=lambda i: -puntos[i])[:3]
+            try:
+                del_grafo, hechos = self.grafo.consultar(consulta, cercanos)
+            except sqlite3.Error as e:
+                print(f"[memoria] grafo no disponible: {e}")
+                del_grafo = []
+            for rango, id_ in enumerate(del_grafo[: k * 3]):
+                puntos[id_] = puntos.get(id_, 0) + 1 / (RRF_K + rango)
             if not puntos:
-                return []
+                self._tiempos.append((time.perf_counter() - t0) * 1000)
+                return [], hechos
             mejores = sorted(puntos, key=lambda i: -puntos[i])[:k]
             marcas = ",".join("?" * len(mejores))
             filas = {f["id"]: f for f in self.db.execute(
                 f"SELECT id, texto, tipo, origen, fijo, creado FROM recuerdos WHERE id IN ({marcas})", mejores)}
             self.db.execute(f"UPDATE recuerdos SET usado=? WHERE id IN ({marcas})", [time.time(), *mejores])
         self._tiempos.append((time.perf_counter() - t0) * 1000)
-        return [dict(filas[i], similitud=round(sim_de.get(i, 0.0), 3)) for i in mejores if i in filas]
+        return [dict(filas[i], similitud=round(sim_de.get(i, 0.0), 3)) for i in mejores if i in filas], hechos
 
     def _palabras(self, consulta: str, k: int) -> list[int]:
         palabras = [p for p in "".join(c if c.isalnum() else " " for c in consulta).split() if len(p) > 2]
@@ -399,6 +420,7 @@ class Memoria:
             "ms_busqueda": round(sum(tiempos) / len(tiempos), 2) if tiempos else None,
             "desde": desde,
             "embeddings": self.emb.nombre,
+            "grafo": self.grafo.estadisticas(),
             # compatibilidad con la app vieja
             "mb_base": round((base + wal) / 1e6, 2), "mb_fotos": round(fotos / 1e6, 2),
         }
@@ -424,7 +446,7 @@ class Memoria:
                 "SELECT dia, sum(n) AS n FROM archivo GROUP BY dia ORDER BY dia DESC")]
 
     # ------------------------------------------------------------ mapa (grafo)
-    def grafo(self, maximo: int = 300, vecinos: int = 3, umbral: float = 0.5) -> dict:
+    def mapa_semantico(self, maximo: int = 300, vecinos: int = 3, umbral: float = 0.5) -> dict:
         """Mapa de tus recuerdos: cada punto es un recuerdo, las lineas unen los que hablan
         de lo mismo (por significado). La posicion se calcula aqui (rapido, con numpy)."""
         with self._lock:
@@ -437,16 +459,20 @@ class Memoria:
         self._grafo_cache = (firma, resultado)
         return resultado
 
-    def _grafo(self, maximo: int, vecinos: int, umbral: float) -> dict:
+    def _filas_con_vector(self, maximo: int):
         with self._lock:
             filas = self.db.execute(
                 "SELECT id, texto, tipo, peso, fijo, creado, vec FROM recuerdos "
                 "WHERE vec IS NOT NULL AND modelo_vec = ? ORDER BY fijo DESC, peso DESC, usado DESC LIMIT ?",
                 (self.emb.nombre, int(maximo))).fetchall()
-        n = len(filas)
-        if n == 0:
-            return {"nodos": [], "aristas": [], "grupos": []}
+        if not filas:
+            return filas, None
         V = np.stack([np.frombuffer(f["vec"], dtype=np.int8) for f in filas]).astype(np.float32) / 127.0
+        return filas, V
+
+    @staticmethod
+    def _vecinos_y_grupos(V: np.ndarray, filas, vecinos: int, umbral: float):
+        n = len(V)
         S = V @ V.T
         np.fill_diagonal(S, -1)
         aristas: dict[tuple[int, int], float] = {}
@@ -458,9 +484,7 @@ class Memoria:
                     s = float(S[i, j])
                     if s >= umbral:
                         aristas[(min(i, int(j)), max(i, int(j)))] = s
-
-        # grupos: union-find sobre las uniones fuertes
-        padre = list(range(n))
+        padre = list(range(n))  # grupos: union-find sobre las uniones fuertes
 
         def raiz(x):
             while padre[x] != x:
@@ -474,36 +498,83 @@ class Memoria:
         miembros: dict[int, list[int]] = {}
         for i in range(n):
             miembros.setdefault(raiz(i), []).append(i)
-        orden = sorted(miembros.values(), key=len, reverse=True)
         grupo = [0] * n
         grupos = []
-        for g, idx in enumerate(orden):
+        for g, idx in enumerate(sorted(miembros.values(), key=len, reverse=True)):
             for i in idx:
                 grupo[i] = g
             central = max(idx, key=lambda i: (filas[i]["peso"], filas[i]["fijo"]))
             grupos.append({"id": g, "tamano": len(idx), "nombre": filas[central]["texto"][:48]})
+        return aristas, grupo, grupos
 
+    @staticmethod
+    def _nodo(f, i, grupo, x, y) -> dict:
+        return {"id": f["id"], "texto": f["texto"], "tipo": f["tipo"], "peso": f["peso"], "fijo": f["fijo"],
+                "creado": f["creado"], "grupo": grupo[i], "x": round(float(x), 4), "y": round(float(y), 4)}
+
+    def _grafo(self, maximo: int, vecinos: int, umbral: float) -> dict:
+        filas, V = self._filas_con_vector(maximo)
+        if V is None:
+            return {"nodos": [], "aristas": [], "grupos": []}
+        aristas, grupo, grupos = self._vecinos_y_grupos(V, filas, vecinos, umbral)
         pos = self._acomodar(V, aristas)
-        nodos = [{"id": f["id"], "texto": f["texto"], "tipo": f["tipo"], "peso": f["peso"], "fijo": f["fijo"],
-                  "creado": f["creado"], "grupo": grupo[i], "x": round(float(pos[i, 0]), 4),
-                  "y": round(float(pos[i, 1]), 4)} for i, f in enumerate(filas)]
-        return {"nodos": nodos,
+        return {"nodos": [self._nodo(f, i, grupo, *pos[i]) for i, f in enumerate(filas)],
                 "aristas": [{"a": a, "b": b, "s": round(s, 3)} for (a, b), s in aristas.items()],
                 "grupos": grupos}
 
+    async def vectores(self, maximo: int = 400, consulta: str = "", vecinos: int = 3,
+                       umbral: float = 0.5) -> dict:
+        """Proyeccion real de los vectores a 2D (PCA, sin fuerzas): la distancia en la
+        pantalla refleja la del significado. Si mandas una consulta, se ubica en el mismo
+        plano y se marcan sus recuerdos mas cercanos (lo mismo que hace la busqueda)."""
+        q = None
+        if consulta.strip():
+            m = await self.emb.vectores([consulta.strip()])
+            q = m[0].astype(np.float32) if m is not None else None
+        filas, V = await asyncio.to_thread(self._filas_con_vector, maximo)
+        if V is None:
+            return {"puntos": [], "vecinos": [], "grupos": [], "consulta": None, "explicado": 0}
+        n, centro = len(V), V.mean(axis=0)
+        if n >= 3:
+            _, sv, vt = np.linalg.svd(V - centro, full_matrices=False)
+            ejes = vt[:2]
+            explicado = float((sv[:2] ** 2).sum() / max((sv ** 2).sum(), 1e-9))
+        else:
+            ejes = np.eye(2, V.shape[1], dtype=np.float32)
+            explicado = 1.0
+        P = (V - centro) @ ejes.T
+        todos = P if q is None else np.vstack([P, (q - centro) @ ejes.T])
+        mn, rango = todos.min(0), np.ptp(todos, 0) + 1e-9
+        norm = 0.04 + (todos - mn) / rango * 0.92
+        aristas, grupo, grupos = self._vecinos_y_grupos(V, filas, vecinos, umbral)
+        salida_q = None
+        if q is not None:
+            sims = V @ q
+            top = np.argsort(-sims)[:5]
+            salida_q = {"texto": consulta.strip(), "x": round(float(norm[-1, 0]), 4), "y": round(float(norm[-1, 1]), 4),
+                        "cercanos": [{"i": int(i), "s": round(float(sims[i]), 3)} for i in top]}
+        return {"puntos": [self._nodo(f, i, grupo, *norm[i]) for i, f in enumerate(filas)],
+                "vecinos": [{"a": a, "b": b, "s": round(s, 3)} for (a, b), s in aristas.items()],
+                "grupos": grupos, "consulta": salida_q, "explicado": round(explicado, 3)}
+
     @staticmethod
-    def _acomodar(V: np.ndarray, aristas: dict, vueltas: int = 90) -> np.ndarray:
-        """Posiciones 2D: empieza por PCA (lo parecido queda cerca) y lo afina con fuerzas."""
-        n = len(V)
+    def _acomodar(V: np.ndarray | None, aristas: dict, vueltas: int = 90, n: int | None = None) -> np.ndarray:
+        """Posiciones 2D: empieza por PCA (lo parecido queda cerca) y lo afina con fuerzas.
+        Sin vectores (grafo de entidades) empieza en un circulo."""
+        n = len(V) if V is not None else int(n or 0)
         if n == 1:
             return np.array([[0.5, 0.5]])
         rng = np.random.default_rng(7)
-        c = V - V.mean(axis=0)
-        try:
-            u, sv, _ = np.linalg.svd(c, full_matrices=False)
-            pos = u[:, :2] * sv[:2]
-        except np.linalg.LinAlgError:
-            pos = rng.random((n, 2))
+        if V is None:
+            ang = np.linspace(0, 2 * np.pi, n, endpoint=False)
+            pos = np.stack([np.cos(ang), np.sin(ang)], 1) + rng.normal(0, 0.05, (n, 2))
+        else:
+            c = V - V.mean(axis=0)
+            try:
+                u, sv, _ = np.linalg.svd(c, full_matrices=False)
+                pos = u[:, :2] * sv[:2]
+            except np.linalg.LinAlgError:
+                pos = rng.random((n, 2))
         pos = pos + rng.normal(0, 1e-3, pos.shape)
         pos = (pos - pos.min(0)) / (np.ptp(pos, 0) + 1e-9)
         k = np.sqrt(1.0 / n)
