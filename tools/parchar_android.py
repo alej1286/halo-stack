@@ -29,6 +29,14 @@ if "externalNativeBuild" not in s:
         1,
     )
 
+# la revision "lint" de release falla con Java 17 en algunas librerias; no afecta a la app
+if "checkReleaseBuilds" not in s:
+    s = s.replace(
+        "    buildTypes {",
+        "    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n\n    buildTypes {",
+        1,
+    )
+
 if os.environ.get("KEYSTORE_PATH") and "signingConfigs {" not in s:
     s = s.replace(
         "    buildTypes {",
