@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../main.dart';
 import '../servicios/conexion.dart';
 import 'espacio_pantalla.dart';
+import 'mapas_pantalla.dart';
 
 class MemoriaPantalla extends StatefulWidget {
   final Servicios s;
@@ -173,9 +174,14 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
                 ),
               ),
               IconButton(
-                tooltip: 'Mapa de recuerdos',
+                tooltip: 'Grafo: quien es quien y como se relaciona',
                 icon: const Icon(Icons.hub_outlined),
-                onPressed: () => _abrir(MapaPantalla(widget.s)),
+                onPressed: () => _abrir(GrafoPantalla(widget.s)),
+              ),
+              IconButton(
+                tooltip: 'Vectores: que recuerdos se parecen',
+                icon: const Icon(Icons.scatter_plot_outlined),
+                onPressed: () => _abrir(VectoresPantalla(widget.s)),
               ),
               IconButton(
                 tooltip: 'Espacio, exportar e importar',

@@ -34,7 +34,21 @@ class OllamaFalso(BaseHTTPRequestHandler):
         cuerpo = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         PEDIDOS.append(cuerpo)
         ultimo = cuerpo["messages"][-1]["content"]
-        if "extrae SOLO" in ultimo.lower() or "Extrae SOLO" in ultimo:
+        if "Extrae las entidades" in ultimo:
+            rec = ultimo.rsplit("Recuerdo:", 1)[1]
+            if "Ana" in rec and "esposa" in rec:
+                d = {"entidades": [["Usuario", "persona"], ["Ana", "persona"], ["estilista", "tema"]],
+                     "relaciones": [["Ana", "esposa_de", "Usuario"], ["Ana", "trabaja como", "estilista"]]}
+            elif "Pedro" in rec:
+                d = {"entidades": [["Pedro", "persona"], ["Ana", "persona"], ["Tampa", "lugar"]],
+                     "relaciones": [["Pedro", "hermano_de", "Ana"], ["Pedro", "vive_en", "Tampa"]]}
+            elif "Max" in rec:
+                d = {"entidades": [["Usuario", "persona"], ["Max", "mascota"]],
+                     "relaciones": [["Usuario", "tiene_mascota", "Max"]]}
+            else:
+                d = {"entidades": [], "relaciones": []}
+            texto = "Claro: " + json.dumps(d)
+        elif "extrae SOLO" in ultimo.lower() or "Extrae SOLO" in ultimo:
             texto = '["El usuario tiene un perro llamado Max"]'
         elif "Resume en un parrafo" in ultimo:
             texto = "El usuario pregunto por el clima y su perro."
@@ -331,3 +345,52 @@ def test_claude_code_streaming(entorno, monkeypatch):
     assert proveedores.caliente._sin_extras
     r = c.post("/probar/rapido", headers=h).json()
     assert r["ok"], r
+
+
+def test_memoria_hibrida_grafo(entorno):
+    cfg, est, c, _ = entorno
+    m = est.mem
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    textos = ["La esposa del usuario se llama Ana y es estilista",
+              "El hermano de Ana se llama Pedro y vive en Tampa",
+              "El usuario tiene un perro llamado Max",
+              "Al usuario le gusta el cafe cubano por la manana"]
+    for t in textos:
+        asyncio.run(m.agregar(t, origen="usuario"))
+    assert m.grafo.estadisticas()["por_enlazar"] == 4
+    for rid, texto in m.grafo.pendientes(10):
+        asyncio.run(m.grafo.enlazar(rid, texto, est.asistente.completar))
+    e = m.grafo.estadisticas()
+    assert e["por_enlazar"] == 0 and e["entidades"] >= 6 and e["relaciones"] == 5, e
+    # pregunta de dos saltos: nadie nombra a Pedro ni a Tampa
+    recs, hechos = asyncio.run(m.buscar_hibrido("¿Dónde vive el hermano de mi esposa?"))
+    assert "Pedro vive en Tampa" in hechos and "Ana esposa de Tú" in hechos, hechos
+    assert any("Pedro" in r["texto"] for r in recs)
+    # nombrar una entidad la encuentra por el grafo aunque las palabras no coincidan
+    recs, hechos = asyncio.run(m.buscar_hibrido("que sabes de Max"))
+    assert "Tú tiene mascota Max" in hechos and recs[0]["texto"] == textos[2]
+    # el contexto del modelo recibe las relaciones
+    PEDIDOS.clear()
+    with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
+        ws.receive_text()
+        ws.send_text(json.dumps({"t": "pregunta", "id": "1", "texto": "¿y Pedro dónde vive?"}))
+        recibir_hasta_fin(ws)
+    assert "Pedro vive en Tampa" in PEDIDOS[-1]["messages"][-1]["content"]
+    # mapas para la app
+    k = c.get("/memoria/conocimiento", headers=h).json()
+    nombres = {x["nombre"] for x in k["entidades"]}
+    assert {"Tú", "Ana", "Pedro", "Tampa", "Max"} <= nombres and len(k["relaciones"]) == 5
+    pedro = next(x for x in k["entidades"] if x["nombre"] == "Pedro")
+    d = c.get(f"/memoria/entidad/{pedro['id']}", headers=h).json()
+    assert {(r["de"], r["tipo"], r["a"]) for r in d["relaciones"]} == {("Pedro", "hermano_de", "Ana"),
+                                                                        ("Pedro", "vive_en", "Tampa")}
+    v = c.get("/memoria/vectores?q=perro Max", headers=h).json()
+    assert len(v["puntos"]) == 4 and v["consulta"]["cercanos"][0]["i"] == 2
+    assert all(0 <= p["x"] <= 1 for p in v["puntos"])
+    # borrar un recuerdo se lleva sus relaciones; editar lo vuelve a enlazar
+    m.borrar(recs[0]["id"])
+    assert m.grafo.estadisticas()["relaciones"] == 4
+    otro = next(x for x in m.listar() if "Pedro" in x["texto"])
+    asyncio.run(m.editar(otro["id"], "El hermano de Ana se llama Pedro y vive en Orlando"))
+    assert m.grafo.estadisticas()["por_enlazar"] == 1 and m.grafo.estadisticas()["relaciones"] == 2
+    assert m.grafo.limpiar_huerfanas() >= 1  # Max y Tampa quedaron sueltos

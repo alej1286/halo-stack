@@ -94,6 +94,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                         if q["tipo"] == "claude_code":  # Claude Pro ya arrancado y esperando
                             await proveedores.precalentar(q)
                     await estado.whisper.precargar()
+                    estado.asistente.despertar()  # enlazar al grafo lo que este pendiente
                     print("[cerebro] listo")
                 except Exception as e:
                     print(f"[cerebro] aviso al calentar: {e!r}")
@@ -202,6 +203,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     async def memorias_crear(datos: dict = Body(...)):
         id_ = await estado.mem.agregar(str(datos.get("texto", "")), origen="usuario",
                                        fijo=bool(datos.get("fijo")))
+        estado.asistente.despertar()
         return {"id": id_}
 
     @app.put("/memorias/{id_}")
@@ -209,6 +211,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         ok = True
         if "texto" in datos:
             ok = await estado.mem.editar(id_, str(datos["texto"]))
+            estado.asistente.despertar()
         if "fijo" in datos:
             ok = estado.mem.fijar(id_, bool(datos["fijo"])) and ok
         if not ok:
@@ -240,7 +243,28 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
 
     @app.get("/memoria/grafo")
     async def memoria_grafo(maximo: int = 300):
-        return await asyncio.to_thread(estado.mem.grafo, max(10, min(maximo, 500)))
+        return await asyncio.to_thread(estado.mem.mapa_semantico, max(10, min(maximo, 500)))
+
+    @app.get("/memoria/vectores")
+    async def memoria_vectores(maximo: int = 400, q: str = ""):
+        return await estado.mem.vectores(max(10, min(maximo, 800)), q)
+
+    @app.get("/memoria/conocimiento")
+    async def memoria_conocimiento(maximo: int = 150):
+        return await asyncio.to_thread(estado.mem.grafo.mapa, max(10, min(maximo, 400)))
+
+    @app.get("/memoria/entidad/{id_}")
+    async def memoria_entidad(id_: int):
+        d = estado.mem.grafo.detalle(id_)
+        if d is None:
+            raise HTTPException(404, "no existe")
+        return d
+
+    @app.post("/memoria/enlazar")
+    async def memoria_enlazar():
+        """Despierta el trabajo de fondo que enlaza recuerdos al grafo."""
+        estado.asistente.despertar()
+        return estado.mem.grafo.estadisticas()
 
     @app.get("/memoria/archivo")
     async def memoria_archivo(dia: str | None = None):
@@ -270,7 +294,9 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             if ruta.stat().st_size == 0:
                 raise HTTPException(400, "archivo vacio")
             try:
-                return await estado.mem.importar(ruta, modo)
+                rep = await estado.mem.importar(ruta, modo)
+                estado.asistente.despertar()
+                return rep
             except ValueError as e:
                 raise HTTPException(400, str(e))
         finally:
