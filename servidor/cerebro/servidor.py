@@ -1,0 +1,271 @@
+"""Servidor del cerebro: WebSocket para hablar en streaming + API para la memoria
+y la configuracion. Solo acepta esta PC y tus dispositivos de Tailscale, y siempre
+pide el token de vinculacion."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import hmac
+import ipaddress
+import json
+import time
+
+from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+
+from . import mantenimiento, proveedores
+from .asistente import Asistente
+from .config import Config
+from .embeddings import Embeddings
+from .memoria import Memoria
+from .voz import Whisper
+
+VERSION = "1.0.0"
+REDES_TAILSCALE = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
+MAX_AUDIO = 16000 * 2 * 120  # 2 minutos de PCM
+
+
+def ip_permitida(ip: str, acceso: str) -> bool:
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip in ("testclient",)
+    if a.is_loopback or any(a in r for r in REDES_TAILSCALE):
+        return True
+    return "lan" in acceso and a.is_private
+
+
+class Estado:
+    def __init__(self, cfg: Config, emb: Embeddings | None = None, whisper=None):
+        self.cfg = cfg
+        self.emb = emb or Embeddings(cfg["memoria"]["embeddings"])
+        self.mem = Memoria(cfg.carpeta, self.emb, int(cfg["memoria"].get("lado_foto", 1024)))
+        self.asistente = Asistente(cfg, self.mem)
+        self.whisper = whisper or Whisper(cfg["voz"])
+        self.inicio = time.time()
+
+
+def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
+    cfg = estado.cfg
+
+    @contextlib.asynccontextmanager
+    async def ciclo(app: FastAPI):
+        tareas = []
+        if tareas_fondo:
+            async def calentar():
+                try:
+                    await estado.emb.precargar()
+                    await estado.mem.preparar()
+                    _, p = estado.asistente.proveedor(None)
+                    await proveedores.precalentar(p)
+                    await estado.whisper.precargar()
+                    print("[cerebro] listo")
+                except Exception as e:
+                    print(f"[cerebro] aviso al calentar: {e!r}")
+
+            tareas = [asyncio.create_task(calentar()),
+                      asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente))]
+        yield
+        for t in tareas:
+            t.cancel()
+        await estado.asistente.terminar()
+        estado.mem.cerrar()
+
+    app = FastAPI(title="Halo Stack", version=VERSION, docs_url=None, redoc_url=None, lifespan=ciclo)
+
+    def token_ok(t: str | None) -> bool:
+        return bool(t) and hmac.compare_digest(t, cfg["servidor"]["token"])
+
+    @app.middleware("http")
+    async def _guardia(request: Request, call_next):
+        ip = request.client.host if request.client else ""
+        if not ip_permitida(ip, cfg["servidor"].get("acceso", "tailscale")):
+            return JSONResponse({"error": "red no permitida"}, status_code=403)
+        abiertas = request.url.path in ("/salud",) or (
+            request.url.path == "/vincular" and ip in ("127.0.0.1", "::1", "testclient"))
+        if not abiertas:
+            auth = request.headers.get("authorization", "")
+            if not token_ok(auth.removeprefix("Bearer ").strip() or request.query_params.get("token")):
+                return JSONResponse({"error": "token invalido"}, status_code=401)
+        return await call_next(request)
+
+    # ------------------------------------------------------------------ basico
+    @app.get("/salud")
+    async def salud():
+        return {"ok": True, "version": VERSION}
+
+    @app.get("/estado")
+    async def estado_get():
+        return {"version": VERSION, "activo_desde": estado.inicio, **cfg.publico(),
+                "memoria": estado.mem.estadisticas(),
+                "ultimo_mantenimiento": estado.mem.meta("ultimo_mantenimiento")}
+
+    # ------------------------------------------------------------------ config
+    @app.put("/config/proveedor/{nombre}")
+    async def config_proveedor(nombre: str, datos: dict = Body(...)):
+        provs = cfg["proveedores"]
+        if nombre not in provs:
+            raise HTTPException(404, "proveedor desconocido")
+        for k in ("api_key", "modelo", "activado", "url"):
+            if k in datos:
+                provs[nombre][k] = datos[k]
+        cfg.guardar()
+        return cfg.publico()
+
+    @app.put("/config/principal")
+    async def config_principal(datos: dict = Body(...)):
+        if datos.get("nombre") not in cfg.proveedores_activos():
+            raise HTTPException(400, "ese proveedor no esta listo")
+        cfg["modelo"]["principal"] = datos["nombre"]
+        cfg.guardar()
+        return cfg.publico()
+
+    @app.get("/modelos/{nombre}")
+    async def modelos(nombre: str):
+        p = cfg["proveedores"].get(nombre)
+        if not p:
+            raise HTTPException(404, "proveedor desconocido")
+        try:
+            return {"modelos": await proveedores.modelos(p)}
+        except Exception as e:
+            raise HTTPException(502, f"no pude listar modelos: {e}")
+
+    # ------------------------------------------------------------------ memoria
+    @app.get("/memorias")
+    async def memorias(q: str = "", limite: int = 100, desde: int = 0, tipo: str | None = None):
+        if q:
+            return {"memorias": await estado.mem.buscar(q, k=min(limite, 50))}
+        return {"memorias": estado.mem.listar(limite, desde, tipo)}
+
+    @app.post("/memorias")
+    async def memorias_crear(datos: dict = Body(...)):
+        id_ = await estado.mem.agregar(str(datos.get("texto", "")), origen="usuario",
+                                       fijo=bool(datos.get("fijo")))
+        return {"id": id_}
+
+    @app.put("/memorias/{id_}")
+    async def memorias_editar(id_: int, datos: dict = Body(...)):
+        ok = True
+        if "texto" in datos:
+            ok = await estado.mem.editar(id_, str(datos["texto"]))
+        if "fijo" in datos:
+            ok = estado.mem.fijar(id_, bool(datos["fijo"])) and ok
+        if not ok:
+            raise HTTPException(404, "no existe")
+        return {"ok": True}
+
+    @app.delete("/memorias/{id_}")
+    async def memorias_borrar(id_: int):
+        if not estado.mem.borrar(id_):
+            raise HTTPException(404, "no existe")
+        return {"ok": True}
+
+    @app.get("/historial")
+    async def historial(limite: int = 50, antes: float | None = None):
+        return {"conversaciones": estado.mem.historial(min(limite, 200), antes)}
+
+    @app.get("/fotos/{nombre}")
+    async def foto(nombre: str):
+        ruta = (estado.mem.fotos / nombre).resolve()
+        if ruta.parent != estado.mem.fotos.resolve() or not ruta.is_file():
+            raise HTTPException(404, "no existe")
+        return FileResponse(ruta, media_type="image/webp")
+
+    @app.post("/mantenimiento")
+    async def mantenimiento_ya():
+        return await mantenimiento.ejecutar(cfg, estado.mem, estado.asistente)
+
+    # ------------------------------------------------------------------ vincular
+    @app.get("/vincular", response_class=HTMLResponse)
+    async def vincular():
+        from .red import direcciones, qr_svg
+
+        dirs = direcciones(cfg["servidor"]["puerto"])
+        datos = json.dumps({"u": dirs[0] if dirs else "", "t": cfg["servidor"]["token"]})
+        lista = "".join(f"<li><code>{d}</code></li>" for d in dirs) or "<li>Tailscale no esta conectado</li>"
+        return f"""<!doctype html><html lang="es"><meta charset="utf-8"><title>Vincular Halo Stack</title>
+<body style="font-family:system-ui;max-width:560px;margin:40px auto;text-align:center">
+<h2>Vincular tu telefono</h2><p>Abre la app <b>Halo Stack</b> en el telefono &rarr; Ajustes &rarr;
+<b>Escanear codigo</b>.</p>{qr_svg(datos)}<p>Direcciones de esta PC:</p><ul style="list-style:none;padding:0">{lista}</ul>
+<p style="color:#888">Token: <code>{cfg["servidor"]["token"]}</code></p></body></html>"""
+
+    # ------------------------------------------------------------------ conversacion
+    @app.websocket("/ws")
+    async def ws(sock: WebSocket):
+        ip = sock.client.host if sock.client else ""
+        if not ip_permitida(ip, cfg["servidor"].get("acceso", "tailscale")) or not token_ok(
+                sock.query_params.get("token")):
+            await sock.close(code=4401)
+            return
+        await sock.accept()
+        envio = asyncio.Lock()
+        trabajos: dict[str, asyncio.Task] = {}
+        audio: dict = {}
+
+        async def enviar(d: dict):
+            async with envio:
+                await sock.send_text(json.dumps(d, ensure_ascii=False))
+
+        async def atender(id_: str, pregunta: str, foto: bytes | None, origen: str, prov: str | None):
+            try:
+                async for ev in estado.asistente.responder(pregunta, foto, origen, prov):
+                    await enviar({**ev, "id": id_})
+            except asyncio.CancelledError:
+                await enviar({"t": "cancelado", "id": id_})
+            except Exception as e:
+                await enviar({"t": "error", "id": id_, "mensaje": str(e) or e.__class__.__name__})
+            finally:
+                trabajos.pop(id_, None)
+
+        async def atender_audio(id_: str, pcm: bytes, foto, origen, prov):
+            try:
+                t0 = time.perf_counter()
+                texto = await estado.whisper.transcribir(pcm)
+                await enviar({"t": "transcripcion", "id": id_, "texto": texto,
+                              "ms": int((time.perf_counter() - t0) * 1000)})
+                if not texto and not foto:
+                    await enviar({"t": "fin", "id": id_, "texto": "", "proveedor": "", "ms": 0})
+                    return
+                await atender(id_, texto or "¿Qué estoy viendo?", foto, origen, prov)
+            except Exception as e:
+                await enviar({"t": "error", "id": id_, "mensaje": f"voz: {e}"})
+            finally:
+                trabajos.pop(id_, None)
+
+        await enviar({"t": "hola", "version": VERSION, **cfg.publico()})
+        try:
+            while True:
+                msg = await sock.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+                if msg.get("bytes") is not None:
+                    if audio and len(audio["pcm"]) < MAX_AUDIO:
+                        audio["pcm"] += msg["bytes"]
+                    continue
+                d = json.loads(msg.get("text") or "{}")
+                t, id_ = d.get("t"), str(d.get("id", ""))
+                foto = base64.b64decode(d["foto"]) if d.get("foto") else None
+                if t == "pregunta":
+                    trabajos[id_] = asyncio.create_task(
+                        atender(id_, d.get("texto", ""), foto, d.get("origen", "telefono"), d.get("proveedor")))
+                elif t == "audio_inicio":
+                    audio = {"id": id_, "pcm": bytearray(), "foto": foto, "origen": d.get("origen", "halo"),
+                             "proveedor": d.get("proveedor")}
+                elif t == "audio_fin" and audio:
+                    a, audio = audio, {}
+                    trabajos[a["id"]] = asyncio.create_task(
+                        atender_audio(a["id"], bytes(a["pcm"]), a["foto"], a["origen"], a["proveedor"]))
+                elif t == "cancelar" and id_ in trabajos:
+                    trabajos[id_].cancel()
+                elif t == "ping":
+                    await enviar({"t": "pong", "id": id_})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            for tarea in trabajos.values():
+                tarea.cancel()
+            with contextlib.suppress(Exception):
+                await asyncio.gather(*trabajos.values(), return_exceptions=True)
+
+    return app

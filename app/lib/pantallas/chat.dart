@@ -1,0 +1,346 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../main.dart';
+import '../servicios/conexion.dart';
+import '../servicios/halo.dart';
+
+class Mensaje {
+  final bool usuario;
+  String texto;
+  final Uint8List? foto;
+  final String? fotoUrl;
+  String? detalle;
+  bool cargando;
+  bool error;
+  Mensaje(this.usuario, this.texto,
+      {this.foto, this.fotoUrl, this.detalle, this.cargando = false, this.error = false});
+}
+
+class ChatPantalla extends StatefulWidget {
+  final Servicios s;
+  const ChatPantalla(this.s, {super.key});
+
+  @override
+  State<ChatPantalla> createState() => _ChatPantallaState();
+}
+
+class _ChatPantallaState extends State<ChatPantalla> {
+  final _texto = TextEditingController();
+  final _scroll = ScrollController();
+  final List<Mensaje> _mensajes = [];
+  Uint8List? _foto;
+  String? _trabajo;
+  bool _escuchando = false;
+  bool _historialCargado = false;
+
+  Conexion get _c => widget.s.conexion;
+
+  @override
+  void initState() {
+    super.initState();
+    _c.addListener(_cambio);
+    widget.s.halo.addListener(_cambio);
+    _cargarHistorial();
+  }
+
+  @override
+  void dispose() {
+    _c.removeListener(_cambio);
+    widget.s.halo.removeListener(_cambio);
+    super.dispose();
+  }
+
+  void _cambio() {
+    if (!mounted) return;
+    setState(() {});
+    if (_c.estado == EstadoConexion.conectado && !_historialCargado) _cargarHistorial();
+  }
+
+  Future<void> _cargarHistorial() async {
+    if (_c.estado != EstadoConexion.conectado || _historialCargado) return;
+    _historialCargado = true;
+    try {
+      final r = await _c.get('/historial', {'limite': '20'});
+      final lista = (r['conversaciones'] as List).reversed;
+      final previos = <Mensaje>[];
+      for (final m in lista) {
+        final foto = m['foto'] as String?;
+        previos.add(Mensaje(true, m['pregunta'] as String,
+            fotoUrl: foto != null ? _c.urlFoto(foto) : null,
+            detalle: m['origen'] == 'halo' ? 'desde los lentes' : null));
+        previos.add(Mensaje(false, m['respuesta'] as String, detalle: m['proveedor'] as String?));
+      }
+      if (mounted) setState(() => _mensajes.insertAll(0, previos));
+      _abajo();
+    } catch (_) {
+      _historialCargado = false;
+    }
+  }
+
+  void _abajo() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) {
+        _scroll.animateTo(_scroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+      }
+    });
+  }
+
+  Future<void> _enviar([String? textoDirecto]) async {
+    var texto = (textoDirecto ?? _texto.text).trim();
+    final foto = _foto;
+    if (texto.isEmpty && foto == null) return;
+    if (texto.isEmpty) texto = '¿Qué ves en esta foto?';
+    _texto.clear();
+    HapticFeedback.lightImpact();
+    final respuesta = Mensaje(false, '', cargando: true);
+    setState(() {
+      _mensajes.add(Mensaje(true, texto, foto: foto));
+      _mensajes.add(respuesta);
+      _foto = null;
+    });
+    _abajo();
+    final (id, eventos) = _c.preguntar(texto, foto: foto, proveedor: widget.s.ajustes.proveedor);
+    _trabajo = id;
+    await for (final ev in eventos) {
+      if (!mounted) return;
+      setState(() {
+        switch (ev.tipo) {
+          case 'delta':
+            respuesta.texto += ev.texto;
+            break;
+          case 'fin':
+            respuesta.texto = ev.texto.isEmpty ? respuesta.texto : ev.texto;
+            respuesta.cargando = false;
+            final ms = ev.datos['ms'];
+            respuesta.detalle = '${ev.datos['proveedor'] ?? ''}${ms != null && ms > 0 ? ' · ${(ms / 1000).toStringAsFixed(1)} s' : ''}';
+            break;
+          case 'error':
+            respuesta.texto = ev.texto;
+            respuesta.error = true;
+            respuesta.cargando = false;
+            break;
+          case 'cancelado':
+            respuesta.cargando = false;
+            respuesta.detalle = 'cancelado';
+            break;
+        }
+      });
+      _abajo();
+    }
+    _trabajo = null;
+    respuesta.cargando = false;
+    if (mounted) setState(() {});
+    if (!respuesta.error && widget.s.ajustes.hablarRespuestas && respuesta.texto.isNotEmpty) {
+      widget.s.voz.hablar(respuesta.texto);
+    }
+  }
+
+  Future<void> _microfono() async {
+    if (_escuchando) {
+      await widget.s.voz.pararEscucha();
+      return;
+    }
+    await widget.s.voz.callar();
+    setState(() => _escuchando = true);
+    try {
+      final texto = await widget.s.voz.escuchar((parcial) {
+        if (mounted) setState(() => _texto.text = parcial);
+      });
+      if (mounted) setState(() => _escuchando = false);
+      if (texto.trim().isNotEmpty) await _enviar(texto);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _escuchando = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    }
+  }
+
+  Future<void> _camara() async {
+    final img = await ImagePicker().pickImage(
+        source: ImageSource.camera, maxWidth: 1280, maxHeight: 1280, imageQuality: 80);
+    if (img == null) return;
+    final bytes = await img.readAsBytes();
+    setState(() => _foto = bytes);
+  }
+
+  Widget _estadoBarra() {
+    final c = _c;
+    final h = widget.s.halo;
+    Color color;
+    String txt;
+    switch (c.estado) {
+      case EstadoConexion.conectado:
+        color = Colors.greenAccent;
+        txt = 'PC conectada';
+        break;
+      case EstadoConexion.conectando:
+        color = Colors.amber;
+        txt = 'Conectando a la PC...';
+        break;
+      case EstadoConexion.sinConfigurar:
+        color = Colors.grey;
+        txt = 'Vincula tu PC en Ajustes';
+        break;
+      case EstadoConexion.desconectado:
+        color = Colors.redAccent;
+        txt = 'PC sin conexion';
+        break;
+    }
+    final lentes = switch (h.estado) {
+      EstadoHalo.listo => 'Lentes listos',
+      EstadoHalo.escuchando => 'Lentes escuchando',
+      EstadoHalo.pensando => 'Pensando...',
+      EstadoHalo.foto => 'Tomando foto',
+      EstadoHalo.buscando || EstadoHalo.conectando => 'Conectando lentes',
+      _ => null,
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+      child: Row(children: [
+        Icon(Icons.circle, size: 10, color: color),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(lentes == null ? txt : '$txt · $lentes',
+              style: Theme.of(context).textTheme.bodySmall, overflow: TextOverflow.ellipsis),
+        ),
+        _selectorModelo(),
+      ]),
+    );
+  }
+
+  Widget _selectorModelo() {
+    final listos = _c.proveedoresListos;
+    final actual = widget.s.ajustes.proveedor;
+    String nombre(String k) => ((_c.proveedores[k] as Map?)?['nombre'] ?? k).toString();
+    return PopupMenuButton<String>(
+      tooltip: 'Modelo',
+      initialValue: actual,
+      onSelected: (v) async {
+        await widget.s.ajustes.setProveedor(v);
+        setState(() {});
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem(value: '', child: Text('Principal (${nombre(_c.principal)})')),
+        for (final e in listos) PopupMenuItem(value: e.key, child: Text(nombre(e.key))),
+      ],
+      child: Chip(
+        visualDensity: VisualDensity.compact,
+        avatar: const Icon(Icons.memory, size: 16),
+        label: Text(actual.isEmpty ? 'Principal' : nombre(actual), overflow: TextOverflow.ellipsis),
+      ),
+    );
+  }
+
+  Widget _burbuja(Mensaje m) {
+    final tema = Theme.of(context).colorScheme;
+    return Align(
+      alignment: m.usuario ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.84),
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: m.usuario
+              ? tema.primaryContainer
+              : (m.error ? tema.errorContainer : tema.surfaceContainerHighest),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (m.foto != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.memory(m.foto!, height: 160)),
+            ),
+          if (m.fotoUrl != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Image.network(m.fotoUrl!, height: 160, errorBuilder: (_, __, ___) => const SizedBox()),
+              ),
+            ),
+          if (m.cargando && m.texto.isEmpty)
+            const SizedBox(width: 24, height: 16, child: LinearProgressIndicator())
+          else
+            SelectableText(m.texto),
+          if (m.detalle != null && m.detalle!.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(m.detalle!, style: Theme.of(context).textTheme.labelSmall),
+            ),
+        ]),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final conectado = _c.estado == EstadoConexion.conectado;
+    return Column(children: [
+      _estadoBarra(),
+      Expanded(
+        child: _mensajes.isEmpty
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Text(
+                    conectado
+                        ? 'Pregunta lo que quieras.\nDi "recuerda que..." para guardar algo en tu memoria.'
+                        : 'Esperando conexion con tu PC',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              )
+            : ListView.builder(
+                controller: _scroll,
+                padding: const EdgeInsets.only(bottom: 8),
+                itemCount: _mensajes.length,
+                itemBuilder: (_, i) => _burbuja(_mensajes[i]),
+              ),
+      ),
+      if (_foto != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(children: [
+            ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.memory(_foto!, height: 56)),
+            IconButton(onPressed: () => setState(() => _foto = null), icon: const Icon(Icons.close)),
+          ]),
+        ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+        child: Row(children: [
+          IconButton(onPressed: conectado ? _camara : null, icon: const Icon(Icons.photo_camera_outlined)),
+          Expanded(
+            child: TextField(
+              controller: _texto,
+              minLines: 1,
+              maxLines: 5,
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => _enviar(),
+              decoration: InputDecoration(
+                hintText: _escuchando ? 'Escuchando...' : 'Escribe o habla',
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              ),
+            ),
+          ),
+          if (_trabajo != null)
+            IconButton(onPressed: () => _c.cancelar(_trabajo!), icon: const Icon(Icons.stop_circle_outlined))
+          else
+            IconButton(onPressed: conectado ? () => _enviar() : null, icon: const Icon(Icons.send)),
+          IconButton.filled(
+            onPressed: conectado ? _microfono : null,
+            icon: Icon(_escuchando ? Icons.stop : Icons.mic),
+          ),
+        ]),
+      ),
+    ]);
+  }
+}

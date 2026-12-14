@@ -1,0 +1,238 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+import 'ajustes.dart';
+
+enum EstadoConexion { sinConfigurar, conectando, conectado, desconectado }
+
+/// Un evento del servidor para una pregunta: delta, transcripcion, fin, error.
+class Evento {
+  final String tipo;
+  final Map<String, dynamic> datos;
+  Evento(this.tipo, this.datos);
+  String get texto => (datos['texto'] ?? datos['mensaje'] ?? '') as String;
+}
+
+/// Conexion permanente con el cerebro (la PC) por WebSocket, con reconexion
+/// automatica. Funciona desde cualquier lugar gracias a Tailscale.
+class Conexion extends ChangeNotifier {
+  final Ajustes ajustes;
+  Conexion(this.ajustes);
+
+  WebSocketChannel? _canal;
+  StreamSubscription? _sub;
+  Timer? _reintento;
+  Timer? _latido;
+  int _intentos = 0;
+  int _contador = 0;
+  EstadoConexion estado = EstadoConexion.sinConfigurar;
+  String? error;
+  Map<String, dynamic> proveedores = {};
+  String principal = '';
+  final Map<String, StreamController<Evento>> _pendientes = {};
+
+  List<MapEntry<String, dynamic>> get proveedoresListos =>
+      proveedores.entries.where((e) => (e.value as Map)['listo'] == true).toList();
+
+  Uri _http(String ruta, [Map<String, String>? q]) =>
+      Uri.parse('${ajustes.servidor}$ruta').replace(queryParameters: q);
+
+  Map<String, String> get _cabeceras =>
+      {'Authorization': 'Bearer ${ajustes.token}', 'Content-Type': 'application/json'};
+
+  void iniciar() {
+    if (!ajustes.configurado) {
+      estado = EstadoConexion.sinConfigurar;
+      notifyListeners();
+      return;
+    }
+    _conectar();
+  }
+
+  Future<void> reiniciar() async {
+    _intentos = 0;
+    await _cerrar();
+    iniciar();
+  }
+
+  Future<void> _conectar() async {
+    _reintento?.cancel();
+    estado = EstadoConexion.conectando;
+    notifyListeners();
+    final base = Uri.parse(ajustes.servidor);
+    final uri = base.replace(
+        scheme: base.scheme == 'https' ? 'wss' : 'ws', path: '/ws', queryParameters: {'token': ajustes.token});
+    try {
+      final canal = WebSocketChannel.connect(uri);
+      await canal.ready.timeout(const Duration(seconds: 8));
+      _canal = canal;
+      _sub = canal.stream.listen(_recibir, onDone: _caido, onError: (_) => _caido(), cancelOnError: true);
+      _intentos = 0;
+      error = null;
+      _latido?.cancel();
+      _latido = Timer.periodic(const Duration(seconds: 25), (_) => _enviar({'t': 'ping', 'id': 'latido'}));
+    } catch (e) {
+      error = 'No llego a la PC: ${e.toString().split('\n').first}';
+      _caido();
+    }
+  }
+
+  void _caido() {
+    _latido?.cancel();
+    _canal = null;
+    if (estado == EstadoConexion.sinConfigurar) return;
+    estado = EstadoConexion.desconectado;
+    for (final c in _pendientes.values) {
+      c.add(Evento('error', {'mensaje': 'Se perdio la conexion con la PC'}));
+      c.close();
+    }
+    _pendientes.clear();
+    notifyListeners();
+    // reintento con espera creciente: 1, 2, 4 ... hasta 30 s
+    final espera = min(30, pow(2, _intentos).toInt());
+    _intentos++;
+    _reintento = Timer(Duration(seconds: espera), _conectar);
+  }
+
+  Future<void> _cerrar() async {
+    _reintento?.cancel();
+    _latido?.cancel();
+    await _sub?.cancel();
+    await _canal?.sink.close();
+    _canal = null;
+  }
+
+  void _recibir(dynamic msg) {
+    if (msg is! String) return;
+    final d = jsonDecode(msg) as Map<String, dynamic>;
+    final t = d['t'] as String? ?? '';
+    if (t == 'hola') {
+      proveedores = Map<String, dynamic>.from(d['proveedores'] ?? {});
+      principal = d['principal'] as String? ?? '';
+      estado = EstadoConexion.conectado;
+      notifyListeners();
+      return;
+    }
+    final id = d['id']?.toString() ?? '';
+    final c = _pendientes[id];
+    if (c == null) return;
+    c.add(Evento(t, d));
+    if (t == 'fin' || t == 'error' || t == 'cancelado') {
+      c.close();
+      _pendientes.remove(id);
+    }
+  }
+
+  bool _enviar(Map<String, dynamic> d) {
+    final canal = _canal;
+    if (canal == null || estado != EstadoConexion.conectado) return false;
+    canal.sink.add(jsonEncode(d));
+    return true;
+  }
+
+  String _nuevoId() => '${DateTime.now().millisecondsSinceEpoch}-${_contador++}';
+
+  Stream<Evento> _abrir(String id) {
+    final c = StreamController<Evento>();
+    _pendientes[id] = c;
+    return c.stream;
+  }
+
+  /// Pregunta por texto (con foto opcional). Devuelve los eventos en streaming.
+  (String, Stream<Evento>) preguntar(String texto,
+      {Uint8List? foto, String origen = 'telefono', String? proveedor}) {
+    final id = _nuevoId();
+    final s = _abrir(id);
+    final ok = _enviar({
+      't': 'pregunta',
+      'id': id,
+      'texto': texto,
+      'origen': origen,
+      if (proveedor != null && proveedor.isNotEmpty) 'proveedor': proveedor,
+      if (foto != null) 'foto': base64Encode(foto),
+    });
+    if (!ok) _falla(id, 'Sin conexion con la PC');
+    return (id, s);
+  }
+
+  /// Audio en vivo (PCM 16 kHz) desde los lentes. Llamar a audioFin() al terminar.
+  (String, Stream<Evento>) audioInicio({Uint8List? foto, String origen = 'halo', String? proveedor}) {
+    final id = _nuevoId();
+    final s = _abrir(id);
+    final ok = _enviar({
+      't': 'audio_inicio',
+      'id': id,
+      'origen': origen,
+      if (proveedor != null && proveedor.isNotEmpty) 'proveedor': proveedor,
+      if (foto != null) 'foto': base64Encode(foto),
+    });
+    if (!ok) _falla(id, 'Sin conexion con la PC');
+    return (id, s);
+  }
+
+  void audio(Uint8List pcm) => _canal?.sink.add(pcm);
+
+  void audioFin(String id) => _enviar({'t': 'audio_fin', 'id': id});
+
+  void cancelar(String id) => _enviar({'t': 'cancelar', 'id': id});
+
+  void _falla(String id, String msg) {
+    final c = _pendientes.remove(id);
+    if (c == null) return;
+    scheduleMicrotask(() {
+      c.add(Evento('error', {'mensaje': msg}));
+      c.close();
+    });
+  }
+
+  // ------------------------------------------------------------------ REST
+  Future<dynamic> get(String ruta, [Map<String, String>? q]) async {
+    final r = await http.get(_http(ruta, q), headers: _cabeceras).timeout(const Duration(seconds: 20));
+    return _respuesta(r);
+  }
+
+  Future<dynamic> put(String ruta, Map<String, dynamic> datos) async {
+    final r = await http.put(_http(ruta), headers: _cabeceras, body: jsonEncode(datos))
+        .timeout(const Duration(seconds: 20));
+    return _respuesta(r);
+  }
+
+  Future<dynamic> post(String ruta, Map<String, dynamic> datos, {Duration? espera}) async {
+    final r = await http.post(_http(ruta), headers: _cabeceras, body: jsonEncode(datos))
+        .timeout(espera ?? const Duration(seconds: 20));
+    return _respuesta(r);
+  }
+
+  Future<dynamic> borrar(String ruta) async {
+    final r = await http.delete(_http(ruta), headers: _cabeceras).timeout(const Duration(seconds: 20));
+    return _respuesta(r);
+  }
+
+  dynamic _respuesta(http.Response r) {
+    final cuerpo = utf8.decode(r.bodyBytes);
+    if (r.statusCode >= 400) {
+      String msg = cuerpo;
+      try {
+        final d = jsonDecode(cuerpo);
+        msg = (d['detail'] ?? d['error'] ?? cuerpo).toString();
+      } catch (_) {}
+      throw Exception(msg);
+    }
+    return cuerpo.isEmpty ? null : jsonDecode(cuerpo);
+  }
+
+  String urlFoto(String nombre) => '${ajustes.servidor}/fotos/$nombre?token=${ajustes.token}';
+
+  /// Actualiza la lista de proveedores tras cambiar la configuracion.
+  void actualizarProveedores(Map<String, dynamic> publico) {
+    proveedores = Map<String, dynamic>.from(publico['proveedores'] ?? proveedores);
+    principal = publico['principal'] as String? ?? principal;
+    notifyListeners();
+  }
+}

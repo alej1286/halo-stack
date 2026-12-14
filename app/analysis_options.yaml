@@ -1,0 +1,11 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+  errors:
+    unused_import: warning
+
+linter:
+  rules:
+    avoid_print: false

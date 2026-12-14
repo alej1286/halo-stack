@@ -1,0 +1,204 @@
+"""Pruebas del cerebro con un Ollama falso (streaming) y Whisper falso."""
+import asyncio
+import base64
+import io
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from cerebro import mantenimiento
+from cerebro.config import Config
+from cerebro.embeddings import Embeddings
+from cerebro.servidor import Estado, crear_app, ip_permitida
+
+PEDIDOS = []
+
+
+class OllamaFalso(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        b = json.dumps({"models": [{"name": "qwen3.5:9b"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_POST(self):
+        cuerpo = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        PEDIDOS.append(cuerpo)
+        ultimo = cuerpo["messages"][-1]["content"]
+        if "extrae SOLO" in ultimo.lower() or "Extrae SOLO" in ultimo:
+            texto = '["El usuario tiene un perro llamado Max"]'
+        elif "Resume en un parrafo" in ultimo:
+            texto = "El usuario pregunto por el clima y su perro."
+        elif cuerpo["messages"][-1].get("images"):
+            texto = "<think>mirando</think>Veo una taza roja."
+        else:
+            texto = "<think>pensando...</think>Hola, ¿en qué te ayudo?"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.end_headers()
+        for i in range(0, len(texto), 5):
+            self.wfile.write((json.dumps({"message": {"content": texto[i:i + 5]}, "done": False}) + "\n").encode())
+            self.wfile.flush()
+        self.wfile.write((json.dumps({"message": {"content": ""}, "done": True}) + "\n").encode())
+
+
+class WhisperFalso:
+    def __init__(self):
+        self.recibido = 0
+
+    async def precargar(self):
+        pass
+
+    async def transcribir(self, pcm):
+        self.recibido = len(pcm)
+        return "Mi perro se llama Max, ¿qué tal el clima?"
+
+
+@pytest.fixture
+def entorno(tmp_path, monkeypatch):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), OllamaFalso)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setenv("HALO_STACK_DIR", str(tmp_path))
+    cfg = Config()
+    cfg["proveedores"]["local"]["url"] = f"http://127.0.0.1:{srv.server_port}"
+    cfg["memoria"]["embeddings"] = "prueba:hash"
+    cfg["memoria"]["minutos_de_contexto"] = 0
+    whisper = WhisperFalso()
+    est = Estado(cfg, Embeddings("prueba:hash"), whisper)
+    app = crear_app(est, tareas_fondo=False)
+    yield cfg, est, TestClient(app), whisper
+    srv.shutdown()
+
+
+def recibir_hasta_fin(ws):
+    eventos = []
+    while True:
+        e = json.loads(ws.receive_text())
+        eventos.append(e)
+        if e["t"] in ("fin", "error", "cancelado"):
+            return eventos
+
+
+def test_red_permitida():
+    assert ip_permitida("100.101.5.3", "tailscale")
+    assert ip_permitida("127.0.0.1", "tailscale")
+    assert not ip_permitida("192.168.1.20", "tailscale")
+    assert ip_permitida("192.168.1.20", "tailscale+lan")
+    assert not ip_permitida("8.8.8.8", "tailscale+lan")
+
+
+def test_token(entorno):
+    cfg, est, c, _ = entorno
+    assert c.get("/salud").status_code == 200
+    assert c.get("/estado").status_code == 401
+    assert c.get("/estado", headers={"Authorization": "Bearer malo"}).status_code == 401
+    r = c.get("/estado", headers={"Authorization": f"Bearer {cfg['servidor']['token']}"})
+    assert r.status_code == 200 and r.json()["principal"] == "local"
+    assert "api_key" not in json.dumps(r.json()["proveedores"]["openai"]).replace("api_key_final", "").replace(
+        "tiene_api_key", "")
+
+
+def test_pregunta_streaming_y_memoria(entorno):
+    cfg, est, c, _ = entorno
+    tok = cfg["servidor"]["token"]
+    with c.websocket_connect(f"/ws?token={tok}") as ws:
+        hola = json.loads(ws.receive_text())
+        assert hola["t"] == "hola" and hola["proveedores"]["local"]["listo"]
+        ws.send_text(json.dumps({"t": "pregunta", "id": "1", "texto": "hola, mi perro se llama Max"}))
+        ev = recibir_hasta_fin(ws)
+        deltas = [e for e in ev if e["t"] == "delta"]
+        assert len(deltas) > 1, "deberia llegar en varios trozos"
+        assert ev[-1]["texto"] == "Hola, ¿en qué te ayudo?"  # sin <think>
+        # comando de memoria
+        ws.send_text(json.dumps({"t": "pregunta", "id": "2", "texto": "Recuerda que mi esposa se llama Ana"}))
+        ev = recibir_hasta_fin(ws)
+        assert ev[-1]["texto"].startswith("Anotado")
+    # aprendizaje en segundo plano
+    asyncio.run(asyncio.sleep(0))
+    for _ in range(50):
+        textos = [m["texto"] for m in est.mem.listar()]
+        if any("Max" in t for t in textos):
+            break
+        time.sleep(0.05)
+    textos = [m["texto"] for m in est.mem.listar()]
+    assert any("Ana" in t for t in textos)
+    # busqueda
+    h = {"Authorization": f"Bearer {tok}"}
+    r = c.get("/memorias", params={"q": "como se llama mi esposa"}, headers=h).json()
+    assert r["memorias"] and "Ana" in r["memorias"][0]["texto"]
+    # la memoria se usa en el contexto
+    with c.websocket_connect(f"/ws?token={tok}") as ws:
+        ws.receive_text()
+        ws.send_text(json.dumps({"t": "pregunta", "id": "3", "texto": "¿Cómo se llama mi esposa?"}))
+        recibir_hasta_fin(ws)
+    assert "Ana" in PEDIDOS[-1]["messages"][0]["content"]
+    assert PEDIDOS[-1]["keep_alive"] == -1 and PEDIDOS[-1]["think"] is False
+
+
+def test_audio_y_foto(entorno):
+    cfg, est, c, whisper = entorno
+    buf = io.BytesIO()
+    Image.new("RGB", (2000, 1500), (200, 10, 10)).save(buf, "JPEG")
+    foto = base64.b64encode(buf.getvalue()).decode()
+    with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
+        ws.receive_text()
+        ws.send_text(json.dumps({"t": "audio_inicio", "id": "a1", "origen": "halo", "foto": foto}))
+        for _ in range(10):
+            ws.send_bytes(b"\x00\x01" * 1600)
+        ws.send_text(json.dumps({"t": "audio_fin", "id": "a1"}))
+        ev = recibir_hasta_fin(ws)
+    assert whisper.recibido == 32000
+    assert ev[0]["t"] == "transcripcion"
+    assert ev[-1]["texto"] == "Veo una taza roja."
+    fotos = list(est.mem.fotos.glob("*.webp"))
+    assert fotos and max(Image.open(fotos[0]).size) == 1024
+    con_foto = [p for p in PEDIDOS if p["messages"][-1].get("images")]
+    assert "lentes" in con_foto[-1]["messages"][0]["content"]  # estilo corto para Halo
+
+
+def test_dedupe_y_olvidar(entorno):
+    _, est, _, _ = entorno
+    m = est.mem
+
+    async def go():
+        a = await m.agregar("Mi hijo se llama Carlos", origen="usuario")
+        b = await m.agregar("Mi hijo se llama Carlos.", origen="auto")
+        assert a and b is None
+        borrados = await m.olvidar("hijo Carlos")
+        assert borrados and not m.listar()
+
+    asyncio.run(go())
+
+
+def test_mantenimiento_compacta(entorno):
+    cfg, est, c, _ = entorno
+    m = est.mem
+    viejo = time.time() - 90 * 86400
+    for i in range(30):
+        m.guardar_intercambio(f"pregunta {i} sobre mi perro", "respuesta", "telefono", "local")
+    with m._lock:
+        m.db.execute("UPDATE conversaciones SET ts=?", (viejo,))
+    rep = asyncio.run(mantenimiento.ejecutar(cfg, m, est.asistente))
+    assert rep["dias_resumidos"] == 1 and rep["conversaciones_borradas"] == 30
+    diarios = m.listar(tipo="diario")
+    assert diarios and "perro" in diarios[0]["texto"]
+    assert list((cfg.carpeta / "respaldos").glob("memoria-*.db"))
+
+
+def test_config_api_keys(entorno):
+    cfg, est, c, _ = entorno
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    r = c.put("/config/proveedor/groq", json={"api_key": "gsk_123456789abcd", "modelo": "llama-x"}, headers=h).json()
+    assert r["proveedores"]["groq"]["listo"] and r["proveedores"]["groq"]["api_key_final"] == "abcd"
+    assert Config(cfg.ruta)["proveedores"]["groq"]["api_key"] == "gsk_123456789abcd"  # persistido
+    assert c.put("/config/principal", json={"nombre": "openai"}, headers=h).status_code == 400
+    assert c.put("/config/principal", json={"nombre": "groq"}, headers=h).json()["principal"] == "groq"
