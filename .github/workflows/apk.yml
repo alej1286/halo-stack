@@ -1,0 +1,84 @@
+name: Compilar APK
+
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", "tools/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # misma llave de firma entre compilaciones: las actualizaciones se instalan encima
+      - name: Llave de depuracion estable
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: halo-stack-llave-debug-v1
+
+      - name: Generar proyecto Android
+        working-directory: app
+        run: flutter create --org com.alejandro --project-name halo_stack --platforms android .
+
+      - name: Llave de firma
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/halo.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/halo.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Ajustar Android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: python3 tools/parchar_android.py app
+
+      - name: Dependencias
+        working-directory: app
+        run: flutter pub get
+
+      - name: Revisar codigo
+        working-directory: app
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Compilar
+        working-directory: app
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: flutter build apk --release --target-platform android-arm64 --build-number ${{ github.run_number }}
+
+      - name: Nombre del APK
+        run: cp app/build/app/outputs/flutter-apk/app-release.apk HaloStack-${{ github.run_number }}.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaloStack-apk
+          path: HaloStack-${{ github.run_number }}.apk
+
+      - name: Publicar version
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: app-${{ github.run_number }}
+          name: Halo Stack app ${{ github.run_number }}
+          files: HaloStack-${{ github.run_number }}.apk
+          make_latest: true
