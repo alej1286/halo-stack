@@ -81,14 +81,16 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   @override
   void initState() {
     super.initState();
-    _det = DetectorVoz(silencioFin: Duration(milliseconds: (widget.s.ajustes.pausaLlamada * 1000).round()))
-      ..alEmpezar = _alEmpezar
-      ..alConfirmar = _alConfirmar
-      ..alAudio = (t) => _grabando?.add(t)
-      ..alTerminar = _alTerminar
-      ..alNivel = (n) {
-        if ((n - _nivel).abs() > 0.05 && mounted) setState(() => _nivel = n);
-      };
+    _det = DetectorVoz(silencioFin: Duration(milliseconds: (widget.s.ajustes.pausaLlamada * 1000).round()));
+    _det.alEmpezar = _alEmpezar;
+    _det.alConfirmar = _alConfirmar;
+    _det.alAudio = (t) {
+      _grabando?.add(t);
+    };
+    _det.alTerminar = _alTerminar;
+    _det.alNivel = (n) {
+      if ((n - _nivel).abs() > 0.05 && mounted) setState(() => _nivel = n);
+    };
     WakelockPlus.enable().catchError((_) {});
     WidgetsBinding.instance.addPostFrameCallback((_) => _empezar());
   }
