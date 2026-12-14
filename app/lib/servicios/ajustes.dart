@@ -15,6 +15,8 @@ class Ajustes extends ChangeNotifier {
   bool get hablarRespuestas => _p.getBool('hablar') ?? false;
   bool get segundoPlano => _p.getBool('segundo_plano') ?? true;
   String get proveedor => _p.getString('proveedor') ?? '';
+  /// Modelo para las llamadas ('' = el mas rapido disponible).
+  String get proveedorLlamada => _p.getString('proveedor_llamada') ?? '';
   double get velocidadVoz => _p.getDouble('velocidad_voz') ?? 0.55;
   int get gananciaMic => _p.getInt('ganancia_mic') ?? 0;
   String? get ultimoHalo => _p.getString('ultimo_halo');
@@ -58,6 +60,25 @@ class Ajustes extends ChangeNotifier {
 
   Future<void> setSegundoPlano(bool v) async {
     await _p.setBool('segundo_plano', v);
+    notifyListeners();
+  }
+
+  /// Llamadas que terminaron sin conexion: se guardan sus recuerdos al reconectar.
+  List<double> get llamadasPendientes =>
+      (_p.getStringList('llamadas_pendientes') ?? []).map(double.tryParse).whereType<double>().toList();
+
+  Future<void> agregarLlamadaPendiente(double desde) async {
+    final l = (_p.getStringList('llamadas_pendientes') ?? [])..add('$desde');
+    await _p.setStringList('llamadas_pendientes', l.length > 20 ? l.sublist(l.length - 20) : l);
+  }
+
+  Future<void> quitarLlamadaPendiente(double desde) async {
+    final l = (_p.getStringList('llamadas_pendientes') ?? [])..removeWhere((x) => double.tryParse(x) == desde);
+    await _p.setStringList('llamadas_pendientes', l);
+  }
+
+  Future<void> setProveedorLlamada(String v) async {
+    await _p.setString('proveedor_llamada', v);
     notifyListeners();
   }
 

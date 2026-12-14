@@ -88,6 +88,8 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura):
         "keep_alive": -1,  # el modelo se queda cargado en la GPU: respuestas al instante
         "options": {**_opciones_ollama(p), "num_predict": max_tokens, "temperature": temperatura},
     }
+    if p.get("_formato"):
+        cuerpo["format"] = p["_formato"]
     limpiar = _SinPensamiento()
     async with _http.stream("POST", f"{p['url'].rstrip('/')}/api/chat", json=cuerpo) as r:
         if r.status_code >= 400:

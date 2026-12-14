@@ -337,6 +337,19 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         enlaces.pop(codigo, None)
         return await memoria_importar(request, modo)
 
+    @app.post("/llamada/fin")
+    async def llamada_fin(datos: dict = Body(...)):
+        """El telefono colgo: se resume la llamada y se guardan los hechos que contaste."""
+        try:
+            desde = float(datos["desde"])
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(400, "falta 'desde' (segundos epoch del inicio de la llamada)")
+        hasta = float(datos["hasta"]) if datos.get("hasta") else None
+        try:
+            return await estado.asistente.cerrar_llamada(desde, hasta)
+        except proveedores.ErrorProveedor as e:
+            raise HTTPException(503, f"no pude resumir la llamada ahora: {e}")
+
     @app.post("/mantenimiento")
     async def mantenimiento_ya():
         return await mantenimiento.ejecutar(cfg, estado.mem, estado.asistente)

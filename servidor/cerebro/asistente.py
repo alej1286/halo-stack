@@ -20,7 +20,30 @@ ESTILO = {
     "voz": "La respuesta se va a leer en voz alta: 1 o 2 frases naturales, sin listas ni markdown.",
     "telefono": ("Responde en 1 o 2 frases cortas y directas, sin markdown ni negritas, "
                  "salvo que el usuario pida detalle, pasos o una lista."),
+    "llamada": ("Estas en una llamada de voz con el usuario. Habla en espanol latino natural y calido, como "
+                "una persona por telefono: 1 o 2 frases cortas, sin listas, sin markdown, sin emojis, sin "
+                "simbolos ni abreviaturas (escribe los numeros como se dicen si son cortos). Lo que dice el "
+                "usuario viene de reconocimiento de voz y puede tener errores: interpreta con sentido comun y, "
+                "si de verdad no se entiende, pide que lo repita. Puedes terminar con una pregunta corta "
+                "para seguir la conversacion cuando venga al caso."),
 }
+
+PROMPT_LLAMADA = """Transcripcion de una llamada de voz entre el usuario y su asistente ({fecha}, {minutos} min).
+Lo del usuario viene de reconocimiento de voz y puede tener errores.
+
+Devuelve JSON con:
+"resumen": 1 o 2 frases en tercera persona con lo que se hablo (temas, decisiones, pendientes).
+"hechos": SOLO hechos duraderos que el usuario conto de si mismo, su familia, su trabajo, sus planes o
+sus gustos, en frases cortas en tercera persona ("El usuario ..."). Nada que solo dijo el asistente,
+nada pasajero. Si no hay, [].
+
+Ya se sabe (no repetir):
+{conocidos}
+
+Llamada:
+{charla}
+
+Responde solo el JSON: {{"resumen": "...", "hechos": ["..."]}}"""
 
 PROMPT_APRENDER = """Del siguiente intercambio, extrae SOLO hechos duraderos que el usuario dijo
 sobre si mismo, su familia, su trabajo, sus planes o sus preferencias, que sirvan dentro de
@@ -101,7 +124,8 @@ class Asistente:
                "ms_contexto": ms_contexto, "ms_busqueda": getattr(self, "ms_busqueda", 0)}
 
         self._ultima = time.monotonic()
-        if self.cfg["memoria"].get("aprender", True) and PERSONAL.search(plano(pregunta)):
+        # en una llamada se aprende de toda la conversacion al colgar (mejor contexto, menos GPU)
+        if origen != "llamada" and self.cfg["memoria"].get("aprender", True) and PERSONAL.search(plano(pregunta)):
             self._pendientes.append((pregunta, respuesta))
             self.despertar()
 
@@ -142,12 +166,15 @@ class Asistente:
         mensajes.append({"role": "user", "content": f"[contexto]\n{contexto}\n[/contexto]\n\n{pregunta}"})
         return mensajes
 
-    async def completar(self, prompt: str, max_tokens: int = 400) -> str:
-        """Llamada simple (sin streaming hacia afuera) al modelo principal local."""
+    async def completar(self, prompt: str, max_tokens: int = 400, formato: str | None = None) -> str:
+        """Llamada simple (sin streaming hacia afuera) al modelo principal local.
+        formato="json" obliga al modelo local a responder solo JSON (mas rapido y sin errores)."""
         locales = {k: v for k, v in self.cfg.proveedores_activos().items() if v["tipo"] == "ollama"}
         p = locales.get(self.cfg["modelo"]["principal"]) or next(iter(locales.values()), None)
         if p is None:
             _, p = self.proveedor(None)
+        elif formato:
+            p = {**p, "_formato": formato}
         partes = [t async for t in proveedores.responder(p, [{"role": "user", "content": prompt}], None,
                                                            max_tokens, 0.1)]
         return "".join(partes)
@@ -196,6 +223,67 @@ class Asistente:
             print(f"[grafo] no pude enlazar el recuerdo {recuerdo}: {e}")
             return False
 
+    async def cerrar_llamada(self, desde: float, hasta: float | None = None) -> dict:
+        """Al colgar: lee toda la llamada y guarda un resumen + los hechos duraderos."""
+        hasta = hasta or time.time()
+        clave = f"llamada:{int(desde)}"
+        if not hasattr(self, "_llamadas"):
+            self._llamadas: dict[str, asyncio.Task] = {}
+        tarea = self._llamadas.get(clave)
+        if tarea is None or (tarea.done() and (tarea.cancelled() or tarea.exception())):
+            # colgar dos veces no duplica nada; si fallo antes, se reintenta
+            tarea = asyncio.create_task(self._procesar_llamada(desde, hasta))
+            self._llamadas[clave] = tarea
+            for viejo in list(self._llamadas)[:-20]:
+                if self._llamadas[viejo].done():
+                    del self._llamadas[viejo]
+        return await asyncio.shield(tarea)  # si el telefono se va, igual termina
+
+    async def _procesar_llamada(self, desde: float, hasta: float) -> dict:
+        with self.mem._lock:
+            turnos = [dict(f) for f in self.mem.db.execute(
+                "SELECT ts, pregunta, respuesta FROM conversaciones WHERE origen='llamada' AND ts >= ? AND ts <= ? "
+                "ORDER BY ts", (desde - 5, hasta + 60))]
+        rep = {"turnos": len(turnos), "recuerdos_nuevos": 0, "resumen": None, "hechos": []}
+        if not turnos:
+            return rep
+        minutos = max(1, round((turnos[-1]["ts"] - desde) / 60))
+        fecha = datetime.fromtimestamp(desde)
+        texto_usuario = " ".join(t["pregunta"] for t in turnos)[-2000:]
+        conocidos = await self.mem.buscar(texto_usuario, k=10)
+        lineas = [f"Usuario: {t['pregunta'][:400]}\nAsistente: {t['respuesta'][:300]}" for t in turnos]
+        trozos, actual = [], ""
+        for linea in lineas:  # partes de ~6000 caracteres para no pasarse del contexto del modelo
+            if actual and len(actual) + len(linea) > 6000:
+                trozos.append(actual)
+                actual = ""
+            actual += linea + "\n"
+        trozos.append(actual)
+        resumenes: list[str] = []
+        hechos: list[str] = []
+        for charla in trozos:
+            salida = await self.completar(PROMPT_LLAMADA.format(
+                fecha=f"{DIAS[fecha.weekday()]} {fecha:%d/%m/%Y %H:%M}", minutos=minutos,
+                conocidos="\n".join(f"- {r['texto']}" for r in conocidos) or "(nada)", charla=charla),
+                max_tokens=400, formato="json")
+            datos = _leer_objeto(salida)
+            if isinstance(datos.get("resumen"), str) and datos["resumen"].strip():
+                resumenes.append(datos["resumen"].strip())
+            hechos += [str(h).strip() for h in datos.get("hechos") or [] if isinstance(h, str) and h.strip()]
+        for h in hechos[:12]:
+            if await self.mem.agregar(h, origen="auto"):
+                rep["recuerdos_nuevos"] += 1
+        if resumenes and (hechos or len(turnos) >= 3):
+            resumen = " ".join(resumenes)[:600]
+            rid = await self.mem.agregar(f"Llamada del {fecha:%d/%m/%Y %H:%M} ({minutos} min): {resumen}",
+                                         origen="auto", tipo="nota")
+            if rid:
+                rep["recuerdos_nuevos"] += 1
+            rep["resumen"] = resumen
+        rep["hechos"] = hechos[:12]
+        self.despertar()  # enlazar lo nuevo al grafo
+        return rep
+
     async def _aprender(self, pregunta: str, respuesta: str):
         try:
             conocidos = await self.mem.buscar(pregunta, k=8)
@@ -213,6 +301,17 @@ class Asistente:
     async def terminar(self):
         if self._vigilante and not self._vigilante.done():
             self._vigilante.cancel()
+
+
+def _leer_objeto(texto: str) -> dict:
+    a, b = texto.find("{"), texto.rfind("}")
+    if a == -1 or b <= a:
+        return {}
+    try:
+        d = json.loads(texto[a:b + 1])
+        return d if isinstance(d, dict) else {}
+    except json.JSONDecodeError:
+        return {}
 
 
 def leer_lista(texto: str) -> list[str]:
