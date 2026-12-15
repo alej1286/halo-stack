@@ -13,6 +13,7 @@ import 'servicios/ajustes.dart';
 import 'servicios/conexion.dart';
 import 'servicios/halo.dart';
 import 'servicios/segundo_plano.dart';
+import 'servicios/telefono.dart';
 import 'servicios/voz.dart';
 
 /// Todo lo que comparten las pantallas.
@@ -22,6 +23,7 @@ class Servicios {
   final Voz voz;
   final Halo halo;
   final actualizador = Actualizador();
+  final telefono = TelefonoNativo();
   Servicios(this.ajustes, this.conexion, this.voz, this.halo);
 }
 
@@ -90,6 +92,9 @@ class _InicioState extends State<Inicio> {
   StreamSubscription<Uri>? _enlaces;
   StreamSubscription<Map<String, dynamic>>? _avisos;
   StreamSubscription<String>? _sync;
+  StreamSubscription<Map<String, dynamic>>? _acciones;
+  StreamSubscription<Map<String, dynamic>>? _notificaciones;
+  bool _anunciado = false;
 
   @override
   void initState() {
@@ -99,6 +104,10 @@ class _InicioState extends State<Inicio> {
     widget.s.conexion.addListener(_revisarVersion);
     _avisos = widget.s.conexion.avisos.listen(_aviso);
     widget.s.actualizador.addListener(_refrescar);
+    // el celular hace lo que pide la PC (con tu "si" ya confirmado alla) y le cuenta lo que llega
+    _acciones = widget.s.conexion.acciones.listen(_accion);
+    _notificaciones = widget.s.telefono.notificaciones
+        .listen((n) => widget.s.conexion.mandar({'t': 'notificacion', ...n}));
     // la PC bajo una version nueva de GitHub: se instala sola
     _sync = widget.s.conexion.sincronizar.listen((que) {
       if (que == 'app') {
@@ -140,6 +149,8 @@ class _InicioState extends State<Inicio> {
   void dispose() {
     _avisos?.cancel();
     _sync?.cancel();
+    _acciones?.cancel();
+    _notificaciones?.cancel();
     _enlaces?.cancel();
     widget.s.actualizador.removeListener(_refrescar);
     widget.s.halo.removeListener(_haloCambio);
@@ -152,10 +163,34 @@ class _InicioState extends State<Inicio> {
     if (widget.s.conexion.estado == EstadoConexion.conectado && widget.s.ajustes.llamadasPendientes.isNotEmpty) {
       unawaited(LlamadaPantalla.guardarPendientes(widget.s));
     }
+    if (widget.s.conexion.estado != EstadoConexion.conectado) {
+      _anunciado = false;
+    } else if (!_anunciado) {
+      _anunciado = true;
+      unawaited(anunciarTelefono());
+    }
     if (kIsWeb || _revisado || widget.s.conexion.estado != EstadoConexion.conectado) return;
     _revisado = true;
     // al abrir la app: si la PC tiene una version nueva, se instala sola (si esta activado)
     await widget.s.actualizador.revisar(widget.s.conexion, instalarSola: widget.s.ajustes.actualizarSola);
+  }
+
+  Future<void> _accion(Map<String, dynamic> d) async {
+    final id = d['id'];
+    final tipo = d['tipo'] as String? ?? '';
+    final datos = Map<String, dynamic>.from(d)..removeWhere((k, _) => k == 't' || k == 'id' || k == 'tipo');
+    final r = await widget.s.telefono.ejecutar(tipo, datos);
+    widget.s.conexion.mandar({'t': 'accion_resultado', 'id': id, ...r});
+  }
+
+  /// Al conectar: la app le dice a la PC que puede hacer y le pasa los mensajes que llegaron mientras tanto.
+  Future<void> anunciarTelefono() async {
+    final t = widget.s.telefono;
+    if (!t.disponible) return;
+    widget.s.conexion.mandar({'t': 'telefono', 'capacidades': await t.capacidades()});
+    for (final n in await t.pendientes()) {
+      widget.s.conexion.mandar({'t': 'notificacion', ...n});
+    }
   }
 
   void _refrescar() {

@@ -69,6 +69,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.ContactsContract
+import android.provider.Settings
+import android.telephony.SmsManager
+import java.text.Normalizer
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -186,6 +192,113 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         }.start()
     }
 
+    // ---- el celular hace lo que pide la PC (despues de tu "si"): SMS, WhatsApp, llamar, Waze/Maps
+    private var canalTel: MethodChannel? = null
+
+    private fun permiso(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    private fun leeNotificaciones(): Boolean {
+        val lista = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
+        return lista.contains(packageName)
+    }
+
+    private fun puedeAbrir() = Settings.canDrawOverlays(this) || Puente.adelante
+
+    private fun capacidades(): List<String> {
+        val c = mutableListOf("navegar", "whatsapp")
+        if (permiso(android.Manifest.permission.READ_CONTACTS)) c.add("contacto")
+        if (permiso(android.Manifest.permission.SEND_SMS)) c.add("sms")
+        if (permiso(android.Manifest.permission.CALL_PHONE)) c.add("llamar")
+        if (leeNotificaciones()) c.add("mensajes")
+        return c
+    }
+
+    /** Abre otra app. Si Halo esta en segundo plano y Android no lo deja, deja un aviso para tocar. */
+    private fun abrir(intent: Intent, titulo: String): Map<String, Any> {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (puedeAbrir()) {
+            return try {
+                startActivity(intent); mapOf("ok" to true)
+            } catch (e: Exception) { mapOf("ok" to false, "detalle" to (e.message ?: "no se pudo abrir")) }
+        }
+        Puente.avisoParaAbrir(this, intent, titulo)
+        return mapOf("ok" to true, "aviso" to true)
+    }
+
+    private fun plano(t: String) = Normalizer.normalize(t.lowercase(), Normalizer.Form.NFD)
+        .replace(Regex("\\\\p{M}+"), "").trim()
+
+    private fun contacto(nombre: String): Map<String, Any> {
+        if (!permiso(android.Manifest.permission.READ_CONTACTS))
+            return mapOf("ok" to false, "detalle" to "Falta el permiso de contactos (Ajustes de Halo > Celular)")
+        val buscado = plano(nombre)
+        val hallados = linkedMapOf<String, String>()
+        contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
+            null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                val n = c.getString(0)
+                val num = c.getString(1)
+                if (n != null && num != null) {
+                    val p = plano(n)
+                    val coincide = p == buscado || p.contains(buscado) ||
+                        buscado.split(" ").all { it.isNotEmpty() && p.contains(it) }
+                    if (coincide && !hallados.containsKey(n)) hallados[n] = num
+                }
+            }
+        }
+        val exacto = hallados.entries.firstOrNull { plano(it.key) == buscado }
+        return when {
+            exacto != null -> mapOf("ok" to true, "nombre" to exacto.key, "numero" to exacto.value)
+            hallados.size == 1 -> hallados.entries.first().let { mapOf("ok" to true, "nombre" to it.key, "numero" to it.value) }
+            hallados.isEmpty() -> mapOf("ok" to false, "detalle" to "No encontre a '$nombre' en tus contactos")
+            else -> mapOf("ok" to false, "opciones" to hallados.entries.take(5).map { it.key + ": " + it.value })
+        }
+    }
+
+    private fun sms(numero: String, texto: String): Map<String, Any> {
+        if (!permiso(android.Manifest.permission.SEND_SMS))
+            return mapOf("ok" to false, "detalle" to "Falta el permiso de SMS (Ajustes de Halo > Celular)")
+        return try {
+            val sm = if (Build.VERSION.SDK_INT >= 31) getSystemService(SmsManager::class.java)
+                     else @Suppress("DEPRECATION") SmsManager.getDefault()
+            sm.sendMultipartTextMessage(numero, null, sm.divideMessage(texto), null, null)
+            mapOf("ok" to true)
+        } catch (e: Exception) { mapOf("ok" to false, "detalle" to (e.message ?: "no se pudo enviar")) }
+    }
+
+    private fun whatsapp(chat: String?, numero: String?, texto: String): Map<String, Any> {
+        if (!chat.isNullOrBlank()) {  // responder en el chat que te escribio: como desde el reloj
+            val r = Puente.responder(this, chat, texto)
+            if (r == null) return mapOf("ok" to true)
+            if (numero.isNullOrBlank()) return mapOf("ok" to false, "detalle" to r)
+        }
+        if (numero.isNullOrBlank()) return mapOf("ok" to false, "detalle" to "Falta el numero")
+        val digitos = numero.filter { it.isDigit() }.let { if (it.length == 10) "1$it" else it }
+        val i = Intent(Intent.ACTION_VIEW,
+            Uri.parse("https://api.whatsapp.com/send?phone=$digitos&text=" + Uri.encode(texto)))
+        i.setPackage("com.whatsapp")
+        val r = abrir(i, "Toca para abrir WhatsApp con tu mensaje")
+        return if (r["ok"] == true) r + mapOf("abierto" to true) else r
+    }
+
+    private fun llamar(numero: String): Map<String, Any> {
+        if (!permiso(android.Manifest.permission.CALL_PHONE))
+            return mapOf("ok" to false, "detalle" to "Falta el permiso de llamadas (Ajustes de Halo > Celular)")
+        return abrir(Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(numero))), "Toca para llamar")
+    }
+
+    private fun navegar(destino: String, app: String?): Map<String, Any> {
+        val q = Uri.encode(destino)
+        val i = if (app == "maps") Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$q")).setPackage("com.google.android.apps.maps")
+                else Intent(Intent.ACTION_VIEW, Uri.parse("https://waze.com/ul?q=$q&navigate=yes")).setPackage("com.waze")
+        if (i.resolveActivity(packageManager) == null) {  // sin la app: el navegador o cualquier mapa
+            i.setPackage(null)
+            if (app != "maps") i.data = Uri.parse("geo:0,0?q=$q")
+        }
+        return abrir(i, "Toca para abrir la ruta a $destino")
+    }
+
     private fun am() = getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     private fun silenciar(si: Boolean) {
@@ -280,6 +393,30 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                 else -> result.notImplemented()
             }
         }
+        canalTel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/telefono")
+        Puente.canal = canalTel
+        canalTel!!.setMethodCallHandler { call, result ->
+            fun t(k: String) = call.argument<String>(k) ?: ""
+            when (call.method) {
+                "capacidades" -> result.success(capacidades())
+                "contacto" -> result.success(contacto(t("nombre")))
+                "sms" -> result.success(sms(t("numero"), t("texto")))
+                "whatsapp" -> result.success(whatsapp(call.argument<String>("chat"), call.argument<String>("numero"), t("texto")))
+                "llamar" -> result.success(llamar(t("numero")))
+                "navegar" -> result.success(navegar(t("destino"), call.argument<String>("app")))
+                "pendientes" -> result.success(Puente.sacarPendientes())
+                "permisosEspeciales" -> result.success(mapOf("notificaciones" to leeNotificaciones(),
+                    "superponer" to Settings.canDrawOverlays(this)))
+                "abrirAjuste" -> {
+                    val i = if (t("cual") == "superponer")
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                    else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                    try { startActivity(i) } catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
         canalAct = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/actualizar")
         canalAct!!.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -289,7 +426,13 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        Puente.adelante = true
+    }
+
     override fun onPause() {
+        Puente.adelante = false
         silenciar(false)
         super.onPause()
     }
@@ -298,6 +441,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         silenciar(false)
         modoLlamada(false)
         if (receptorListo) try { unregisterReceiver(receptor) } catch (_: Exception) {}
+        if (Puente.canal === canalTel) Puente.canal = null
         super.onDestroy()
     }
 }
@@ -334,6 +478,112 @@ class Actualizada : BroadcastReceiver() {
     }
 }
 ''' % ns
+notificaciones = '''package %s
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import io.flutter.plugin.common.MethodChannel
+import java.text.Normalizer
+
+/** Lo que comparten la actividad y el lector de notificaciones. */
+object Puente {
+    @Volatile var canal: MethodChannel? = null
+    @Volatile var adelante = false
+    private val pendientes = mutableListOf<Map<String, Any>>()
+    private val respuestas = linkedMapOf<String, Notification.Action>()  // chat -> boton "responder"
+    private val principal = Handler(Looper.getMainLooper())
+
+    private fun plano(t: String) = Normalizer.normalize(t.lowercase(), Normalizer.Form.NFD)
+        .replace(Regex("\\\\p{M}+"), "").trim()
+
+    @Synchronized fun guardarRespuesta(chat: String, a: Notification.Action) {
+        respuestas.remove(chat)
+        respuestas[chat] = a
+        while (respuestas.size > 60) respuestas.remove(respuestas.keys.first())
+    }
+
+    fun nuevo(d: Map<String, Any>) {
+        principal.post {
+            val c = canal
+            if (c != null) c.invokeMethod("notificacion", d)
+            else synchronized(pendientes) { pendientes.add(d); if (pendientes.size > 50) pendientes.removeAt(0) }
+        }
+    }
+
+    fun sacarPendientes(): List<Map<String, Any>> = synchronized(pendientes) { val l = pendientes.toList(); pendientes.clear(); l }
+
+    /** Responde en un chat de WhatsApp con el boton "responder" de su notificacion. Devuelve null si salio bien. */
+    @Synchronized fun responder(ctx: Context, chat: String, texto: String): String? {
+        val buscado = plano(chat)
+        val entrada = respuestas.entries.lastOrNull { plano(it.key) == buscado }
+            ?: respuestas.entries.lastOrNull { plano(it.key).contains(buscado) || buscado.contains(plano(it.key)) }
+            ?: return "No tengo un mensaje reciente de $chat para responder (o falta activar 'Leer y responder mensajes')"
+        val a = entrada.value
+        val entradas = a.remoteInputs ?: return "Ese chat no permite responder desde la notificacion"
+        return try {
+            val i = Intent()
+            val datos = Bundle()
+            for (r in entradas) datos.putCharSequence(r.resultKey, texto)
+            RemoteInput.addResultsToIntent(entradas, i, datos)
+            a.actionIntent.send(ctx, 0, i)
+            null
+        } catch (e: Exception) { "No se pudo responder: " + (e.message ?: e.toString()) }
+    }
+
+    /** Android no deja abrir apps desde segundo plano: un aviso que abre la app al tocarlo. */
+    fun avisoParaAbrir(ctx: Context, intent: Intent, titulo: String) {
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26)
+            nm.createNotificationChannel(NotificationChannel("halo_acciones", "Acciones de Halo", NotificationManager.IMPORTANCE_HIGH))
+        val pi = PendingIntent.getActivity(ctx, (System.currentTimeMillis() %% 100000).toInt(), intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(ctx, "halo_acciones")
+                 else @Suppress("DEPRECATION") Notification.Builder(ctx))
+            .setSmallIcon(ctx.applicationInfo.icon)
+            .setContentTitle("Halo Stack")
+            .setContentText(titulo)
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        try { nm.notify(4300 + (System.currentTimeMillis() %% 100).toInt(), n) } catch (_: SecurityException) {}
+    }
+}
+
+/** Lee las notificaciones de WhatsApp y SMS (con tu permiso) para contarte que llego y poder responder. */
+class Notificaciones : NotificationListenerService() {
+    private val apps = mapOf(
+        "com.whatsapp" to "whatsapp", "com.whatsapp.w4b" to "whatsapp",
+        "com.samsung.android.messaging" to "sms", "com.google.android.apps.messaging" to "sms")
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        val app = apps[sbn.packageName] ?: return
+        val n = sbn.notification ?: return
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        val ex = n.extras ?: return
+        val titulo = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
+        val texto = ex.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: return
+        val grupo = ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
+        // en grupos el titulo suele ser "Grupo: Persona"
+        val chat = grupo ?: titulo.substringBefore(": ").substringBefore(" (")
+        val de = if (grupo != null) titulo.substringAfter(": ", titulo) else chat
+        if (texto.isBlank() || chat.isBlank()) return
+        n.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true }?.let { Puente.guardarRespuesta(chat, it) }
+        Puente.nuevo(mapOf("app" to app, "chat" to chat, "de" to de, "texto" to texto,
+            "cuando" to (sbn.postTime / 1000.0)))
+    }
+}
+''' % ns
 principal = app / "android" / "app" / "src" / "main"
 destinos = list(principal.rglob("MainActivity.kt")) + list(principal.rglob("MainActivity.java"))
 for d in destinos:
@@ -342,4 +592,5 @@ carpeta = principal.joinpath("kotlin", *ns.split("."))
 carpeta.mkdir(parents=True, exist_ok=True)
 (carpeta / "MainActivity.kt").write_text(actividad)
 (carpeta / "Actualizada.kt").write_text(actualizada)
+(carpeta / "Notificaciones.kt").write_text(notificaciones)
 print("MainActivity escrita en", carpeta)

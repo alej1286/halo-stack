@@ -7,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../main.dart';
 import '../servicios/conexion.dart';
 import '../servicios/halo.dart';
+import 'celular_tarjeta.dart';
 import 'google_tarjeta.dart';
 
 class AjustesPantalla extends StatefulWidget {
@@ -334,6 +335,9 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         const SizedBox(height: 12),
       ],
       if (!kIsWeb) ...[
+        Text('Celular (mensajes, llamadas, Waze)', style: titulo),
+        CelularTarjeta(widget.s),
+        const SizedBox(height: 12),
         Text('Actualizaciones', style: titulo),
         Card(
           child: Column(children: [
