@@ -67,12 +67,20 @@ DEFAULTS: dict = {
         "copias_seguridad": 3,
         "hora_mantenimiento": 3,
     },
+    "herramientas": {
+        "internet": True,            # buscar_web y leer_pagina
+        "google": True,              # Gmail, Calendar y Drive (si conectas tu cuenta)
+        "brave_api_key": "",         # opcional: busqueda mas estable (gratis 2000 al mes)
+    },
     "voz": {
         "whisper": "large-v3-turbo",  # el que mejor entiende espanol; en la GPU tarda ~0.3 s
         "whisper_cpu": "small",       # respaldo si la GPU no esta disponible
         "dispositivo": "auto",        # auto = GPU si se puede, si no CPU
         "idioma": "es",
         "beam": 1,
+        "voz_pc": True,               # voz natural de la PC (Kokoro) en las llamadas
+        "kokoro_voz": "ef_dora",      # ef_dora, em_alex, em_santa
+        "velocidad": 1.05,
     },
 }
 

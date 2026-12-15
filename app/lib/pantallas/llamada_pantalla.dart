@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../main.dart';
 import '../servicios/conexion.dart';
 import '../servicios/microfono.dart';
+import '../servicios/reproductor.dart';
 
 enum _Fase { iniciando, escuchando, pensando, hablando, silenciada, reconectando, guardando, terminada }
 
@@ -50,6 +52,9 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   final List<_Turno> _turnos = [];
   final _scroll = ScrollController();
   final _mic = Microfono();
+  final _rep = Reproductor(); // voz natural de la PC
+  int _turnoRep = 0;
+  Map<String, dynamic>? _vozCfg;
   late final DetectorVoz _det;
   Timer? _vigia;
   String? _aviso;
@@ -78,6 +83,23 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
 
   Conexion get _c => widget.s.conexion;
 
+  bool get _usaPc => _c.vozPc && widget.s.ajustes.vozPc && _c.estado == EstadoConexion.conectado;
+
+  /// Suena algo ahora mismo (voz de la PC o del telefono).
+  bool get _sonando => _rep.sonando || widget.s.voz.hablando;
+
+  /// Hay voz sonando o por llegar.
+  bool get _hablandoAhora => _rep.hablando || widget.s.voz.hablando;
+
+  void _audio(Evento ev) {
+    if (ev.tipo == 'audio') {
+      final pcm = base64Decode(ev.datos['pcm'] as String);
+      _rep.agregar(_turnoRep, ev.datos['n'] as int, pcm, (ev.datos['tasa'] as num?)?.toInt() ?? 24000);
+    } else if (ev.tipo == 'audio_fin') {
+      _rep.terminar(_turnoRep, (ev.datos['n'] as num?)?.toInt() ?? 0);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -100,6 +122,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     _vigia?.cancel();
     if (_activa) unawaited(_colgar(desdeDispose: true));
     unawaited(_mic.liberar());
+    unawaited(_rep.liberar());
     WakelockPlus.disable().catchError((_) {});
     super.dispose();
   }
@@ -148,7 +171,21 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     _det
       ..reiniciar()
       ..estricto = true;
-    unawaited(widget.s.voz.hablar(texto));
+    if (_usaPc) {
+      _turnoRep = _rep.empezar();
+      final (_, eventos) = _c.decir(texto);
+      eventos.listen(_audio, onError: (_) {});
+    } else {
+      unawaited(widget.s.voz.hablar(texto));
+    }
+  }
+
+  Future<void> _decirYEsperar(String texto) async {
+    _decir(texto);
+    await Future.delayed(const Duration(milliseconds: 300));
+    for (var i = 0; i < 150 && (_hablandoAhora || DateTime.now().difference(_hablandoDesde).inMilliseconds < 600); i++) {
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
   }
 
   // ------------------------------------------------------------------ detector de voz
@@ -222,7 +259,9 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       _reemplazarUsuario = false;
     });
     _abajo();
-    final (id, eventos) = _c.audioInicio(origen: 'llamada', proveedor: _modelo());
+    final conVoz = _usaPc;
+    if (conVoz) _turnoRep = _rep.empezar();
+    final (id, eventos) = _c.audioInicio(origen: 'llamada', proveedor: _modelo(), voz: conVoz);
     _idActual = id;
     for (var i = 0; i < audio.length; i += 32000) {
       _c.audio(Uint8List.sublistView(audio, i, i + 32000 > audio.length ? audio.length : i + 32000));
@@ -254,15 +293,23 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
             _turnoHalo = _Turno(false, '');
             _set(() => _turnos.add(_turnoHalo!));
           }
-          voz.alimentar(ev.texto);
+          if (!conVoz) voz.alimentar(ev.texto);
           _set(() => _turnoHalo!.texto += ev.texto);
           _abajo();
           break;
+        case 'audio':
+        case 'audio_fin':
+          _audio(ev);
+          break;
         case 'fin':
-          voz.terminarFrases();
+          if (!conVoz) voz.terminarFrases();
           _respuestaTerminada = true;
           _turnoHalo = null;
-          if (ev.texto.isEmpty && !voz.hablando) _volverAEscuchar(); // no se oyo nada claro
+          if (ev.texto.isEmpty) {
+            // no se oyo nada claro: a seguir escuchando
+            unawaited(_rep.parar());
+            _volverAEscuchar();
+          }
           break;
         case 'error':
           _respuestaTerminada = true;
@@ -286,6 +333,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     unawaited(_sub?.cancel());
     _sub = null;
     unawaited(widget.s.voz.callar());
+    unawaited(_rep.parar());
   }
 
   void _volverAEscuchar() {
@@ -306,7 +354,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       case _Fase.iniciando:
         break;
       case _Fase.pensando:
-        if (voz.hablando) {
+        if (_sonando) {
           _det
             ..reiniciar()
             ..estricto = true;
@@ -318,7 +366,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
         break;
       case _Fase.hablando:
         // margen para que el motor de voz alcance a empezar antes de volver a escuchar
-        if (!voz.hablando && _respuestaTerminada &&
+        if (!_hablandoAhora && _respuestaTerminada &&
             DateTime.now().difference(_hablandoDesde) > const Duration(milliseconds: 700)) {
           _volverAEscuchar();
         }
@@ -360,7 +408,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     _despidiendo = true;
     _set(() => _fase = _Fase.hablando);
     _det.reiniciar();
-    await widget.s.voz.decirYEsperar(texto);
+    await _decirYEsperar(texto);
     await _colgar();
   }
 
@@ -403,6 +451,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     _cancelarRespuesta();
     await _mic.cerrar();
     await widget.s.voz.callar();
+    await _rep.parar();
     final desde = _inicio.millisecondsSinceEpoch / 1000.0;
     if (!_turnos.any((t) => t.usuario && t.texto != '…')) {
       _set(() => _fase = _Fase.terminada);
@@ -442,6 +491,12 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
 
   Future<void> _opciones() async {
     final a = widget.s.ajustes;
+    if (_c.vozPc && _vozCfg == null) {
+      try {
+        _vozCfg = Map<String, dynamic>.from(await _c.get('/config/voz') as Map);
+      } catch (_) {}
+    }
+    if (!mounted) return;
     await showModalBottomSheet(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -454,9 +509,9 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
               const Text('Si te corta, sube este valor. Si tarda en contestar, bajalo.'),
               Slider(
                 value: a.pausaLlamada,
-                min: 0.8,
+                min: 0.6,
                 max: 3.0,
-                divisions: 11,
+                divisions: 12,
                 label: '${a.pausaLlamada.toStringAsFixed(1)} s',
                 onChanged: (v) async {
                   await a.setPausaLlamada(v);
@@ -474,6 +529,34 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
                   refrescar(() {});
                 },
               ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Voz natural de la PC'),
+                subtitle: Text(_c.vozPc ? 'Kokoro, en tu computadora' : 'Aun no esta lista en la PC'),
+                value: a.vozPc && _c.vozPc,
+                onChanged: _c.vozPc
+                    ? (v) async {
+                        await a.setVozPc(v);
+                        refrescar(() {});
+                      }
+                    : null,
+              ),
+              if (_c.vozPc && a.vozPc && _vozCfg != null)
+                Wrap(spacing: 8, children: [
+                  for (final e in Map<String, dynamic>.from(_vozCfg!['voces'] as Map).entries)
+                    ChoiceChip(
+                      label: Text('${e.value}'),
+                      selected: _vozCfg!['voz'] == e.key,
+                      onSelected: (_) async {
+                        try {
+                          final r = await _c.put('/config/voz', {'voz': e.key});
+                          _vozCfg = Map<String, dynamic>.from(r as Map);
+                          refrescar(() {});
+                          _decir('Hola, así sueno ahora.');
+                        } catch (_) {}
+                      },
+                    ),
+                ]),
               const Divider(),
               Text('Modelo', style: Theme.of(ctx).textTheme.titleSmall),
               Wrap(spacing: 8, children: [

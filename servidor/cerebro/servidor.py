@@ -10,6 +10,8 @@ import hmac
 import secrets
 import ipaddress
 import json
+import logging
+import re
 from datetime import datetime
 from urllib.parse import urlencode
 import time
@@ -19,10 +21,17 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from . import mantenimiento, proveedores
 from .asistente import Asistente
+from .google_cuenta import CuentaGoogle, ErrorGoogle
+from .habla import Frases, Habla
+from .herramientas import Herramientas
 from .config import Config
 from .embeddings import Embeddings
 from .memoria import Memoria
 from .voz import Whisper
+
+log = logging.getLogger("cerebro")
+# frase que quedo a medias ("quiero ir a..."): se espera un poco por si sigues hablando
+INCOMPLETA = re.compile(r"(\b(y|o|pero|que|de|del|el|la|los|las|un|una|en|con|para|por|porque|como|cuando|si|mi|tu|su|a|al|ni|pues|entonces|o sea|este|eh|em)|,|\.\.\.|…)\s*$", re.I)
 
 VERSION = "1.0.0"
 REDES_TAILSCALE = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
@@ -40,12 +49,15 @@ def ip_permitida(ip: str, acceso: str) -> bool:
 
 
 class Estado:
-    def __init__(self, cfg: Config, emb: Embeddings | None = None, whisper=None):
+    def __init__(self, cfg: Config, emb: Embeddings | None = None, whisper=None, habla=None):
         self.cfg = cfg
         self.emb = emb or Embeddings(cfg["memoria"]["embeddings"])
         self.mem = Memoria(cfg.carpeta, self.emb, int(cfg["memoria"].get("lado_foto", 1024)))
-        self.asistente = Asistente(cfg, self.mem)
+        self.google = CuentaGoogle(cfg.carpeta)
+        self.herramientas = Herramientas(cfg, self.google)
+        self.asistente = Asistente(cfg, self.mem, self.herramientas)
         self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos())
+        self.habla = habla or Habla(cfg["voz"], cfg.carpeta)
         self.inicio = time.time()
 
 
@@ -94,6 +106,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                         if q["tipo"] == "claude_code":  # Claude Pro ya arrancado y esperando
                             await proveedores.precalentar(q)
                     await estado.whisper.precargar()
+                    await estado.habla.precargar()
                     estado.asistente.despertar()  # enlazar al grafo lo que este pendiente
                     print("[cerebro] listo")
                 except Exception as e:
@@ -120,7 +133,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             return JSONResponse({"error": "red no permitida"}, status_code=403)
         # /app: descarga de la app Android (solo desde tus dispositivos de Tailscale)
         abiertas = request.url.path in ("/salud", "/app", "/app/version", "/app/HaloStack.apk") or (
-            request.url.path == "/vincular" and ip in ("127.0.0.1", "::1", "testclient")) or (
+            request.url.path in ("/vincular", "/google", "/google/cliente", "/google/conectar", "/google/callback",
+                                 "/google/desconectar") and ip in ("127.0.0.1", "::1", "testclient")) or (
             # enlaces de un solo uso (10 min) para bajar/subir la memoria desde el navegador del telefono
             request.url.path.startswith("/memoria/x/"))
         if not abiertas:
@@ -351,6 +365,92 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         except proveedores.ErrorProveedor as e:
             raise HTTPException(503, f"no pude resumir la llamada ahora: {e}")
 
+    # ------------------------------------------------------------------ Google (solo desde la PC)
+    @app.get("/config/voz")
+    async def config_voz_ver():
+        from .habla import VOCES
+        v = cfg["voz"]
+        return {"disponible": estado.habla.disponible, "voz": estado.habla.voz,
+                "velocidad": float(v.get("velocidad", 1.05)), "voces": VOCES}
+
+    @app.put("/config/voz")
+    async def config_voz(datos: dict = Body(...)):
+        from .habla import VOCES
+        v = cfg["voz"]
+        if datos.get("voz") in VOCES:
+            v["kokoro_voz"] = datos["voz"]
+        if "velocidad" in datos:
+            v["velocidad"] = max(0.8, min(1.4, float(datos["velocidad"])))
+        if "voz_pc" in datos:
+            v["voz_pc"] = bool(datos["voz_pc"])
+        cfg.guardar()
+        return await config_voz_ver()
+
+    @app.get("/google", response_class=HTMLResponse)
+    async def google_pagina(ok: str = "", error: str = ""):
+        e = estado.google.estado()
+        if e["conectada"]:
+            cuerpo = (f"<p class=ok>Conectada: <b>{e['correo'] or 'tu cuenta'}</b>. Halo ya puede revisar tu correo, "
+                      "crear borradores, ver y agendar en tu calendario y leer tu Drive.</p>"
+                      "<form method=post action=/google/desconectar><button>Desconectar</button></form>")
+        elif e["cliente"]:
+            cuerpo = ("<p>Paso 2: entra con tu Gmail personal y acepta los permisos.</p>"
+                      "<p><a class=boton href=/google/conectar>Conectar mi cuenta de Google</a></p>"
+                      "<p class=nota>Google puede mostrar \"Google no verifico esta app\": es tu propia app. "
+                      "Toca <i>Configuracion avanzada</i> y luego <i>Ir a Halo Stack</i>.</p>")
+        else:
+            cuerpo = ("<p>Paso 1: pega aqui el contenido del archivo JSON del cliente OAuth "
+                      "(tipo <i>App de escritorio</i>) de tu proyecto de Google Cloud.</p>"
+                      "<textarea id=j rows=8 style='width:100%'></textarea><br>"
+                      "<button onclick=\"fetch('/google/cliente',{method:'POST',headers:{'Content-Type':"
+                      "'application/json'},body:document.getElementById('j').value}).then(r=>r.ok?location.reload():"
+                      "r.json().then(d=>alert(d.detail)))\">Guardar</button>")
+        aviso = f"<p class=ok>{ok}</p>" if ok else (f"<p class=err>{error}</p>" if error else "")
+        return HTMLResponse(f"""<!doctype html><meta charset=utf-8><title>Google - Halo Stack</title>
+<style>body{{font-family:system-ui;max-width:640px;margin:40px auto;padding:0 16px;background:#111;color:#eee}}
+.ok{{color:#7ee787}}.err{{color:#ff7b72}}.nota{{color:#aaa;font-size:14px}}
+.boton,button{{display:inline-block;background:#2f81f7;color:#fff;padding:10px 18px;border-radius:8px;
+border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
+<h2>Halo Stack + Google</h2>{aviso}{cuerpo}""")
+
+    @app.post("/google/cliente")
+    async def google_cliente(datos: dict = Body(...)):
+        try:
+            estado.google.guardar_cliente(datos)
+        except ErrorGoogle as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True}
+
+    @app.get("/google/conectar")
+    async def google_conectar():
+        from fastapi.responses import RedirectResponse
+        try:
+            return RedirectResponse(estado.google.url_autorizacion())
+        except ErrorGoogle as e:
+            return RedirectResponse("/google?" + urlencode({"error": str(e)}))
+
+    @app.get("/google/callback")
+    async def google_callback(code: str = "", state: str = "", error: str = ""):
+        from fastapi.responses import RedirectResponse
+        if error or not code:
+            return RedirectResponse("/google?" + urlencode({"error": f"Google: {error or 'sin codigo'}"}))
+        try:
+            await estado.google.completar(code, state)
+        except ErrorGoogle as e:
+            return RedirectResponse("/google?" + urlencode({"error": str(e)}))
+        return RedirectResponse("/google?" + urlencode({"ok": "Listo, cuenta conectada."}))
+
+    @app.post("/google/desconectar")
+    async def google_desconectar():
+        from fastapi.responses import RedirectResponse
+        estado.google.desconectar()
+        return RedirectResponse("/google", status_code=303)
+
+    @app.get("/google/estado")
+    async def google_estado():
+        return {**estado.google.estado(),
+                "herramientas": [e["function"]["name"] for e in estado.herramientas.esquemas()]}
+
     @app.post("/mantenimiento")
     async def mantenimiento_ya():
         return await mantenimiento.ejecutar(cfg, estado.mem, estado.asistente)
@@ -423,27 +523,66 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
             async with envio:
                 await sock.send_text(json.dumps(d, ensure_ascii=False))
 
-        async def atender(id_: str, pregunta: str, foto: bytes | None, origen: str, prov: str | None):
+        async def atender(id_: str, pregunta: str, foto: bytes | None, origen: str, prov: str | None,
+                          voz: bool = False):
+            # con voz=True la PC tambien habla: cada frase se sintetiza (Kokoro) apenas se completa
+            # y se manda como audio; al final llega "audio_fin".
+            cola: asyncio.Queue | None = asyncio.Queue() if voz else None
+            locutor = None
+            if cola is not None:
+                async def hablar():
+                    n = 0
+                    while (frase := await cola.get()) is not None:
+                        try:
+                            pcm = await estado.habla.sintetizar(frase)
+                        except Exception as e:
+                            log.warning("[habla] %s", e)
+                            continue
+                        await enviar({"t": "audio", "id": id_, "n": n, "tasa": 24000, "texto": frase,
+                                      "pcm": base64.b64encode(pcm).decode()})
+                        n += 1
+                    await enviar({"t": "audio_fin", "id": id_, "n": n})
+                locutor = asyncio.create_task(hablar())
+            frases = Frases()
             try:
                 async for ev in estado.asistente.responder(pregunta, foto, origen, prov):
                     await enviar({**ev, "id": id_})
+                    if cola is not None:
+                        if ev.get("t") == "delta":
+                            for f in frases.agregar(ev["texto"]):
+                                cola.put_nowait(f)
+                        elif ev.get("t") == "fin":
+                            for f in frases.resto():
+                                cola.put_nowait(f)
+                if cola is not None:
+                    cola.put_nowait(None)
+                    await locutor
             except asyncio.CancelledError:
+                if locutor:
+                    locutor.cancel()
                 await enviar({"t": "cancelado", "id": id_})
             except Exception as e:
+                if locutor:
+                    locutor.cancel()
                 await enviar({"t": "error", "id": id_, "mensaje": str(e) or e.__class__.__name__})
             finally:
                 trabajos.pop(id_, None)
 
-        async def atender_audio(id_: str, pcm: bytes, foto, origen, prov):
+        async def atender_audio(id_: str, pcm: bytes, foto, origen, prov, voz: bool = False):
             try:
                 t0 = time.perf_counter()
                 texto = await estado.whisper.transcribir(pcm)
-                await enviar({"t": "transcripcion", "id": id_, "texto": texto,
+                incompleta = bool(texto) and origen == "llamada" and bool(INCOMPLETA.search(texto))
+                await enviar({"t": "transcripcion", "id": id_, "texto": texto, "incompleta": incompleta,
                               "ms": int((time.perf_counter() - t0) * 1000)})
                 if not texto and not foto:
                     await enviar({"t": "fin", "id": id_, "texto": "", "proveedor": "", "ms": 0})
+                    if voz:
+                        await enviar({"t": "audio_fin", "id": id_, "n": 0})
                     return
-                await atender(id_, texto or "¿Qué estoy viendo?", foto, origen, prov)
+                if incompleta:
+                    await asyncio.sleep(0.8)  # si sigues hablando, el telefono cancela y junta las dos partes
+                await atender(id_, texto or "¿Qué estoy viendo?", foto, origen, prov, voz)
             except asyncio.CancelledError:
                 await enviar({"t": "cancelado", "id": id_})
             except Exception as e:
@@ -451,7 +590,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
             finally:
                 trabajos.pop(id_, None)
 
-        await enviar({"t": "hola", "version": VERSION, **cfg.publico()})
+        await enviar({"t": "hola", "version": VERSION, "voz_pc": estado.habla.disponible, **cfg.publico()})
         try:
             while True:
                 msg = await sock.receive()
@@ -466,14 +605,34 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                 foto = base64.b64decode(d["foto"]) if d.get("foto") else None
                 if t == "pregunta":
                     trabajos[id_] = asyncio.create_task(
-                        atender(id_, d.get("texto", ""), foto, d.get("origen", "telefono"), d.get("proveedor")))
+                        atender(id_, d.get("texto", ""), foto, d.get("origen", "telefono"), d.get("proveedor"),
+                                bool(d.get("voz")) and estado.habla.disponible))
                 elif t == "audio_inicio":
                     audio = {"id": id_, "pcm": bytearray(), "foto": foto, "origen": d.get("origen", "halo"),
-                             "proveedor": d.get("proveedor")}
+                             "proveedor": d.get("proveedor"), "voz": bool(d.get("voz")) and estado.habla.disponible}
                 elif t == "audio_fin" and audio:
                     a, audio = audio, {}
                     trabajos[a["id"]] = asyncio.create_task(
-                        atender_audio(a["id"], bytes(a["pcm"]), a["foto"], a["origen"], a["proveedor"]))
+                        atender_audio(a["id"], bytes(a["pcm"]), a["foto"], a["origen"], a["proveedor"], a["voz"]))
+                elif t == "decir":
+                    async def decir(id_=id_, texto=str(d.get("texto", ""))[:500]):
+                        try:
+                            n = 0
+                            if estado.habla.disponible:
+                                f = Frases()
+                                for frase in f.agregar(texto) + f.resto():
+                                    pcm = await estado.habla.sintetizar(frase)
+                                    await enviar({"t": "audio", "id": id_, "n": n, "tasa": 24000, "texto": frase,
+                                                  "pcm": base64.b64encode(pcm).decode()})
+                                    n += 1
+                            await enviar({"t": "audio_fin", "id": id_, "n": n})
+                        except asyncio.CancelledError:
+                            await enviar({"t": "cancelado", "id": id_})
+                        except Exception as e:
+                            await enviar({"t": "error", "id": id_, "mensaje": f"voz: {e}"})
+                        finally:
+                            trabajos.pop(id_, None)
+                    trabajos[id_] = asyncio.create_task(decir())
                 elif t == "cancelar" and id_ in trabajos:
                     trabajos[id_].cancel()
                 elif t == "ping":

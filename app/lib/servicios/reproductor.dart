@@ -1,0 +1,112 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:audioplayers/audioplayers.dart';
+
+/// Reproduce la voz natural que genera la PC (Kokoro), frase por frase y en orden.
+class Reproductor {
+  final AudioPlayer _p = AudioPlayer(playerId: 'halo_voz');
+  final Map<int, Uint8List> _pendientes = {};
+  int _siguiente = 0;
+  int? _total; // cuantas frases tendra la respuesta (llega con audio_fin)
+  bool _sonando = false;
+  bool _activo = false;
+  int _turno = 0; // cambia al parar: descarta audio viejo que llegue tarde
+  StreamSubscription<void>? _fin;
+
+  Reproductor() {
+    unawaited(_p.setReleaseMode(ReleaseMode.stop));
+    _fin = _p.onPlayerComplete.listen((_) {
+      _sonando = false;
+      _tocarSiguiente();
+    });
+  }
+
+  /// true solo mientras suena audio de verdad.
+  bool get sonando => _activo && _sonando;
+
+  /// true mientras hay voz sonando o por llegar.
+  bool get hablando => _activo && (_sonando || _pendientes.isNotEmpty || _total == null || _siguiente < _total!);
+
+  /// Empieza una respuesta nueva.
+  int empezar() {
+    _turno++;
+    _pendientes.clear();
+    _siguiente = 0;
+    _total = null;
+    _activo = true;
+    return _turno;
+  }
+
+  void agregar(int turno, int n, Uint8List pcm, int tasa) {
+    if (turno != _turno || !_activo) return;
+    _pendientes[n] = _wav(pcm, tasa);
+    _tocarSiguiente();
+  }
+
+  void terminar(int turno, int total) {
+    if (turno != _turno) return;
+    _total = total;
+    if (total == 0 || (_siguiente >= total && !_sonando)) _activo = false;
+  }
+
+  Future<void> _tocarSiguiente() async {
+    if (_sonando || !_activo) return;
+    final datos = _pendientes.remove(_siguiente);
+    if (datos == null) {
+      if (_total != null && _siguiente >= _total!) _activo = false;
+      return;
+    }
+    _siguiente++;
+    _sonando = true;
+    try {
+      await _p.play(BytesSource(datos, mimeType: 'audio/wav'));
+    } catch (_) {
+      _sonando = false;
+      unawaited(_tocarSiguiente());
+    }
+  }
+
+  Future<void> parar() async {
+    _turno++;
+    _activo = false;
+    _pendientes.clear();
+    _sonando = false;
+    try {
+      await _p.stop();
+    } catch (_) {}
+  }
+
+  Future<void> liberar() async {
+    await parar();
+    await _fin?.cancel();
+    await _p.dispose();
+  }
+
+  static Uint8List _wav(Uint8List pcm, int tasa) {
+    final b = BytesBuilder();
+    final h = ByteData(44);
+    void texto(int o, String s) {
+      for (var i = 0; i < 4; i++) {
+        h.setUint8(o + i, s.codeUnitAt(i));
+      }
+    }
+
+    texto(0, 'RIFF');
+    h.setUint32(4, 36 + pcm.length, Endian.little);
+    texto(8, 'WAVE');
+    texto(12, 'fmt ');
+    h.setUint32(16, 16, Endian.little);
+    h.setUint16(20, 1, Endian.little); // PCM
+    h.setUint16(22, 1, Endian.little); // mono
+    h.setUint32(24, tasa, Endian.little);
+    h.setUint32(28, tasa * 2, Endian.little);
+    h.setUint16(32, 2, Endian.little);
+    h.setUint16(34, 16, Endian.little);
+    texto(36, 'data');
+    h.setUint32(40, pcm.length, Endian.little);
+    b.add(h.buffer.asUint8List());
+    b.add(pcm);
+    return b.takeBytes();
+  }
+}

@@ -35,6 +35,9 @@ class Conexion extends ChangeNotifier {
   String? error;
   Map<String, dynamic> proveedores = {};
   String principal = '';
+  /// La PC tiene la voz natural (Kokoro) lista.
+  bool vozPc = false;
+  final Set<String> _conVoz = {}; // pedidos con voz: terminan con audio_fin
   final Map<String, StreamController<Evento>> _pendientes = {};
 
   List<MapEntry<String, dynamic>> get proveedoresListos =>
@@ -115,6 +118,7 @@ class Conexion extends ChangeNotifier {
     if (t == 'hola') {
       proveedores = Map<String, dynamic>.from(d['proveedores'] ?? {});
       principal = d['principal'] as String? ?? '';
+      vozPc = d['voz_pc'] == true;
       estado = EstadoConexion.conectado;
       notifyListeners();
       return;
@@ -123,9 +127,11 @@ class Conexion extends ChangeNotifier {
     final c = _pendientes[id];
     if (c == null) return;
     c.add(Evento(t, d));
-    if (t == 'fin' || t == 'error' || t == 'cancelado') {
+    final cierra = t == 'error' || t == 'cancelado' || t == 'audio_fin' || (t == 'fin' && !_conVoz.contains(id));
+    if (cierra) {
       c.close();
       _pendientes.remove(id);
+      _conVoz.remove(id);
     }
   }
 
@@ -146,14 +152,16 @@ class Conexion extends ChangeNotifier {
 
   /// Pregunta por texto (con foto opcional). Devuelve los eventos en streaming.
   (String, Stream<Evento>) preguntar(String texto,
-      {Uint8List? foto, String origen = 'telefono', String? proveedor}) {
+      {Uint8List? foto, String origen = 'telefono', String? proveedor, bool voz = false}) {
     final id = _nuevoId();
     final s = _abrir(id);
+    if (voz) _conVoz.add(id);
     final ok = _enviar({
       't': 'pregunta',
       'id': id,
       'texto': texto,
       'origen': origen,
+      if (voz) 'voz': true,
       if (proveedor != null && proveedor.isNotEmpty) 'proveedor': proveedor,
       if (foto != null) 'foto': base64Encode(foto),
     });
@@ -162,13 +170,16 @@ class Conexion extends ChangeNotifier {
   }
 
   /// Audio en vivo (PCM 16 kHz) desde los lentes. Llamar a audioFin() al terminar.
-  (String, Stream<Evento>) audioInicio({Uint8List? foto, String origen = 'halo', String? proveedor}) {
+  (String, Stream<Evento>) audioInicio(
+      {Uint8List? foto, String origen = 'halo', String? proveedor, bool voz = false}) {
     final id = _nuevoId();
     final s = _abrir(id);
+    if (voz) _conVoz.add(id);
     final ok = _enviar({
       't': 'audio_inicio',
       'id': id,
       'origen': origen,
+      if (voz) 'voz': true,
       if (proveedor != null && proveedor.isNotEmpty) 'proveedor': proveedor,
       if (foto != null) 'foto': base64Encode(foto),
     });
@@ -181,6 +192,15 @@ class Conexion extends ChangeNotifier {
   void audioFin(String id) => _enviar({'t': 'audio_fin', 'id': id});
 
   void cancelar(String id) => _enviar({'t': 'cancelar', 'id': id});
+
+  /// La PC dice una frase con su voz natural (saludos y avisos de la llamada).
+  (String, Stream<Evento>) decir(String texto) {
+    final id = _nuevoId();
+    final s = _abrir(id);
+    _conVoz.add(id);
+    if (!_enviar({'t': 'decir', 'id': id, 'texto': texto})) _falla(id, 'Sin conexion con la PC');
+    return (id, s);
+  }
 
   void _falla(String id, String msg) {
     final c = _pendientes.remove(id);

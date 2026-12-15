@@ -13,19 +13,32 @@ $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
             [Environment]::GetEnvironmentVariable("Path", "User") + ";" + (Join-Path $env:USERPROFILE ".local\bin")
 
 try {
-    Paso "Copiando la version nueva del cerebro"
-    robocopy (Join-Path $origen "servidor") $app /MIR /XD .venv __pycache__ tests /NFL /NDL /NJH /NJS /NP | Out-Null
-    Push-Location $app
-    uv sync --python 3.12 | Out-Host
-    Pop-Location
+    Paso "Deteniendo el cerebro para actualizarlo"
+    # con el cerebro corriendo, Windows bloquea archivos y uv no puede instalar librerias nuevas
+    Stop-ScheduledTask -TaskName "Halo Stack" -ErrorAction SilentlyContinue
+    Get-Process python, pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
     Ok "listo"
 
+    Paso "Copiando la version nueva del cerebro"
+    robocopy (Join-Path $origen "servidor") $app /MIR /XD .venv __pycache__ tests /NFL /NDL /NJH /NJS /NP | Out-Null
+    $uvLog = Join-Path $base "uv.log"
+    $uvErr = Join-Path $base "uv-errores.log"
+    $uv = (Get-Command uv).Source
+    $p = Start-Process -FilePath $uv -ArgumentList "sync --python 3.12" -WorkingDirectory $app -NoNewWindow -Wait -PassThru `
+        -RedirectStandardOutput $uvLog -RedirectStandardError $uvErr
+    Get-Content $uvErr -Tail 6 -ErrorAction SilentlyContinue | Out-Host
+    if ($p.ExitCode -ne 0) { Write-Host "    uv sync fallo (codigo $($p.ExitCode)); detalle en $uvErr" -ForegroundColor Yellow } else { Ok "librerias al dia" }
+
     Paso "Voz: Whisper large-v3-turbo (en la GPU entiende mucho mejor el espanol)"
-    try {
-        Push-Location $app
-        uv run python -c "from faster_whisper.utils import download_model; download_model('large-v3-turbo'); from cerebro.voz import Whisper; w = Whisper({'whisper': 'large-v3-turbo', 'dispositivo': 'auto', 'idioma': 'es'}); w._cargar(); print('    voz lista:', w.descripcion)" | Out-Host
-    } catch { Write-Host "    no pude preparar la voz nueva; sigue la anterior" -ForegroundColor Yellow }
-    finally { Pop-Location }
+    $vozLog = Join-Path $base "voz.log"
+    $vozErr = Join-Path $base "voz-errores.log"
+    $py = Join-Path $app ".venv\Scripts\python.exe"
+    $script = Join-Path $PSScriptRoot "preparar_voz.py"
+    $p = Start-Process -FilePath $py -ArgumentList "`"$script`"" -WorkingDirectory $app -NoNewWindow -Wait -PassThru `
+        -RedirectStandardOutput $vozLog -RedirectStandardError $vozErr
+    Get-Content $vozLog -ErrorAction SilentlyContinue | Out-Host
+    if ($p.ExitCode -ne 0) { Write-Host "    la voz nueva no quedo lista; detalle en $vozErr" -ForegroundColor Yellow }
 
     Paso "Ajustes de velocidad de Ollama"
     # atencion rapida, cache del contexto en 8 bits y un solo modelo en la GPU a la vez
