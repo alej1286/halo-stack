@@ -14,8 +14,11 @@ dependencies = [
     "psutil>=5.9",
     "fastembed>=0.5",
     "faster-whisper>=1.1",
+    "kokoro-onnx>=0.4",          # voz natural local (Kokoro)
+    "ddgs>=9.0",                 # busqueda web sin clave
+    "trafilatura>=2.0",          # leer el texto de paginas web
     # CUDA para Whisper en la GPU (solo Windows; si fallan, la voz sigue en la CPU)
-    "nvidia-cublas-cu12>=12.4; sys_platform == 'win32'",
+    "nvidia-cublas-cu12>=12.4,<12.9.3; sys_platform == 'win32'",
     "nvidia-cudnn-cu12>=9.1,<10; sys_platform == 'win32'",
 ]
 

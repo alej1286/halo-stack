@@ -34,7 +34,13 @@ class OllamaFalso(BaseHTTPRequestHandler):
         cuerpo = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         PEDIDOS.append(cuerpo)
         ultimo = cuerpo["messages"][-1]["content"]
-        if "Transcripcion de una llamada" in ultimo:
+        llamadas = None
+        if cuerpo.get("tools") and "bitcoin" in ultimo:
+            llamadas = [{"function": {"name": "buscar_web", "arguments": {"consulta": "precio bitcoin hoy"}}}]
+            texto = ""
+        elif cuerpo["messages"][-1].get("role") == "tool":
+            texto = "Según lo que encontré, " + ultimo.split("1. ", 1)[-1].split("\n")[0] + "."
+        elif "Transcripcion de una llamada" in ultimo:
             texto = json.dumps({"resumen": "Hablaron de la hija del usuario y de su viaje a Orlando.",
                                 "hechos": ["La hija del usuario se llama Sofia",
                                            "El usuario planea viajar a Orlando en enero"]})
@@ -63,6 +69,9 @@ class OllamaFalso(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson")
         self.end_headers()
+        if llamadas:
+            self.wfile.write((json.dumps({"message": {"content": "", "tool_calls": llamadas}, "done": False})
+                              + "\n").encode())
         for i in range(0, len(texto), 5):
             self.wfile.write((json.dumps({"message": {"content": texto[i:i + 5]}, "done": False}) + "\n").encode())
             self.wfile.flush()
@@ -462,3 +471,115 @@ def test_voz_respaldo_y_alucinaciones(monkeypatch):
     assert usados == [("large-v3-turbo", "cuda"), ("small", "cpu")] and "CPU" in w.descripcion
     assert "Ana" in w._m.kw["initial_prompt"] and "Tú" not in w._m.kw["initial_prompt"]
     assert asyncio.run(w.transcribir(bytes(32000))) == ""  # silencio: ni se le pregunta a Whisper
+
+
+def test_herramientas_buscar_web_en_la_respuesta(entorno, monkeypatch):
+    cfg, est, c, _ = entorno
+    vistos = []
+
+    async def falso_ejecutar(nombre, args):
+        vistos.append((nombre, args))
+        return "Resultados de internet:\n1. Bitcoin cotiza a 97.000 dolares\n   resumen\n   https://x.com"
+
+    monkeypatch.setattr(est.herramientas, "ejecutar", falso_ejecutar)
+    PEDIDOS.clear()
+    with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
+        ws.receive_text()
+        ws.send_text(json.dumps({"t": "pregunta", "id": "1", "texto": "¿a cuánto está el bitcoin?",
+                                 "proveedor": "rapido"}))
+        ev = recibir_hasta_fin(ws)
+    assert vistos == [("buscar_web", {"consulta": "precio bitcoin hoy"})]
+    assert any(e["t"] == "herramienta" and e["nombre"] == "buscar_web" for e in ev)
+    fin = ev[-1]["texto"]
+    assert fin.startswith("Déjame buscarlo.") and "97.000" in fin, fin
+    assert "buscar_web" in [t["function"]["name"] for t in PEDIDOS[0]["tools"]]
+    assert "Tienes herramientas" in PEDIDOS[0]["messages"][0]["content"]
+    assert PEDIDOS[-1]["messages"][-1]["role"] == "tool"
+    # sin Google conectado no se ofrecen las herramientas de Gmail/Calendar/Drive
+    assert not any(t["function"]["name"].startswith("gmail") for t in PEDIDOS[0]["tools"])
+
+
+def test_herramientas_reglas_de_seguridad(entorno, monkeypatch):
+    cfg, est, c, _ = entorno
+    h = est.herramientas
+    llamadas = []
+
+    class Resp:
+        def __init__(self, d):
+            self._d = d
+
+        def json(self):
+            return self._d
+
+    async def api(metodo, url, **kw):
+        llamadas.append((metodo, url, kw.get("json")))
+        return Resp({})
+
+    monkeypatch.setattr(est.google, "api", api)
+    monkeypatch.setattr(type(est.google), "conectada", property(lambda self: True))
+    nombres = [e["function"]["name"] for e in h.esquemas()]
+    assert "gmail_borrador" in nombres and not any("enviar" in n for n in nombres)
+    # crear un evento sin confirmacion no hace nada
+    r = asyncio.run(h.ejecutar("calendario_crear", {"titulo": "Dentista", "inicio": "2027-01-05T10:00",
+                                                    "confirmado": False}))
+    assert r.startswith("Todavia no se creo") and llamadas == []
+    r = asyncio.run(h.ejecutar("calendario_crear", {"titulo": "Dentista", "inicio": "2027-01-05T10:00",
+                                                    "confirmado": True}))
+    assert r.startswith("Evento creado") and llamadas[-1][0] == "POST" and llamadas[-1][2]["summary"] == "Dentista"
+    r = asyncio.run(h.ejecutar("gmail_borrador", {"para": "a@b.com", "asunto": "Hola", "cuerpo": "Prueba"}))
+    assert "no enviado" in r and llamadas[-1][1].endswith("/drafts")
+    # paginas de la red local no se abren
+    assert asyncio.run(h.ejecutar("leer_pagina", {"url": "http://127.0.0.1:8765/estado"})) == "Esa direccion no se puede abrir."
+    assert asyncio.run(h.ejecutar("enviar_correo", {})).endswith("no esta disponible.")
+
+
+def test_google_solo_desde_la_pc(entorno):
+    cfg, est, c, _ = entorno
+    assert "Paso 1" in c.get("/google").text
+    assert c.post("/google/cliente", json={"x": 1}).status_code == 400
+    assert c.post("/google/cliente", json={"installed": {"client_id": "abc.apps.googleusercontent.com",
+                                                         "client_secret": "s3"}}).json()["ok"]
+    r = c.get("/google/conectar", follow_redirects=False)
+    assert r.status_code in (302, 307) and "accounts.google.com" in r.headers["location"]
+    assert "code_challenge" in r.headers["location"] and "gmail.compose" in r.headers["location"]
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    assert c.get("/google/estado", headers=h).json()["conectada"] is False
+
+
+def test_voz_de_la_pc_frase_por_frase(entorno):
+    from cerebro.habla import Frases
+    f = Frases()
+    partes = []
+    for trozo in ["Hola Carlos, ", "claro que sí, mañana tienes la reunión con Roberto a las diez", ". ¿Algo ",
+                  "más? **Listo**"]:
+        partes += f.agregar(trozo)
+    partes += f.resto()
+    assert partes[0] == "Hola Carlos, claro que sí,"
+    assert partes[1] == "mañana tienes la reunión con Roberto a las diez."
+    assert partes[2:] == ["¿Algo más?", "Listo"]
+
+    cfg, est, c, _ = entorno
+
+    class HablaFalsa:
+        disponible = True
+
+        async def precargar(self):
+            pass
+
+        async def sintetizar(self, texto):
+            return b"\x01\x00" * len(texto)
+
+    est.habla = HablaFalsa()
+    with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
+        assert json.loads(ws.receive_text())["voz_pc"] is True
+        ws.send_text(json.dumps({"t": "pregunta", "id": "1", "texto": "hola", "voz": True}))
+        eventos = []
+        while True:
+            e = json.loads(ws.receive_text())
+            eventos.append(e)
+            if e["t"] == "audio_fin":
+                break
+    audios = [e for e in eventos if e["t"] == "audio"]
+    assert audios and audios[0]["n"] == 0 and audios[0]["tasa"] == 24000
+    assert eventos[-1]["n"] == len(audios)
+    assert [e["t"] for e in eventos].index("fin") < len(eventos) - 1  # el texto llega antes que el final del audio

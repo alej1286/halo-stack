@@ -21,11 +21,12 @@ class ErrorProveedor(Exception):
 
 
 async def responder(p: dict, mensajes: list[dict], foto: bytes | None, max_tokens: int,
-                    temperatura: float) -> AsyncIterator[str]:
-    """mensajes: [{"role": "system"|"user"|"assistant", "content": str}]"""
+                    temperatura: float, herramientas=None) -> AsyncIterator[str | dict]:
+    """mensajes: [{"role": "system"|"user"|"assistant", "content": str}]
+    Produce texto (str) y, si el modelo usa herramientas, avisos {"t": "herramienta", ...}."""
     tipo = p["tipo"]
     if tipo == "ollama":
-        gen = _ollama(p, mensajes, foto, max_tokens, temperatura)
+        gen = _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas)
     elif tipo == "openai":
         gen = _openai(p, mensajes, foto, max_tokens, temperatura)
     elif tipo == "anthropic":
@@ -79,32 +80,57 @@ def _opciones_ollama(p: dict) -> dict:
     return {"num_ctx": int(p.get("contexto", 4096)), "num_batch": 512}
 
 
-async def _ollama(p, mensajes, foto, max_tokens, temperatura):
+async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None):
     msgs = [dict(m) for m in mensajes]
     if foto:
         msgs[-1]["images"] = [base64.b64encode(foto).decode()]
-    cuerpo = {
-        "model": p["modelo"], "messages": msgs, "stream": True, "think": False,
-        "keep_alive": -1,  # el modelo se queda cargado en la GPU: respuestas al instante
-        "options": {**_opciones_ollama(p), "num_predict": max_tokens, "temperature": temperatura},
-    }
-    if p.get("_formato"):
-        cuerpo["format"] = p["_formato"]
-    limpiar = _SinPensamiento()
-    async with _http.stream("POST", f"{p['url'].rstrip('/')}/api/chat", json=cuerpo) as r:
-        if r.status_code >= 400:
-            raise ErrorProveedor(f"Ollama {r.status_code}: {(await r.aread()).decode()[:200]}")
-        async for linea in r.aiter_lines():
-            if not linea:
-                continue
-            d = json.loads(linea)
-            if d.get("error"):
-                raise ErrorProveedor(d["error"])
-            t = limpiar(d.get("message", {}).get("content", ""))
-            if t:
-                yield t
-    if r := limpiar.resto():
-        yield r
+    esquemas = herramientas.esquemas() if herramientas else []
+    for ronda in range(4):  # hasta 3 rondas de herramientas y una respuesta final
+        cuerpo = {
+            "model": p["modelo"], "messages": msgs, "stream": True, "think": False,
+            "keep_alive": -1,  # el modelo se queda cargado en la GPU: respuestas al instante
+            "options": {**_opciones_ollama(p), "num_predict": max_tokens, "temperature": temperatura},
+        }
+        if p.get("_formato"):
+            cuerpo["format"] = p["_formato"]
+        if esquemas and ronda < 3:
+            cuerpo["tools"] = esquemas
+        limpiar = _SinPensamiento()
+        llamadas: list[dict] = []
+        texto = []
+        async with _http.stream("POST", f"{p['url'].rstrip('/')}/api/chat", json=cuerpo) as r:
+            if r.status_code >= 400:
+                raise ErrorProveedor(f"Ollama {r.status_code}: {(await r.aread()).decode()[:200]}")
+            async for linea in r.aiter_lines():
+                if not linea:
+                    continue
+                d = json.loads(linea)
+                if d.get("error"):
+                    raise ErrorProveedor(d["error"])
+                msg = d.get("message", {})
+                if msg.get("tool_calls"):
+                    llamadas += msg["tool_calls"]
+                t = limpiar(msg.get("content", ""))
+                if t:
+                    texto.append(t)
+                    yield t
+        if r2 := limpiar.resto():
+            texto.append(r2)
+            yield r2
+        if not llamadas:
+            return
+        msgs.append({"role": "assistant", "content": "".join(texto), "tool_calls": llamadas})
+        for c in llamadas[:3]:
+            fn = c.get("function", {})
+            nombre, args = fn.get("name", ""), fn.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    args = {}
+            yield {"t": "herramienta", "nombre": nombre, "args": args}
+            resultado = await herramientas.ejecutar(nombre, args)
+            msgs.append({"role": "tool", "content": resultado[:3500], "tool_name": nombre})
 
 
 async def _openai(p, mensajes, foto, max_tokens, temperatura):
@@ -209,7 +235,8 @@ def _prompt_claude(mensajes) -> str:
 # Instrucciones minimas en lugar del enorme prompt de programador de Claude Code:
 # menos texto que leer = primera palabra mucho antes.
 _SISTEMA_CLAUDE = ("Eres el asistente personal del usuario dentro de Halo Stack. "
-                   "Responde en el idioma del usuario, breve y directo, sin usar herramientas.")
+                   "Responde en el idioma del usuario, breve y directo. Si la pregunta necesita informacion "
+                   "actual (noticias, precios, clima, horarios, resultados), busca en internet antes de responder.")
 
 
 class _ClaudeCaliente:
@@ -226,10 +253,11 @@ class _ClaudeCaliente:
 
     def _args(self, exe: str, modelo: str) -> list[str]:
         args = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
-                "--verbose", "--include-partial-messages", "--max-turns", "1",
-                "--system-prompt", _SISTEMA_CLAUDE]
+                "--verbose", "--include-partial-messages", "--max-turns", "4",
+                "--system-prompt", _SISTEMA_CLAUDE, "--allowedTools", "WebSearch,WebFetch"]
         if not self._sin_extras:
-            args += ["--strict-mcp-config", "--tools", ""]
+            # solo buscar y leer en internet (nada de archivos ni comandos)
+            args += ["--strict-mcp-config", "--tools", "WebSearch,WebFetch"]
         if modelo:
             args += ["--model", modelo]
         return args
