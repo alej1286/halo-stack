@@ -657,6 +657,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                         atender(id_, d.get("texto", ""), foto, d.get("origen", "telefono"), d.get("proveedor"),
                                 bool(d.get("voz")) and estado.habla.disponible))
                 elif t == "audio_inicio":
+                    estado.asistente.ocupado(d.get("origen", "halo"))  # empezaste a hablar: pausa el fondo
                     audio = {"id": id_, "pcm": bytearray(), "foto": foto, "origen": d.get("origen", "halo"),
                              "proveedor": d.get("proveedor"), "voz": bool(d.get("voz")) and estado.habla.disponible}
                 elif t == "audio_fin" and audio:
@@ -717,6 +718,9 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
             return HTMLResponse("<p>La version web todavia no esta instalada. Corre el actualizador.</p>", 404)
         cache = "no-cache" if destino.name in ("index.html", "flutter_bootstrap.js", "version.json") \
             else "public, max-age=604800"
-        return FileResponse(destino, headers={"Cache-Control": cache})
+        tipos = {".wasm": "application/wasm", ".js": "text/javascript", ".mjs": "text/javascript",
+                 ".json": "application/json", ".html": "text/html; charset=utf-8", ".png": "image/png",
+                 ".otf": "font/otf", ".ttf": "font/ttf"}  # Windows a veces no sabe el tipo de .wasm
+        return FileResponse(destino, media_type=tipos.get(destino.suffix.lower()), headers={"Cache-Control": cache})
 
     return app

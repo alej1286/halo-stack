@@ -1,0 +1,78 @@
+# User guide
+
+The app has three tabs: **Chat**, **Memory** and **Settings**. The web app shows the same screens, without the phone-only features.
+
+## Chat
+
+- Type a question and tap **Send**, or tap the **microphone** to dictate (phone only).
+- Tap the **camera** to attach a photo (on the web: pick an image file). The assistant sees it and answers about it.
+- The top bar shows the PC connection, the glasses status and the **model selector**:
+  - **Automatic** (recommended): the PC picks the best model for each question. See [Models](MODELS.md#automatic-mode).
+  - Or choose a specific model for every question.
+- While an answer is streaming you can tap **Stop**.
+- History loads from the PC, so the same conversation appears on every device. Questions asked on another device appear automatically.
+
+Each answer is labelled with the model that produced it.
+
+### Voice commands (in chat or in a call)
+
+| Say or type | Effect |
+|---|---|
+| `recuerda que …` / `apunta …` / `anota …` / `guarda …` / `memoriza …` | Saves that fact to memory immediately |
+| `olvida …` / `borra …` / `elimina …` | Deletes the matching memory |
+
+## Voice call (phone only)
+
+Tap the green **phone** icon in Chat. It is a hands-free conversation in Latin-American Spanish:
+
+- Just talk. When you pause, the assistant answers with the PC's natural voice (Kokoro). If you continue your sentence while it is thinking, it waits and merges what you said.
+- **Earpiece mode:** hold the phone to your ear and the voice switches to the earpiece (only you hear it) and the screen turns off; move it away and it returns to the loudspeaker. The screen shows "Auricular: solo tu escuchas".
+- **Interrupt:** tap the screen while it is talking. With *Interrupt by voice* on, you can interrupt just by speaking.
+- **Hang up** with the red button, or say goodbye. When you hang up, the PC writes a short summary of the call and saves any new facts about you.
+- **Options** (gear icon): pause length before it answers (0.6–3 s), interrupt by voice, PC voice on/off, voice (Dora, Alex, Santa), and model.
+- If the PC is unreachable, the phone's own text-to-speech is used as a fallback.
+
+The memory also learns *during* the call, in long silences, so nothing is lost if the call drops.
+
+## Memory
+
+- **List and search** everything the assistant knows about you. Search uses meaning, exact words and the relationship graph together.
+- **Pin** a memory to make it permanent: pinned memories are never compacted and are always given to the model.
+- **Edit** or **delete** any memory. Changes sync to every device instantly.
+- **Maps:** two visual views of the memory:
+  - **Graph:** people, places and things and how they are related ("Ana — wife of — You").
+  - **Vectors:** memories placed by similarity of meaning; close dots talk about similar things.
+- **Storage:** how much space the memory uses (database, photos, backups), search speed, and:
+  - **Export** the whole memory as one file (memories, graph, conversations and photos).
+  - **Import** a file, either *merging* with the current memory or *replacing* it.
+  - **Optimize now** (runs the nightly maintenance immediately).
+
+## Settings
+
+- **PC:** connection status, pairing (scan QR or by hand) and **Use on the web** (copies a private link to open this app in a browser).
+- **Google accounts:** connect Gmail, Calendar, Drive, Tasks and Contacts with the Google account on your phone (**Continue with Google**). If new permissions are needed, a **Grant new permissions** button appears.
+- **Halo glasses** (phone only): connect, microphone gain, keep connected with the screen off.
+- **Models:** choose **Automatic** or a main model; add API keys (Gemini, OpenAI, Anthropic, Groq, OpenRouter, LM Studio); pick each provider's model from a list; test a provider.
+- **Voice:** phone text-to-speech voice and speed (used when the PC voice is not available).
+
+## Halo glasses
+
+Once paired (Settings > Halo glasses > Connect lenses):
+
+| Gesture | Action |
+|---|---|
+| Single tap | Talk: ask a question by voice |
+| Double tap | Take a photo + ask about it |
+| Long press | Next page of the answer |
+
+Answers are shown on the glasses' display and saved in the same history.
+
+## What the assistant can do for you
+
+- Answer questions about you from memory ("¿cómo se llama la pediatra de mi hijo?").
+- Search the internet and answer current questions **with sources**; if it cannot verify something it says "No puedo confirmar esto".
+- **Gmail:** search and read mail, create **drafts** (it never sends), archive, mark as read/unread/starred.
+- **Calendar:** show events; create events only **after you confirm**.
+- **Drive:** search and read files; create Google Docs and Sheets, append text or rows, create folders, move files. It never deletes.
+- **Tasks:** list, create and complete tasks.
+- **Contacts:** look up phone numbers and emails.

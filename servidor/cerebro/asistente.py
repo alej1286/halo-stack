@@ -13,7 +13,7 @@ from typing import AsyncIterator
 
 from . import proveedores, selector
 from .herramientas import FRASES, NECESITA_GOOGLE, NECESITA_INTERNET
-from .memoria import Memoria
+from .memoria import _clave, Memoria
 
 DIAS = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
 
@@ -66,13 +66,18 @@ Responde solo el JSON: {{"resumen": "...", "hechos": ["..."]}}"""
 PROMPT_APRENDER = """Del siguiente intercambio, extrae SOLO hechos duraderos que el usuario dijo
 sobre si mismo, su familia, su trabajo, sus planes o sus preferencias, que sirvan dentro de
 un mes en otra conversacion. Nada de lo que dijo el asistente ni cosas pasajeras.
-Ya se sabe (no repetir):
+
+Ya se sabe (cada uno con su numero):
 {conocidos}
 
 Usuario: {pregunta}
 Asistente: {respuesta}
 
-Responde SOLO una lista JSON de frases cortas en tercera persona ("El usuario ...") o [].
+Devuelve JSON:
+"hechos": hechos NUEVOS en frases cortas en tercera persona ("El usuario ..."); no repitas lo que ya se sabe.
+"corrige": si el usuario dijo algo que CAMBIA uno de los que ya se saben (por ejemplo cambio de trabajo,
+de casa o de plan), da el numero y el texto nuevo completo. Si no, [].
+Responde solo el JSON: {{"hechos": ["..."], "corrige": [{{"id": 0, "texto": "..."}}]}}
 """
 
 # palabras que indican que el usuario hablo de si mismo (filtro barato antes de gastar GPU)
@@ -117,9 +122,7 @@ class Asistente:
                         proveedor: str | None = None) -> AsyncIterator[dict]:
         """Genera eventos: {"t":"delta","texto"} ... {"t":"fin","texto","proveedor","ms"}"""
         t0 = time.perf_counter()
-        self._ultima = time.monotonic()
-        if self._aprendiendo and not self._aprendiendo.done():
-            self._aprendiendo.cancel()  # tu pregunta tiene prioridad sobre aprender
+        self.ocupado(origen)  # tu pregunta tiene prioridad sobre aprender
         pregunta = unicodedata.normalize("NFC", pregunta.strip())
         ruta_foto = await asyncio.to_thread(self.mem.guardar_foto, foto) if foto else None
 
@@ -183,10 +186,34 @@ class Asistente:
                "ms_contexto": ms_contexto, "ms_busqueda": getattr(self, "ms_busqueda", 0)}
 
         self._ultima = time.monotonic()
-        # en una llamada se aprende de toda la conversacion al colgar (mejor contexto, menos GPU)
-        if origen != "llamada" and self.cfg["memoria"].get("aprender", True) and PERSONAL.search(plano(pregunta)):
+        # se aprende mientras conversas (tambien en llamadas), en las pausas: nunca frena una respuesta.
+        # Al colgar, ademas se guarda el resumen de toda la llamada.
+        if self.cfg["memoria"].get("aprender", True) and self._vale_aprender(pregunta):
             self._pendientes.append((pregunta, respuesta))
+            self._pendientes = self._pendientes[-30:]
             self.despertar()
+
+    def ocupado(self, origen: str | None = None):
+        """Empiezas a hablar o preguntar: se pausa el aprendizaje de fondo (la GPU queda para ti)."""
+        self._ultima = time.monotonic()
+        if origen:
+            self._ultimo_origen = origen
+        if self._aprendiendo and not self._aprendiendo.done():
+            self._aprendiendo.cancel()
+
+    def _vale_aprender(self, pregunta: str) -> bool:
+        """Filtro barato antes de gastar GPU: hablaste de ti o de alguien/algo que ya conozco."""
+        p = plano(pregunta).lower()
+        if PERSONAL.search(p):
+            return True
+        ahora = time.monotonic()
+        if ahora - getattr(self, "_nombres_ts", 0) > 60:
+            try:
+                self._nombres = [plano(n).lower() for n in self.mem.grafo.nombres_conocidos(80) if len(n) > 2]
+            except Exception:
+                self._nombres = []
+            self._nombres_ts = ahora
+        return any(re.search(rf"\b{re.escape(n)}\b", p) for n in self._nombres)
 
     async def _con_respaldo(self, nombre: str, p: dict, mensajes, foto, usa_herr: bool):
         """Si un modelo de internet (Gemini...) falla antes de decir algo — por ejemplo se acabo la cuota
@@ -251,10 +278,14 @@ class Asistente:
         sistema = f"{self.cfg['modelo']['instrucciones']}\n{reglas}\n{ESTILO.get(origen, ESTILO['telefono'])}"
         if herramientas:
             sistema += "\n" + USO_HERRAMIENTAS
+        fijos = self.mem.fijos()
+        if fijos:  # cambian muy poco: el modelo los guarda en su cache y no cuestan tiempo en cada pregunta
+            sistema += "\nDatos fijos del usuario:\n" + "\n".join(f"- {f}" for f in fijos)
         t = time.perf_counter()
         recuerdos, hechos = await self.mem.buscar_hibrido(pregunta, k=int(cm.get("recuerdos_por_pregunta", 6)))
         self.ms_busqueda = int((time.perf_counter() - t) * 1000)
         contexto = f"Ahora: {DIAS[ahora.weekday()]} {ahora:%d/%m/%Y %H:%M}."
+        recuerdos = [r for r in recuerdos if not r.get("fijo")]  # ya estan en el mensaje fijo
         if recuerdos:
             contexto += "\nLo que sabes del usuario:\n" + "\n".join(
                 f"- {r['texto']}" + (f" ({datetime.fromtimestamp(r['creado']):%d/%m/%Y})" if r["tipo"] == "diario" else "")
@@ -290,11 +321,14 @@ class Asistente:
             self._vigilante = asyncio.create_task(self._aprender_en_calma())
 
     async def _aprender_en_calma(self):
-        """Cuando llevas 20 s sin preguntar nada: aprende de las conversaciones y enlaza
-        recuerdos nuevos al grafo (entidades y relaciones). Una pregunta lo interrumpe."""
+        """En las pausas (8 s sin preguntar nada): aprende de lo conversado y enlaza los recuerdos
+        nuevos al grafo (entidades y relaciones). Una pregunta lo interrumpe al instante."""
         fallos = 0
         while True:
-            espera = 20 - (time.monotonic() - self._ultima)
+            # en llamada se espera un silencio mas largo: Whisper usa la misma GPU mientras hablas
+            pausa = 25 if getattr(self, "_ultimo_origen", "") == "llamada" else \
+                float(self.cfg["memoria"].get("pausa_para_aprender", 8))
+            espera = pausa - (time.monotonic() - self._ultima)
             if espera > 0:
                 await asyncio.sleep(espera)
                 continue
@@ -390,12 +424,25 @@ class Asistente:
         return rep
 
     async def _aprender(self, pregunta: str, respuesta: str):
+        """Aprende de un intercambio: agrega lo nuevo y actualiza lo que cambio (no deja datos contradictorios)."""
         try:
             conocidos = await self.mem.buscar(pregunta, k=8)
             salida = await self.completar(PROMPT_APRENDER.format(
-                conocidos="\n".join(f"- {r['texto']}" for r in conocidos) or "(nada)",
-                pregunta=pregunta, respuesta=respuesta[:800]), max_tokens=250)
-            for hecho in leer_lista(salida)[:5]:
+                conocidos="\n".join(f"[{r['id']}] {r['texto']}" for r in conocidos) or "(nada)",
+                pregunta=pregunta, respuesta=respuesta[:800]), max_tokens=300, formato="json")
+            datos = _leer_objeto(salida)
+            hechos = datos.get("hechos") if datos else leer_lista(salida)
+            por_id = {r["id"]: r["texto"] for r in conocidos}
+            for c in (datos.get("corrige") or [])[:3] if datos else []:
+                try:
+                    rid, nuevo = int(c.get("id")), str(c.get("texto", "")).strip()
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                # solo recuerdos que se le mostraron y sobre el mismo tema (comparten alguna palabra clave)
+                if rid in por_id and nuevo and nuevo != por_id[rid] and _clave(nuevo) & _clave(por_id[rid]):
+                    await self.mem.editar(rid, nuevo, origen="auto")
+                    log.info("[memoria] actualizado %s: %s -> %s", rid, por_id[rid][:60], nuevo[:60])
+            for hecho in [h for h in hechos or [] if isinstance(h, str) and h.strip()][:5]:
                 await self.mem.agregar(hecho, origen="auto")
             return True
         except asyncio.CancelledError:

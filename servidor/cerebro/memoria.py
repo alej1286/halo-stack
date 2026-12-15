@@ -82,6 +82,13 @@ CREATE TRIGGER IF NOT EXISTS r_au AFTER UPDATE OF texto ON recuerdos BEGIN
     INSERT INTO recuerdos_fts(rowid, texto) VALUES (new.id, new.texto); END;
 """
 
+# palabras de relleno que no sirven para buscar por palabra exacta
+VACIAS = {"del", "los", "las", "que", "con", "por", "para", "como", "donde", "quien", "cual", "cuando", "esta",
+          "este", "eso", "esa", "esto", "mis", "tus", "sus", "una", "uno", "unos", "unas", "hay", "fue", "ser",
+          "son", "era", "muy", "mas", "pero", "sin", "sobre", "entre", "tengo", "tiene", "tienes", "cuanto",
+          "cuanta", "cuantos", "cuantas", "que", "dime", "sabes", "algo", "todo", "nada", "porque", "les",
+          "nos", "ella", "ellos", "usted", "ustedes", "aqui", "alli", "ahora", "hoy", "ayer", "the", "and"}
+
 DUPLICADO = 0.90
 MINIMO = 0.30
 RRF_K = 60
@@ -182,13 +189,14 @@ class Memoria:
         m = await self.emb.vectores([texto])
         with self._lock:
             igual = self.db.execute("SELECT id FROM recuerdos WHERE lower(texto)=lower(?)", (texto,)).fetchone()
-            if not igual:  # igual salvo acentos o mayusculas ("Pérez" = "Perez")
+            if not igual:  # igual salvo acentos o mayusculas ("José" = "Jose")
                 plano = _plano(texto)
                 igual = next((f for f in self.db.execute(
                     "SELECT id, texto FROM recuerdos WHERE length(texto)=?", (len(texto),))
                     if _plano(f["texto"]) == plano), None)
             if igual:
-                self.db.execute("UPDATE recuerdos SET peso=peso+1, usado=? WHERE id=?", (ahora, igual["id"]))
+                self.db.execute("UPDATE recuerdos SET peso=peso+1, usado=?, fijo=max(fijo, ?) WHERE id=?",
+                                (ahora, int(fijo), igual["id"]))
                 return None
             vec8 = None
             if m is not None:
@@ -196,6 +204,11 @@ class Memoria:
                 parecidos = self._similares(m[0], 1)
                 if parecidos and parecidos[0][1] >= DUPLICADO:
                     pid = parecidos[0][0]
+                    previo = self.db.execute("SELECT texto FROM recuerdos WHERE id=?", (pid,)).fetchone()
+                    viejas, nuevas = _clave(previo["texto"]) if previo else set(), _clave(texto)
+                    if nuevas <= viejas:  # no aporta nada nuevo (aunque lo diga el usuario): solo lo refuerza
+                        self.db.execute("UPDATE recuerdos SET peso=peso+1, usado=? WHERE id=?", (ahora, pid))
+                        return None
                     if origen == "usuario":
                         # lo que dice el usuario corrige la version anterior
                         self.db.execute(
@@ -204,11 +217,6 @@ class Memoria:
                         self._indice_quitar(pid)
                         self._indice_agregar(pid, vec8)
                         return pid
-                    previo = self.db.execute("SELECT texto FROM recuerdos WHERE id=?", (pid,)).fetchone()
-                    viejas, nuevas = _clave(previo["texto"]) if previo else set(), _clave(texto)
-                    if nuevas <= viejas:  # no aporta nada nuevo: solo lo refuerza
-                        self.db.execute("UPDATE recuerdos SET peso=peso+1, usado=? WHERE id=?", (ahora, pid))
-                        return None
                     if viejas <= nuevas:  # mismo recuerdo con mas detalle: se queda la version completa
                         self.db.execute("UPDATE recuerdos SET texto=?, usado=?, peso=peso+1, vec=? WHERE id=?",
                                         (texto, ahora, vec8, pid))
@@ -268,7 +276,9 @@ class Memoria:
         return [dict(filas[i], similitud=round(sim_de.get(i, 0.0), 3)) for i in mejores if i in filas], hechos
 
     def _palabras(self, consulta: str, k: int) -> list[int]:
-        palabras = [p for p in "".join(c if c.isalnum() else " " for c in consulta).split() if len(p) > 2]
+        # sin palabras de relleno ("del", "los", "que"...): solo las que distinguen
+        palabras = [p for p in "".join(c if c.isalnum() else " " for c in consulta).split()
+                    if len(p) > 2 and _plano(p) not in VACIAS]
         if not palabras:
             return []
         if self.fts:
@@ -301,18 +311,27 @@ class Memoria:
         with self._lock:
             return self.db.execute("UPDATE recuerdos SET fijo=? WHERE id=?", (int(fijo), id_)).rowcount > 0
 
-    async def editar(self, id_: int, texto: str) -> bool:
+    async def editar(self, id_: int, texto: str, origen: str = "usuario") -> bool:
+        texto = " ".join(texto.split()).strip()
+        if not texto:
+            return False
         m = await self.emb.vectores([texto])
         vec8 = cuantizar(m[0]) if m is not None else None
         with self._lock:
             ok = self.db.execute(
-                "UPDATE recuerdos SET texto=?, vec=?, modelo_vec=?, origen='usuario' WHERE id=?",
-                (texto, vec8, self.emb.nombre if vec8 else None, id_)).rowcount > 0
+                "UPDATE recuerdos SET texto=?, vec=?, modelo_vec=?, origen=?, usado=?, peso=peso+1 WHERE id=?",
+                (texto, vec8, self.emb.nombre if vec8 else None, origen, time.time(), id_)).rowcount > 0
             if ok:
                 self._indice_quitar(id_)
                 if vec8:
                     self._indice_agregar(id_, vec8)
             return ok
+
+    def fijos(self, maximo: int = 20) -> list[str]:
+        """Tus datos fijados (nombre, familia, trabajo): van siempre en el mensaje fijo del modelo."""
+        with self._lock:
+            return [f[0] for f in self.db.execute(
+                "SELECT texto FROM recuerdos WHERE fijo=1 ORDER BY creado LIMIT ?", (maximo,))]
 
     def listar(self, limite: int = 200, desde: int = 0, tipo: str | None = None) -> list[dict]:
         sql = "SELECT id, creado, usado, texto, tipo, origen, peso, fijo FROM recuerdos"
