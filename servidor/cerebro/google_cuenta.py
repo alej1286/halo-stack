@@ -68,8 +68,11 @@ class CuentaGoogle:
 
     def estado(self) -> dict:
         t = self._leer("token.json")
-        return {"cliente": bool(self.cliente().get("client_id")), "conectada": bool(t.get("refresh_token")),
-                "correo": t.get("correo")}
+        c = self.cliente()
+        # client_id es publico (no es secreto): el telefono lo necesita para pedir permiso con su cuenta
+        return {"cliente": bool(c.get("client_id")), "client_id": c.get("client_id"),
+                "conectada": bool(t.get("refresh_token")), "correo": t.get("correo"),
+                "alcances": [a for a in ALCANCES if a.startswith("https://")]}
 
     def desconectar(self):
         (self.carpeta / "token.json").unlink(missing_ok=True)
@@ -93,14 +96,36 @@ class CuentaGoogle:
         verificador = self._pendiente.pop(estado, None)
         if not verificador:
             raise ErrorGoogle("la autorizacion vencio; vuelve a intentar")
+        await self._canjear({"code": codigo, "redirect_uri": REDIRECCION, "code_verifier": verificador})
+
+    async def completar_desde_telefono(self, codigo: str, correo: str | None = None):
+        """Codigo de la cuenta de Google del telefono (Google Sign-In en Android, serverAuthCode).
+        Ese codigo se canjea sin redireccion; el refresh token queda solo en esta PC."""
+        if not self.cliente().get("client_id"):
+            raise ErrorGoogle("primero carga el cliente OAuth en la PC (http://127.0.0.1:8765/google)")
+        if not codigo or len(codigo) > 2048:
+            raise ErrorGoogle("codigo invalido")
+        try:
+            await self._canjear({"code": codigo, "redirect_uri": ""}, correo)
+        except ErrorGoogle as e:
+            if "redirect_uri" not in str(e):
+                raise
+            await self._canjear({"code": codigo, "redirect_uri": "postmessage"}, correo)
+
+    async def _canjear(self, datos: dict, correo: str | None = None):
         c = self.cliente()
         r = await self._http.post("https://oauth2.googleapis.com/token", data={
-            "code": codigo, "client_id": c["client_id"], "client_secret": c["client_secret"],
-            "redirect_uri": REDIRECCION, "grant_type": "authorization_code", "code_verifier": verificador})
+            **datos, "client_id": c["client_id"], "client_secret": c["client_secret"],
+            "grant_type": "authorization_code"})
         if r.status_code != 200:
             raise ErrorGoogle(f"Google no acepto el codigo: {r.text[:200]}")
         t = r.json()
-        correo = None
+        if not t.get("refresh_token"):
+            viejo = self._leer("token.json").get("refresh_token")
+            if not viejo:
+                raise ErrorGoogle("Google no entrego permiso permanente; desconecta Halo en "
+                                  "myaccount.google.com/permissions y vuelve a conectar")
+            t["refresh_token"] = viejo
         if t.get("id_token"):
             try:
                 carga = t["id_token"].split(".")[1]
@@ -108,7 +133,8 @@ class CuentaGoogle:
             except Exception:
                 pass
         self._guardar("token.json", {"refresh_token": t.get("refresh_token"), "access_token": t["access_token"],
-                                     "vence": time.time() + int(t.get("expires_in", 3600)) - 60, "correo": correo})
+                                     "vence": time.time() + int(t.get("expires_in", 3600)) - 60,
+                                     "correo": correo or self._leer("token.json").get("correo")})
 
     async def _token(self) -> str:
         t = self._leer("token.json")

@@ -41,6 +41,26 @@ def _bitacora(cfg: Config):
         sys.stdout, sys.stderr = _AlLog(logging.INFO), _AlLog(logging.ERROR)
 
 
+def _sin_freno_de_energia():
+    """Windows frena a los programas sin ventana (los manda a nucleos lentos). El cerebro
+    necesita la CPU completa para hablar rapido: se pide prioridad normal-alta y sin freno."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class Estado(ctypes.Structure):
+            _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+        e = Estado(1, 0x1, 0x0)  # PROCESS_POWER_THROTTLING_EXECUTION_SPEED desactivado
+        k32 = ctypes.windll.kernel32
+        k32.SetProcessInformation(k32.GetCurrentProcess(), 4, ctypes.byref(e), ctypes.sizeof(e))
+        k32.SetPriorityClass(k32.GetCurrentProcess(), 0x8000)  # ABOVE_NORMAL_PRIORITY_CLASS
+    except Exception as ex:
+        logging.getLogger("cerebro").warning("no pude quitar el freno de energia: %s", ex)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="cerebro")
     p.add_argument("cmd", nargs="?", default="servir", choices=["servir", "vigilar", "vincular", "mantener", "estado"])
@@ -97,6 +117,7 @@ def main(argv=None):
     from .servidor import Estado, crear_app
 
     app = crear_app(Estado(cfg))
+    _sin_freno_de_energia()
     uvicorn.run(app, host="0.0.0.0", port=int(cfg["servidor"]["puerto"]), log_level="warning", log_config=None,
                 ws_ping_interval=20, ws_ping_timeout=20, timeout_keep_alive=30)
 

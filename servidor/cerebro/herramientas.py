@@ -76,6 +76,15 @@ NECESITA_GOOGLE = re.compile(
     r"reuni[oó]n|evento|drive|documento|archivo|hoja de c[aá]lculo)\b", re.I)
 
 
+# preguntas que dependen de informacion actual: se busca en internet antes de responder
+NECESITA_INTERNET = re.compile(
+    r"\b(hoy|ahora mismo|actualmente|actual|[uú]ltim[oa]s?|reciente|recientes|esta semana|este (mes|a[nñ]o)|"
+    r"ma[nñ]ana va a|precio|precios|cu[aá]nto (est[aá]|vale|cuesta|cuestan)|cotiza|cotizaci[oó]n|clima|"
+    r"pron[oó]stico|temperatura|va a llover|noticia|noticias|qu[eé] pas[oó]|qui[eé]n gan[oó]|resultado|"
+    r"marcador|horario|abierto|abre|cierra|elecci[oó]n|elecciones|d[oó]lar|euro|bitcoin|acciones de|"
+    r"tasa de|202[5-9]|busca|b[uú]scame|investiga|en internet)\b", re.I)
+
+
 def _privada(host: str) -> bool:
     try:
         for info in socket.getaddrinfo(host, None):

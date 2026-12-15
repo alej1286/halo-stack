@@ -20,10 +20,16 @@ dependencies = [
     # CUDA para Whisper en la GPU (solo Windows; si fallan, la voz sigue en la CPU)
     "nvidia-cublas-cu12>=12.4,<12.9.3; sys_platform == 'win32'",
     "nvidia-cudnn-cu12>=9.1,<10; sys_platform == 'win32'",
+    # Kokoro en la GPU (en la CPU Windows lo frena y la voz tardaba segundos)
+    "onnxruntime-gpu[cuda]>=1.24,<1.25; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
 prueba = ["pytest>=8"]
+
+[tool.uv]
+# en Windows se usa onnxruntime-gpu (trae lo mismo y ademas CUDA); el normal solo en otros sistemas
+override-dependencies = ["onnxruntime>=1.20; sys_platform != 'win32'"]
 
 [build-system]
 requires = ["setuptools>=68"]

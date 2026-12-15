@@ -396,6 +396,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         elif e["cliente"]:
             cuerpo = ("<p>Paso 2: entra con tu Gmail personal y acepta los permisos.</p>"
                       "<p><a class=boton href=/google/conectar>Conectar mi cuenta de Google</a></p>"
+                      "<p>O desde el telefono: app Halo &gt; Ajustes &gt; Cuentas de Google &gt; "
+                      "Conectar con la cuenta de este telefono.</p>"
                       "<p class=nota>Google puede mostrar \"Google no verifico esta app\": es tu propia app. "
                       "Toca <i>Configuracion avanzada</i> y luego <i>Ir a Halo Stack</i>.</p>")
         else:
@@ -445,6 +447,20 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
         from fastapi.responses import RedirectResponse
         estado.google.desconectar()
         return RedirectResponse("/google", status_code=303)
+
+    @app.post("/google/codigo")
+    async def google_codigo(datos: dict = Body(...)):
+        # El telefono (ya vinculado, con token) manda el codigo de la cuenta de Google que tiene iniciada
+        try:
+            await estado.google.completar_desde_telefono(str(datos.get("codigo", "")), datos.get("correo"))
+        except ErrorGoogle as e:
+            raise HTTPException(400, str(e))
+        return estado.google.estado()
+
+    @app.post("/google/desconectar_app")
+    async def google_desconectar_app():
+        estado.google.desconectar()
+        return estado.google.estado()
 
     @app.get("/google/estado")
     async def google_estado():

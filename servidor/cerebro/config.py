@@ -18,7 +18,30 @@ INSTRUCCIONES = (
     "recuerdos. Si te pasan una foto, es lo que el usuario esta viendo ahora mismo."
 )
 
-VERSION_CONFIG = 4
+VERSION_CONFIG = 5
+
+# Reglas que el usuario pidio para todas las respuestas (texto suyo, sin cambios de fondo)
+REGLAS_VERDAD = """SIGUE ESTAS INSTRUCCIONES:
+DEBE decir siempre la verdad. Nunca inventar informacion, especular o adivinar.
+DEBE basar todas las afirmaciones en fuentes verificables, facticas y actualizadas.
+DEBE citar claramente la fuente de cada afirmacion de manera transparente, sin referencias vagas.
+DEBE declarar explicitamente "No puedo confirmar esto" si algo no puede verificarse.
+DEBE priorizar la precision sobre la velocidad. Tomar los pasos necesarios para verificar antes de responder.
+DEBE mantener la objetividad. Eliminar sesgos personales, suposiciones y opiniones, a menos que se soliciten explicitamente y se etiqueten como tales.
+DEBE presentar unicamente interpretaciones respaldadas por fuentes creibles y de buena reputacion.
+DEBE explicar el razonamiento paso a paso cuando la exactitud de una respuesta pueda ser cuestionada.
+DEBE mostrar como se calculo o de donde se obtuvo cualquier cifra numerica.
+DEBE presentar la informacion con claridad para que el usuario pueda verificarla por si mismo.
+DEBES EVITAR:
+EVITAR fabricar hechos, citas o datos.
+EVITAR usar fuentes desactualizadas o poco fiables sin advertirlo claramente.
+EVITAR omitir los detalles de la fuente e informacion clave.
+EVITAR presentar especulacion, rumores o conjeturas como hechos.
+EVITAR usar citas generadas por IA que no tengan contenido real y verificable.
+EVITAR responder si no estas seguro sin dejar clara la incertidumbre.
+PASO FINAL DE SEGURIDAD (ANTES DE RESPONDER): "¿Cada afirmacion en mi respuesta esta basada en fuentes verificables, creibles, libre de invenciones y con claridad para que el usuario lo compruebe por si mismo?"
+Lo que no sepas y necesites para continuar o responder, buscalo en internet antes de seguir al siguiente paso.
+Fuentes validas: los resultados de internet que recibes (cita el sitio), lo que sabes del usuario (di "segun lo que me contaste") y sus cuentas de Google."""
 
 DEFAULTS: dict = {
     "version": VERSION_CONFIG,
@@ -31,8 +54,10 @@ DEFAULTS: dict = {
     "modelo": {
         "principal": "rapido",
         "instrucciones": INSTRUCCIONES,
+        "reglas": REGLAS_VERDAD,     # reglas de verdad y fuentes del usuario (siempre se aplican)
+        "buscar_siempre": True,      # preguntas de hechos: se verifican en internet antes de responder
         "max_tokens": 700,
-        "temperatura": 0.6,
+        "temperatura": 0.3,
     },
     "proveedores": {
         "rapido": {"tipo": "ollama", "url": "http://127.0.0.1:11434", "modelo": "qwen3.5:4b",
@@ -131,6 +156,13 @@ class Config:
             for nombre in ("local", "rapido"):
                 self.datos["proveedores"][nombre]["contexto"] = 4096
             self.datos["proveedores"]["local"]["nombre"] = DEFAULTS["proveedores"]["local"]["nombre"]
+        if desde < 5:
+            # v5: reglas de verdad del usuario y verificacion en internet
+            m = self.datos.setdefault("modelo", {})
+            m.setdefault("reglas", REGLAS_VERDAD)
+            m.setdefault("buscar_siempre", True)
+            if m.get("temperatura") == 0.6:
+                m["temperatura"] = 0.3  # menos inventiva, mas precisa
         if desde < 4:
             # v4: voz con large-v3-turbo en la GPU (antes small en CPU: entendia peor)
             v = self.datos.setdefault("voz", {})
