@@ -70,6 +70,20 @@ jobs:
       - name: Nombre del APK
         run: cp app/build/app/outputs/flutter-apk/app-release.apk HaloStack-${{ github.run_number }}.apk
 
+      # la misma app para el navegador (chat, memoria y ajustes; sin voz ni lentes)
+      - name: Generar web
+        working-directory: app
+        run: |
+          flutter create --org com.alejandro --project-name halo_stack --platforms web .
+          sed -i 's#<title>.*</title>#<title>Halo Stack</title>#' web/index.html
+
+      - name: Compilar web
+        working-directory: app
+        run: flutter build web --release --base-href /web/ --no-web-resources-cdn --pwa-strategy=none
+
+      - name: Empaquetar web
+        run: cd app/build/web && zip -qr "$GITHUB_WORKSPACE/HaloStack-web-${{ github.run_number }}.zip" .
+
       - uses: actions/upload-artifact@v4
         with:
           name: HaloStack-apk
@@ -80,5 +94,7 @@ jobs:
         with:
           tag_name: app-${{ github.run_number }}
           name: Halo Stack app ${{ github.run_number }}
-          files: HaloStack-${{ github.run_number }}.apk
+          files: |
+            HaloStack-${{ github.run_number }}.apk
+            HaloStack-web-${{ github.run_number }}.zip
           make_latest: true
