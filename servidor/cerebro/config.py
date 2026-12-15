@@ -18,7 +18,7 @@ INSTRUCCIONES = (
     "recuerdos. Si te pasan una foto, es lo que el usuario esta viendo ahora mismo."
 )
 
-VERSION_CONFIG = 6
+VERSION_CONFIG = 7
 
 # El mejor modelo gratis de Google segun ai.google.dev/gemini-api/docs/pricing (diciembre 2026)
 GEMINI_FLASH = "gemini-3.5-flash"
@@ -55,7 +55,7 @@ DEFAULTS: dict = {
         "acceso": "tailscale",
     },
     "modelo": {
-        "principal": "rapido",
+        "principal": "auto",         # automatico: elige el modelo segun la pregunta (selector.py)
         "instrucciones": INSTRUCCIONES,
         "reglas": REGLAS_VERDAD,     # reglas de verdad y fuentes del usuario (siempre se aplican)
         "buscar_siempre": True,      # preguntas de hechos: se verifican en internet antes de responder
@@ -152,6 +152,8 @@ class Config:
         self.datos = _merge(DEFAULTS, guardado)
         if guardado and int(guardado.get("version", 1)) < VERSION_CONFIG:
             self._migrar(int(guardado.get("version", 1)))
+            self.datos["version"] = VERSION_CONFIG
+            self.guardar()  # la migracion se hace una sola vez (si no, pisaria lo que elijas despues)
         if not self.datos["servidor"]["token"]:
             self.datos["servidor"]["token"] = secrets.token_urlsafe(24)
             self.guardar()
@@ -166,6 +168,9 @@ class Config:
             for nombre in ("local", "rapido"):
                 self.datos["proveedores"][nombre]["contexto"] = 4096
             self.datos["proveedores"]["local"]["nombre"] = DEFAULTS["proveedores"]["local"]["nombre"]
+        if desde < 7:
+            # v7: pediste que el modelo se elija solo segun la pregunta
+            self.datos["modelo"]["principal"] = "auto"
         if desde < 6:
             # v6: Gemini gratis listo para usar herramientas (correo, Drive, calendario, internet)
             g = self.datos["proveedores"].setdefault("gemini", dict(DEFAULTS["proveedores"]["gemini"]))

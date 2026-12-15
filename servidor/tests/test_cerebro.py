@@ -135,7 +135,7 @@ def test_token(entorno):
     assert c.get("/estado").status_code == 401
     assert c.get("/estado", headers={"Authorization": "Bearer malo"}).status_code == 401
     r = c.get("/estado", headers={"Authorization": f"Bearer {cfg['servidor']['token']}"})
-    assert r.status_code == 200 and r.json()["principal"] == "rapido"
+    assert r.status_code == 200 and r.json()["principal"] == "auto"
     assert "api_key" not in json.dumps(r.json()["proveedores"]["openai"]).replace("api_key_final", "").replace(
         "tiene_api_key", "")
 
@@ -319,10 +319,10 @@ def test_migracion_config(tmp_path, monkeypatch):
         '[servidor]\ntoken = "abc"\n[modelo]\nprincipal = "local"\n'
         '[proveedores.local]\ntipo = "ollama"\nurl = "http://127.0.0.1:11434"\nmodelo = "qwen3.5:9b"\ncontexto = 8192\n')
     cfg = Config()
-    assert cfg["modelo"]["principal"] == "rapido"
+    assert cfg["modelo"]["principal"] == "auto"  # v7: automatico
     assert cfg["proveedores"]["local"]["contexto"] == 4096
     assert cfg["proveedores"]["rapido"]["modelo"] == "qwen3.5:4b"
-    assert Config()["version"] == 6
+    assert Config()["version"] == 7
     assert cfg["voz"]["whisper"] == "large-v3-turbo" and cfg["voz"]["dispositivo"] == "auto"
 
 
@@ -711,7 +711,8 @@ def test_gemini_con_herramientas_y_respaldo_local(entorno):
     # al poner la API key de Gemini pasa a ser el principal (antes era el local)
     h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
     r = c.put("/config/proveedor/gemini", json={"api_key": "AIza-prueba-123456"}, headers=h).json()
-    assert r["principal"] == "gemini" and r["proveedores"]["gemini_pro"]["listo"]
+    assert r["principal"] == "auto" and r["proveedores"]["gemini_pro"]["listo"]  # el automatico se respeta
+    assert c.put("/config/principal", json={"nombre": "gemini"}, headers=h).json()["principal"] == "gemini"
 
     buscadas = []
 
@@ -766,3 +767,41 @@ def test_memoria_sin_duplicados_por_acentos_y_union(entorno):
     assert sum("Gomez" in t or "Gómez" in t for t in textos) == 1
     assert any(r["id"] == a and r["fijo"] for r in m.listar(50, 0, None))
     assert m.estadisticas()["sin_vector"] == 0
+
+
+def test_selector_automatico():
+    from cerebro.selector import elegir, tipo_de_pregunta
+    todos = {k: {} for k in ("rapido", "local", "gemini", "gemini_pro", "claude_pro")}
+    casos = [
+        ("Hola, ¿cómo estás?", "charla", "rapido"),
+        ("¿Cómo se llama mi esposa?", "personal", "rapido"),
+        ("¿Tengo correos nuevos de mi jefe?", "google", "gemini"),
+        ("¿Cuál es el precio del bitcoin hoy?", "actual", "gemini"),
+        ("Explícame cómo funciona un seguro HMO", "complejo", "gemini"),
+        ("Escribe un script en Python que ordene archivos por fecha", "pesado", "gemini_pro"),
+        ("¿Qué es la fotosíntesis?", "corto", "rapido"),
+    ]
+    for q, tipo, prov in casos:
+        assert elegir(q, todos, google_conectada=True) == (prov, tipo), q
+    # en llamada nunca va al Pro (lento)
+    assert elegir("Escribe un script en Python que ordene archivos", todos, "llamada")[0] == "gemini"
+    assert tipo_de_pregunta("x", foto=True) == "foto"
+    # sin Gemini: todo con lo que hay
+    assert elegir("¿Tengo correos nuevos?", {"rapido": {}, "local": {}}, google_conectada=True)[0] == "rapido"
+    assert elegir("Explícame la relatividad", {"rapido": {}, "local": {}})[0] == "local"
+    import time
+    t0 = time.perf_counter()
+    for _ in range(1000):
+        elegir("Explícame cómo funciona un seguro HMO y compáralo con PPO", todos)
+    assert (time.perf_counter() - t0) < 1.0  # menos de 1 ms por pregunta
+
+
+def test_migracion_se_guarda_una_vez(tmp_path):
+    from cerebro.config import Config
+    ruta = tmp_path / "config.toml"
+    ruta.write_text('version = 6\n[modelo]\nprincipal = "rapido"\n[servidor]\ntoken = "abc"\n', encoding="utf-8")
+    c = Config(ruta)
+    assert c["modelo"]["principal"] == "auto" and c["version"] == 7
+    c["modelo"]["principal"] = "gemini"
+    c.guardar()
+    assert Config(ruta)["modelo"]["principal"] == "gemini"  # tu eleccion no se pisa al reiniciar

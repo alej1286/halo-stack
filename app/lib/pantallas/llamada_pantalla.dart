@@ -147,13 +147,14 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     final listos = _c.proveedoresListos.map((e) => e.key).toSet();
     final elegido = widget.s.ajustes.proveedorLlamada;
     if (elegido.isNotEmpty && listos.contains(elegido)) return elegido;
-    if (listos.contains('gemini')) return 'gemini'; // gratis, inteligente y usa tus cuentas de Google
-    if (listos.contains('rapido')) return 'rapido'; // el mas fluido para conversar
-    return '';
+    return 'auto'; // la PC elige el modelo mas rapido y eficiente para cada pregunta
   }
 
-  String _nombreModelo(String k) =>
-      k.isEmpty ? 'Principal' : ((_c.proveedores[k] as Map?)?['nombre'] ?? k).toString();
+  String _nombreModelo(String k) => k.isEmpty
+      ? 'Principal'
+      : k == 'auto'
+          ? 'Automatico'
+          : ((_c.proveedores[k] as Map?)?['nombre'] ?? k).toString();
 
   // ------------------------------------------------------------------ arranque
   Future<void> _empezar() async {
