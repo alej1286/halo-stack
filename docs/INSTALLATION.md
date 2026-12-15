@@ -66,7 +66,7 @@ The web app has chat, memory, maps, storage and settings. Voice calls, dictation
 1. On the phone, open **https://aistudio.google.com/apikey** with your Google account and tap **Create API key**.
 2. In the app: **Settings > Models > Google Gemini**, paste the key and save.
 
-The key enables **Gemini 3.5 Flash** and **Gemini 2.5 Pro**, which the automatic mode uses for email/Drive tasks, current events and hard questions. Note: on Google's free tier, the data you send may be used by Google to improve its products. Personal and small-talk questions stay on the local model in automatic mode.
+The key enables **Gemini 4 Hydrogen** and **Gemini 3.8 Flash**, which the automatic mode uses for email/Drive tasks, current events, photos and hard questions. Optionally, also add a free **Groq** key (console.groq.com > API Keys) in Settings > Models > Groq: it answers normal questions very fast. Note: on Google's free tier, the data you send may be used by Google to improve its products. Personal and small-talk questions stay on the local model in automatic mode.
 
 ## 7. Google account tools (Gmail, Calendar, Drive, Tasks, Contacts)
 

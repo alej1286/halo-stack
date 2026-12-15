@@ -75,6 +75,11 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   Uint8List? _pendienteEnvio; // turno que no se pudo mandar por falta de conexion
   DateTime _ignorarHasta = DateTime.now();
   DateTime _ultimaVoz = DateTime.now();
+  // diagnostico del microfono (se manda a la PC para encontrar fallas)
+  int _bytesMic = 0;
+  double _nivelMax = 0;
+  DateTime? _sinSonarDesde; // en "hablando" pero sin audio sonando
+  int _reaperturas = 0;
   bool _preguntoSiSigue = false;
   bool _reemplazarUsuario = false; // al juntar dos partes, se reemplaza el texto anterior
   bool _despidiendo = false;
@@ -114,6 +119,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     };
     _det.alTerminar = _alTerminar;
     _det.alNivel = (n) {
+      if (n > _nivelMax) _nivelMax = n;
       if ((n - _nivel).abs() > 0.05 && mounted) setState(() => _nivel = n);
     };
     WakelockPlus.enable().catchError((_) {});
@@ -165,17 +171,50 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       return;
     }
     try {
-      await _mic.abrir((datos) {
-        if (!_activa || _fase == _Fase.silenciada || DateTime.now().isBefore(_ignorarHasta)) return;
-        if (_fase == _Fase.hablando && !widget.s.ajustes.interrumpirConVoz) return; // no confundir su propia voz
-        _det.agregar(datos);
-      });
+      await _mic.abrir(_alMic);
     } catch (e) {
       _set(() => _aviso = 'No pude abrir el microfono: $e');
       return;
     }
     _vigia = Timer.periodic(const Duration(milliseconds: 100), (_) => _vigilar());
     _decir('Hola, te escucho.');
+    unawaited(_revisarMicrofono());
+  }
+
+  void _alMic(Uint8List datos) {
+    _bytesMic += datos.length;
+    if (!_activa || _fase == _Fase.silenciada || DateTime.now().isBefore(_ignorarHasta)) return;
+    if (_fase == _Fase.hablando && !widget.s.ajustes.interrumpirConVoz) return; // no confundir su propia voz
+    _det.agregar(datos);
+  }
+
+  /// A los 4 s y a los 15 s: si el microfono no manda audio, se vuelve a abrir; y se avisa a la PC.
+  Future<void> _revisarMicrofono() async {
+    for (final espera in const [4, 11]) {
+      await Future.delayed(Duration(seconds: espera));
+      if (!_activa) return;
+      final sinAudio = _bytesMic == 0;
+      _c.mandar({
+        't': 'diag',
+        'bytes_mic': _bytesMic,
+        'nivel_max': double.parse(_nivelMax.toStringAsFixed(2)),
+        'fase': _fase.name,
+        'reproductor': _rep.hablando,
+        'voz_pc': _usaPc,
+        'reaperturas': _reaperturas,
+      });
+      if (sinAudio && _reaperturas < 2) {
+        _reaperturas++;
+        await _mic.cerrar();
+        try {
+          await _mic.abrir(_alMic);
+        } catch (e) {
+          _set(() => _aviso = 'No pude abrir el microfono: $e');
+        }
+      } else if (sinAudio) {
+        _set(() => _aviso = 'El microfono no esta mandando sonido. Cierra otras apps que lo usen y vuelve a llamar.');
+      }
+    }
   }
 
   /// Habla una frase local (saludo, avisos) y luego vuelve a escuchar.
@@ -383,7 +422,20 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
         // margen para que el motor de voz alcance a empezar antes de volver a escuchar
         if (!_hablandoAhora && _respuestaTerminada &&
             DateTime.now().difference(_hablandoDesde) > const Duration(milliseconds: 700)) {
+          _sinSonarDesde = null;
           _volverAEscuchar();
+          break;
+        }
+        // seguro: si ya termino la respuesta y nada suena por 4 s (se perdio el aviso de fin), a escuchar
+        if (_respuestaTerminada && !_sonando) {
+          _sinSonarDesde ??= DateTime.now();
+          if (DateTime.now().difference(_sinSonarDesde!) > const Duration(seconds: 4)) {
+            _sinSonarDesde = null;
+            unawaited(_rep.parar());
+            _volverAEscuchar();
+          }
+        } else {
+          _sinSonarDesde = null;
         }
         break;
       case _Fase.reconectando:

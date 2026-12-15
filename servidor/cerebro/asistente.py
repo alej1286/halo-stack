@@ -228,6 +228,12 @@ class Asistente:
             proveedor, tipo = selector.elegir(pregunta, self.cfg.proveedores_activos(), origen, bool(foto), google,
                                               self.cfg["modelo"].get("local_preferido", "local"), tipo)
         nombre, p = self.proveedor(proveedor)
+        if nombre == "claude_pro" and tipo in selector.MODELO_CLAUDE:
+            p = {**p, "modelo": selector.MODELO_CLAUDE[tipo]}  # lo dificil con Sonnet; lo demas con Haiku
+        # si este falla antes de responder (cuota gratis agotada...), los siguientes mejores en orden
+        self._alternativas = (selector.alternativas(tipo, self.cfg.proveedores_activos(), origen,
+                                                    self.cfg["modelo"].get("local_preferido", "local"), sin=nombre)
+                              if tipo else [])
         sabe_herr = p["tipo"] == "ollama" or bool(p.get("usa_herramientas"))
         usa_herr = self.herramientas is not None and sabe_herr
         if (self.herramientas is not None and not sabe_herr and not foto and not adjunto and not formato
@@ -392,27 +398,31 @@ class Asistente:
         return max(base, 4000) if (doc.get("adjunto") or doc.get("formato")) else base
 
     async def _con_respaldo(self, nombre: str, p: dict, mensajes, foto, usa_herr: bool):
-        """Si un modelo de internet (Gemini...) falla antes de decir algo — por ejemplo se acabo la cuota
-        gratis del dia (429) — responde el modelo local, asi la conversacion nunca se corta."""
+        """Si un modelo falla antes de decir algo — por ejemplo se acabo la cuota gratis del dia (429) —
+        responde el siguiente mejor de la lista y, al final, el modelo local: la conversacion nunca se corta."""
         m = self.cfg["modelo"]
-        dijo = False
-        try:
-            async for trozo in proveedores.responder(p, mensajes, foto, self._tokens(),
-                                                     float(m["temperatura"]),
-                                                     herramientas=self.herramientas if usa_herr else None):
-                dijo = dijo or isinstance(trozo, str)
-                yield trozo
-            return
-        except proveedores.ErrorProveedor as e:
-            locales = [k for k, v in self.cfg.proveedores_activos().items() if v["tipo"] == "ollama"]
-            if dijo or p["tipo"] == "ollama" or not locales:
-                raise
-            log.warning("[asistente] %s fallo (%s); responde el modelo local", nombre, e)
-        nombre2, p2 = self.proveedor("rapido" if "rapido" in locales else locales[0])
-        yield {"t": "respaldo", "nombre": nombre2}
-        async for trozo in proveedores.responder(p2, mensajes, foto, self._tokens(), float(m["temperatura"]),
-                                                 herramientas=self.herramientas if self.herramientas else None):
-            yield trozo
+        activos = self.cfg.proveedores_activos()
+        locales = [k for k, v in activos.items() if v["tipo"] == "ollama"]
+        siguientes = [x for x in (getattr(self, "_alternativas", None) or []) if x != nombre]
+        if not siguientes and locales and nombre not in locales:
+            siguientes = [selector.local_preferido(activos, m.get("local_preferido", "local")) or locales[0]]
+        actual, prov = nombre, p
+        while True:
+            dijo = False
+            try:
+                herr = self.herramientas if (usa_herr or prov["tipo"] == "ollama" or prov.get("usa_herramientas")) else None
+                async for trozo in proveedores.responder(prov, mensajes, foto, self._tokens(),
+                                                         float(m["temperatura"]), herramientas=herr):
+                    dijo = dijo or isinstance(trozo, str)
+                    yield trozo
+                return
+            except proveedores.ErrorProveedor as e:
+                if dijo or not siguientes:
+                    raise
+                log.warning("[asistente] %s fallo (%s); pruebo %s", actual, e, siguientes[0])
+            actual = siguientes.pop(0)
+            prov = activos[actual]
+            yield {"t": "respaldo", "nombre": actual}
 
     def _verificar_en_internet(self, pregunta: str) -> bool:
         """Hechos del mundo se verifican en internet antes de responder (precision antes que rapidez).

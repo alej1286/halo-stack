@@ -36,19 +36,46 @@ CODIGO = re.compile(r"\b(codigo|programa|programar|script|funcion|python|javascr
 PESADO = re.compile(r"\b(codigo|programa|script|ecuacion|demuestra|analiza|analizame|investiga|paso a paso|"
                     r"detallado|estrategia)\b")
 
-# preferencias por tipo de pregunta (el primero que este listo). "LOCAL" = el modelo local preferido:
-# se usa UNO solo porque la GPU (8 GB) no tiene lugar para los dos y cambiar de uno a otro tarda 5-8 s.
+# preferencias por tipo de pregunta, de mejor a peor (se usa el primero listo; si falla, el siguiente).
+# Diciembre 2026, gratis: Gemini 4 Hydrogen ("gemini"), Gemini 3.8 Flash ("gemini_rapido"),
+# Groq GPT-OSS 120B ("groq", el mas rapido); Claude Pro (tu suscripcion) para lo dificil.
+# "LOCAL" = el modelo de tu PC: instantaneo, privado y sin limites (charla y cosas tuyas).
+# Uno solo local porque la GPU (8 GB) no tiene lugar para dos y cambiar tarda 5-8 s.
 RUTAS = {
-    "charla": ["LOCAL", "gemini"],
-    "personal": ["LOCAL", "gemini"],
-    "google": ["gemini", "LOCAL"],
-    "actual": ["gemini", "LOCAL", "claude_pro"],
-    "foto": ["gemini", "claude_pro", "anthropic", "openai", "LOCAL"],
-    "complejo": ["gemini", "claude_pro", "LOCAL"],
-    "pesado": ["gemini_pro", "gemini", "claude_pro", "LOCAL"],
-    "normal": ["gemini", "LOCAL"],
-    "corto": ["LOCAL", "gemini"],
+    "charla": ["LOCAL", "gemini_rapido", "groq"],
+    "personal": ["LOCAL", "claude_pro", "gemini"],          # tus datos: primero en tu PC
+    "corto": ["LOCAL", "groq", "gemini_rapido"],
+    "normal": ["groq", "gemini_rapido", "gemini", "claude_pro", "LOCAL"],
+    "actual": ["gemini", "groq", "gemini_rapido", "claude_pro", "LOCAL"],   # con la busqueda web hecha antes
+    "google": ["gemini", "gemini_rapido", "groq", "LOCAL"],                 # usan bien las herramientas
+    "foto": ["gemini", "gemini_rapido", "claude_pro", "anthropic", "openai", "LOCAL"],
+    "complejo": ["claude_pro", "gemini", "gemini_pro", "groq", "LOCAL"],
+    "pesado": ["claude_pro", "gemini_pro", "gemini", "groq", "LOCAL"],
 }
+# en una llamada importa la rapidez: Groq y Flash van primero
+RUTAS_LLAMADA = {
+    "normal": ["groq", "gemini_rapido", "LOCAL"],
+    "actual": ["groq", "gemini_rapido", "gemini", "LOCAL"],
+    "complejo": ["groq", "gemini", "claude_pro", "LOCAL"],
+}
+# Claude Pro: modelo segun la dificultad (Haiku rapido; Sonnet para lo pesado)
+MODELO_CLAUDE = {"complejo": "sonnet", "pesado": "sonnet"}
+
+
+def ruta(tipo: str, origen: str = "telefono") -> list[str]:
+    return (RUTAS_LLAMADA.get(tipo) if origen == "llamada" else None) or RUTAS.get(tipo, RUTAS["normal"])
+
+
+def alternativas(tipo: str, activos: dict, origen: str = "telefono", local: str = "local",
+                 sin: str | None = None) -> list[str]:
+    """Todos los proveedores listos para ese tipo, en orden de preferencia (sin repetir)."""
+    elegido_local = local_preferido(activos, local)
+    salida = []
+    for nombre in ruta(tipo, origen):
+        nombre = elegido_local if nombre == "LOCAL" else nombre
+        if nombre and nombre in activos and nombre not in salida and nombre != sin:
+            salida.append(nombre)
+    return salida
 
 
 def local_preferido(activos: dict, preferido: str = "local") -> str | None:
@@ -87,9 +114,7 @@ def elegir(pregunta: str, activos: dict, origen: str = "telefono", foto: bool = 
            google_conectada: bool = False, local: str = "local", tipo: str | None = None) -> tuple[str | None, str]:
     """Devuelve (proveedor, tipo). proveedor None si no hay ninguno listo."""
     tipo = tipo or tipo_de_pregunta(pregunta, origen, foto, google_conectada)
-    elegido_local = local_preferido(activos, local)
-    for nombre in RUTAS[tipo]:
-        nombre = elegido_local if nombre == "LOCAL" else nombre
-        if nombre and nombre in activos:
-            return nombre, tipo
+    lista = alternativas(tipo, activos, origen, local)
+    if lista:
+        return lista[0], tipo
     return (next(iter(activos)) if activos else None), tipo

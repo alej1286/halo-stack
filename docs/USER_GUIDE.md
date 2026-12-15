@@ -30,7 +30,7 @@ Each answer is labelled with the model that produced it.
 
 Tap the green **phone** icon in Chat. It is a hands-free conversation in Latin-American Spanish:
 
-- Just talk. When you pause, the assistant answers with the PC's natural voice (Kokoro). If you continue your sentence while it is thinking, it waits and merges what you said.
+- Just talk. When you pause, the assistant answers with a natural Latin American voice (pick it in the call options; Cuban, US Latino and Mexican voices, plus local Kokoro voices). If you continue your sentence while it is thinking, it waits and merges what you said.
 - **Earpiece mode:** hold the phone to your ear and the voice switches to the earpiece (only you hear it) and the screen turns off; move it away and it returns to the loudspeaker. The screen shows "Auricular: solo tu escuchas".
 - **Interrupt:** tap the screen while it is talking. With *Interrupt by voice* on, you can interrupt just by speaking.
 - **Hang up** with the red button, or say goodbye. When you hang up, the PC writes a short summary of the call and saves any new facts about you.

@@ -25,11 +25,13 @@
 | Destination | When | What |
 |---|---|---|
 | Google Gemini | When Gemini answers (automatic mode: email/Drive tasks, current events, hard questions, photos) | The question, the relevant memories and recent conversation, tool results. **On the free tier Google may use this data to improve its products** |
-| Anthropic (Claude Pro / API) | When you choose Claude | Same as above |
+| Groq | When Groq answers (automatic mode: normal questions, fallback) | Same as above |
+| Anthropic (Claude Pro / API) | When Claude answers (automatic mode: complex and heavy questions) | Same as above |
+| Microsoft (Edge neural voices) | In calls, when a Microsoft voice is selected (the default) | The text the assistant speaks. Choose a Kokoro voice to keep it on the PC |
 | Search engine (DuckDuckGo / Brave) | Web searches | The search query |
 | Google APIs | When you use Gmail/Calendar/Drive/Tasks/Contacts tools | API calls on your behalf |
 
-In automatic mode, small talk and personal questions are answered by the **local** model, so they stay on the PC.
+In automatic mode, small talk, short and personal questions are answered by the **local** model, so they stay on the PC (a cloud model is used only if the local one is unavailable).
 
 ## Google permissions
 

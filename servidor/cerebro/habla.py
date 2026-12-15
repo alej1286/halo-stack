@@ -1,4 +1,8 @@
-"""Voz natural para las respuestas: Kokoro (modelo libre, corre en tu PC, sin internet).
+"""Voz natural para las respuestas.
+
+- Voces neuronales de Microsoft (las de Edge, gratis): espanol latino muy natural. El texto que
+  Halo dice se manda a Microsoft para convertirlo en voz; si falla, se usa Kokoro.
+- Kokoro (modelo libre, corre en tu PC, sin internet): respaldo, o principal si eliges una voz de Kokoro.
 
 Se sintetiza frase por frase mientras el modelo escribe, asi Halo empieza a hablar con la
 primera frase y no espera la respuesta completa. Audio: PCM 16 bits mono 24 kHz.
@@ -22,7 +26,19 @@ log = logging.getLogger("cerebro")
 TASA = 24000
 URL_MODELO = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx"
 URL_VOCES = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
-VOCES = {"ef_dora": "Dora (mujer)", "em_alex": "Alex (hombre)", "em_santa": "Santa (hombre, grave)"}
+VOCES_MICROSOFT = {
+    "es-CU-BelkysNeural": "Belkys (mujer, cubana)",
+    "es-CU-ManuelNeural": "Manuel (hombre, cubano)",
+    "es-US-PalomaNeural": "Paloma (mujer, latina EE.UU.)",
+    "es-US-AlonsoNeural": "Alonso (hombre, latino EE.UU.)",
+    "es-MX-DaliaNeural": "Dalia (mujer, mexicana)",
+    "es-MX-JorgeNeural": "Jorge (hombre, mexicano)",
+}
+VOCES_KOKORO = {"ef_dora": "Dora (mujer, local)", "em_alex": "Alex (hombre, local)",
+                "em_santa": "Santa (hombre grave, local)"}
+VOCES = {**VOCES_MICROSOFT, **VOCES_KOKORO}
+VOZ_POR_DEFECTO = "es-CU-BelkysNeural"
+KOKORO_RESPALDO = {"es-CU-ManuelNeural": "em_alex", "es-US-AlonsoNeural": "em_alex", "es-MX-JorgeNeural": "em_alex"}
 
 _EMOJI = re.compile("[\U0001F300-\U0001FAFF☀-➿️]")
 
@@ -91,17 +107,28 @@ class Habla:
         self.usar_proceso = bool(cfg.get("habla_proceso", sys.platform == "win32"))
         self._proc: subprocess.Popen | None = None
         self._plock = threading.Lock()
+        self._ms_fallos = 0
+        self._ms_pausa = 0.0  # hasta cuando no se intenta Microsoft (tras varios fallos seguidos)
 
     @property
     def archivos(self) -> tuple[Path, Path]:
         return self.carpeta / "kokoro-v1.0.onnx", self.carpeta / "voices-v1.0.bin"
 
     @property
-    def disponible(self) -> bool:
-        if not self.cfg.get("voz_pc", True) or self._error:
-            return False
+    def kokoro_listo(self) -> bool:
         m, v = self.archivos
-        return m.exists() and v.exists()
+        return not self._error and m.exists() and v.exists()
+
+    @property
+    def microsoft(self) -> bool:
+        """Usa las voces de Microsoft (salvo que esten fallando ahora mismo: entonces Kokoro un rato)."""
+        return self.voz_elegida in VOCES_MICROSOFT and time.monotonic() >= self._ms_pausa
+
+    @property
+    def disponible(self) -> bool:
+        if not self.cfg.get("voz_pc", True):
+            return False
+        return self.voz_elegida in VOCES_MICROSOFT or self.kokoro_listo
 
     def descargar(self):
         """La usa el actualizador: baja el modelo (~330 MB) una sola vez."""
@@ -148,14 +175,50 @@ class Habla:
             self._k = Kokoro.from_session(sesion, str(v))
             self.dispositivo = "GPU" if "CUDAExecutionProvider" in sesion.get_providers() else "CPU"
             for frase in ("Hola.", "Hola, ¿cómo estás?", "Claro, ahora mismo lo reviso y te cuento lo que encuentre."):
-                self._k.create(frase, voice=self.voz, speed=1.0, lang="es")  # calienta con largos distintos
-            log.info("[habla] Kokoro listo (%s, %s)", self.voz, self.dispositivo)
+                self._k.create(frase, voice=self.voz_kokoro, speed=1.0, lang="es")  # calienta con largos distintos
+            log.info("[habla] Kokoro listo (%s, %s)", self.voz_kokoro, self.dispositivo)
         return self._k
 
     @property
+    def voz_elegida(self) -> str:
+        v = self.cfg.get("kokoro_voz", VOZ_POR_DEFECTO)
+        return v if v in VOCES else VOZ_POR_DEFECTO
+
+    @property
     def voz(self) -> str:
-        v = self.cfg.get("kokoro_voz", "ef_dora")
-        return v if v in VOCES else "ef_dora"
+        """La voz que suena ahora (la elegida, o la de Kokoro que la reemplaza si Microsoft falla)."""
+        v = self.voz_elegida
+        if v in VOCES_MICROSOFT and not self.microsoft:
+            return KOKORO_RESPALDO.get(v, "ef_dora")
+        return v
+
+    @property
+    def voz_kokoro(self) -> str:
+        v = self.voz_elegida
+        return v if v in VOCES_KOKORO else KOKORO_RESPALDO.get(v, "ef_dora")
+
+    # ------------------------------------------------------------------ Microsoft
+    def _velocidad_ms(self) -> str:
+        return f"{round((float(self.cfg.get('velocidad', 1.05)) - 1) * 100):+d}%"
+
+    async def _microsoft(self, texto: str) -> bytes:
+        import edge_tts
+        import miniaudio
+
+        t0 = time.perf_counter()
+        mp3 = bytearray()
+        async def bajar():
+            async for c in edge_tts.Communicate(texto, self.voz_elegida, rate=self._velocidad_ms()).stream():
+                if c.get("type") == "audio":
+                    mp3.extend(c["data"])
+        await asyncio.wait_for(bajar(), timeout=8)
+        if not mp3:
+            raise RuntimeError("Microsoft no devolvio audio")
+        d = await asyncio.to_thread(miniaudio.decode, bytes(mp3), output_format=miniaudio.SampleFormat.SIGNED16,
+                                    nchannels=1, sample_rate=TASA)
+        pcm = d.samples.tobytes()
+        self._anotar(t0, len(pcm) / 2, texto)
+        return pcm
 
     # ------------------------------------------------------------------ proceso aparte
     def _iniciar_proceso(self):
@@ -182,7 +245,7 @@ class Habla:
     def _pedir_al_proceso(self, texto: str) -> bytes:
         with self._plock:
             p = self._proc
-            pedido = {"texto": texto, "voz": self.voz, "velocidad": float(self.cfg.get("velocidad", 1.05))}
+            pedido = {"texto": texto, "voz": self.voz_kokoro, "velocidad": float(self.cfg.get("velocidad", 1.05))}
             p.stdin.write((json.dumps(pedido) + "\n").encode())
             p.stdin.flush()
             cab = json.loads(p.stdout.readline() or b"{}")
@@ -199,6 +262,17 @@ class Habla:
 
     async def precargar(self):
         if not self.disponible:
+            return
+        if self.voz_elegida in VOCES_MICROSOFT and not os.environ.get("HALO_HABLA_FALSA"):
+            try:  # prueba la conexion; Kokoro no se carga (deja libre la memoria de la GPU)
+                await self._microsoft("Hola.")
+                self.dispositivo = "Microsoft (internet)"
+                log.info("[habla] voz de Microsoft lista: %s", self.voz_elegida)
+                return
+            except Exception as e:
+                log.warning("[habla] voz de Microsoft no disponible (%s); uso Kokoro", e)
+                self._fallo_microsoft()
+        if not self.kokoro_listo:
             return
         if self.usar_proceso:
             try:
@@ -237,7 +311,7 @@ class Habla:
         t0 = time.perf_counter()
         if os.environ.get("HALO_HABLA_FALSA"):  # pruebas: silencio del largo del texto
             return b"\0\0" * (len(texto) * 100)
-        muestras, tasa = self._cargar().create(texto, voice=voz or self.voz,
+        muestras, tasa = self._cargar().create(texto, voice=voz or self.voz_kokoro,
                                                speed=velocidad or float(self.cfg.get("velocidad", 1.05)), lang="es")
         muestras = np.asarray(muestras, dtype=np.float32)
         if tasa != TASA:  # por si cambia el modelo
@@ -247,8 +321,27 @@ class Habla:
         self._anotar(t0, len(muestras), texto)
         return pcm
 
+    def _fallo_microsoft(self):
+        self._ms_fallos += 1
+        if self._ms_fallos >= 2:  # dos seguidos: Kokoro por 10 minutos y se vuelve a probar
+            self._ms_pausa = time.monotonic() + 600
+            self._ms_fallos = 0
+
     async def sintetizar(self, texto: str) -> bytes:
         async with self._lock:
+            if os.environ.get("HALO_HABLA_FALSA"):
+                return b"\0\0" * (len(texto) * 100)
+            if self.microsoft:
+                try:
+                    pcm = await self._microsoft(texto)
+                    self._ms_fallos = 0
+                    self.dispositivo = "Microsoft (internet)"
+                    return pcm
+                except Exception as e:
+                    log.warning("[habla] voz de Microsoft fallo (%s); esta frase con Kokoro", e)
+                    self._fallo_microsoft()
+                    if not self.kokoro_listo:
+                        raise
             return await asyncio.to_thread(self._sintetizar, texto)
 
 
@@ -273,7 +366,7 @@ def _proceso(carpeta: str):
     for linea in sys.stdin.buffer:
         try:
             d = json.loads(linea)
-            voz = d.get("voz") if d.get("voz") in VOCES else None
+            voz = d.get("voz") if d.get("voz") in VOCES_KOKORO else None
             pcm = h._sintetizar_aqui(str(d.get("texto", ""))[:2000], voz, float(d.get("velocidad", 1.05)))
             salida.write((json.dumps({"ok": True, "n": len(pcm)}) + "\n").encode() + pcm)
         except Exception as e:

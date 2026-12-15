@@ -7,7 +7,7 @@ A private, self-hosted personal AI assistant. Your **memory lives on your own Wi
                                           ├──Tailscale (free, encrypted)──► PC "brain" (always on)
  Any browser ─── web app (same UI) ───────┘                                 · local models on the GPU (Ollama)
                                                                             · hybrid memory (SQLite: vectors + text + graph)
-                                                                            · speech-to-text (Whisper) + natural voice (Kokoro)
+                                                                            · speech-to-text (Whisper) + natural Latin American voice (Microsoft neural voices, Kokoro fallback)
                                                                             · optional cloud models (Gemini free tier, Claude Pro…)
                                                                             · web search + Google (Gmail, Calendar, Drive, Tasks)
 ```
