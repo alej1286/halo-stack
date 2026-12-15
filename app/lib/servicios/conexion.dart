@@ -38,6 +38,10 @@ class Conexion extends ChangeNotifier {
   /// La PC tiene la voz natural (Kokoro) lista.
   bool vozPc = false;
   final Set<String> _conVoz = {}; // pedidos con voz: terminan con audio_fin
+  final _sync = StreamController<String>.broadcast();
+
+  /// Avisos de la PC cuando algo cambia en otro dispositivo: 'chat', 'memoria' o 'config'.
+  Stream<String> get sincronizar => _sync.stream;
   final Map<String, StreamController<Evento>> _pendientes = {};
 
   List<MapEntry<String, dynamic>> get proveedoresListos =>
@@ -121,6 +125,12 @@ class Conexion extends ChangeNotifier {
       vozPc = d['voz_pc'] == true;
       estado = EstadoConexion.conectado;
       notifyListeners();
+      return;
+    }
+    if (t == 'sync') {
+      final que = d['que'] as String? ?? '';
+      if (que == 'config' && d['proveedores'] != null) actualizarProveedores(d);
+      _sync.add(que);
       return;
     }
     final id = d['id']?.toString() ?? '';
@@ -248,6 +258,16 @@ class Conexion extends ChangeNotifier {
   }
 
   String urlFoto(String nombre) => '${ajustes.servidor}/fotos/$nombre?token=${ajustes.token}';
+
+  /// Version web abierta en la misma PC: pide el token directamente (solo responde en la PC).
+  Future<String> tokenLocal(String origen) async {
+    final r = await http.get(Uri.parse('$origen/vincular/datos')).timeout(const Duration(seconds: 3));
+    if (r.statusCode != 200) return '';
+    return (jsonDecode(r.body) as Map)['token'] as String? ?? '';
+  }
+
+  /// Enlace para abrir esta misma app en el navegador de otro dispositivo (con Tailscale).
+  String get enlaceWeb => '${ajustes.servidor}/web/#t=${ajustes.token}';
 
   /// Actualiza la lista de proveedores tras cambiar la configuracion.
   void actualizarProveedores(Map<String, dynamic> publico) {

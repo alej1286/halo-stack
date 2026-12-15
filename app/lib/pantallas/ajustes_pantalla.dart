@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -43,6 +45,24 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
   }
 
   // ------------------------------------------------------------------ vincular
+  /// Copia el enlace para abrir esta misma app en el navegador (en cualquier dispositivo con Tailscale).
+  Future<void> _enlaceWeb() async {
+    final enlace = _c.enlaceWeb;
+    await Clipboard.setData(ClipboardData(text: enlace));
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Usar Halo en la web'),
+        content: SelectableText('Enlace copiado. Abrelo en el navegador de tu computadora o tablet '
+            '(con Tailscale activo). Es el mismo chat y la misma memoria: todo queda sincronizado.\n\n'
+            'En la misma PC tambien puedes abrir http://127.0.0.1:8765/web\n\n'
+            'No lo compartas: el enlace incluye tu llave de acceso.'),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Listo'))],
+      ),
+    );
+  }
+
   Future<void> _escanear() async {
     final permiso = await Permission.camera.request();
     if (!permiso.isGranted) {
@@ -213,12 +233,21 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
             }),
           ),
           OverflowBar(alignment: MainAxisAlignment.end, children: [
+            if (conectado && !kIsWeb)
+              TextButton.icon(
+                onPressed: _enlaceWeb,
+                icon: const Icon(Icons.open_in_browser),
+                label: const Text('Usar en la web'),
+              ),
             TextButton(onPressed: _manual, child: const Text('A mano')),
-            FilledButton.icon(onPressed: _escanear, icon: const Icon(Icons.qr_code_scanner), label: const Text('Escanear codigo')),
+            if (!kIsWeb)
+              FilledButton.icon(
+                  onPressed: _escanear, icon: const Icon(Icons.qr_code_scanner), label: const Text('Escanear codigo')),
           ]),
         ]),
       ),
       const SizedBox(height: 12),
+      if (!kIsWeb) ...[
       Text('Lentes Halo', style: titulo),
       Card(
         child: Column(children: [
@@ -265,6 +294,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         ]),
       ),
       const SizedBox(height: 12),
+      ],
       Text('Modelos', style: titulo),
       if (!conectado) const Card(child: ListTile(title: Text('Conecta con tu PC para configurar los modelos'))),
       if (conectado)

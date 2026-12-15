@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
@@ -20,10 +23,19 @@ class _GoogleTarjetaState extends State<GoogleTarjeta> {
   bool _ocupado = false;
   String? _error;
 
+  StreamSubscription<String>? _sync;
+
   @override
   void initState() {
     super.initState();
+    _sync = widget.c.sincronizar.where((q) => q == 'config').listen((_) => _cargar());
     _cargar();
+  }
+
+  @override
+  void dispose() {
+    _sync?.cancel();
+    super.dispose();
   }
 
   Future<void> _cargar() async {
@@ -41,6 +53,20 @@ class _GoogleTarjetaState extends State<GoogleTarjeta> {
   }
 
   Future<void> _conectar() async {
+    if (kIsWeb) {
+      // la cuenta de Google se conecta con la del telefono; despues se ve conectada aqui tambien
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Conecta Google desde el telefono'),
+          content: const Text('En la app del telefono: Ajustes > Cuentas de Google > Continuar con Google. '
+              'Queda guardado en tu PC, asi que aqui en la web tambien aparece conectado.'),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Entendido'))],
+        ),
+      );
+      await _cargar();
+      return;
+    }
     await _cargar(); // por si el registro en Google se hizo despues de abrir esta pantalla
     if (_estado == null) return; // sin conexion con la PC: el error ya se muestra en la tarjeta
     final clientId = _estado?['client_id'] as String?;

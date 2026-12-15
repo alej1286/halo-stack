@@ -805,3 +805,30 @@ def test_migracion_se_guarda_una_vez(tmp_path):
     c["modelo"]["principal"] = "gemini"
     c.guardar()
     assert Config(ruta)["modelo"]["principal"] == "gemini"  # tu eleccion no se pisa al reiniciar
+
+
+def test_web_y_sincronizacion(entorno):
+    cfg, est, c, _ = entorno
+    # version web: archivos publicos, sin escaparse de la carpeta; los datos siguen pidiendo token
+    assert c.get("/web/").status_code == 404  # aun no instalada
+    web = cfg.carpeta / "web"
+    web.mkdir()
+    (web / "index.html").write_text("<html>Halo web</html>")
+    (web / "main.dart.js").write_text("// app")
+    assert "Halo web" in c.get("/web/").text and "Halo web" in c.get("/web/memoria").text
+    assert c.get("/web/main.dart.js").headers["cache-control"].startswith("public")
+    for ruta in ("/web/../config.toml", "/web/%2e%2e/config.toml", "/web/..%2fconfig.toml"):
+        assert "[servidor]" not in c.get(ruta).text and "token =" not in c.get(ruta).text  # no sale de la carpeta
+    assert c.get("/memorias").status_code == 401
+    assert c.get("/vincular/datos").json()["token"] == cfg["servidor"]["token"]  # solo en la misma PC
+    # lo que pasa en un dispositivo llega a los demas
+    tok = cfg["servidor"]["token"]
+    with c.websocket_connect(f"/ws?token={tok}") as otro, c.websocket_connect(f"/ws?token={tok}") as ws:
+        json.loads(otro.receive_text())
+        json.loads(ws.receive_text())
+        c.post("/memorias", json={"texto": "Prueba de sincronizacion"}, headers={"Authorization": f"Bearer {tok}"})
+        assert json.loads(otro.receive_text()) == {"t": "sync", "que": "memoria"}
+        assert json.loads(ws.receive_text()) == {"t": "sync", "que": "memoria"}
+        ws.send_text(json.dumps({"t": "pregunta", "id": "s1", "texto": "Hola"}))
+        recibir_hasta_fin(ws)
+        assert json.loads(otro.receive_text()) == {"t": "sync", "que": "chat", "origen": "telefono"}

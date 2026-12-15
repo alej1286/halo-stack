@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -41,16 +42,28 @@ class _ChatPantallaState extends State<ChatPantalla> {
 
   Conexion get _c => widget.s.conexion;
 
+  StreamSubscription<String>? _sync;
+
   @override
   void initState() {
     super.initState();
     _c.addListener(_cambio);
     widget.s.halo.addListener(_cambio);
+    // lo que preguntes en otro dispositivo (web, telefono, lentes, llamada) aparece aqui al instante
+    _sync = _c.sincronizar.where((q) => q == 'chat').listen((_) => _recargar());
     _cargarHistorial();
+  }
+
+  Future<void> _recargar() async {
+    if (!mounted || _trabajo != null) return; // no interrumpe una respuesta en curso
+    setState(() => _mensajes.clear());
+    _historialCargado = false;
+    await _cargarHistorial();
   }
 
   @override
   void dispose() {
+    _sync?.cancel();
     _c.removeListener(_cambio);
     widget.s.halo.removeListener(_cambio);
     super.dispose();
@@ -186,7 +199,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
 
   Future<void> _camara() async {
     final img = await ImagePicker().pickImage(
-        source: ImageSource.camera, maxWidth: 1280, maxHeight: 1280, imageQuality: 80);
+        source: kIsWeb ? ImageSource.gallery : ImageSource.camera, maxWidth: 1280, maxHeight: 1280, imageQuality: 80);
     if (img == null) return;
     final bytes = await img.readAsBytes();
     setState(() => _foto = bytes);
@@ -232,11 +245,12 @@ class _ChatPantallaState extends State<ChatPantalla> {
           child: Text(lentes == null ? txt : '$txt · $lentes',
               style: Theme.of(context).textTheme.bodySmall, overflow: TextOverflow.ellipsis),
         ),
-        IconButton(
-          tooltip: 'Llamar (conversar por voz)',
-          icon: const Icon(Icons.call, color: Colors.greenAccent),
-          onPressed: c.estado == EstadoConexion.conectado ? _llamar : null,
-        ),
+        if (!kIsWeb) // la llamada usa el microfono y el auricular del telefono
+          IconButton(
+            tooltip: 'Llamar (conversar por voz)',
+            icon: const Icon(Icons.call, color: Colors.greenAccent),
+            onPressed: c.estado == EstadoConexion.conectado ? _llamar : null,
+          ),
         _selectorModelo(),
       ]),
     );
@@ -344,7 +358,9 @@ class _ChatPantallaState extends State<ChatPantalla> {
       Padding(
         padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
         child: Row(children: [
-          IconButton(onPressed: conectado ? _camara : null, icon: const Icon(Icons.photo_camera_outlined)),
+          IconButton(
+              onPressed: conectado ? _camara : null,
+              icon: Icon(kIsWeb ? Icons.image_outlined : Icons.photo_camera_outlined)),
           Expanded(
             child: TextField(
               controller: _texto,
@@ -363,10 +379,11 @@ class _ChatPantallaState extends State<ChatPantalla> {
             IconButton(onPressed: () => _c.cancelar(_trabajo!), icon: const Icon(Icons.stop_circle_outlined))
           else
             IconButton(onPressed: conectado ? () => _enviar() : null, icon: const Icon(Icons.send)),
-          IconButton.filled(
-            onPressed: conectado ? _microfono : null,
-            icon: Icon(_escuchando ? Icons.stop : Icons.mic),
-          ),
+          if (!kIsWeb)
+            IconButton.filled(
+              onPressed: conectado ? _microfono : null,
+              icon: Icon(_escuchando ? Icons.stop : Icons.mic),
+            ),
         ]),
       ),
     ]);

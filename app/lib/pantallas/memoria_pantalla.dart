@@ -25,15 +25,22 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
 
   Conexion get _c => widget.s.conexion;
 
+  StreamSubscription<String>? _sync;
+
   @override
   void initState() {
     super.initState();
     _c.addListener(_conexionCambio);
+    // si guardas o borras una memoria en otro dispositivo, aqui se ve al instante
+    _sync = _c.sincronizar.where((q) => q == 'memoria' || q == 'chat').listen((_) {
+      if (mounted && !_cargando) _cargar();
+    });
     _cargar();
   }
 
   @override
   void dispose() {
+    _sync?.cancel();
     _c.removeListener(_conexionCambio);
     _espera?.cancel();
     super.dispose();
