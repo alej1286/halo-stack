@@ -272,6 +272,9 @@ class Conexion extends ChangeNotifier {
     return cuerpo.isEmpty ? null : jsonDecode(cuerpo);
   }
 
+  /// APK mas nuevo que tiene la PC (para actualizar la app).
+  String get urlApk => '${ajustes.servidor}/app/HaloStack.apk?token=${ajustes.token}';
+
   String urlFoto(String nombre) => '${ajustes.servidor}/fotos/$nombre?token=${ajustes.token}';
 
   /// PDF o Word que creo el asistente.

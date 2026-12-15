@@ -3,13 +3,12 @@ import 'dart:async';
 import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:package_info_plus/package_info_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'pantallas/ajustes_pantalla.dart';
 import 'pantallas/chat.dart';
 import 'pantallas/llamada_pantalla.dart';
 import 'pantallas/memoria_pantalla.dart';
+import 'servicios/actualizador.dart';
 import 'servicios/ajustes.dart';
 import 'servicios/conexion.dart';
 import 'servicios/halo.dart';
@@ -22,6 +21,7 @@ class Servicios {
   final Conexion conexion;
   final Voz voz;
   final Halo halo;
+  final actualizador = Actualizador();
   Servicios(this.ajustes, this.conexion, this.voz, this.halo);
 }
 
@@ -86,10 +86,10 @@ class Inicio extends StatefulWidget {
 
 class _InicioState extends State<Inicio> {
   int _pestana = 0;
-  int? _nuevaVersion;
   bool _revisado = false;
   StreamSubscription<Uri>? _enlaces;
   StreamSubscription<Map<String, dynamic>>? _avisos;
+  StreamSubscription<String>? _sync;
 
   @override
   void initState() {
@@ -98,6 +98,14 @@ class _InicioState extends State<Inicio> {
     widget.s.halo.addListener(_haloCambio);
     widget.s.conexion.addListener(_revisarVersion);
     _avisos = widget.s.conexion.avisos.listen(_aviso);
+    widget.s.actualizador.addListener(_refrescar);
+    // la PC bajo una version nueva de GitHub: se instala sola
+    _sync = widget.s.conexion.sincronizar.listen((que) {
+      if (que == 'app') {
+        widget.s.actualizador.revisar(widget.s.conexion, instalarSola: widget.s.ajustes.actualizarSola);
+      }
+    });
+    widget.s.actualizador.vigilar(widget.s.conexion, () => widget.s.ajustes.actualizarSola);
     if (!widget.s.ajustes.configurado) _pestana = 2;
   }
 
@@ -131,7 +139,9 @@ class _InicioState extends State<Inicio> {
   @override
   void dispose() {
     _avisos?.cancel();
+    _sync?.cancel();
     _enlaces?.cancel();
+    widget.s.actualizador.removeListener(_refrescar);
     widget.s.halo.removeListener(_haloCambio);
     widget.s.conexion.removeListener(_revisarVersion);
     super.dispose();
@@ -144,18 +154,12 @@ class _InicioState extends State<Inicio> {
     }
     if (kIsWeb || _revisado || widget.s.conexion.estado != EstadoConexion.conectado) return;
     _revisado = true;
-    try {
-      final info = await PackageInfo.fromPlatform();
-      final mia = int.tryParse(info.buildNumber) ?? 0;
-      final r = await widget.s.conexion.get('/app/version');
-      final v = (r['version'] as num?)?.toInt() ?? 0;
-      if (r['disponible'] == true && v > mia && mounted) setState(() => _nuevaVersion = v);
-    } catch (_) {}
+    // al abrir la app: si la PC tiene una version nueva, se instala sola (si esta activado)
+    await widget.s.actualizador.revisar(widget.s.conexion, instalarSola: widget.s.ajustes.actualizarSola);
   }
 
-  Future<void> _actualizar() async {
-    final url = Uri.parse('${widget.s.ajustes.servidor}/app/HaloStack.apk');
-    await launchUrl(url, mode: LaunchMode.externalApplication);
+  void _refrescar() {
+    if (mounted) setState(() {});
   }
 
   void _haloCambio() {
@@ -177,12 +181,22 @@ class _InicioState extends State<Inicio> {
     return Scaffold(
       body: SafeArea(
         child: Column(children: [
-          if (_nuevaVersion != null)
+          if (widget.s.actualizador.mensaje != null)
             MaterialBanner(
-              content: Text('Hay una version nueva de Halo Stack ($_nuevaVersion)'),
+              content: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text(widget.s.actualizador.mensaje!),
+                if (widget.s.actualizador.trabajando && widget.s.actualizador.progreso >= 0)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: LinearProgressIndicator(value: widget.s.actualizador.progreso / 100),
+                  ),
+              ]),
               actions: [
-                TextButton(onPressed: () => setState(() => _nuevaVersion = null), child: const Text('Luego')),
-                FilledButton(onPressed: _actualizar, child: const Text('Actualizar')),
+                TextButton(onPressed: widget.s.actualizador.ocultar, child: const Text('Ocultar')),
+                if (widget.s.actualizador.disponible != null && !widget.s.actualizador.trabajando)
+                  FilledButton(
+                      onPressed: () => widget.s.actualizador.instalar(widget.s.conexion),
+                      child: const Text('Actualizar')),
               ],
             ),
           Expanded(child: IndexedStack(index: _pestana, children: paginas)),
