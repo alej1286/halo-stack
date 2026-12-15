@@ -6,8 +6,13 @@ primera frase y no espera la respuesta completa. Audio: PCM 16 bits mono 24 kHz.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import re
+import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 
@@ -44,18 +49,26 @@ class Frases:
         while True:
             # solo corta si despues viene un espacio: "47.300" o "Sr." a mitad de llegada no se parten
             m = re.search(r"(?<!\d)[.!?…:;](\s)|\n", self.buf)
-            if not m and self.primera and len(self.buf) > 60:
-                m = re.search(r",\s", self.buf[20:])
-                if m:
-                    corte = 20 + m.end()
-                    salida.append(self.buf[:corte])
-                    self.buf = self.buf[corte:]
-                    self.primera = False
-                    continue
-            if not m:
+            corte = m.end() if m else None
+            # frases largas se cortan en una coma: la primera desde 45 letras, las demas desde 90
+            limite = 45 if self.primera else 90
+            if (corte is None or corte > limite + 40) and len(self.buf) > limite and \
+                    not (m and corte <= limite + 40):
+                c = re.search(r",\s", self.buf[20:])
+                if c and 20 + c.end() < (corte or 10**9):
+                    corte = 20 + c.end()
+                elif (corte is None or corte > 130) and len(self.buf) > 130:
+                    # frase muy larga sin comas: corta antes de una conjuncion ("... campeon | tras vencer ...")
+                    cs = list(re.finditer(r"\s(?=(?:y|e|o|que|tras|para|porque|pero|aunque|despu[eé]s|cuando|"
+                                          r"con|sin|donde|mientras|seg[uú]n)\s)", self.buf[40:120]))
+                    if cs:
+                        corte = 40 + cs[-1].end()
+                    elif corte is None and len(self.buf) > 160:
+                        corte = self.buf.rfind(" ", 0, 140) + 1 or None
+            if not corte:
                 break
-            salida.append(self.buf[:m.end()])
-            self.buf = self.buf[m.end():]
+            salida.append(self.buf[:corte])
+            self.buf = self.buf[corte:]
             self.primera = False
         return [f for f in (limpiar(x) for x in salida) if f]
 
@@ -71,7 +84,13 @@ class Habla:
         self._k = None
         self.dispositivo = "sin cargar"
         self._error: str | None = None
+        self.tiempos: list[str] = []  # ultimas sintesis: "ms/segundos de audio" (diagnostico)
         self._lock = asyncio.Lock()
+        # En Windows Kokoro corre en su propio proceso: dentro del servidor ya estan cargadas otras
+        # librerias de CUDA/ONNX (Whisper, embeddings) y Kokoro terminaba en la CPU (lento).
+        self.usar_proceso = bool(cfg.get("habla_proceso", sys.platform == "win32"))
+        self._proc: subprocess.Popen | None = None
+        self._plock = threading.Lock()
 
     @property
     def archivos(self) -> tuple[Path, Path]:
@@ -115,7 +134,10 @@ class Habla:
                     ort.preload_dlls()  # usa las DLL de CUDA que vienen con pip
                 except Exception:
                     pass
-                proveedores.insert(0, "CUDAExecutionProvider")
+                # HEURISTIC: sin esto CUDA vuelve a probar algoritmos con cada largo de frase nuevo
+                # (rapido en la prueba con la misma frase, lentisimo en una llamada real)
+                proveedores.insert(0, ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "HEURISTIC",
+                                                                 "do_copy_in_default_stream": "1"}))
             opciones = ort.SessionOptions()
             opciones.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             try:
@@ -125,8 +147,8 @@ class Habla:
                 sesion = ort.InferenceSession(str(m), sess_options=opciones, providers=["CPUExecutionProvider"])
             self._k = Kokoro.from_session(sesion, str(v))
             self.dispositivo = "GPU" if "CUDAExecutionProvider" in sesion.get_providers() else "CPU"
-            for _ in range(2):  # calienta (la primera vez CUDA prepara sus kernels)
-                self._k.create("Hola, ¿cómo estás?", voice=self.voz, speed=1.0, lang="es")
+            for frase in ("Hola.", "Hola, ¿cómo estás?", "Claro, ahora mismo lo reviso y te cuento lo que encuentre."):
+                self._k.create(frase, voice=self.voz, speed=1.0, lang="es")  # calienta con largos distintos
             log.info("[habla] Kokoro listo (%s, %s)", self.voz, self.dispositivo)
         return self._k
 
@@ -135,9 +157,56 @@ class Habla:
         v = self.cfg.get("kokoro_voz", "ef_dora")
         return v if v in VOCES else "ef_dora"
 
+    # ------------------------------------------------------------------ proceso aparte
+    def _iniciar_proceso(self):
+        with self._plock:
+            if self._proc and self._proc.poll() is None:
+                return
+            self.carpeta.mkdir(parents=True, exist_ok=True)
+            registro = open(self.carpeta / "kokoro.log", "ab")
+            raiz = str(Path(__file__).resolve().parent.parent)
+            extra = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # sin ventana
+            self._proc = subprocess.Popen(
+                [sys.executable, "-m", "cerebro.habla", "--proceso", str(self.carpeta.parent)],
+                cwd=raiz, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=registro,
+                env={**os.environ, "PYTHONPATH": raiz}, **extra)
+            linea = self._proc.stdout.readline()
+            if not linea:
+                raise RuntimeError("el proceso de voz no arranco (ver kokoro.log)")
+            listo = json.loads(linea)
+            if not listo.get("listo"):
+                raise RuntimeError(listo.get("error") or "el proceso de voz fallo")
+            self.dispositivo = f"{listo.get('dispositivo')} (proceso aparte)"
+            log.info("[habla] Kokoro en proceso aparte: %s", self.dispositivo)
+
+    def _pedir_al_proceso(self, texto: str) -> bytes:
+        with self._plock:
+            p = self._proc
+            pedido = {"texto": texto, "voz": self.voz, "velocidad": float(self.cfg.get("velocidad", 1.05))}
+            p.stdin.write((json.dumps(pedido) + "\n").encode())
+            p.stdin.flush()
+            cab = json.loads(p.stdout.readline() or b"{}")
+            if not cab.get("ok"):
+                raise RuntimeError(cab.get("error") or "el proceso de voz se cerro")
+            pcm = p.stdout.read(int(cab["n"]))
+            if len(pcm) != int(cab["n"]):
+                raise RuntimeError("el proceso de voz se corto")
+            return pcm
+
+    def cerrar(self):
+        if self._proc and self._proc.poll() is None:
+            self._proc.kill()
+
     async def precargar(self):
         if not self.disponible:
             return
+        if self.usar_proceso:
+            try:
+                await asyncio.to_thread(self._iniciar_proceso)
+                return
+            except Exception as e:
+                log.warning("[habla] proceso de voz no disponible (%s); Kokoro va dentro del servidor", e)
+                self.usar_proceso = False
         try:
             await asyncio.to_thread(self._cargar)
         except Exception as e:
@@ -145,18 +214,72 @@ class Habla:
             log.warning("[habla] Kokoro no pudo cargar, se usa la voz del telefono: %s", e)
 
     def _sintetizar(self, texto: str) -> bytes:
+        if self.usar_proceso:
+            t0 = time.perf_counter()
+            try:
+                if not (self._proc and self._proc.poll() is None):
+                    self._iniciar_proceso()  # se cerro: vuelve a arrancar
+                pcm = self._pedir_al_proceso(texto)
+                self._anotar(t0, len(pcm) / 2, texto)
+                return pcm
+            except Exception as e:
+                log.warning("[habla] proceso de voz fallo (%s); sigo dentro del servidor", e)
+                self.cerrar()
+                self.usar_proceso = False
+        return self._sintetizar_aqui(texto)
+
+    def _anotar(self, t0: float, muestras: float, texto: str):
+        ms, seg = (time.perf_counter() - t0) * 1000, muestras / TASA
+        self.tiempos = (self.tiempos + [f"{ms:.0f} ms / {seg:.1f} s"])[-10:]
+        log.info("[habla] %.0f ms para %.1f s: %s", ms, seg, texto[:50])
+
+    def _sintetizar_aqui(self, texto: str, voz: str | None = None, velocidad: float | None = None) -> bytes:
         t0 = time.perf_counter()
-        muestras, tasa = self._cargar().create(texto, voice=self.voz, speed=float(self.cfg.get("velocidad", 1.05)),
-                                               lang="es")
+        if os.environ.get("HALO_HABLA_FALSA"):  # pruebas: silencio del largo del texto
+            return b"\0\0" * (len(texto) * 100)
+        muestras, tasa = self._cargar().create(texto, voice=voz or self.voz,
+                                               speed=velocidad or float(self.cfg.get("velocidad", 1.05)), lang="es")
         muestras = np.asarray(muestras, dtype=np.float32)
         if tasa != TASA:  # por si cambia el modelo
             idx = np.linspace(0, len(muestras) - 1, int(len(muestras) * TASA / tasa))
             muestras = np.interp(idx, np.arange(len(muestras)), muestras).astype(np.float32)
         pcm = (np.clip(muestras, -1, 1) * 32767).astype(np.int16).tobytes()
-        log.info("[habla] %.0f ms para %.1f s: %s", (time.perf_counter() - t0) * 1000, len(muestras) / TASA,
-                 texto[:50])
+        self._anotar(t0, len(muestras), texto)
         return pcm
 
     async def sintetizar(self, texto: str) -> bytes:
         async with self._lock:
             return await asyncio.to_thread(self._sintetizar, texto)
+
+
+def _proceso(carpeta: str):
+    """Proceso de voz: lee pedidos JSON por stdin y devuelve PCM por stdout (lo usa Habla)."""
+    salida = os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)          # cualquier print (por ejemplo avisos de ONNX) va al registro, no al canal
+    sys.stdout = sys.stderr
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(message)s")
+    h = Habla({"voz_pc": True, "habla_proceso": False}, Path(carpeta))
+    try:
+        if os.environ.get("HALO_HABLA_FALSA"):
+            h.dispositivo = "prueba"
+        else:
+            h._cargar()
+        salida.write((json.dumps({"listo": True, "dispositivo": h.dispositivo}) + "\n").encode())
+    except Exception as e:
+        salida.write((json.dumps({"listo": False, "error": str(e)}) + "\n").encode())
+        salida.flush()
+        return
+    salida.flush()
+    for linea in sys.stdin.buffer:
+        try:
+            d = json.loads(linea)
+            voz = d.get("voz") if d.get("voz") in VOCES else None
+            pcm = h._sintetizar_aqui(str(d.get("texto", ""))[:2000], voz, float(d.get("velocidad", 1.05)))
+            salida.write((json.dumps({"ok": True, "n": len(pcm)}) + "\n").encode() + pcm)
+        except Exception as e:
+            salida.write((json.dumps({"ok": False, "error": str(e)}) + "\n").encode())
+        salida.flush()
+
+
+if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--proceso":
+    _proceso(sys.argv[2])

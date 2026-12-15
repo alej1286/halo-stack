@@ -98,6 +98,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         if tareas_fondo:
             async def calentar():
                 try:
+                    voz = asyncio.create_task(estado.habla.precargar())  # proceso aparte: arranca en paralelo
                     await estado.emb.precargar()
                     await estado.mem.preparar()
                     _, p = estado.asistente.proveedor(None)
@@ -106,7 +107,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                         if q["tipo"] == "claude_code":  # Claude Pro ya arrancado y esperando
                             await proveedores.precalentar(q)
                     await estado.whisper.precargar()
-                    await estado.habla.precargar()
+                    await voz
                     estado.asistente.despertar()  # enlazar al grafo lo que este pendiente
                     print("[cerebro] listo")
                 except Exception as e:
@@ -119,6 +120,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             t.cancel()
         await estado.asistente.terminar()
         await proveedores.caliente.soltar()
+        estado.habla.cerrar()
         estado.mem.cerrar()
 
     app = FastAPI(title="Halo Stack", version=VERSION, docs_url=None, redoc_url=None, lifespan=ciclo)
@@ -371,7 +373,9 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         from .habla import VOCES
         v = cfg["voz"]
         return {"disponible": estado.habla.disponible, "voz": estado.habla.voz,
-                "velocidad": float(v.get("velocidad", 1.05)), "voces": VOCES}
+                "velocidad": float(v.get("velocidad", 1.05)), "voces": VOCES,
+                "dispositivo": estado.habla.dispositivo, "tiempos": estado.habla.tiempos,
+                "whisper": estado.whisper.descripcion if estado.whisper else None}
 
     @app.put("/config/voz")
     async def config_voz(datos: dict = Body(...)):

@@ -31,7 +31,7 @@ ESTILO = {
 }
 
 CHARLA = re.compile(r"^(hola|buenas|buenos|gracias|ok|okay|vale|perfecto|genial|chao|adios|que tal|como estas|"
-                    r"como te va|jaja|bien|muy bien|si|no|claro)\b")
+                    r"como andas|como te va|como vas|como te sientes|que haces|jaja|bien|muy bien|si|no|claro)\b")
 SOBRE_MI = re.compile(r"\b(mi|mis|me|yo|conmigo|recuerdas|te dije|te conte|sabes de mi|mio|mia)\b")
 PREGUNTA_DE_HECHOS = re.compile(
     r"^(que|quien|quienes|cual|cuales|cuando|donde|como|cuanto|cuantos|cuanta|cuantas|por que|para que|es cierto|"
@@ -177,12 +177,15 @@ class Asistente:
     def _verificar_en_internet(self, pregunta: str) -> bool:
         """Hechos del mundo se verifican en internet antes de responder (precision antes que rapidez).
         No se busca para saludos, charla, cosas tuyas (memoria) ni pedidos a tus cuentas."""
-        p = plano(pregunta)
+        p = re.sub(r"[¿?¡!.,;:]", " ", plano(pregunta).lower()).strip()
+        p = re.sub(r"^(hola|oye|hey|buenas( tardes| noches)?|buenos dias|buen dia)\b\s*", "", p).strip()
+        if not p or (len(p.split()) <= 6 and CHARLA.search(p)):
+            return False  # saludo o charla ("hola, ¿como estas hoy?") no se busca
         if NECESITA_INTERNET.search(pregunta):
             return True
         if not self.cfg["modelo"].get("buscar_siempre", True):
             return False
-        if len(p.split()) < 3 or CHARLA.search(p) or PERSONAL.search(p) or SOBRE_MI.search(p):
+        if len(p.split()) < 3 or PERSONAL.search(p) or SOBRE_MI.search(p):
             return False
         return bool(PREGUNTA_DE_HECHOS.search(p) or "?" in pregunta)
 
