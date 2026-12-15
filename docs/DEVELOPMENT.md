@@ -9,6 +9,7 @@ servidor/                 PC brain (Python 3.12, managed with uv)
     servidor.py           FastAPI app: HTTP API, WebSocket, pairing, web app, live sync
     asistente.py          Prompt building, streaming, automatic routing hook, background learning, call summaries
     selector.py           Automatic model routing
+    calculo.py            Exact arithmetic for simple math questions (safe AST evaluator)
     proveedores.py        Ollama, Claude Code (warm process), Anthropic, OpenAI-compatible (tool calling)
     herramientas.py       Web search/reader and Google tools
     google_cuenta.py      Google OAuth (PKCE loopback, phone auth code), token refresh

@@ -59,7 +59,8 @@ DEFAULTS: dict = {
         "instrucciones": INSTRUCCIONES,
         "reglas": REGLAS_VERDAD,     # reglas de verdad y fuentes del usuario (siempre se aplican)
         "buscar_siempre": True,      # preguntas de hechos: se verifican en internet antes de responder
-        "preferir_gemini": True,     # al poner la API key de Gemini pasa a ser el modelo principal
+        "preferir_gemini": True,
+        "local_preferido": "local",  # modo automatico: un solo modelo local (9B, el mas preciso) sin cambios     # al poner la API key de Gemini pasa a ser el modelo principal
         "max_tokens": 700,
         "temperatura": 0.3,
     },
@@ -95,6 +96,7 @@ DEFAULTS: dict = {
         "recuerdos_por_pregunta": 6,
         "minutos_de_contexto": 45,
         "aprender": True,
+        "similitud_sobre_ti": 0.6,   # si la memoria ya responde asi de seguro, la pregunta es sobre ti
         "dias_conversaciones": 60,   # despues se resumen por dia y se borra el texto crudo
         "dias_fotos": 30,            # despues de esto las fotos se reducen (no se borran)
         "lado_foto_vieja": 512,      # px del lado mayor de las fotos viejas
