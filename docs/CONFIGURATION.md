@@ -73,6 +73,15 @@ Proactive alerts. All optional.
 
 `POST /asistente/revisar` checks mail immediately; `POST /asistente/resumen` sends the daily summary now.
 
+## `[whatsapp]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `activo` | `false` | Start the assistant's own WhatsApp Web browser with the PC (set to `true` the first time you open `/whatsapp`) |
+| `enviar` | `false` | Sending messages from the PC (not available yet) |
+
+The browser profile (your linked session) is stored in `HaloStack\whatsapp`. To unlink, remove "Halo Stack"/Chrome from WhatsApp → Linked devices on your phone.
+
 ## `[voz]`
 
 | Key | Default | Meaning |

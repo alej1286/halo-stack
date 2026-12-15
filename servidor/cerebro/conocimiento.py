@@ -375,6 +375,19 @@ class Conocimiento:
                 "WHERE m.entidad=? ORDER BY r.usado DESC LIMIT 50", (entidad,))]
         return {"entidad": dict(e), "relaciones": rels, "recuerdos": recs}
 
+    def quien_es(self, relacion: str) -> str | None:
+        """'esposa' -> el nombre de la persona que es tu esposa (segun lo que sabe el grafo)."""
+        usuario = self.id_usuario()
+        rel = normalizar(relacion).strip()
+        if not rel or usuario is None:
+            return None
+        with self.mem._lock:
+            f = self.mem.db.execute(
+                "SELECT a.nombre FROM relaciones r JOIN entidades a ON a.id=r.origen "
+                "WHERE r.destino=? AND r.origen<>? AND r.tipo LIKE ? ORDER BY r.creado DESC LIMIT 1",
+                (usuario, usuario, f"{rel}%")).fetchone()
+        return f[0] if f else None
+
     def nombres_conocidos(self, n: int = 40) -> list[str]:
         """Nombres propios guardados (para que el reconocimiento de voz los escriba bien)."""
         with self.mem._lock:

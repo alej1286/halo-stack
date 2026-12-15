@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import documentos, mantenimiento, proveedores, version_app
 from .asistente import Asistente
@@ -27,6 +27,7 @@ from .habla import Frases, Habla
 from .herramientas import Herramientas
 from .proactivo import Proactivo
 from .telefono import Telefono
+from .whatsapp import ErrorWhatsApp, WhatsApp
 from .config import Config
 from .embeddings import Embeddings
 from .memoria import Memoria
@@ -61,6 +62,8 @@ class Estado:
         self.herramientas = Herramientas(cfg, self.google, self.telefono)
         self.asistente = Asistente(cfg, self.mem, self.herramientas)
         self.proactivo = Proactivo(self)
+        self.whatsapp = WhatsApp(cfg)
+        self.asistente.whatsapp = self.whatsapp
         self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos())
         self.habla = habla or Habla(cfg["voz"], cfg.carpeta)
         self.inicio = time.time()
@@ -106,6 +109,14 @@ b.onclick = async () => {
 def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     cfg = estado.cfg
 
+    async def _whatsapp_arrancar():
+        await asyncio.sleep(30)
+        try:
+            await estado.whatsapp.iniciar()
+        except Exception as e:
+            estado.whatsapp.ultimo_error = str(e)
+            log.warning("[whatsapp] no arranco: %s", e)
+
     @contextlib.asynccontextmanager
     async def ciclo(app: FastAPI):
         tareas = []
@@ -131,9 +142,13 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente)),
                       asyncio.create_task(estado.proactivo.programar()),
                       asyncio.create_task(version_app.programar(cfg, estado.avisar))]
+            if estado.whatsapp.conf["activo"]:  # tu WhatsApp vinculado: el navegador propio arranca solo
+                tareas.append(asyncio.create_task(_whatsapp_arrancar()))
         yield
         for t in tareas:
             t.cancel()
+        with contextlib.suppress(Exception):
+            await estado.whatsapp.apagar()
         await estado.asistente.terminar()
         await proveedores.caliente.soltar()
         estado.habla.cerrar()
@@ -153,7 +168,9 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         # /app: descarga de la app Android (solo desde tus dispositivos de Tailscale)
         abiertas = request.url.path in ("/salud", "/app", "/app/version", "/app/HaloStack.apk") or (
             request.url.path in ("/vincular", "/vincular/datos", "/google", "/google/cliente", "/google/conectar", "/google/callback",
-                                 "/google/desconectar") and ip in ("127.0.0.1", "::1", "testclient")) or (
+                                 "/google/desconectar", "/whatsapp", "/whatsapp/qr.png", "/whatsapp/estado",
+                                 "/whatsapp/iniciar", "/whatsapp/codigo", "/whatsapp/pantalla.jpg",
+                                 "/whatsapp/diagnostico") and ip in ("127.0.0.1", "::1", "testclient")) or (
             # enlaces de un solo uso (10 min) para bajar/subir la memoria desde el navegador del telefono
             request.url.path.startswith("/memoria/x/")) or (
             # la version web de la app (archivos publicos; los datos siguen pidiendo token)
@@ -285,6 +302,82 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         if ruta.parent != estado.mem.fotos.resolve() or not ruta.is_file():
             raise HTTPException(404, "no existe")
         return FileResponse(ruta, media_type="image/webp")
+
+    # ------------------------------------------------------------------ WhatsApp (navegador propio en la PC)
+    @app.get("/whatsapp", response_class=HTMLResponse)
+    async def whatsapp_pagina():
+        return HTMLResponse("""<!doctype html><html><head><meta charset="utf-8"><title>Halo Stack - WhatsApp</title>
+<style>body{font-family:system-ui;background:#111;color:#eee;text-align:center;padding:24px}
+img{background:#fff;padding:12px;border-radius:12px;max-width:320px}button,input{font-size:18px;padding:10px;margin:6px}
+.ok{color:#5f5}</style></head><body><h2>WhatsApp para Halo Stack</h2>
+<p id="e">Abriendo el navegador propio del asistente...</p><div id="q"></div>
+<p>En tu telefono: <b>WhatsApp &gt; Dispositivos vinculados &gt; Vincular un dispositivo</b> y escanea el codigo.</p>
+<p>O sin escanear: tu numero (con codigo de pais) <input id="n" placeholder="13055551234">
+<button onclick="cod()">Darme un codigo</button></p><p id="c"></p>
+<script>
+async function cod(){document.getElementById('c').textContent='Pidiendo codigo...';
+ const r=await fetch('/whatsapp/codigo',{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify({numero:document.getElementById('n').value})}).then(r=>r.json());
+ document.getElementById('c').textContent=r.codigo?('Escribe este codigo en WhatsApp > Dispositivos vinculados > Vincular con numero: '+r.codigo):(r.error||'error');}
+async function ver(){try{const r=await fetch('/whatsapp/estado').then(r=>r.json());const e=document.getElementById('e');
+ if(r.estado==='vinculado'){e.innerHTML='<b class=ok>Listo: tu WhatsApp quedo vinculado al asistente.</b>';document.getElementById('q').innerHTML='';return;}
+ if(r.estado==='esperando_qr'){e.textContent='Escanea este codigo:';document.getElementById('q').innerHTML='<img src="/whatsapp/qr.png?'+Date.now()+'">';}
+ else{e.textContent='Estado: '+r.estado+(r.error?(' - '+r.error):'');}}catch(x){}
+ setTimeout(ver,4000);}
+fetch('/whatsapp/iniciar',{method:'POST'}).then(()=>ver());
+</script></body></html>""")
+
+    @app.post("/whatsapp/iniciar")
+    async def whatsapp_iniciar():
+        try:
+            await estado.whatsapp.iniciar()
+        except Exception as e:
+            estado.whatsapp.ultimo_error = str(e)
+            return {"ok": False, "error": str(e)[:300]}
+        cfg.datos.setdefault("whatsapp", {})["activo"] = True  # desde ahora arranca solo con la PC
+        cfg.guardar()
+        return {"ok": True}
+
+    @app.get("/whatsapp/estado")
+    async def whatsapp_estado():
+        return await estado.whatsapp.estado()
+
+    @app.get("/whatsapp/qr.png")
+    async def whatsapp_qr():
+        img = await estado.whatsapp.qr()
+        if not img:
+            raise HTTPException(404, "no hay codigo QR (ya vinculado o cargando)")
+        return Response(img, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.post("/whatsapp/codigo")
+    async def whatsapp_codigo(datos: dict = Body(...)):
+        try:
+            return {"codigo": await estado.whatsapp.codigo_con_numero(str(datos.get("numero", "")))}
+        except Exception as e:
+            return {"error": str(e)[:200]}
+
+    @app.get("/whatsapp/pantalla.jpg")
+    async def whatsapp_pantalla():
+        return Response(await estado.whatsapp.pantalla(), media_type="image/jpeg",
+                        headers={"Cache-Control": "no-store"})
+
+    @app.get("/whatsapp/diagnostico")
+    async def whatsapp_diagnostico():
+        return await estado.whatsapp.diagnostico()
+
+    @app.get("/whatsapp/chats")
+    async def whatsapp_chats(sin_leer: bool = False):
+        try:
+            return {"chats": await estado.whatsapp.chats(sin_leer)}
+        except ErrorWhatsApp as e:
+            raise HTTPException(409, str(e))
+
+    @app.get("/whatsapp/chat")
+    async def whatsapp_chat(nombre: str, n: int = 20):
+        try:
+            return await estado.whatsapp.leer(nombre, min(n, 60))
+        except ErrorWhatsApp as e:
+            raise HTTPException(409, str(e))
 
     @app.post("/asistente/revisar")
     async def asistente_revisar():
