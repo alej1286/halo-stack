@@ -4,7 +4,9 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
 import '../servicios/conexion.dart';
@@ -36,6 +38,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
   final _scroll = ScrollController();
   final List<Mensaje> _mensajes = [];
   Uint8List? _foto;
+  (String, Uint8List)? _archivo; // PDF, Word, Excel o texto para mandar
   String? _trabajo;
   bool _escuchando = false;
   bool _historialCargado = false;
@@ -112,20 +115,24 @@ class _ChatPantallaState extends State<ChatPantalla> {
   Future<void> _enviar([String? textoDirecto]) async {
     var texto = (textoDirecto ?? _texto.text).trim();
     final foto = _foto;
-    if (texto.isEmpty && foto == null) return;
-    if (texto.isEmpty) texto = '¿Qué ves en esta foto?';
+    final archivo = _archivo;
+    if (texto.isEmpty && foto == null && archivo == null) return;
+    if (texto.isEmpty && archivo == null) texto = '¿Qué ves en esta foto?';
     _texto.clear();
     HapticFeedback.lightImpact();
     final respuesta = Mensaje(false, '', cargando: true);
     setState(() {
-      _mensajes.add(Mensaje(true, texto, foto: foto));
+      _mensajes.add(Mensaje(true, archivo == null ? texto : '📎 ${archivo.$1}${texto.isEmpty ? '' : '\n$texto'}',
+          foto: foto));
       _mensajes.add(respuesta);
       _foto = null;
+      _archivo = null;
     });
     _abajo();
     final hablar = widget.s.ajustes.hablarRespuestas;
     if (hablar) await widget.s.voz.callar();
-    final (id, eventos) = _c.preguntar(texto, foto: foto, proveedor: widget.s.ajustes.proveedor);
+    final (id, eventos) = _c.preguntar(texto,
+        foto: foto, proveedor: widget.s.ajustes.proveedor, archivo: archivo?.$2, archivoNombre: archivo?.$1);
     _trabajo = id;
     await for (final ev in eventos) {
       if (!mounted) return;
@@ -203,6 +210,58 @@ class _ChatPantallaState extends State<ChatPantalla> {
     if (img == null) return;
     final bytes = await img.readAsBytes();
     setState(() => _foto = bytes);
+  }
+
+  Future<void> _adjuntar() async {
+    final r = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['pdf', 'docx', 'xlsx', 'txt', 'csv', 'md', 'jpg', 'jpeg', 'png'],
+        withData: true);
+    final f = (r == null || r.files.isEmpty) ? null : r.files.first;
+    if (f == null || f.bytes == null) return;
+    if (f.bytes!.length > 10 * 1024 * 1024) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('El archivo es muy grande (maximo 10 MB)')));
+      }
+      return;
+    }
+    final ext = (f.extension ?? '').toLowerCase();
+    setState(() {
+      if (['jpg', 'jpeg', 'png'].contains(ext)) {
+        _foto = f.bytes;
+      } else {
+        _archivo = (f.name, f.bytes!);
+      }
+    });
+  }
+
+  /// Texto de la respuesta con botones para abrir los PDF/Word que creo ("📄 nombre.pdf").
+  Widget _textoConArchivos(String texto) {
+    final lineas = texto.split('\n');
+    final archivos = <String>[];
+    final resto = <String>[];
+    for (final l in lineas) {
+      final m = RegExp(r'^📄\s+(\S+\.(pdf|docx))\s*$').firstMatch(l.trim());
+      if (m != null) {
+        archivos.add(m.group(1)!);
+      } else {
+        resto.add(l);
+      }
+    }
+    if (archivos.isEmpty) return SelectableText(texto);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      SelectableText(resto.join('\n').trim()),
+      for (final a in archivos)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: FilledButton.tonalIcon(
+            onPressed: () => launchUrl(Uri.parse(_c.urlDocumento(a)), mode: LaunchMode.externalApplication),
+            icon: Icon(a.endsWith('.pdf') ? Icons.picture_as_pdf_outlined : Icons.description_outlined),
+            label: Text(a, overflow: TextOverflow.ellipsis),
+          ),
+        ),
+    ]);
   }
 
   Widget _estadoBarra() {
@@ -310,8 +369,10 @@ class _ChatPantallaState extends State<ChatPantalla> {
             ),
           if (m.cargando && m.texto.isEmpty)
             const SizedBox(width: 24, height: 16, child: LinearProgressIndicator())
+          else if (m.usuario)
+            SelectableText(m.texto)
           else
-            SelectableText(m.texto),
+            _textoConArchivos(m.texto),
           if (m.detalle != null && m.detalle!.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 4),
@@ -347,6 +408,16 @@ class _ChatPantallaState extends State<ChatPantalla> {
                 itemBuilder: (_, i) => _burbuja(_mensajes[i]),
               ),
       ),
+      if (_archivo != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(children: [
+            const Icon(Icons.attach_file, size: 20),
+            const SizedBox(width: 6),
+            Expanded(child: Text(_archivo!.$1, overflow: TextOverflow.ellipsis)),
+            IconButton(onPressed: () => setState(() => _archivo = null), icon: const Icon(Icons.close)),
+          ]),
+        ),
       if (_foto != null)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -361,6 +432,10 @@ class _ChatPantallaState extends State<ChatPantalla> {
           IconButton(
               onPressed: conectado ? _camara : null,
               icon: Icon(kIsWeb ? Icons.image_outlined : Icons.photo_camera_outlined)),
+          IconButton(
+              tooltip: 'Adjuntar PDF, Word, Excel...',
+              onPressed: conectado ? _adjuntar : null,
+              icon: const Icon(Icons.attach_file)),
           Expanded(
             child: TextField(
               controller: _texto,
