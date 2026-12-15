@@ -42,7 +42,8 @@ class Frases:
         self.buf += trozo
         salida = []
         while True:
-            m = re.search(r"[.!?…:;\n](\s|$)", self.buf)
+            # solo corta si despues viene un espacio: "47.300" o "Sr." a mitad de llegada no se parten
+            m = re.search(r"(?<!\d)[.!?…:;](\s)|\n", self.buf)
             if not m and self.primera and len(self.buf) > 60:
                 m = re.search(r",\s", self.buf[20:])
                 if m:
@@ -68,6 +69,7 @@ class Habla:
         self.cfg = cfg
         self.carpeta = Path(carpeta) / "kokoro"
         self._k = None
+        self.dispositivo = "sin cargar"
         self._error: str | None = None
         self._lock = asyncio.Lock()
 
@@ -100,12 +102,32 @@ class Habla:
 
     def _cargar(self):
         if self._k is None:
+            import onnxruntime as ort
             from kokoro_onnx import Kokoro
 
+            from .voz import _preparar_cuda
+
             m, v = self.archivos
-            self._k = Kokoro(str(m), str(v))
-            self._k.create("Hola.", voice=self.voz, speed=1.0, lang="es")  # calienta
-            log.info("[habla] Kokoro listo (%s)", self.voz)
+            proveedores = ["CPUExecutionProvider"]
+            if self.cfg.get("habla_gpu", True) and "CUDAExecutionProvider" in ort.get_available_providers():
+                _preparar_cuda()
+                try:
+                    ort.preload_dlls()  # usa las DLL de CUDA que vienen con pip
+                except Exception:
+                    pass
+                proveedores.insert(0, "CUDAExecutionProvider")
+            opciones = ort.SessionOptions()
+            opciones.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            try:
+                sesion = ort.InferenceSession(str(m), sess_options=opciones, providers=proveedores)
+            except Exception as e:  # sin CUDA: CPU
+                log.warning("[habla] GPU no disponible para Kokoro (%s); uso la CPU", e)
+                sesion = ort.InferenceSession(str(m), sess_options=opciones, providers=["CPUExecutionProvider"])
+            self._k = Kokoro.from_session(sesion, str(v))
+            self.dispositivo = "GPU" if "CUDAExecutionProvider" in sesion.get_providers() else "CPU"
+            for _ in range(2):  # calienta (la primera vez CUDA prepara sus kernels)
+                self._k.create("Hola, ¿cómo estás?", voice=self.voz, speed=1.0, lang="es")
+            log.info("[habla] Kokoro listo (%s, %s)", self.voz, self.dispositivo)
         return self._k
 
     @property

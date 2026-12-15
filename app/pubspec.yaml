@@ -35,6 +35,7 @@ dependencies:
   wakelock_plus: ^1.2.8
   record: ^7.0.0
   audioplayers: ^6.1.0
+  google_sign_in: ^7.2.0
 
 dev_dependencies:
   flutter_test:

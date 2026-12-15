@@ -35,7 +35,7 @@ class OllamaFalso(BaseHTTPRequestHandler):
         PEDIDOS.append(cuerpo)
         ultimo = cuerpo["messages"][-1]["content"]
         llamadas = None
-        if cuerpo.get("tools") and "bitcoin" in ultimo:
+        if cuerpo.get("tools") and "Solana" in ultimo:
             llamadas = [{"function": {"name": "buscar_web", "arguments": {"consulta": "precio bitcoin hoy"}}}]
             texto = ""
         elif cuerpo["messages"][-1].get("role") == "tool":
@@ -102,6 +102,11 @@ def entorno(tmp_path, monkeypatch):
     cfg["memoria"]["minutos_de_contexto"] = 0
     whisper = WhisperFalso()
     est = Estado(cfg, Embeddings("prueba:hash"), whisper)
+
+    async def sin_internet(consulta, **_):  # las pruebas no salen a internet
+        return "No encontre resultados."
+
+    est.herramientas._buscar_web = sin_internet
     app = crear_app(est, tareas_fondo=False)
     yield cfg, est, TestClient(app), whisper
     srv.shutdown()
@@ -317,7 +322,7 @@ def test_migracion_config(tmp_path, monkeypatch):
     assert cfg["modelo"]["principal"] == "rapido"
     assert cfg["proveedores"]["local"]["contexto"] == 4096
     assert cfg["proveedores"]["rapido"]["modelo"] == "qwen3.5:4b"
-    assert Config()["version"] == 4
+    assert Config()["version"] == 5
     assert cfg["voz"]["whisper"] == "large-v3-turbo" and cfg["voz"]["dispositivo"] == "auto"
 
 
@@ -482,12 +487,25 @@ def test_herramientas_buscar_web_en_la_respuesta(entorno, monkeypatch):
         return "Resultados de internet:\n1. Bitcoin cotiza a 97.000 dolares\n   resumen\n   https://x.com"
 
     monkeypatch.setattr(est.herramientas, "ejecutar", falso_ejecutar)
-    PEDIDOS.clear()
-    with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
-        ws.receive_text()
-        ws.send_text(json.dumps({"t": "pregunta", "id": "1", "texto": "¿a cuánto está el bitcoin?",
-                                 "proveedor": "rapido"}))
-        ev = recibir_hasta_fin(ws)
+
+    def preguntar(texto):
+        PEDIDOS.clear()
+        with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
+            ws.receive_text()
+            ws.send_text(json.dumps({"t": "pregunta", "id": "1", "texto": texto, "proveedor": "rapido"}))
+            return recibir_hasta_fin(ws)
+
+    # informacion actual: se busca antes de responder y los datos van en el contexto
+    ev = preguntar("¿a cuánto está el bitcoin hoy?")
+    assert vistos == [("buscar_web", {"consulta": "¿a cuánto está el bitcoin hoy?"})]
+    assert ev[0]["t"] == "herramienta" and ev[1]["texto"] == "Déjame buscarlo. "
+    assert "97.000" in PEDIDOS[0]["messages"][-1]["content"]
+    assert "No puedo confirmar esto" in PEDIDOS[0]["messages"][0]["content"]  # reglas de verdad siempre
+    assert ev[-1]["texto"].startswith("Déjame buscarlo.")
+    # otras preguntas: el modelo decide si usa la herramienta
+    vistos.clear()
+    est.cfg["modelo"]["buscar_siempre"] = False  # el modelo decide solo
+    ev = preguntar("¿qué opinas de la criptomoneda Solana?")
     assert vistos == [("buscar_web", {"consulta": "precio bitcoin hoy"})]
     assert any(e["t"] == "herramienta" and e["nombre"] == "buscar_web" for e in ev)
     fin = ev[-1]["texto"]
@@ -543,7 +561,28 @@ def test_google_solo_desde_la_pc(entorno):
     assert r.status_code in (302, 307) and "accounts.google.com" in r.headers["location"]
     assert "code_challenge" in r.headers["location"] and "gmail.compose" in r.headers["location"]
     h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
-    assert c.get("/google/estado", headers=h).json()["conectada"] is False
+    e = c.get("/google/estado", headers=h).json()
+    assert e["conectada"] is False and e["client_id"] == "abc.apps.googleusercontent.com"
+    assert "client_secret" not in str(e)
+
+    # El telefono manda el codigo de su cuenta de Google; el canje usa redirect_uri vacio
+    enviados = []
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"access_token": "at", "refresh_token": "rt", "expires_in": 3600}
+
+    async def post_falso(url, data):
+        enviados.append(data)
+        return Resp()
+
+    est.google._http.post = post_falso
+    assert c.post("/google/codigo", json={"codigo": "4/abc"}).status_code == 401  # sin token no
+    r = c.post("/google/codigo", json={"codigo": "4/abc", "correo": "yo@gmail.com"}, headers=h)
+    assert r.status_code == 200 and r.json()["conectada"] and r.json()["correo"] == "yo@gmail.com"
+    assert enviados[0]["redirect_uri"] == "" and enviados[0]["code"] == "4/abc"
 
 
 def test_voz_de_la_pc_frase_por_frase(entorno):
@@ -556,6 +595,7 @@ def test_voz_de_la_pc_frase_por_frase(entorno):
     partes += f.resto()
     assert partes[0] == "Hola Carlos, claro que sí,"
     assert partes[1] == "mañana tienes la reunión con Roberto a las diez."
+    assert Frases().agregar("Ronda los 47.") == []  # "47.300" puede llegar partido: no se corta
     assert partes[2:] == ["¿Algo más?", "Listo"]
 
     cfg, est, c, _ = entorno

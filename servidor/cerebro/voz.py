@@ -115,7 +115,9 @@ class Whisper:
         t0 = time.perf_counter()
         segs, _ = self._cargar().transcribe(
             audio, language=self.cfg.get("idioma") or None, beam_size=int(self.cfg.get("beam", 1)),
-            vad_filter=True, vad_parameters={"min_silence_duration_ms": 700, "speech_pad_ms": 300},
+            # el telefono ya recorta los silencios: sin VAD extra y en una sola pasada (temperature=0),
+            # asi no hay re-decodificaciones que tripliquen el tiempo
+            vad_filter=bool(self.cfg.get("vad", False)), temperature=0.0,
             condition_on_previous_text=False, initial_prompt=prompt, without_timestamps=True)
         partes = []
         for s in segs:
