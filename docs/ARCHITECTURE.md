@@ -14,6 +14,7 @@
 │ servidor.py   HTTP API, WebSocket, pairing pages, web app, live sync       │
 │ asistente.py  Builds context, streams answers, learns in the background    │
 │ selector.py   Automatic model routing (rules, < 1 ms)                      │
+│ calculo.py    Exact arithmetic (safe parser, no web search, no guessing)   │
 │ proveedores.py Ollama · Claude Code · Anthropic · OpenAI-compatible (Gemini…)│
 │ herramientas.py Web search, page reader, Google tools                       │
 │ google_cuenta.py OAuth (PKCE loopback + phone server auth code)             │

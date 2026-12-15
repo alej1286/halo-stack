@@ -204,10 +204,10 @@ def test_dedupe_y_olvidar(entorno):
     m = est.mem
 
     async def go():
-        a = await m.agregar("Mi hijo se llama Carlos", origen="usuario")
-        b = await m.agregar("Mi hijo se llama Carlos.", origen="auto")
+        a = await m.agregar("Mi hijo se llama Lucas", origen="usuario")
+        b = await m.agregar("Mi hijo se llama Lucas.", origen="auto")
         assert a and b is None
-        borrados = await m.olvidar("hijo Carlos")
+        borrados = await m.olvidar("hijo Lucas")
         assert borrados and not m.listar()
 
     asyncio.run(go())
@@ -772,15 +772,16 @@ def test_memoria_sin_duplicados_por_acentos_y_union(entorno):
 
 def test_selector_automatico():
     from cerebro.selector import elegir, tipo_de_pregunta
-    todos = {k: {} for k in ("rapido", "local", "gemini", "gemini_pro", "claude_pro")}
-    casos = [
-        ("Hola, ¿cómo estás?", "charla", "rapido"),
-        ("¿Cómo se llama mi esposa?", "personal", "rapido"),
+    todos = {k: {"tipo": "ollama" if k in ("rapido", "local") else "openai"}
+             for k in ("rapido", "local", "gemini", "gemini_pro", "claude_pro")}
+    casos = [  # un solo modelo local (el 9B "local"): nunca se alterna entre dos (cambiar tarda 5-8 s)
+        ("Hola, ¿cómo estás?", "charla", "local"),
+        ("¿Cómo se llama mi esposa?", "personal", "local"),
         ("¿Tengo correos nuevos de mi jefe?", "google", "gemini"),
         ("¿Cuál es el precio del bitcoin hoy?", "actual", "gemini"),
         ("Explícame cómo funciona un seguro HMO", "complejo", "gemini"),
         ("Escribe un script en Python que ordene archivos por fecha", "pesado", "gemini_pro"),
-        ("¿Qué es la fotosíntesis?", "corto", "rapido"),
+        ("¿Qué es la fotosíntesis?", "corto", "local"),
     ]
     for q, tipo, prov in casos:
         assert elegir(q, todos, google_conectada=True) == (prov, tipo), q
@@ -788,8 +789,10 @@ def test_selector_automatico():
     assert elegir("Escribe un script en Python que ordene archivos", todos, "llamada")[0] == "gemini"
     assert tipo_de_pregunta("x", foto=True) == "foto"
     # sin Gemini: todo con lo que hay
-    assert elegir("¿Tengo correos nuevos?", {"rapido": {}, "local": {}}, google_conectada=True)[0] == "rapido"
-    assert elegir("Explícame la relatividad", {"rapido": {}, "local": {}})[0] == "local"
+    locales = {"rapido": {"tipo": "ollama"}, "local": {"tipo": "ollama"}}
+    assert elegir("¿Tengo correos nuevos?", locales, google_conectada=True)[0] == "local"
+    assert elegir("Explícame la relatividad", locales)[0] == "local"
+    assert elegir("Hola", {"rapido": {"tipo": "ollama"}})[0] == "rapido"  # si solo esta el rapido, ese
     import time
     t0 = time.perf_counter()
     for _ in range(1000):
@@ -874,3 +877,15 @@ def test_memoria_se_actualiza_sola(entorno):
     msgs = asyncio.run(a._contexto("¿cómo me llamo?", "telefono"))
     assert "Datos fijos del usuario" in msgs[0]["content"] and "Carlos" in msgs[0]["content"]
     assert "Carlos" not in msgs[-1]["content"]
+
+
+def test_cuentas_exactas_sin_internet():
+    from cerebro.calculo import resolver
+    assert resolver("¿Cuánto es 17 por 23?") == "17 × 23 = 391"
+    assert resolver("cuanto es 15% de 80") == "15% de 80 = 12"
+    assert resolver("raíz de 81") == "√81 = 9"
+    assert resolver("¿Cuánto es el 15% de 80?") == "15% de 80 = 12"
+    assert resolver("cuanto es 10 entre 0") is None
+    assert resolver("¿Cuánto cuesta un iPhone?") is None
+    assert resolver("Mi hijo tiene 3 años") is None
+    assert resolver("__import__('os') por 2") is None

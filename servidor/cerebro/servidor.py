@@ -139,6 +139,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
 
     @app.middleware("http")
     async def _guardia(request: Request, call_next):
+        t_inicio = time.perf_counter()
         ip = request.client.host if request.client else ""
         if not ip_permitida(ip, cfg["servidor"].get("acceso", "tailscale")):
             return JSONResponse({"error": "red no permitida"}, status_code=403)
@@ -155,6 +156,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             if not token_ok(auth.removeprefix("Bearer ").strip() or request.query_params.get("token")):
                 return JSONResponse({"error": "token invalido"}, status_code=401)
         respuesta = await call_next(request)
+        respuesta.headers["x-ms"] = f"{(time.perf_counter() - t_inicio) * 1000:.1f}"  # tiempo en el servidor
         if request.method in ("POST", "PUT", "PATCH", "DELETE") and respuesta.status_code < 400:
             ruta = request.url.path
             que = ("memoria" if ruta.startswith(("/memorias", "/memoria", "/grafo")) else
@@ -695,6 +697,34 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                 tarea.cancel()
             with contextlib.suppress(Exception):
                 await asyncio.gather(*trabajos.values(), return_exceptions=True)
+
+    @app.get("/diagnostico/embeddings")
+    async def diagnostico_embeddings(completo: bool = False):
+        emb = estado.emb
+        out: dict = {}
+        t0 = time.perf_counter()
+        async with emb._lock:
+            out["espera_lock_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+            fe = emb._cargar_fe()
+            t0 = time.perf_counter()
+            for _ in range(3):
+                list(fe.embed(["cuanto pago del prestamo de SoFi"]))
+            out["vivo_directo_ms"] = round((time.perf_counter() - t0) * 1000 / 3, 1)
+            t0 = time.perf_counter()
+            for _ in range(3):
+                await asyncio.to_thread(lambda: list(fe.embed(["cuanto pago del prestamo de SoFi"])))
+            out["vivo_en_hilo_ms"] = round((time.perf_counter() - t0) * 1000 / 3, 1)
+        t0 = time.perf_counter()
+        for _ in range(3):
+            await emb.vectores(["cuanto pago del prestamo de SoFi"])
+        out["vectores_ms"] = round((time.perf_counter() - t0) * 1000 / 3, 1)
+        t0 = time.perf_counter()
+        await asyncio.to_thread(lambda: None)
+        out["salto_a_hilo_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        if completo:
+            async with emb._lock:
+                out.update(await asyncio.to_thread(emb.medir))
+        return out
 
     @app.get("/vincular/datos")
     async def vincular_datos():

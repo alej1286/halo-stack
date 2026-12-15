@@ -36,18 +36,26 @@ CODIGO = re.compile(r"\b(codigo|programa|programar|script|funcion|python|javascr
 PESADO = re.compile(r"\b(codigo|programa|script|ecuacion|demuestra|analiza|analizame|investiga|paso a paso|"
                     r"detallado|estrategia)\b")
 
-# preferencias por tipo de pregunta (el primero que este listo)
+# preferencias por tipo de pregunta (el primero que este listo). "LOCAL" = el modelo local preferido:
+# se usa UNO solo porque la GPU (8 GB) no tiene lugar para los dos y cambiar de uno a otro tarda 5-8 s.
 RUTAS = {
-    "charla": ["rapido", "local", "gemini"],
-    "personal": ["rapido", "local", "gemini"],
-    "google": ["gemini", "rapido", "local"],
-    "actual": ["gemini", "rapido", "local", "claude_pro"],
-    "foto": ["gemini", "claude_pro", "anthropic", "openai", "local", "rapido"],
-    "complejo": ["gemini", "claude_pro", "local", "rapido"],
-    "pesado": ["gemini_pro", "gemini", "claude_pro", "local", "rapido"],
-    "normal": ["gemini", "rapido", "local"],
-    "corto": ["rapido", "gemini", "local"],
+    "charla": ["LOCAL", "gemini"],
+    "personal": ["LOCAL", "gemini"],
+    "google": ["gemini", "LOCAL"],
+    "actual": ["gemini", "LOCAL", "claude_pro"],
+    "foto": ["gemini", "claude_pro", "anthropic", "openai", "LOCAL"],
+    "complejo": ["gemini", "claude_pro", "LOCAL"],
+    "pesado": ["gemini_pro", "gemini", "claude_pro", "LOCAL"],
+    "normal": ["gemini", "LOCAL"],
+    "corto": ["LOCAL", "gemini"],
 }
+
+
+def local_preferido(activos: dict, preferido: str = "local") -> str | None:
+    """El modelo local que se usa para todo (respuestas y aprendizaje), asi nunca se cambia de modelo."""
+    if preferido in activos and activos[preferido].get("tipo") == "ollama":
+        return preferido
+    return next((k for k, v in activos.items() if v.get("tipo") == "ollama"), None)
 
 
 def tipo_de_pregunta(pregunta: str, origen: str = "telefono", foto: bool = False,
@@ -76,10 +84,12 @@ def tipo_de_pregunta(pregunta: str, origen: str = "telefono", foto: bool = False
 
 
 def elegir(pregunta: str, activos: dict, origen: str = "telefono", foto: bool = False,
-           google_conectada: bool = False) -> tuple[str | None, str]:
+           google_conectada: bool = False, local: str = "local", tipo: str | None = None) -> tuple[str | None, str]:
     """Devuelve (proveedor, tipo). proveedor None si no hay ninguno listo."""
-    tipo = tipo_de_pregunta(pregunta, origen, foto, google_conectada)
+    tipo = tipo or tipo_de_pregunta(pregunta, origen, foto, google_conectada)
+    elegido_local = local_preferido(activos, local)
     for nombre in RUTAS[tipo]:
-        if nombre in activos:
+        nombre = elegido_local if nombre == "LOCAL" else nombre
+        if nombre and nombre in activos:
             return nombre, tipo
     return (next(iter(activos)) if activos else None), tipo

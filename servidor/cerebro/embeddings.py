@@ -22,6 +22,26 @@ def cuantizar(v: np.ndarray) -> bytes:
     return np.clip(np.round(v * 127), -127, 127).astype(np.int8).tobytes()
 
 
+def _sin_giro(crear):
+    """ONNX deja sus hilos "girando" (ocupando nucleos) un rato despues de cada calculo para responder
+    antes al siguiente; dentro del servidor eso frenaba todo lo demas ~1 s. Se crea la sesion sin giro."""
+    import onnxruntime as ort
+
+    original = ort.SessionOptions
+
+    def opciones():
+        so = original()
+        so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        so.add_session_config_entry("session.inter_op.allow_spinning", "0")
+        return so
+
+    ort.SessionOptions = opciones
+    try:
+        return crear()
+    finally:
+        ort.SessionOptions = original
+
+
 class Embeddings:
     def __init__(self, spec: str):
         self.spec = spec or ""
@@ -30,6 +50,9 @@ class Embeddings:
         self._lock = asyncio.Lock()
         self._pausa_hasta = 0.0  # si fallan, no reintentar en cada pregunta
         self.ultimo_error: str | None = None
+        # pocos hilos: en CPUs con nucleos rapidos y lentos (Intel 12a gen+) ONNX espera al mas lento
+        # (medido en tu PC: 4 hilos = 6.8 ms por frase; todos = 39 ms)
+        self.hilos: int | None = 4
 
     @property
     def nombre(self) -> str:
@@ -53,8 +76,27 @@ class Embeddings:
 
             # Siempre en la CPU: con onnxruntime-gpu instalado (para la voz) fastembed intentaba la GPU y
             # chocaba con las librerias de CUDA de Whisper (CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH).
-            self._fe = TextEmbedding(self.modelo, providers=["CPUExecutionProvider"])
+            self._fe = _sin_giro(lambda: TextEmbedding(self.modelo, providers=["CPUExecutionProvider"],
+                                                       threads=self.hilos))
         return self._fe
+
+    def medir(self) -> dict:
+        """Diagnostico: cuanto tarda una frase corta con distinta cantidad de hilos (en este proceso)."""
+        from fastembed import TextEmbedding
+
+        out = {"hilos_actuales": self.hilos}
+        frases = ["hola", "cuanto pago del prestamo de SoFi", "quien es la dermatologa de mi hijo"]
+        for hilos in (1, 2, 4, None):
+            try:
+                fe = _sin_giro(lambda: TextEmbedding(self.modelo, providers=["CPUExecutionProvider"], threads=hilos))
+                list(fe.embed(["calentar"]))
+                t0 = time.perf_counter()
+                for f in frases * 2:
+                    list(fe.embed([f]))
+                out[f"hilos_{hilos or 'todos'}_ms"] = round((time.perf_counter() - t0) * 1000 / 6, 1)
+            except Exception as e:
+                out[f"hilos_{hilos}_error"] = str(e)[:200]
+        return out
 
     async def vectores(self, textos: list[str]) -> np.ndarray | None:
         if not self.activo or not textos or time.time() < self._pausa_hasta:

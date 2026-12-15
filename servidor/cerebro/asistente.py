@@ -11,7 +11,7 @@ import unicodedata
 from datetime import datetime
 from typing import AsyncIterator
 
-from . import proveedores, selector
+from . import calculo, proveedores, selector
 from .herramientas import FRASES, NECESITA_GOOGLE, NECESITA_INTERNET
 from .memoria import _clave, Memoria
 
@@ -134,10 +134,22 @@ class Asistente:
             return
 
         tipo = None
+        # primero la memoria (~15 ms): si ya sabe la respuesta con mucha seguridad, la pregunta es sobre ti
+        # (no hace falta internet) y el resultado se reusa para el contexto
+        t_mem = time.perf_counter()
+        self._previos = (pregunta, *await self.mem.buscar_hibrido(
+            pregunta, k=int(self.cfg["memoria"].get("recuerdos_por_pregunta", 6))))
+        self.ms_busqueda = int((time.perf_counter() - t_mem) * 1000)
+        mejor = max((r.get("similitud", 0) for r in self._previos[1]), default=0)
+        sobre_ti = mejor >= float(self.cfg["memoria"].get("similitud_sobre_ti", 0.6))
         if proveedor in (None, "", "auto") and (proveedor == "auto" or self.cfg["modelo"]["principal"] == "auto"):
             # modo automatico: el modelo mas rapido y eficiente para esta pregunta
             google = self.herramientas is not None and self.herramientas.google.conectada
-            proveedor, tipo = selector.elegir(pregunta, self.cfg.proveedores_activos(), origen, bool(foto), google)
+            tipo = selector.tipo_de_pregunta(pregunta, origen, bool(foto), google)
+            if sobre_ti and tipo in ("corto", "normal", "actual", "charla"):
+                tipo = "personal"
+            proveedor, tipo = selector.elegir(pregunta, self.cfg.proveedores_activos(), origen, bool(foto), google,
+                                              self.cfg["modelo"].get("local_preferido", "local"), tipo)
         nombre, p = self.proveedor(proveedor)
         sabe_herr = p["tipo"] == "ollama" or bool(p.get("usa_herramientas"))
         usa_herr = self.herramientas is not None and sabe_herr
@@ -151,13 +163,15 @@ class Asistente:
         # informacion actual (precios, clima, noticias, resultados...): se busca ANTES de responder,
         # asi cualquier modelo contesta con datos reales y no de memoria
         web = None
-        if (self.herramientas is not None and not foto and self._verificar_en_internet(pregunta)
+        cuenta = None if foto else calculo.resolver(pregunta)  # cuentas: las hace la PC, sin internet
+        if (self.herramientas is not None and not foto and not sobre_ti and not cuenta
+                and self._verificar_en_internet(pregunta)
                 and not NECESITA_GOOGLE.search(pregunta)
                 and self.cfg.datos.get("herramientas", {}).get("internet", True)):
             yield {"t": "herramienta", "nombre": "buscar_web"}
             yield {"t": "delta", "texto": FRASES["buscar_web"]}
             web = await self.herramientas.ejecutar("buscar_web", {"consulta": pregunta})
-        mensajes = await self._contexto(pregunta, origen, herramientas=usa_herr, web=web)
+        mensajes = await self._contexto(pregunta, origen, herramientas=usa_herr, web=web, cuenta=cuenta)
         ms_contexto = int((time.perf_counter() - t0) * 1000)
         partes: list[str] = [FRASES["buscar_web"]] if web is not None else []
         primer = None
@@ -268,7 +282,7 @@ class Asistente:
         return None
 
     async def _contexto(self, pregunta: str, origen: str, herramientas: bool = False,
-                        web: str | None = None) -> list[dict]:
+                        web: str | None = None, cuenta: str | None = None) -> list[dict]:
         """El mensaje de sistema y la conversacion previa no cambian entre preguntas,
         asi el modelo reutiliza su cache (KV) y solo procesa lo nuevo. La fecha y los
         recuerdos van en el ultimo mensaje."""
@@ -280,10 +294,15 @@ class Asistente:
             sistema += "\n" + USO_HERRAMIENTAS
         fijos = self.mem.fijos()
         if fijos:  # cambian muy poco: el modelo los guarda en su cache y no cuestan tiempo en cada pregunta
-            sistema += "\nDatos fijos del usuario:\n" + "\n".join(f"- {f}" for f in fijos)
-        t = time.perf_counter()
-        recuerdos, hechos = await self.mem.buscar_hibrido(pregunta, k=int(cm.get("recuerdos_por_pregunta", 6)))
-        self.ms_busqueda = int((time.perf_counter() - t) * 1000)
+            sistema += ("\nDatos fijos del usuario (cada dato habla exactamente de quien nombra; no mezcles "
+                        "datos de personas distintas):\n" + "\n".join(f"- {f}" for f in fijos))
+        previos = getattr(self, "_previos", None)
+        if previos and previos[0] == pregunta:  # ya se busco al elegir el modelo: no se repite
+            recuerdos, hechos = previos[1], previos[2]
+        else:
+            t = time.perf_counter()
+            recuerdos, hechos = await self.mem.buscar_hibrido(pregunta, k=int(cm.get("recuerdos_por_pregunta", 6)))
+            self.ms_busqueda = int((time.perf_counter() - t) * 1000)
         contexto = f"Ahora: {DIAS[ahora.weekday()]} {ahora:%d/%m/%Y %H:%M}."
         recuerdos = [r for r in recuerdos if not r.get("fijo")]  # ya estan en el mensaje fijo
         if recuerdos:
@@ -292,6 +311,8 @@ class Asistente:
                 for r in recuerdos)
         if hechos:  # del grafo: relaciones exactas (Tu = el usuario)
             contexto += "\nRelaciones que conoces (Tu = el usuario):\n" + "\n".join(f"- {h}" for h in hechos[:10])
+        if cuenta:
+            contexto += ("\nResultado exacto de la cuenta (ya verificado): di la cuenta y el resultado directo, sin mencionar contexto ni fuentes: " + cuenta)
         if web:
             contexto += ("\nAcabas de buscar en internet. Responde con estos datos (son de hoy) citando el sitio de "
                          "cada dato, no con lo que recuerdes. Si no alcanzan, busca mas o di 'No puedo confirmar "
@@ -305,8 +326,11 @@ class Asistente:
     async def completar(self, prompt: str, max_tokens: int = 400, formato: str | None = None) -> str:
         """Llamada simple (sin streaming hacia afuera) al modelo principal local.
         formato="json" obliga al modelo local a responder solo JSON (mas rapido y sin errores)."""
-        locales = {k: v for k, v in self.cfg.proveedores_activos().items() if v["tipo"] == "ollama"}
-        p = locales.get(self.cfg["modelo"]["principal"]) or next(iter(locales.values()), None)
+        activos = self.cfg.proveedores_activos()
+        locales = {k: v for k, v in activos.items() if v["tipo"] == "ollama"}
+        nombre_local = (self.cfg["modelo"]["principal"] if self.cfg["modelo"]["principal"] in locales
+                        else selector.local_preferido(activos, self.cfg["modelo"].get("local_preferido", "local")))
+        p = locales.get(nombre_local) if nombre_local else None
         if p is None:
             _, p = self.proveedor(None)
         elif formato:
