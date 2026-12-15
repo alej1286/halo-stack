@@ -40,6 +40,13 @@ class Conexion extends ChangeNotifier {
   final Set<String> _conVoz = {}; // pedidos con voz: terminan con audio_fin
   final _sync = StreamController<String>.broadcast();
   final _avisos = StreamController<Map<String, dynamic>>.broadcast();
+  final _acciones = StreamController<Map<String, dynamic>>.broadcast();
+
+  /// Lo que la PC le pide al celular: {t:accion, id, tipo, ...} (SMS, WhatsApp, llamar, Waze...).
+  Stream<Map<String, dynamic>> get acciones => _acciones.stream;
+
+  /// Manda un mensaje suelto a la PC (resultado de una accion, notificaciones...).
+  bool mandar(Map<String, dynamic> d) => _enviar(d);
 
   /// Avisos que la PC manda sola (correo importante, buenos dias...): {titulo, texto}.
   Stream<Map<String, dynamic>> get avisos => _avisos.stream;
@@ -133,6 +140,10 @@ class Conexion extends ChangeNotifier {
     }
     if (t == 'aviso') {
       _avisos.add(d);
+      return;
+    }
+    if (t == 'accion') {
+      _acciones.add(d);
       return;
     }
     if (t == 'sync') {
