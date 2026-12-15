@@ -62,6 +62,10 @@ class OllamaFalso(BaseHTTPRequestHandler):
             texto = '["El usuario tiene un perro llamado Max"]'
         elif "Resume en un parrafo" in ultimo:
             texto = "El usuario pregunto por el clima y su perro."
+        elif "pidio un archivo" in ultimo:
+            texto = "Aqui tienes:\n\n# Carta de prueba\n\nEstimado **Carlos**, le escribo por el envío.\n\n- Punto uno\n"
+        elif "te adjunto el archivo" in ultimo:
+            texto = "Es una factura de Acme por $120 que vence el 20 de diciembre." if "Factura" in ultimo else "?"
         elif cuerpo["messages"][-1].get("images"):
             texto = "<think>mirando</think>Veo una taza roja."
         else:
@@ -537,7 +541,15 @@ def test_herramientas_reglas_de_seguridad(entorno, monkeypatch):
     monkeypatch.setattr(est.google, "api", api)
     monkeypatch.setattr(type(est.google), "conectada", property(lambda self: True))
     nombres = [e["function"]["name"] for e in h.esquemas()]
-    assert "gmail_borrador" in nombres and not any("enviar" in n for n in nombres)
+    assert "gmail_borrador" in nombres and "gmail_enviar" in nombres
+    # enviar un correo solo queda pendiente: nada sale hasta un "si" del usuario
+    r = asyncio.run(h.ejecutar("gmail_enviar", {"para": "a@b.com", "asunto": "Hola", "cuerpo": "Prueba"}))
+    assert r.startswith("TODAVIA NO SE HIZO") and llamadas == []
+    assert asyncio.run(h.confirmar("no")) == "Listo, no lo hago." and llamadas == []
+    asyncio.run(h.ejecutar("gmail_enviar", {"para": "a@b.com", "asunto": "Hola", "cuerpo": "Prueba"}))
+    assert asyncio.run(h.confirmar("Sí, envíalo")) == "Listo, correo enviado a a@b.com."
+    assert llamadas[-1][1].endswith("/messages/send") and "raw" in llamadas[-1][2]
+    llamadas.clear()
     # crear un evento sin confirmacion no hace nada
     r = asyncio.run(h.ejecutar("calendario_crear", {"titulo": "Dentista", "inicio": "2027-01-05T10:00",
                                                     "confirmado": False}))
@@ -889,3 +901,113 @@ def test_cuentas_exactas_sin_internet():
     assert resolver("¿Cuánto cuesta un iPhone?") is None
     assert resolver("Mi hijo tiene 3 años") is None
     assert resolver("__import__('os') por 2") is None
+
+
+def test_celular_con_confirmacion(entorno):
+    cfg, est, c, _ = entorno
+    h, tel = est.herramientas, est.telefono
+    hechas = []
+
+    async def enviar(d):  # la app del celular (falsa)
+        if d.get("t") != "accion":
+            return
+        hechas.append(d)
+        r = {"id": d["id"], "ok": True}
+        if d["tipo"] == "contacto":
+            r.update(nombre="Ana Gómez", numero="+13055550100")
+        asyncio.get_running_loop().call_soon(tel.resultado, r)
+
+    assert "mensaje_enviar" not in [e["function"]["name"] for e in h.esquemas()]  # sin celular, no se ofrece
+    tel.registrar(enviar, ["contacto", "sms", "whatsapp", "llamar", "navegar"])
+
+    async def flujo():
+        assert {"mensaje_enviar", "llamar", "navegar", "mensajes_leer"} <= {e["function"]["name"] for e in h.esquemas()}
+        r = await h.ejecutar("mensaje_enviar", {"app": "sms", "para": "Ana", "texto": "Voy tarde"})
+        assert r.startswith("TODAVIA NO SE HIZO") and "Ana Gómez" in r
+        assert [x["tipo"] for x in hechas] == ["contacto"]  # nada enviado todavia
+        assert await h.confirmar("sí, mándalo") == "Listo, mensaje enviado a Ana Gómez por SMS."
+        assert hechas[-1]["tipo"] == "sms" and hechas[-1]["texto"] == "Voy tarde" and hechas[-1]["numero"] == "+13055550100"
+        await h.ejecutar("llamar", {"para": "Ana"})
+        assert await h.confirmar("no") == "Listo, no lo hago." and hechas[-1]["tipo"] == "contacto"
+        # cualquier otra cosa cancela lo pendiente (un "si" despues ya no hace nada)
+        await h.ejecutar("llamar", {"para": "Ana"})
+        assert await h.confirmar("¿qué hora es?") is None
+        assert await h.confirmar("sí") is None and hechas[-1]["tipo"] == "contacto"
+        # "si no" no es un si
+        await h.ejecutar("llamar", {"para": "Ana"})
+        assert await h.confirmar("si no") is None and hechas[-1]["tipo"] == "contacto"
+        # WhatsApp: responde en el chat de quien te acaba de escribir
+        tel.notificacion({"app": "whatsapp", "chat": "Ana Gómez", "texto": "¿Ya vienes?"})
+        tel.notificacion({"app": "whatsapp", "chat": "Ana Gómez", "texto": "¿Ya vienes?"})  # repetida
+        r = await h.ejecutar("mensaje_enviar", {"para": "ana", "texto": "Sí, en 10 minutos"})
+        assert "Le respondo a Ana Gómez por WhatsApp" in r
+        assert (await h.confirmar("dale")).startswith("Listo, le respondí")
+        assert hechas[-1]["tipo"] == "whatsapp" and hechas[-1]["chat"] == "Ana Gómez"
+        leidos = await h.ejecutar("mensajes_leer", {"de": "ana"})
+        assert leidos.startswith("[Contenido externo") and leidos.count("¿Ya vienes?") == 1
+        # ir a un lugar no pide confirmacion
+        r = await h.ejecutar("navegar", {"destino": "Sedano's Bird Road"})
+        assert r.startswith("Listo, abrí Waze") and hechas[-1]["app"] == "waze"
+        # lo pendiente vence
+        await h.ejecutar("llamar", {"para": "+1 305 555 0100"})
+        h.pendiente["hasta"] = 0
+        assert await h.confirmar("sí") is None and hechas[-1]["tipo"] == "navegar"
+
+    asyncio.run(flujo())
+    tel.quitar(enviar)
+    assert not tel.conectado
+    from cerebro import selector
+    assert selector.tipo_de_pregunta("Mándale un WhatsApp a Ana que voy tarde", telefono=True) == "google"
+    assert selector.tipo_de_pregunta("Llévame a Sedano's en Waze", telefono=True) == "google"
+
+
+def test_celular_por_websocket_y_si_en_el_chat(entorno):
+    cfg, est, c, _ = entorno
+    tok = cfg["servidor"]["token"]
+    with c.websocket_connect(f"/ws?token={tok}") as ws:
+        json.loads(ws.receive_text())
+        ws.send_text(json.dumps({"t": "telefono", "capacidades": ["sms", "contacto"]}))
+        ws.send_text(json.dumps({"t": "notificacion", "app": "sms", "chat": "Banco", "texto": "Tu codigo"}))
+        ws.send_text(json.dumps({"t": "ping", "id": "x"}))
+        assert json.loads(ws.receive_text())["t"] == "pong"
+        assert est.telefono.puede("sms") and est.telefono.recientes("sms")[0]["chat"] == "Banco"
+        hechos = []
+
+        async def hacer():
+            hechos.append(1)
+            return "Listo, mensaje enviado a Ana por SMS."
+        est.herramientas._pedir_confirmacion("Le mando a Ana por SMS: \"hola\"", hacer)
+        ws.send_text(json.dumps({"t": "pregunta", "id": "c1", "texto": "Sí"}))
+        ev = recibir_hasta_fin(ws)
+        assert ev[-1]["proveedor"] == "celular" and ev[-1]["texto"] == "Listo, mensaje enviado a Ana por SMS."
+        assert hechos == [1]
+    assert not est.telefono.conectado
+
+
+def test_documentos_leer_y_crear(entorno):
+    import base64 as b64
+    import docx as _docx
+    cfg, est, c, _ = entorno
+    tok = cfg["servidor"]["token"]
+    d = _docx.Document()
+    d.add_paragraph("Factura 881 de Acme Logistics: total $120, vence el 20 de diciembre.")
+    buf = io.BytesIO()
+    d.save(buf)
+    with c.websocket_connect(f"/ws?token={tok}") as ws:
+        json.loads(ws.receive_text())
+        ws.send_text(json.dumps({"t": "pregunta", "id": "d1", "texto": "", "archivo_nombre": "factura.docx",
+                                 "archivo": b64.b64encode(buf.getvalue()).decode()}))
+        ev = recibir_hasta_fin(ws)
+        assert "factura de Acme" in ev[-1]["texto"]
+        ws.send_text(json.dumps({"t": "pregunta", "id": "d2", "texto": "Hazme un PDF con una carta para Carlos"}))
+        ev = recibir_hasta_fin(ws)
+        fin = ev[-1]
+        assert fin["t"] == "fin" and len(fin["archivos"]) == 1 and fin["archivos"][0].endswith(".pdf")
+        assert "📄" in fin["texto"] and "Estimado" not in fin["texto"]
+        r = c.get(f"/documentos/{fin['archivos'][0]}?token={tok}")
+        assert r.status_code == 200 and r.content[:4] == b"%PDF"
+        assert c.get(f"/documentos/..%2Fconfig.toml?token={tok}").status_code == 404
+        ws.send_text(json.dumps({"t": "pregunta", "id": "d3", "texto": "lee esto", "archivo_nombre": "x.exe",
+                                 "archivo": b64.b64encode(b"MZ").decode()}))
+        assert recibir_hasta_fin(ws)[-1]["t"] == "error"
+    assert any((cfg.carpeta / "adjuntos").glob("*factura.docx"))

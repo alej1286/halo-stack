@@ -36,6 +36,7 @@ Every endpoint requires the access token, either as `Authorization: Bearer <toke
 | `DELETE /memorias/{id}` | Delete |
 | `GET /historial?limite=&antes=` | Conversation history |
 | `GET /fotos/{nombre}` | A stored photo |
+| `GET /documentos/{nombre}` | A PDF or Word file the assistant created |
 | `GET /memoria/estadisticas` | Counts, sizes, search time, graph stats, embedding errors |
 | `GET /memoria/grafo` | Knowledge graph for the map view |
 | `GET /memoria/vectores?q=` | 2D layout of memory vectors (optionally around a query) |
@@ -65,7 +66,7 @@ JSON text messages, plus binary frames for microphone audio.
 ### Client → brain
 | Message | Meaning |
 |---|---|
-| `{"t":"pregunta","id","texto","origen","proveedor"?,"voz"?,"foto"?}` | Ask a question. `origen`: `telefono`, `llamada`, `halo`, `web`. `proveedor`: a provider id, `auto`, or empty for the main model. `voz: true` returns synthesized audio |
+| `{"t":"pregunta","id","texto","origen","proveedor"?,"voz"?,"foto"?,"archivo"?,"archivo_nombre"?}` | Ask a question. `origen`: `telefono`, `llamada`, `halo`, `web`. `proveedor`: a provider id, `auto`, or empty for the main model. `voz: true` returns synthesized audio. `archivo` (base64) + `archivo_nombre` attach a PDF, DOCX, XLSX or text file. The `fin` event lists created files in `archivos` |
 | `{"t":"audio_inicio","id","origen","proveedor"?,"voz"?}` then binary PCM (16 kHz, mono, 16-bit) then `{"t":"audio_fin","id"}` | Ask by voice |
 | `{"t":"decir","id","texto"}` | Synthesize a fixed phrase with the PC voice |
 | `{"t":"cancelar","id"}` | Cancel a running answer |

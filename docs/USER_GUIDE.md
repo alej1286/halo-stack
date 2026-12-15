@@ -14,6 +14,11 @@ The app has three tabs: **Chat**, **Memory** and **Settings**. The web app shows
 
 Each answer is labelled with the model that produced it.
 
+### Documents
+
+- **Attach** (paperclip button): PDF, Word (.docx), Excel (.xlsx), text/CSV or a photo, up to 10 MB. The assistant explains what it is, the important dates, amounts and deadlines, and what you need to do. Scanned PDFs are read as images. Uploaded files are kept on the PC in `HaloStack\adjuntos`.
+- **Create**: ask for it, e.g. "hazme un PDF con…" or "pásalo a Word". The assistant writes the document and the chat shows a button to open it. Files are saved on the PC in `HaloStack\documentos` (with a `.md` copy of the text).
+
 ### Voice commands (in chat or in a call)
 
 | Say or type | Effect |

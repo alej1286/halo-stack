@@ -15,15 +15,17 @@ import re
 from datetime import datetime
 from urllib.parse import urlencode
 import time
+from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
-from . import mantenimiento, proveedores
+from . import documentos, mantenimiento, proveedores
 from .asistente import Asistente
 from .google_cuenta import CuentaGoogle, ErrorGoogle
 from .habla import Frases, Habla
 from .herramientas import Herramientas
+from .telefono import Telefono
 from .config import Config
 from .embeddings import Embeddings
 from .memoria import Memoria
@@ -54,7 +56,8 @@ class Estado:
         self.emb = emb or Embeddings(cfg["memoria"]["embeddings"])
         self.mem = Memoria(cfg.carpeta, self.emb, int(cfg["memoria"].get("lado_foto", 1024)))
         self.google = CuentaGoogle(cfg.carpeta)
-        self.herramientas = Herramientas(cfg, self.google)
+        self.telefono = Telefono()
+        self.herramientas = Herramientas(cfg, self.google, self.telefono)
         self.asistente = Asistente(cfg, self.mem, self.herramientas)
         self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos())
         self.habla = habla or Habla(cfg["voz"], cfg.carpeta)
@@ -278,6 +281,25 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         if ruta.parent != estado.mem.fotos.resolve() or not ruta.is_file():
             raise HTTPException(404, "no existe")
         return FileResponse(ruta, media_type="image/webp")
+
+    @app.get("/documentos/{nombre}")
+    async def documento(nombre: str):
+        """PDF y Word que creo el asistente (el chat muestra un boton para abrirlos)."""
+        carpeta = estado.asistente.carpeta_documentos.resolve()
+        ruta = (carpeta / nombre).resolve()
+        if ruta.parent != carpeta or not ruta.is_file():
+            raise HTTPException(404, "no existe")
+        tipos = {".pdf": "application/pdf",
+                 ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+        return FileResponse(ruta, media_type=tipos.get(ruta.suffix.lower(), "application/octet-stream"),
+                            filename=ruta.name)
+
+    def guardar_adjunto(nombre: str, datos: bytes) -> Path:
+        carpeta = cfg.carpeta / "adjuntos"
+        carpeta.mkdir(parents=True, exist_ok=True)
+        ruta = carpeta / f"{time.strftime('%Y-%m-%d_%H%M%S')}_{documentos.nombre_seguro(Path(nombre).stem)}{Path(nombre).suffix.lower()[:8]}"
+        ruta.write_bytes(datos)
+        return ruta
 
     @app.get("/memoria/estadisticas")
     async def memoria_estadisticas():
@@ -573,7 +595,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
         estado.clientes.add(enviar)
 
         async def atender(id_: str, pregunta: str, foto: bytes | None, origen: str, prov: str | None,
-                          voz: bool = False):
+                          voz: bool = False, archivo: tuple[str, bytes] | None = None):
             # con voz=True la PC tambien habla: cada frase se sintetiza (Kokoro) apenas se completa
             # y se manda como audio; al final llega "audio_fin".
             cola: asyncio.Queue | None = asyncio.Queue() if voz else None
@@ -594,7 +616,15 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                 locutor = asyncio.create_task(hablar())
             frases = Frases()
             try:
-                async for ev in estado.asistente.responder(pregunta, foto, origen, prov):
+                adjunto = None
+                if archivo is not None:  # PDF, Word, Excel, texto: se guarda y se lee (en otro hilo)
+                    nombre_a, datos_a = archivo
+                    await asyncio.to_thread(guardar_adjunto, nombre_a, datos_a)
+                    texto_a, imagen_a = await asyncio.to_thread(documentos.leer, nombre_a, datos_a)
+                    if imagen_a and not texto_a.strip() and not foto:
+                        foto = imagen_a  # escaneado o foto: el modelo lo "ve"
+                    adjunto = {"nombre": nombre_a, "texto": texto_a}
+                async for ev in estado.asistente.responder(pregunta, foto, origen, prov, adjunto):
                     await enviar({**ev, "id": id_})
                     if ev.get("t") == "fin":  # el chat de los otros dispositivos se actualiza
                         asyncio.create_task(estado.avisar("chat", excepto=enviar, origen=origen))
@@ -655,9 +685,13 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                 t, id_ = d.get("t"), str(d.get("id", ""))
                 foto = base64.b64decode(d["foto"]) if d.get("foto") else None
                 if t == "pregunta":
+                    archivo = None
+                    if d.get("archivo"):
+                        archivo = (Path(str(d.get("archivo_nombre") or "archivo")).name[:120],
+                                   base64.b64decode(d["archivo"]))
                     trabajos[id_] = asyncio.create_task(
                         atender(id_, d.get("texto", ""), foto, d.get("origen", "telefono"), d.get("proveedor"),
-                                bool(d.get("voz")) and estado.habla.disponible))
+                                bool(d.get("voz")) and estado.habla.disponible, archivo))
                 elif t == "audio_inicio":
                     estado.asistente.ocupado(d.get("origen", "halo"))  # empezaste a hablar: pausa el fondo
                     audio = {"id": id_, "pcm": bytearray(), "foto": foto, "origen": d.get("origen", "halo"),
@@ -685,6 +719,12 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                         finally:
                             trabajos.pop(id_, None)
                     trabajos[id_] = asyncio.create_task(decir())
+                elif t == "telefono":  # la app Android dice lo que puede hacer (SMS, WhatsApp, llamadas...)
+                    estado.telefono.registrar(enviar, d.get("capacidades"))
+                elif t == "accion_resultado":
+                    estado.telefono.resultado(d)
+                elif t == "notificacion":
+                    estado.telefono.notificacion(d)
                 elif t == "cancelar" and id_ in trabajos:
                     trabajos[id_].cancel()
                 elif t == "ping":
@@ -693,6 +733,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
             pass
         finally:
             estado.clientes.discard(enviar)
+            estado.telefono.quitar(enviar)
             for tarea in trabajos.values():
                 tarea.cancel()
             with contextlib.suppress(Exception):

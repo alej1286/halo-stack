@@ -451,11 +451,23 @@ async def _cerrar_claude(proc, modelo):
         asyncio.get_running_loop().create_task(caliente.preparar(modelo))
 
 
+async def _borrar_luego(carpeta: str, intentos: int = 10):
+    """En Windows la carpeta sigue "en uso" unos segundos despues de que Claude Code termina
+    (sus procesos hijos tardan en soltarla): se borra en segundo plano y nunca rompe la respuesta."""
+    for _ in range(intentos):
+        await asyncio.sleep(3)
+        shutil.rmtree(carpeta, ignore_errors=True)
+        if not os.path.exists(carpeta):
+            return
+
+
 async def _claude_code_con_foto(p, mensajes, foto):
     """Con foto hace falta la herramienta de lectura: aqui se abre un Claude Code aparte."""
     exe = shutil.which("claude")
-    with tempfile.TemporaryDirectory() as carpeta:
-        ruta = os.path.join(carpeta, "foto.jpg")
+    carpeta = tempfile.mkdtemp(prefix="halo-foto-")
+    ruta = os.path.join(carpeta, "foto.jpg")
+    proc = None
+    try:
         with open(ruta, "wb") as f:
             f.write(foto)
         prompt = _prompt_claude(mensajes) + f"\n(La foto esta en {ruta}; leela con Read.)"
@@ -472,7 +484,13 @@ async def _claude_code_con_foto(p, mensajes, foto):
         proc.stdin.close()
         async for t in _leer_claude(proc, timeout=90):
             yield t
-        await proc.wait()
+        with __import__("contextlib").suppress(Exception):
+            await asyncio.wait_for(proc.wait(), 10)
+    finally:
+        if proc is not None and proc.returncode is None:
+            with __import__("contextlib").suppress(Exception):
+                proc.kill()
+        asyncio.get_running_loop().create_task(_borrar_luego(carpeta))
 
 
 async def modelos(p: dict) -> list[str]:

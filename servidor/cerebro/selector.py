@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from .herramientas import NECESITA_GOOGLE, NECESITA_INTERNET
+from .herramientas import NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
 
 
 def _plano(t: str) -> str:
@@ -59,7 +59,7 @@ def local_preferido(activos: dict, preferido: str = "local") -> str | None:
 
 
 def tipo_de_pregunta(pregunta: str, origen: str = "telefono", foto: bool = False,
-                     google_conectada: bool = False) -> str:
+                     google_conectada: bool = False, telefono: bool = False) -> str:
     if foto:
         return "foto"
     p = _plano(pregunta)
@@ -69,8 +69,8 @@ def tipo_de_pregunta(pregunta: str, origen: str = "telefono", foto: bool = False
         return "charla"
     if CODIGO.search(sin_saludo):  # programar: modelo fuerte (aunque diga "archivos" o "documento")
         return "pesado" if origen != "llamada" else "complejo"
-    if google_conectada and NECESITA_GOOGLE.search(pregunta):
-        return "google"
+    if (google_conectada and NECESITA_GOOGLE.search(pregunta)) or (telefono and NECESITA_TELEFONO.search(pregunta)):
+        return "google"  # tus cuentas o tu celular: un modelo que use bien las herramientas
     if NECESITA_INTERNET.search(pregunta):
         return "actual"
     if COMPLEJO.search(sin_saludo) or palabras > 25:

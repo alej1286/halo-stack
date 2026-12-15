@@ -1,7 +1,8 @@
 """Herramientas que el modelo puede usar: internet y tu Google (Gmail, Calendar, Drive).
 
 Reglas de seguridad (no dependen del modelo):
-- Correo: solo lee y crea BORRADORES. No existe una herramienta para enviar.
+- Enviar (correo, SMS, WhatsApp) o llamar: la herramienta NO envia; deja la accion pendiente y el usuario
+  la confirma con un "si" propio. Esa confirmacion la revisa el codigo (no el modelo) y vence en 3 minutos.
 - Calendario: crear un evento exige que tu lo hayas confirmado en la conversacion.
 - Lo que viene de internet o de un correo se marca como contenido externo, no como ordenes.
 - leer_pagina no entra a direcciones de tu red local.
@@ -14,6 +15,8 @@ import ipaddress
 import json
 import re
 import socket
+import time
+import unicodedata
 import urllib.parse
 from datetime import datetime, timedelta
 from email.message import EmailMessage
@@ -94,13 +97,42 @@ GOOGLE = [
     _f("tareas_completar", "Marca una tarea como hecha (id de tareas_ver).", {"id": {"type": "string"}}, ["id"]),
     _f("contactos_buscar", "Busca un contacto del usuario por nombre: telefono y correo.",
        {"nombre": {"type": "string"}}, ["nombre"]),
+    _f("gmail_enviar", "Prepara el ENVIO de un correo (o la respuesta a uno, con responder_a). No se envia hasta "
+       "que el usuario confirme; la herramienta te dice que preguntarle.",
+       {"para": {"type": "string", "description": "correo del destinatario"}, "asunto": {"type": "string"},
+        "cuerpo": {"type": "string"}, "responder_a": {"type": "string", "description": "id del correo original"}},
+       ["cuerpo"]),
+    _f("recordatorio_crear", "Crea un recordatorio para el usuario (le suena en el celular a esa hora). Usalo "
+       "cuando pida 'recuerdame...'.",
+       {"texto": {"type": "string", "description": "que hay que recordar"},
+        "cuando": {"type": "string", "description": "AAAA-MM-DDTHH:MM hora local"}}, ["texto", "cuando"]),
+]
+
+TELEFONO = [
+    _f("mensaje_enviar", "Prepara un mensaje por WhatsApp o SMS desde el celular del usuario. No se envia hasta "
+       "que el usuario confirme; la herramienta te dice que preguntarle.",
+       {"app": {"type": "string", "enum": ["whatsapp", "sms"], "description": "por defecto whatsapp"},
+        "para": {"type": "string", "description": "nombre del contacto o numero"},
+        "texto": {"type": "string", "description": "el mensaje, tal como lo quiere el usuario"}},
+       ["para", "texto"]),
+    _f("mensajes_leer", "Lee los mensajes recientes que llegaron al celular (WhatsApp y SMS).",
+       {"app": {"type": "string", "enum": ["whatsapp", "sms"]},
+        "de": {"type": "string", "description": "nombre del chat o persona (opcional)"},
+        "cantidad": {"type": "integer"}}, []),
+    _f("llamar", "Prepara una llamada telefonica desde el celular del usuario. No se llama hasta que confirme.",
+       {"para": {"type": "string", "description": "nombre del contacto o numero"}}, ["para"]),
+    _f("navegar", "Abre Waze o Google Maps en el celular con la ruta hacia una direccion o lugar.",
+       {"destino": {"type": "string", "description": "direccion o nombre del lugar"},
+        "app": {"type": "string", "enum": ["waze", "maps"]}}, ["destino"]),
 ]
 
 FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar": "Reviso tu correo. ",
           "gmail_leer": "", "gmail_borrador": "Preparo el borrador. ", "calendario_ver": "Reviso tu calendario. ",
           "calendario_crear": "", "drive_buscar": "Busco en tu Drive. ", "drive_leer": "",
           "drive_crear_documento": "Creo el documento. ", "drive_crear_hoja": "Creo la hoja. ",
-          "tareas_ver": "Reviso tus tareas. ", "contactos_buscar": "Busco el contacto. "}
+          "tareas_ver": "Reviso tus tareas. ", "contactos_buscar": "Busco el contacto. ",
+          "mensajes_leer": "Reviso tus mensajes. ", "navegar": "", "mensaje_enviar": "", "llamar": "",
+          "gmail_enviar": "", "recordatorio_crear": ""}
 
 # preguntas que claramente necesitan tus cuentas (se atienden con un modelo que usa herramientas)
 NECESITA_GOOGLE = re.compile(
@@ -108,6 +140,17 @@ NECESITA_GOOGLE = re.compile(
     r"reuni[oó]n|evento|drive|documento|documentos|archivo|archivos|carpeta|hoja de c[aá]lculo|hoja|sheets?|"
     r"docs?|tarea|tareas|pendientes|contacto|contactos|tel[eé]fono de|n[uú]mero de)\b", re.I)
 
+
+# pedidos que se hacen con el celular (mensajes, llamadas, rutas, recordatorios)
+NECESITA_TELEFONO = re.compile(
+    r"\b(whats ?app|wasa|sms|mensajes?|mens[aá]je(le|ale)|escr[ií]b(e|ele|ile)|dile|dime que (dijo|dice)|"
+    r"responde(le)?|cont[eé]sta(le)?|ll[aá]ma(le|r)?|marca(le)?|waze|maps|navega(r)?|ll[eé]vame|ruta|"
+    r"c[oó]mo llego|direcci[oó]n|recu[eé]rda(me|le)|recordatorio|av[ií]same|env[ií]a(le|lo|r)?|m[aá]nda(le|lo|r)?)\b",
+    re.I)
+
+SI = re.compile(r"^(si+|sip|dale|claro|correcto|ok|okay|okey|envia(lo|le)?|manda(lo|le)?|hazlo|"
+                r"confirmo|confirmado|adelante|perfecto|exacto|de una|llama(le)?|eso)\b")
+NO = re.compile(r"^(no|nop|cancela(lo)?|para|espera|mejor no|olvida(lo)?|deja(lo)?|todavia no)\b")
 
 # preguntas que dependen de informacion actual: se busca en internet antes de responder
 NECESITA_INTERNET = re.compile(
@@ -130,9 +173,11 @@ def _privada(host: str) -> bool:
 
 
 class Herramientas:
-    def __init__(self, cfg, google: CuentaGoogle):
+    def __init__(self, cfg, google: CuentaGoogle, telefono=None):
         self.cfg = cfg
         self.google = google
+        self.telefono = telefono
+        self.pendiente: dict | None = None  # accion que espera tu "si" (enviar, llamar)
         self._http = httpx.AsyncClient(timeout=10, follow_redirects=True, headers=_UA)
 
     def esquemas(self) -> list[dict]:
@@ -140,7 +185,40 @@ class Herramientas:
         lista = list(WEB) if h.get("internet", True) else []
         if h.get("google", True) and self.google.conectada:
             lista += GOOGLE
+        if h.get("telefono", True) and self.telefono is not None and self.telefono.conectado:
+            lista += TELEFONO
         return lista
+
+    # ------------------------------------------------------------------ confirmaciones
+    PLAZO = 180  # segundos para decir "si"
+
+    def _pedir_confirmacion(self, resumen: str, hacer) -> str:
+        self.pendiente = {"resumen": resumen, "hacer": hacer, "hasta": time.time() + self.PLAZO}
+        return (f"TODAVIA NO SE HIZO. Preguntale al usuario, con estas palabras: \"¿{resumen}?\" y espera su "
+                "respuesta. No digas que ya se hizo.")
+
+    async def confirmar(self, texto: str) -> str | None:
+        """Si hay algo pendiente y el usuario responde si/no, lo resuelve sin pasar por el modelo.
+        Devuelve la respuesta para el usuario, o None si el mensaje no es una confirmacion."""
+        p, self.pendiente = self.pendiente, None
+        if not p:
+            return None
+        t = re.sub(r"[¿?¡!.,;:]", " ", _plano(texto)).strip()
+        if time.time() > p["hasta"]:
+            return None
+        palabras = len(t.split())
+        if NO.match(t) and palabras <= 4:
+            return "Listo, no lo hago."
+        if SI.match(t) and palabras <= 6 and not NO.search(t.split(" ", 1)[-1] if palabras > 1 else ""):
+            try:
+                return await asyncio.wait_for(p["hacer"](), 25)
+            except asyncio.TimeoutError:
+                return "Tardo demasiado y no se pudo confirmar que se hizo."
+            except ErrorGoogle as e:
+                return f"No se pudo: {e}"
+            except Exception as e:
+                return f"No se pudo: {e}"
+        return None  # otra cosa: se cancela lo pendiente (por seguridad) y se responde normal
 
     async def ejecutar(self, nombre: str, args: dict) -> str:
         args = args if isinstance(args, dict) else {}
@@ -241,6 +319,34 @@ class Herramientas:
 
     async def _gmail_borrador(self, cuerpo: str, para: str = "", asunto: str = "", responder_a: str = "",
                               **_) -> str:
+        msg, cuerpo_api = await self._correo(cuerpo, para, asunto, responder_a)
+        await self.google.api("POST", f"{self.GMAIL}/drafts", json=cuerpo_api)
+        return f"Borrador creado en Gmail (no enviado) para {msg['To'] or 'sin destinatario'}: \"{msg['Subject']}\"."
+
+    async def _gmail_enviar(self, cuerpo: str, para: str = "", asunto: str = "", responder_a: str = "", **_) -> str:
+        msg, cuerpo_api = await self._correo(cuerpo, para, asunto, responder_a)
+        if not msg["To"]:
+            return "Falta a quien enviarlo: pide el correo del destinatario."
+        destino = msg["To"]
+        titulo = msg["Subject"]
+
+        async def hacer():
+            await self.google.api("POST", f"{self.GMAIL}/messages/send", json=cuerpo_api["message"])
+            return f"Listo, correo enviado a {destino}."
+        return self._pedir_confirmacion(
+            f"Envío el correo a {destino} con asunto \"{titulo}\" que dice: \"{_corto(cuerpo, 160)}\"", hacer)
+
+    async def _recordatorio_crear(self, texto: str, cuando: str, **_) -> str:
+        ini = datetime.fromisoformat(cuando)
+        ini = ini.astimezone() if ini.tzinfo is None else ini
+        cuerpo = {"summary": f"⏰ {texto[:200]}", "start": {"dateTime": ini.isoformat()},
+                  "end": {"dateTime": (ini + timedelta(minutes=15)).isoformat()},
+                  "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 0}]},
+                  "description": "Recordatorio creado por Halo Stack"}
+        await self.google.api("POST", self.CAL, json=cuerpo)
+        return f"Recordatorio creado para el {ini:%d/%m a las %H:%M}: {texto}. Te sonara en el celular."
+
+    async def _correo(self, cuerpo: str, para: str = "", asunto: str = "", responder_a: str = ""):
         msg = EmailMessage()
         hilo = None
         if responder_a:
@@ -261,8 +367,7 @@ class Herramientas:
         cuerpo_api = {"message": {"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode()}}
         if hilo:
             cuerpo_api["message"]["threadId"] = hilo
-        await self.google.api("POST", f"{self.GMAIL}/drafts", json=cuerpo_api)
-        return f"Borrador creado en Gmail (no enviado) para {para or 'sin destinatario'}: \"{msg['Subject']}\"."
+        return msg, cuerpo_api
 
     # ------------------------------------------------------------------ Calendar
     CAL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
@@ -436,6 +541,84 @@ class Herramientas:
             mails = ", ".join(m.get("value", "") for m in per.get("emailAddresses", []))
             lineas.append(f"- {n}: {tels or 'sin telefono'}; {mails or 'sin correo'}")
         return EXTERNO + "\n".join(lineas)
+
+    # ------------------------------------------------------------------ celular
+    async def _contacto(self, para: str) -> tuple[str, str] | str:
+        """(nombre, numero) del contacto en el celular, o un texto con el problema."""
+        digitos = re.sub(r"[^\d+]", "", para)
+        if len(re.sub(r"\D", "", digitos)) >= 7:
+            return para, digitos
+        r = await self.telefono.accion("contacto", nombre=para)
+        if r.get("ok") and r.get("numero"):
+            return str(r.get("nombre") or para), str(r["numero"])
+        opciones = r.get("opciones") or []
+        if opciones:
+            return ("Hay varios contactos parecidos: " + "; ".join(str(o) for o in opciones[:5]) +
+                    ". Pregunta al usuario cual.")
+        return r.get("detalle") or f"No encontre a '{para}' en los contactos del celular."
+
+    async def _mensaje_enviar(self, para: str, texto: str, app: str = "whatsapp", **_) -> str:
+        app = app if app in ("whatsapp", "sms") else "whatsapp"
+        nombre_app = "WhatsApp" if app == "whatsapp" else "SMS"
+        chat = self.telefono.chat_reciente(app, para) if app == "whatsapp" else None
+        if chat and self.telefono.puede("whatsapp"):
+            async def hacer():
+                r = await self.telefono.accion("whatsapp", chat=chat, texto=texto)
+                return (f"Listo, le respondí a {chat} por WhatsApp." if r.get("ok")
+                        else f"No se pudo: {r.get('detalle', 'error en el celular')}")
+            return self._pedir_confirmacion(f"Le respondo a {chat} por WhatsApp: \"{texto}\"", hacer)
+        c = await self._contacto(para)
+        if isinstance(c, str):
+            return c
+        nombre, numero = c
+
+        async def hacer():
+            r = await self.telefono.accion(app, numero=numero, texto=texto)
+            if not r.get("ok"):
+                return f"No se pudo: {r.get('detalle', 'error en el celular')}"
+            if r.get("abierto"):
+                return f"Te abrí WhatsApp con el mensaje para {nombre}; toca enviar."
+            return f"Listo, mensaje enviado a {nombre} por {nombre_app}."
+        return self._pedir_confirmacion(f"Le mando a {nombre} ({numero}) por {nombre_app}: \"{texto}\"", hacer)
+
+    async def _mensajes_leer(self, app: str = "", de: str = "", cantidad: int = 10, **_) -> str:
+        lista = self.telefono.recientes(app, de, cantidad)
+        if not lista:
+            return "No hay mensajes recientes" + (f" de {de}" if de else "") + " (solo veo los que llegan mientras la app esta conectada)."
+        lineas = [f"- [{'WhatsApp' if m['app'] == 'whatsapp' else 'SMS'}] {datetime.fromtimestamp(m['cuando']):%d/%m %H:%M} "
+                  f"{m['de']}{' en ' + m['chat'] if m['chat'] != m['de'] else ''}: {m['texto']}" for m in lista]
+        return EXTERNO + "\n".join(lineas)
+
+    async def _llamar(self, para: str, **_) -> str:
+        c = await self._contacto(para)
+        if isinstance(c, str):
+            return c
+        nombre, numero = c
+
+        async def hacer():
+            r = await self.telefono.accion("llamar", numero=numero)
+            return f"Llamando a {nombre}." if r.get("ok") else f"No se pudo: {r.get('detalle', 'error en el celular')}"
+        return self._pedir_confirmacion(f"Llamo a {nombre} ({numero})", hacer)
+
+    async def _navegar(self, destino: str, app: str = "", **_) -> str:
+        app = app if app in ("waze", "maps") else self.cfg.datos.get("herramientas", {}).get("navegacion", "waze")
+        r = await self.telefono.accion("navegar", destino=destino, app=app)
+        nombre = "Waze" if app == "waze" else "Google Maps"
+        if not r.get("ok"):
+            return f"No se pudo abrir {nombre}: {r.get('detalle', 'error en el celular')}"
+        if r.get("aviso"):
+            return f"Te deje un aviso en el celular: tocalo y se abre {nombre} con la ruta a {destino}."
+        return f"Listo, abrí {nombre} con la ruta a {destino}."
+
+
+def _plano(t: str) -> str:
+    t = unicodedata.normalize("NFKD", (t or "").lower())
+    return "".join(c for c in t if not unicodedata.combining(c))
+
+
+def _corto(t: str, n: int) -> str:
+    t = " ".join((t or "").split())
+    return t if len(t) <= n else t[: n - 1].rstrip() + "…"
 
 
 def resumen_herramienta(nombre: str, args: dict) -> str:

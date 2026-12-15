@@ -162,7 +162,12 @@ class Conexion extends ChangeNotifier {
 
   /// Pregunta por texto (con foto opcional). Devuelve los eventos en streaming.
   (String, Stream<Evento>) preguntar(String texto,
-      {Uint8List? foto, String origen = 'telefono', String? proveedor, bool voz = false}) {
+      {Uint8List? foto,
+      String origen = 'telefono',
+      String? proveedor,
+      bool voz = false,
+      Uint8List? archivo,
+      String? archivoNombre}) {
     final id = _nuevoId();
     final s = _abrir(id);
     if (voz) _conVoz.add(id);
@@ -174,6 +179,8 @@ class Conexion extends ChangeNotifier {
       if (voz) 'voz': true,
       if (proveedor != null && proveedor.isNotEmpty) 'proveedor': proveedor,
       if (foto != null) 'foto': base64Encode(foto),
+      if (archivo != null) 'archivo': base64Encode(archivo),
+      if (archivo != null) 'archivo_nombre': archivoNombre ?? 'archivo',
     });
     if (!ok) _falla(id, 'Sin conexion con la PC');
     return (id, s);
@@ -258,6 +265,10 @@ class Conexion extends ChangeNotifier {
   }
 
   String urlFoto(String nombre) => '${ajustes.servidor}/fotos/$nombre?token=${ajustes.token}';
+
+  /// PDF o Word que creo el asistente.
+  String urlDocumento(String nombre) =>
+      '${ajustes.servidor}/documentos/${Uri.encodeComponent(nombre)}?token=${ajustes.token}';
 
   /// Version web abierta en la misma PC: pide el token directamente (solo responde en la PC).
   Future<String> tokenLocal(String origen) async {
