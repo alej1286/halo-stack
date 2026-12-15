@@ -79,6 +79,8 @@ Proactive alerts. All optional.
 |---|---|---|
 | `activo` | `false` | Start the assistant's own WhatsApp Web browser with the PC (set to `true` the first time you open `/whatsapp`) |
 | `enviar` | `false` | Sending messages from the PC (not available yet) |
+| `motor` | `"chrome"` | Engine of the assistant's hidden WhatsApp browser (own profile in `HaloStack\whatsapp`, separate from your own browsers): `chrome` (the installed Chrome) or `""` (Playwright Chromium) |
+| `identidad` | `"opera"` | How it identifies itself to WhatsApp: `opera` (shows as "Opera (Windows)" in WhatsApp → Linked devices, easy to tell apart from your Edge or Chrome), `edge` or `chrome` |
 
 The browser profile (your linked session) is stored in `HaloStack\whatsapp`. To unlink, remove "Halo Stack"/Chrome from WhatsApp → Linked devices on your phone.
 

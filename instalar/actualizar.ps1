@@ -17,6 +17,9 @@ try {
     # con el cerebro corriendo, Windows bloquea archivos y uv no puede instalar librerias nuevas
     Stop-ScheduledTask -TaskName "Halo Stack" -ErrorAction SilentlyContinue
     Get-Process python, pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+    # el navegador oculto de WhatsApp del asistente (su perfil esta en HaloStack\whatsapp)
+    Get-CimInstance Win32_Process -Filter "Name='chrome.exe' or Name='msedge.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like "*HaloStack\whatsapp*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 2
     Ok "listo"
 
