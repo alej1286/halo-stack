@@ -1146,3 +1146,34 @@ def test_version_app_web_y_revisar(entorno, monkeypatch, tmp_path):
     tok = cfg["servidor"]["token"]
     r = c.post(f"/app/revisar?token={tok}").json()
     assert r["nueva"] is None and "sin internet" in r["error"]
+
+
+def test_whatsapp_lee_desde_la_pc(entorno):
+    cfg, est, c, _ = entorno
+    tok = cfg["servidor"]["token"]
+    assert c.get("/whatsapp/estado").json()["estado"] == "apagado"  # desde la misma PC, sin token
+
+    class WAFalso:
+        conf = {"activo": True, "enviar": False}
+        pedidos = []
+
+        async def leer(self, chat, n=20):
+            self.pedidos.append(chat)
+            return {"chat": chat, "mensajes": [{"de": chat, "cuando": "10:30, 12/15/2026",
+                                                "texto": "Factura lista, son $120", "tipo": "texto"}]}
+
+        async def chats(self, solo_sin_leer=False, cantidad=15):
+            return [{"nombre": "Carlos", "vista": "Factura lista", "sin_leer": 1, "hora": "10:30"}]
+
+    wa = WAFalso()
+    est.asistente.whatsapp = wa
+    with c.websocket_connect(f"/ws?token={tok}") as ws:
+        json.loads(ws.receive_text())
+        ws.send_text(json.dumps({"t": "pregunta", "id": "w1", "texto": "¿Qué me escribió Carlos por WhatsApp?"}))
+        ev = recibir_hasta_fin(ws)
+        ws.send_text(json.dumps({"t": "pregunta", "id": "w2", "texto": "¿Tengo mensajes nuevos en WhatsApp?"}))
+        ev2 = recibir_hasta_fin(ws)
+    assert wa.pedidos[0] == "Carlos" and ev[-1]["t"] == "fin"
+    assert any(e.get("nombre") == "whatsapp" for e in ev2 if e["t"] == "herramienta")
+    ultimo = PEDIDOS[-1]["messages"][-1]["content"]
+    assert "Factura lista" in ultimo and "leer el WhatsApp" in ultimo

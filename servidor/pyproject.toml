@@ -27,6 +27,7 @@ dependencies = [
     "python-docx>=1.1",
     "fpdf2>=2.8",
     "openpyxl>=3.1",
+    "playwright>=1.49",
 ]
 
 [project.optional-dependencies]
