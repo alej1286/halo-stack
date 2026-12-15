@@ -17,8 +17,6 @@ from pathlib import Path
 
 log = logging.getLogger("cerebro")
 URL = "https://web.whatsapp.com/"
-UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-      "Chrome/131.0.0.0 Safari/537.36")
 
 # lee la lista de chats de la pagina (solo lectura del DOM visible)
 JS_CHATS = r"""
@@ -97,7 +95,7 @@ class WhatsApp:
 
     @property
     def conf(self) -> dict:
-        c = {"activo": False, "enviar": False}
+        c = {"activo": False, "enviar": False, "motor": "chrome", "identidad": "opera"}
         c.update(self.cfg.datos.get("whatsapp", {}) or {})
         return c
 
@@ -115,16 +113,40 @@ class WhatsApp:
                 raise ErrorWhatsApp("falta instalar Playwright en la PC (se instala con actualizar)") from e
             self.carpeta.mkdir(parents=True, exist_ok=True)
             self._pw = await async_playwright().start()
+            # navegador propio del asistente (oculto, con su propio perfil, separado de tu Chrome).
+            # Se presenta como "Opera": en WhatsApp > Dispositivos vinculados lo distingues de tu Edge y tu Chrome.
+            canal = str(self.conf.get("motor", "chrome"))  # "motor": el ajuste viejo "navegador" ya no se usa
             opciones = dict(
-                user_data_dir=str(self.carpeta / "perfil"), headless=True, user_agent=UA, locale="en-US",
-                viewport={"width": 1280, "height": 900},
+                headless=True, locale="en-US", viewport={"width": 1280, "height": 900},
                 args=["--lang=en-US", "--disable-blink-features=AutomationControlled"],
                 ignore_default_args=["--enable-automation"])
-            try:  # el Chrome que ya tienes instalado
-                self._ctx = await self._pw.chromium.launch_persistent_context(channel="chrome", **opciones)
-            except Exception as e:
-                log.warning("[whatsapp] Chrome no disponible (%s); uso Chromium", e)
-                self._ctx = await self._pw.chromium.launch_persistent_context(**opciones)
+            self._ctx = None
+            for c in dict.fromkeys([canal, "chrome", ""]):  # el elegido y, si falta, otro
+                perfil = str(self.carpeta / f"perfil-{c or 'chromium'}")
+                extra = {"channel": c} if c else {}
+                try:
+                    ctx = await self._pw.chromium.launch_persistent_context(perfil, **extra, **opciones)
+                except Exception as e:
+                    log.warning("[whatsapp] navegador %s no disponible: %s", c or "chromium", e)
+                    continue
+                # su version real (asi WhatsApp nunca pide "actualiza tu navegador")
+                pag = ctx.pages[0] if ctx.pages else await ctx.new_page()
+                ua = (await pag.evaluate("navigator.userAgent")).replace("HeadlessChrome", "Chrome")
+                await ctx.close()
+                m = re.search(r"Chrome/(\d+)\.", ua)
+                identidad = str(self.conf.get("identidad", "opera"))
+                ua = re.sub(r"\s+(Edg|OPR)/[\d.]+", "", ua)  # una sola identidad, la elegida
+                if m:
+                    if identidad == "opera":  # Opera = Chromium con "OPR/" (su numero va ~15 detras)
+                        ua += f" OPR/{max(int(m.group(1)) - 15, 100)}.0.0.0"
+                    elif identidad == "edge":
+                        ua += f" Edg/{m.group(1)}.0.0.0"
+                self._ctx = await self._pw.chromium.launch_persistent_context(perfil, user_agent=ua, **extra,
+                                                                               **opciones)
+                self.navegador = c or "chromium"
+                break
+            if self._ctx is None:
+                raise ErrorWhatsApp("no pude abrir ningun navegador para WhatsApp")
             self.pagina = self._ctx.pages[0] if self._ctx.pages else await self._ctx.new_page()
             await self.pagina.goto(URL, wait_until="domcontentloaded", timeout=60000)
             log.info("[whatsapp] navegador listo")
@@ -148,12 +170,13 @@ class WhatsApp:
     async def estado(self) -> dict:
         if self.pagina is None or self.pagina.is_closed():
             return {"estado": "apagado", "activo": self.conf["activo"], "error": self.ultimo_error}
+        nav = {"navegador": getattr(self, "navegador", "")}
         p = self.pagina
         try:
             if await p.locator("#pane-side").count():
-                return {"estado": "vinculado", "activo": True}
+                return {"estado": "vinculado", "activo": True, **nav}
             if await p.locator("canvas").count():
-                return {"estado": "esperando_qr", "activo": self.conf["activo"]}
+                return {"estado": "esperando_qr", "activo": self.conf["activo"], **nav}
             texto = (await p.locator("body").inner_text(timeout=3000))[:300]
             if re.search(r"Enter code on phone|Enter the code", texto, re.I):
                 return {"estado": "esperando_codigo", "activo": self.conf["activo"]}
