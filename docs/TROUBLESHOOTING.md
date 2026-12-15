@@ -21,7 +21,7 @@ Useful checks on the PC: `http://127.0.0.1:8765/salud` (is the brain up?) and, w
 
 ## Answers are slow
 
-- Check `/config/voz`: `dispositivo` should say **GPU (proceso aparte)** and synthesis times should be well below the audio length (e.g. `900 ms / 5.8 s`). If it says CPU, see `kokoro.log`.
+- Check `/config/voz`: with a Microsoft voice, `dispositivo` says **Microsoft (internet)**. With Kokoro it should say **GPU (proceso aparte)** and synthesis times should be well below the audio length (e.g. `900 ms / 5.8 s`). If it says CPU, see `kokoro.log`.
 - In `/memoria/estadisticas`, `ms_busqueda` should be a few milliseconds and `sin_vector` should be 0. If `embeddings_error` appears, the embedding model failed (it is pinned to CPU; re-run the updater).
 - Questions that need the internet take longer by design (search first, then answer with sources).
 - Use **Automatic** mode: small talk goes to the fast local model.
@@ -39,7 +39,7 @@ Useful checks on the PC: `http://127.0.0.1:8765/salud` (is the brain up?) and, w
 
 ## Gemini stopped answering
 
-The free tier has daily limits. When it fails, the local model answers automatically. Check the key in Settings > Models > Google Gemini (**Test**).
+The free tier has daily limits. When it fails, the next model in the automatic list answers (the local model is always last). Check the key in Settings > Models > Google Gemini (**Test**).
 
 ## Google: "falta un permiso" or the button does nothing
 

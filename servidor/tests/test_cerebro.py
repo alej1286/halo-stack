@@ -326,7 +326,7 @@ def test_migracion_config(tmp_path, monkeypatch):
     assert cfg["modelo"]["principal"] == "auto"  # v7: automatico
     assert cfg["proveedores"]["local"]["contexto"] == 4096
     assert cfg["proveedores"]["rapido"]["modelo"] == "qwen3.5:4b"
-    assert Config()["version"] == 7
+    assert Config()["version"] == 9
     assert cfg["voz"]["whisper"] == "large-v3-turbo" and cfg["voz"]["dispositivo"] == "auto"
 
 
@@ -717,7 +717,8 @@ def test_gemini_con_herramientas_y_respaldo_local(entorno):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), OpenAIFalso)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     g = cfg["proveedores"]["gemini"]
-    assert g["modelo"] == "gemini-3.5-flash" and g["usa_herramientas"]
+    assert g["modelo"] == "gemini-4-hydrogen" and g["usa_herramientas"]
+    assert cfg["proveedores"]["groq"]["modelo"] == "openai/gpt-oss-120b"
     g["url"] = f"http://127.0.0.1:{srv.server_port}"
     est.cfg["modelo"]["buscar_siempre"] = False
 
@@ -752,7 +753,7 @@ def test_gemini_con_herramientas_y_respaldo_local(entorno):
         json.loads(ws.receive_text())
         ws.send_text(json.dumps({"t": "pregunta", "id": "g2", "texto": "Hola"}))
         ev = recibir_hasta_fin(ws)
-    assert ev[-1]["t"] == "fin" and ev[-1]["proveedor"] == "rapido", ev
+    assert ev[-1]["t"] == "fin" and ev[-1]["proveedor"] == "local", ev
     OpenAIFalso.cuota_agotada = False
     srv.shutdown()
 
@@ -791,14 +792,18 @@ def test_selector_automatico():
         ("¿Cómo se llama mi esposa?", "personal", "local"),
         ("¿Tengo correos nuevos de mi jefe?", "google", "gemini"),
         ("¿Cuál es el precio del bitcoin hoy?", "actual", "gemini"),
-        ("Explícame cómo funciona un seguro HMO", "complejo", "gemini"),
-        ("Escribe un script en Python que ordene archivos por fecha", "pesado", "gemini_pro"),
+        ("Explícame cómo funciona un seguro HMO", "complejo", "claude_pro"),
+        ("Escribe un script en Python que ordene archivos por fecha", "pesado", "claude_pro"),
         ("¿Qué es la fotosíntesis?", "corto", "local"),
     ]
     for q, tipo, prov in casos:
         assert elegir(q, todos, google_conectada=True) == (prov, tipo), q
-    # en llamada nunca va al Pro (lento)
+    # en llamada lo rapido primero (nunca el Pro)
     assert elegir("Escribe un script en Python que ordene archivos", todos, "llamada")[0] == "gemini"
+    from cerebro.selector import alternativas
+    con_groq = {**todos, "groq": {"tipo": "openai"}, "gemini_rapido": {"tipo": "openai"}}
+    assert elegir("¿Quién escribió Cien años de soledad y en qué año ganó el Nobel?", con_groq)[0] == "groq"
+    assert alternativas("complejo", con_groq) == ["claude_pro", "gemini", "gemini_pro", "groq", "local"]
     assert tipo_de_pregunta("x", foto=True) == "foto"
     # sin Gemini: todo con lo que hay
     locales = {"rapido": {"tipo": "ollama"}, "local": {"tipo": "ollama"}}
@@ -817,7 +822,7 @@ def test_migracion_se_guarda_una_vez(tmp_path):
     ruta = tmp_path / "config.toml"
     ruta.write_text('version = 6\n[modelo]\nprincipal = "rapido"\n[servidor]\ntoken = "abc"\n', encoding="utf-8")
     c = Config(ruta)
-    assert c["modelo"]["principal"] == "auto" and c["version"] == 7
+    assert c["modelo"]["principal"] == "auto" and c["version"] == 9
     c["modelo"]["principal"] = "gemini"
     c.guardar()
     assert Config(ruta)["modelo"]["principal"] == "gemini"  # tu eleccion no se pisa al reiniciar
@@ -1270,3 +1275,41 @@ def test_agente_celular_pregunta_antes_de_lo_delicado(entorno):
         return r2
     r2 = aio.run(correr())
     assert r2 == "Mensaje enviado a Ana." and hechas[-1] == ("tocar", 1, None)
+
+
+def test_voz_microsoft_con_respaldo_kokoro(tmp_path, monkeypatch):
+    import asyncio
+    from cerebro.habla import Habla
+    monkeypatch.delenv("HALO_HABLA_FALSA", raising=False)
+    h = Habla({"voz_pc": True, "kokoro_voz": "es-CU-BelkysNeural", "velocidad": 1.05}, tmp_path)
+    assert h.disponible and h.microsoft and h.voz == "es-CU-BelkysNeural" and h._velocidad_ms() == "+5%"
+    llamadas = []
+
+    async def ms_ok(texto):
+        llamadas.append(("ms", texto))
+        return b"\1\0" * 10
+
+    async def ms_mal(texto):
+        llamadas.append(("ms", texto))
+        raise RuntimeError("sin internet")
+
+    h._microsoft = ms_ok
+    assert asyncio.run(h.sintetizar("Hola")) == b"\1\0" * 10
+    # sin internet y sin Kokoro descargado: error (el telefono usa su propia voz)
+    h._microsoft = ms_mal
+    try:
+        asyncio.run(h.sintetizar("Hola"))
+        raise AssertionError("debio fallar")
+    except RuntimeError:
+        pass
+    # con Kokoro: la frase sale con Kokoro y, tras dos fallos seguidos, se deja de intentar Microsoft un rato
+    m, v = h.archivos
+    m.parent.mkdir(parents=True, exist_ok=True)
+    m.write_bytes(b"x")
+    v.write_bytes(b"x")
+    h.usar_proceso = False
+    h._sintetizar_aqui = lambda texto, *a: b"\2\0"
+    assert asyncio.run(h.sintetizar("Hola")) == b"\2\0"
+    assert not h.microsoft and h.voz == "ef_dora"
+    n = len(llamadas)
+    assert asyncio.run(h.sintetizar("Otra")) == b"\2\0" and len(llamadas) == n  # ni lo intenta

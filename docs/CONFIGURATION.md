@@ -34,7 +34,7 @@ Extra keys:
 | `contexto` | Ollama | Context window (4096 keeps it fast and in VRAM) |
 | `usa_herramientas` | OpenAI-compatible | The model may call tools (web, Google) |
 | `razonamiento` | OpenAI-compatible | `reasoning_effort` sent to the API (`low` for Gemini Flash); dropped automatically if a model rejects it |
-| `clave_de` | any | Reuse another provider's API key (`gemini_pro` uses `gemini`'s) |
+| `clave_de` | any | Reuse another provider's API key (`gemini_rapido` and `gemini_pro` use `gemini`'s) |
 
 ## `[memoria]`
 
@@ -99,8 +99,8 @@ The browser profile (your linked session) is stored in `HaloStack\whatsapp`. To 
 | `idioma` | `es` | Recognition language |
 | `beam` | `1` | Beam size (1 = fastest) |
 | `vad` | `false` | Extra voice-activity filter in Whisper (the phone already detects speech) |
-| `voz_pc` | `true` | Natural PC voice (Kokoro) in calls |
-| `kokoro_voz` | `ef_dora` | `ef_dora`, `em_alex`, `em_santa` |
+| `voz_pc` | `true` | Natural PC voice in calls |
+| `kokoro_voz` | `es-CU-BelkysNeural` | Call voice. Microsoft (online): `es-CU-BelkysNeural`, `es-CU-ManuelNeural`, `es-US-PalomaNeural`, `es-US-AlonsoNeural`, `es-MX-DaliaNeural`, `es-MX-JorgeNeural`. Kokoro (local): `ef_dora`, `em_alex`, `em_santa`. If a Microsoft voice fails twice in a row, Kokoro is used for 10 minutes |
 | `velocidad` | `1.05` | Speech speed |
 | `habla_proceso` | `true` on Windows | Run Kokoro in a separate process (needed for GPU speed) |
 

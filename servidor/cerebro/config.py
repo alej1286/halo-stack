@@ -18,10 +18,14 @@ INSTRUCCIONES = (
     "recuerdos. Si te pasan una foto, es lo que el usuario esta viendo ahora mismo."
 )
 
-VERSION_CONFIG = 7
+VERSION_CONFIG = 9
 
 # El mejor modelo gratis de Google segun ai.google.dev/gemini-api/docs/pricing (diciembre 2026)
 GEMINI_FLASH = "gemini-3.5-flash"
+# diciembre 2026: los mejores gratis (ai.google.dev/gemini-api/docs/pricing) y Groq (console.groq.com/docs/rate-limits)
+GEMINI_MEJOR = "gemini-4-hydrogen"
+GEMINI_RAPIDO = "gemini-3.8-flash"
+GROQ_MEJOR = "openai/gpt-oss-120b"
 
 # Reglas que el usuario pidio para todas las respuestas (texto suyo, sin cambios de fondo)
 REGLAS_VERDAD = """SIGUE ESTAS INSTRUCCIONES:
@@ -76,14 +80,19 @@ DEFAULTS: dict = {
                    "nombre": "OpenAI"},
         # Gemini gratis (Google AI Studio). Una sola API key sirve para los dos.
         "gemini": {"tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
-                   "api_key": "", "modelo": GEMINI_FLASH, "nombre": "Google Gemini 3.5 Flash (gratis)",
+                   "api_key": "", "modelo": GEMINI_MEJOR, "nombre": "Google Gemini 4 Hydrogen (gratis)",
                    "usa_herramientas": True, "razonamiento": "low"},
+        "gemini_rapido": {"tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                          "api_key": "", "clave_de": "gemini", "modelo": GEMINI_RAPIDO,
+                          "nombre": "Google Gemini 3.8 Flash (gratis, rapido)", "usa_herramientas": True,
+                          "razonamiento": "low"},
         "gemini_pro": {"tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
-                       "api_key": "", "clave_de": "gemini", "modelo": "gemini-2.5-pro",
-                       "nombre": "Google Gemini 2.5 Pro (gratis, piensa mas y es mas lento)",
-                       "usa_herramientas": True},
-        "groq": {"tipo": "openai", "url": "https://api.groq.com/openai/v1", "api_key": "", "modelo": "",
-                 "nombre": "Groq (rapido, con nivel gratis)"},
+                       "api_key": "", "clave_de": "gemini", "modelo": GEMINI_MEJOR,
+                       "nombre": "Google Gemini 4 Hydrogen pensando a fondo (gratis, mas lento)",
+                       "usa_herramientas": True, "razonamiento": "high"},
+        "groq": {"tipo": "openai", "url": "https://api.groq.com/openai/v1", "api_key": "", "modelo": GROQ_MEJOR,
+                 "nombre": "Groq GPT-OSS 120B (gratis, muy rapido)", "usa_herramientas": True,
+                 "razonamiento": "low"},
         "openrouter": {"tipo": "openai", "url": "https://openrouter.ai/api/v1", "api_key": "", "modelo": "",
                        "nombre": "OpenRouter"},
         "lmstudio": {"tipo": "openai", "url": "http://127.0.0.1:1234/v1", "api_key": "lm-studio",
@@ -115,8 +124,8 @@ DEFAULTS: dict = {
         "dispositivo": "auto",        # auto = GPU si se puede, si no CPU
         "idioma": "es",
         "beam": 1,
-        "voz_pc": True,               # voz natural de la PC (Kokoro) en las llamadas
-        "kokoro_voz": "ef_dora",      # ef_dora, em_alex, em_santa
+        "voz_pc": True,               # voz natural de la PC en las llamadas
+        "kokoro_voz": "es-CU-BelkysNeural",  # voces de Microsoft (es-CU/es-US/es-MX-...Neural) o Kokoro (ef_dora...)
         "velocidad": 1.05,
     },
 }
@@ -170,6 +179,26 @@ class Config:
             for nombre in ("local", "rapido"):
                 self.datos["proveedores"][nombre]["contexto"] = 4096
             self.datos["proveedores"]["local"]["nombre"] = DEFAULTS["proveedores"]["local"]["nombre"]
+        if desde < 9:
+            # v9: voz latina natural (Microsoft); la de Kokoro queda de respaldo
+            v = self.datos.setdefault("voz", {})
+            if v.get("kokoro_voz") in (None, "", "ef_dora", "em_alex", "em_santa"):
+                v["kokoro_voz"] = DEFAULTS["voz"]["kokoro_voz"]
+        if desde < 8:
+            # v8: los mejores modelos gratis de diciembre 2026 (Gemini 4 Hydrogen, 3.8 Flash, Groq GPT-OSS 120B)
+            pv = self.datos["proveedores"]
+            g = pv.setdefault("gemini", dict(DEFAULTS["proveedores"]["gemini"]))
+            if g.get("modelo") in (None, "", GEMINI_FLASH, "gemini-2.5-flash"):
+                g["modelo"] = GEMINI_MEJOR
+                g["nombre"] = DEFAULTS["proveedores"]["gemini"]["nombre"]
+            pv.setdefault("gemini_rapido", dict(DEFAULTS["proveedores"]["gemini_rapido"]))
+            gp = pv.setdefault("gemini_pro", dict(DEFAULTS["proveedores"]["gemini_pro"]))
+            if gp.get("modelo") in (None, "", "gemini-2.5-pro"):  # 2.5 ya no esta para cuentas nuevas
+                gp.update({k: DEFAULTS["proveedores"]["gemini_pro"][k] for k in ("modelo", "nombre", "razonamiento")})
+            gq = pv.setdefault("groq", dict(DEFAULTS["proveedores"]["groq"]))
+            if not gq.get("modelo"):
+                gq.update({k: DEFAULTS["proveedores"]["groq"][k]
+                           for k in ("modelo", "nombre", "usa_herramientas", "razonamiento")})
         if desde < 7:
             # v7: pediste que el modelo se elija solo segun la pregunta
             self.datos["modelo"]["principal"] = "auto"

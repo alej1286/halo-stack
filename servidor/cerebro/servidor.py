@@ -545,7 +545,7 @@ fetch('/whatsapp/iniciar',{method:'POST'}).then(()=>ver());
     async def config_voz_ver():
         from .habla import VOCES
         v = cfg["voz"]
-        return {"disponible": estado.habla.disponible, "voz": estado.habla.voz,
+        return {"disponible": estado.habla.disponible, "voz": estado.habla.voz_elegida, "suena": estado.habla.voz,
                 "velocidad": float(v.get("velocidad", 1.05)), "voces": VOCES,
                 "dispositivo": estado.habla.dispositivo, "tiempos": estado.habla.tiempos,
                 "whisper": estado.whisper.descripcion if estado.whisper else None}
@@ -852,6 +852,8 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                         finally:
                             trabajos.pop(id_, None)
                     trabajos[id_] = asyncio.create_task(decir())
+                elif t == "diag":  # la app cuenta como va la llamada (microfono, fase): sirve para encontrar fallas
+                    log.info("[llamada] %s", json.dumps({k: v for k, v in d.items() if k != "t"}, ensure_ascii=False)[:400])
                 elif t == "telefono":  # la app Android dice lo que puede hacer (SMS, WhatsApp, llamadas...)
                     estado.telefono.registrar(enviar, d.get("capacidades"))
                 elif t == "accion_resultado":

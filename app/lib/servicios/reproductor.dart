@@ -13,6 +13,7 @@ class Reproductor {
   bool _activo = false;
   int _turno = 0; // cambia al parar: descarta audio viejo que llegue tarde
   StreamSubscription<void>? _fin;
+  Timer? _seguro; // por si el telefono no avisa que termino el audio (algunos Samsung en modo llamada)
 
   Reproductor() {
     unawaited(_p.setReleaseMode(ReleaseMode.stop));
@@ -27,10 +28,14 @@ class Reproductor {
         audioMode: AndroidAudioMode.inCommunication,
       ),
     )).catchError((_) {}));
-    _fin = _p.onPlayerComplete.listen((_) {
-      _sonando = false;
-      _tocarSiguiente();
-    });
+    _fin = _p.onPlayerComplete.listen((_) => _termino());
+  }
+
+  void _termino() {
+    _seguro?.cancel();
+    if (!_sonando) return;
+    _sonando = false;
+    _tocarSiguiente();
   }
 
   /// true solo mientras suena audio de verdad.
@@ -70,19 +75,26 @@ class Reproductor {
     }
     _siguiente++;
     _sonando = true;
+    final ms = ((datos.length - 44) / 2 / _tasa(datos) * 1000).round();
+    _seguro?.cancel();
+    _seguro = Timer(Duration(milliseconds: ms + 1500), _termino);
     try {
       await _p.play(BytesSource(datos, mimeType: 'audio/wav'));
     } catch (_) {
+      _seguro?.cancel();
       _sonando = false;
       unawaited(_tocarSiguiente());
     }
   }
+
+  static int _tasa(Uint8List wav) => ByteData.sublistView(wav, 24, 28).getUint32(0, Endian.little);
 
   Future<void> parar() async {
     _turno++;
     _activo = false;
     _pendientes.clear();
     _sonando = false;
+    _seguro?.cancel();
     try {
       await _p.stop();
     } catch (_) {}

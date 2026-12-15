@@ -28,6 +28,8 @@ dependencies = [
     "fpdf2>=2.8",
     "openpyxl>=3.1",
     "playwright>=1.49",
+    "edge-tts>=7.4.2",
+    "miniaudio>=1.73",
 ]
 
 [project.optional-dependencies]

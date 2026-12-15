@@ -4,14 +4,15 @@
 
 | Id | Type | Default model | Cost | Notes |
 |---|---|---|---|---|
-| `rapido` | Ollama (local GPU) | `qwen3.5:4b` | Free | Fastest; default for small talk, personal questions and calls |
-| `local` | Ollama (local GPU) | `qwen3.5:9b` | Free | Smarter local model |
-| `gemini` | OpenAI-compatible | `gemini-3.5-flash` | Free tier | Uses tools (web, Google). Reasoning effort `low` for speed |
-| `gemini_pro` | OpenAI-compatible | `gemini-2.5-pro` | Free tier | Shares the `gemini` API key; slower, deeper reasoning |
+| `local` | Ollama (local GPU) | `qwen3.5:9b` | Free, unlimited | Private; small talk, personal questions, short answers |
+| `rapido` | Ollama (local GPU) | `qwen3.5:4b` | Free, unlimited | Only used if `local` is missing (switching models costs 5-8 s) |
+| `gemini` | OpenAI-compatible | `gemini-4-hydrogen` | Free tier | Google's best free model. Uses tools (web, Google). Reasoning `low` |
+| `gemini_rapido` | OpenAI-compatible | `gemini-3.8-flash` | Free tier | Shares the `gemini` key; faster, higher daily limits |
+| `gemini_pro` | OpenAI-compatible | `gemini-4-hydrogen` | Free tier | Shares the `gemini` key; same model with reasoning `high` |
 | `claude_pro` | Claude Code CLI | `haiku` | Your Claude Pro/Max subscription | Kept warm for fast answers; has web search/fetch |
 | `anthropic` | Anthropic API | `claude-haiku-5-5` | Paid API key | |
 | `openai` | OpenAI API | (pick) | Paid API key | |
-| `groq` | OpenAI-compatible | (pick) | Free tier available | |
+| `groq` | OpenAI-compatible | `openai/gpt-oss-120b` | Free tier (about 1,000 requests/day) | Very fast; uses tools. Reasoning `low` |
 | `openrouter` | OpenAI-compatible | (pick) | Varies | |
 | `lmstudio` | OpenAI-compatible (local) | (pick) | Free | Disabled by default |
 
@@ -21,22 +22,25 @@ Free-tier note (Gemini): Google states that data sent on the free tier may be us
 
 ## Automatic mode
 
-With the main model set to **Automatic** (the default), each question is classified by simple rules in under a millisecond and sent to the first ready provider in its list:
+With the main model set to **Automatic** (the default), each question is classified by simple rules in under a millisecond and sent to the first ready provider in its list. The lists are ordered best-first among **free** options (plus your Claude Pro subscription). `local` means the local model on your PC.
 
 | Question type | Examples | Route (first ready wins) |
 |---|---|---|
-| Small talk | "Hola, ¿cómo estás?" | rapido → local → gemini |
-| Personal | "¿Cómo se llama mi esposa?" | rapido → local → gemini (stays on the PC) |
-| Google | "¿Tengo correos nuevos?", "agenda…", "busca en Drive…" | gemini → rapido → local |
-| Current events | "precio del bitcoin hoy", "noticias…" | gemini → rapido → local → claude_pro (after a web search) |
-| Photo | (with an image) | gemini → claude_pro → anthropic → openai → local → rapido |
-| Complex | "explícame…", "compara…", long questions | gemini → claude_pro → local → rapido |
-| Heavy (chat only) | code, analysis, step-by-step, very long | gemini_pro → gemini → claude_pro → local → rapido |
-| Short / normal | other short / other questions | rapido → gemini → local / gemini → rapido → local |
+| Small talk | "Hola, ¿cómo estás?" | local → gemini_rapido → groq |
+| Personal | "¿Cómo se llama mi esposa?" | local → claude_pro → gemini (stays on the PC when possible) |
+| Short | "¿Qué es la fotosíntesis?" | local → groq → gemini_rapido |
+| Normal | other questions | groq → gemini_rapido → gemini → claude_pro → local |
+| Current events | "precio del bitcoin hoy", "noticias…" | gemini → groq → gemini_rapido → claude_pro → local (after a web search) |
+| Google | "¿Tengo correos nuevos?", "agenda…", "busca en Drive…" | gemini → gemini_rapido → groq → local |
+| Photo | (with an image) | gemini → gemini_rapido → claude_pro → anthropic → openai → local |
+| Complex | "explícame…", "compara…", long questions | claude_pro (Sonnet) → gemini → gemini_pro → groq → local |
+| Heavy (chat only) | code, analysis, step-by-step, very long | claude_pro (Sonnet) → gemini_pro → gemini → groq → local |
 
-In calls, "heavy" questions are treated as "complex" (never the slow Pro model).
+Claude Pro answers with Haiku by default and with **Sonnet** for complex and heavy questions.
 
-**Fallback:** if the chosen cloud model fails before producing any text (for example, the daily free quota is exhausted), the local model answers instead, so the conversation never breaks.
+In calls, speed comes first: normal → groq → gemini_rapido → local; current events → groq → gemini_rapido → gemini → local; complex and heavy → groq → gemini → claude_pro → local.
+
+**Fallback:** if the chosen model fails before producing any text (for example, a free daily quota is used up), the **next provider in the same list** answers, and the local model is always last, so the conversation never breaks.
 
 You can always override: choose a specific model in Chat, in the call options, or as the main model in Settings.
 

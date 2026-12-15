@@ -22,7 +22,7 @@
 │ conocimiento.py Knowledge graph (entities, relations, mentions)             │
 │ embeddings.py fastembed multilingual MiniLM on CPU                          │
 │ voz.py        faster-whisper (GPU int8_float16, CPU fallback)              │
-│ habla.py      Kokoro TTS in a separate process (GPU, CPU fallback)          │
+│ habla.py      Microsoft neural voices (online) + Kokoro TTS fallback        │
 │ mantenimiento.py Nightly compaction, archiving, backups                     │
 └───────────────┬───────────────────────────────────────────────────────────┘
                 │
@@ -50,7 +50,7 @@ The **web app** is the same Flutter code compiled for the browser and served by 
 1. The phone records 16 kHz mono PCM with Android's voice-communication source (hardware echo cancellation and noise suppression) and its own voice-activity detector decides when you finished.
 2. It streams `audio_inicio` + binary PCM chunks + `audio_fin`.
 3. The brain transcribes with **Whisper large-v3-turbo** on the GPU (names from the knowledge graph are given as hints), detects incomplete sentences and waits 0.8 s if needed.
-4. The answer is streamed as text and cut into short phrases; each phrase is synthesized by **Kokoro** (separate process, GPU) and sent as `{"t":"audio", "pcm": base64}` while the next phrase is still being generated.
+4. The answer is streamed as text and cut into short phrases; each phrase is synthesized with a **Microsoft neural voice** (free Edge voices, online; Latin American accents) or, as fallback, **Kokoro** (separate process, GPU) and sent as `{"t":"audio", "pcm": base64}` while the next phrase is still being generated.
 5. On hang-up (`POST /llamada/fin`), the brain summarizes the call and extracts lasting facts.
 
 ## Latency budget (measured on an RTX 4060 Laptop)

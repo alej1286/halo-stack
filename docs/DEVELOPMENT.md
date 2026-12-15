@@ -17,7 +17,7 @@ servidor/                 PC brain (Python 3.12, managed with uv)
     conocimiento.py       Knowledge graph
     embeddings.py         fastembed (CPU)
     voz.py                Whisper speech-to-text
-    habla.py              Kokoro text-to-speech (worker process)
+    habla.py              Text-to-speech: Microsoft neural voices, Kokoro fallback (worker process)
     mantenimiento.py      Nightly maintenance
     config.py             Defaults, migrations, provider activation
     red.py                Network helpers (Tailscale address detection)
