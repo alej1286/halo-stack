@@ -202,6 +202,11 @@ class Herramientas:
         return (f"TODAVIA NO SE HIZO. Preguntale al usuario, con estas palabras: \"¿{resumen}?\" y espera su "
                 "respuesta. No digas que ya se hizo.")
 
+    def preguntar_al_usuario(self, resumen: str, hacer) -> str:
+        """Como _pedir_confirmacion, pero el texto va directo al usuario (sin pasar por el modelo)."""
+        self.pendiente = {"resumen": resumen, "hacer": hacer, "hasta": time.time() + self.PLAZO, "plazo": 180}
+        return f"{resumen}? Di \"sí\" para seguir o \"no\" para cancelar."
+
     async def confirmar(self, texto: str) -> str | None:
         """Si hay algo pendiente y el usuario responde si/no, lo resuelve sin pasar por el modelo.
         Devuelve la respuesta para el usuario, o None si el mensaje no es una confirmacion."""
@@ -216,7 +221,7 @@ class Herramientas:
             return "Listo, no lo hago."
         if SI.match(t) and palabras <= 6 and not NO.search(t.split(" ", 1)[-1] if palabras > 1 else ""):
             try:
-                return await asyncio.wait_for(p["hacer"](), 25)
+                return await asyncio.wait_for(p["hacer"](), p.get("plazo", 25))
             except asyncio.TimeoutError:
                 return "Tardo demasiado y no se pudo confirmar que se hizo."
             except ErrorGoogle as e:

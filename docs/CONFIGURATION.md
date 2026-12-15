@@ -69,6 +69,11 @@ Proactive alerts. All optional.
 | `cada_minutos` | `10` | How often to check |
 | `guardar_adjuntos` | `true` | Save attachments of new mail to the Drive folder *Halo Temporal* |
 | `resumen_manana` | `"07:30"` | Time of the daily summary (empty string to turn it off) |
+| `avisar_citas_min` | `30` | Remind you this many minutes before each calendar event (0 = off) |
+| `dias_temporal` | `30` | Attachments older than this in *Halo Temporal* go to the Drive trash |
+| `sugerencias` | `true` | Up to 3 suggestions in the morning summary |
+| `habitos` | `true` | Learn habits every night |
+| `hora_habitos` | `"03:30"` | When to learn habits (`GET /asistente/habitos` shows them, `POST` learns now) |
 | `consulta` | `in:inbox newer_than:2d -category:promotions -category:social -category:forums` | Gmail search used to find new mail |
 
 `POST /asistente/revisar` checks mail immediately; `POST /asistente/resumen` sends the daily summary now.

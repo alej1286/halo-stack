@@ -210,6 +210,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         if (permiso(android.Manifest.permission.SEND_SMS)) c.add("sms")
         if (permiso(android.Manifest.permission.CALL_PHONE)) c.add("llamar")
         if (leeNotificaciones()) c.add("mensajes")
+        if (Puente.acc != null) { c.add("pantalla"); c.add("accion") }
         return c
     }
 
@@ -405,12 +406,19 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                 "llamar" -> result.success(llamar(t("numero")))
                 "navegar" -> result.success(navegar(t("destino"), call.argument<String>("app")))
                 "pendientes" -> result.success(Puente.sacarPendientes())
+                "notificar" -> { Puente.notificar(this, t("titulo"), t("texto")); result.success(true) }
+                "pantalla" -> result.success(Puente.acc?.pantalla()
+                    ?: mapOf("ok" to false, "detalle" to "Falta activar 'Controlar el celular' (Ajustes de Halo > Celular)"))
+                "accion" -> result.success(Puente.acc?.accion(t("que"), call.argument<Int>("n") ?: -1, t("texto"), t("app"))
+                    ?: mapOf("ok" to false, "detalle" to "Falta activar 'Controlar el celular' (Ajustes de Halo > Celular)"))
                 "permisosEspeciales" -> result.success(mapOf("notificaciones" to leeNotificaciones(),
-                    "superponer" to Settings.canDrawOverlays(this)))
+                    "superponer" to Settings.canDrawOverlays(this), "accesibilidad" to (Puente.acc != null)))
                 "abrirAjuste" -> {
-                    val i = if (t("cual") == "superponer")
-                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-                    else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                    val i = when (t("cual")) {
+                        "superponer" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                        "accesibilidad" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        else -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                    }
                     try { startActivity(i) } catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
                     result.success(true)
                 }
@@ -500,6 +508,7 @@ import java.text.Normalizer
 object Puente {
     @Volatile var canal: MethodChannel? = null
     @Volatile var adelante = false
+    @Volatile var acc: Accesibilidad? = null
     private val pendientes = mutableListOf<Map<String, Any>>()
     private val respuestas = linkedMapOf<String, Notification.Action>()  // chat -> boton "responder"
     private val principal = Handler(Looper.getMainLooper())
@@ -541,6 +550,25 @@ object Puente {
         } catch (e: Exception) { "No se pudo responder: " + (e.message ?: e.toString()) }
     }
 
+    /** Aviso de Halo (correo importante, cita, buenos dias): notificacion propia con sonido. */
+    fun notificar(ctx: Context, titulo: String, texto: String) {
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26)
+            nm.createNotificationChannel(NotificationChannel("halo_avisos", "Avisos de Halo", NotificationManager.IMPORTANCE_HIGH))
+        val abrir = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+        val pi = PendingIntent.getActivity(ctx, 7, abrir, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(ctx, "halo_avisos")
+                 else @Suppress("DEPRECATION") Notification.Builder(ctx))
+            .setSmallIcon(ctx.applicationInfo.icon)
+            .setContentTitle(titulo)
+            .setContentText(texto)
+            .setStyle(Notification.BigTextStyle().bigText(texto))
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        try { nm.notify(5000 + (System.currentTimeMillis() %% 1000).toInt(), n) } catch (_: SecurityException) {}
+    }
+
     /** Android no deja abrir apps desde segundo plano: un aviso que abre la app al tocarlo. */
     fun avisoParaAbrir(ctx: Context, intent: Intent, titulo: String) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -557,6 +585,93 @@ object Puente {
             .setAutoCancel(true)
             .build()
         try { nm.notify(4300 + (System.currentTimeMillis() %% 100).toInt(), n) } catch (_: SecurityException) {}
+    }
+}
+
+/** Controlar el celular (como un asistente con manos): lee lo que hay en pantalla y toca, escribe o
+ *  desliza. Solo actua cuando la PC lo pide por un pedido tuyo; lo delicado (enviar, pagar, borrar...)
+ *  necesita tu "si" antes. */
+class Accesibilidad : android.accessibilityservice.AccessibilityService() {
+    private val nodos = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
+
+    override fun onServiceConnected() { Puente.acc = this }
+    override fun onAccessibilityEvent(e: android.view.accessibility.AccessibilityEvent?) {}
+    override fun onInterrupt() {}
+    override fun onDestroy() {
+        if (Puente.acc === this) Puente.acc = null
+        super.onDestroy()
+    }
+
+    private fun plano(t: String) = Normalizer.normalize(t.lowercase(), Normalizer.Form.NFD)
+        .replace(Regex("\\\\p{M}+"), "").trim()
+
+    fun pantalla(): Map<String, Any> {
+        nodos.clear()
+        val lista = mutableListOf<Map<String, Any>>()
+        val raiz = rootInActiveWindow ?: return mapOf("ok" to false, "detalle" to "No veo la pantalla (esta bloqueada?)")
+        fun rec(n: android.view.accessibility.AccessibilityNodeInfo?, prof: Int) {
+            if (n == null || prof > 40 || nodos.size >= 180) return
+            val t = n.text?.toString()?.trim() ?: ""
+            val d = n.contentDescription?.toString()?.trim() ?: ""
+            if (n.isVisibleToUser && (t.isNotEmpty() || d.isNotEmpty() || n.isClickable || n.isEditable || n.isScrollable)) {
+                nodos.add(n)
+                lista.add(mapOf("n" to (nodos.size - 1), "t" to t.take(80), "d" to d.take(60),
+                    "c" to n.isClickable, "e" to n.isEditable, "s" to n.isScrollable))
+            }
+            for (i in 0 until n.childCount) rec(n.getChild(i), prof + 1)
+        }
+        rec(raiz, 0)
+        return mapOf("ok" to true, "app" to (raiz.packageName?.toString() ?: ""), "nodos" to lista)
+    }
+
+    private fun tocarEn(n: android.view.accessibility.AccessibilityNodeInfo): Boolean {
+        var x: android.view.accessibility.AccessibilityNodeInfo? = n
+        while (x != null && !x.isClickable) x = x.parent
+        if (x != null && x.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return true
+        val r = android.graphics.Rect()
+        n.getBoundsInScreen(r)
+        val camino = android.graphics.Path()
+        camino.moveTo(r.exactCenterX(), r.exactCenterY())
+        val gesto = android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(camino, 0, 60)).build()
+        return dispatchGesture(gesto, null, null)
+    }
+
+    fun accion(tipo: String, n: Int, texto: String, app: String): Map<String, Any> {
+        val nodo = nodos.getOrNull(n)
+        val ok: Boolean = when (tipo) {
+            "atras" -> performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            "inicio" -> performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+            "abrir" -> {
+                val buscado = plano(app)
+                val lanzador = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                val apps = packageManager.queryIntentActivities(lanzador, 0)
+                val hallada = apps.firstOrNull { plano(it.loadLabel(packageManager).toString()) == buscado }
+                    ?: apps.firstOrNull { plano(it.loadLabel(packageManager).toString()).contains(buscado) }
+                if (hallada == null) return mapOf("ok" to false, "detalle" to "No encontre la app $app")
+                val i = packageManager.getLaunchIntentForPackage(hallada.activityInfo.packageName)
+                    ?: return mapOf("ok" to false, "detalle" to "No se puede abrir $app")
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(i)
+                true
+            }
+            "tocar" -> nodo != null && tocarEn(nodo)
+            "escribir" -> {
+                val campo = if (nodo != null && nodo.isEditable) nodo
+                            else rootInActiveWindow?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
+                val datos = Bundle()
+                datos.putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, texto)
+                campo != null && campo.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, datos)
+            }
+            "deslizar" -> {
+                val desl = (if (nodo != null && nodo.isScrollable) nodo else nodos.firstOrNull { it.isScrollable })
+                val accionScroll = if (texto == "arriba") android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                                   else android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                desl != null && desl.performAction(accionScroll)
+            }
+            else -> return mapOf("ok" to false, "detalle" to "accion desconocida: $tipo")
+        }
+        return if (ok) mapOf("ok" to true) else mapOf("ok" to false, "detalle" to "No pude $tipo")
     }
 }
 

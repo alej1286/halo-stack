@@ -25,6 +25,7 @@ from .asistente import Asistente
 from .google_cuenta import CuentaGoogle, ErrorGoogle
 from .habla import Frases, Habla
 from .herramientas import Herramientas
+from .celular_agente import AgenteCelular
 from .proactivo import Proactivo
 from .telefono import Telefono
 from .whatsapp import ErrorWhatsApp, WhatsApp
@@ -64,6 +65,7 @@ class Estado:
         self.proactivo = Proactivo(self)
         self.whatsapp = WhatsApp(cfg)
         self.asistente.whatsapp = self.whatsapp
+        self.asistente.agente_celular = AgenteCelular(self)
         self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos())
         self.habla = habla or Habla(cfg["voz"], cfg.carpeta)
         self.inicio = time.time()
@@ -387,6 +389,17 @@ fetch('/whatsapp/iniciar',{method:'POST'}).then(()=>ver());
         avisos = await estado.proactivo.revisar_correo()
         estado.proactivo._guardar()
         return {"avisos": avisos}
+
+    @app.get("/asistente/habitos")
+    async def asistente_habitos():
+        from . import habitos
+        return habitos.leer(cfg.carpeta)
+
+    @app.post("/asistente/habitos")
+    async def asistente_habitos_ya():
+        """Aprende tus habitos ahora (normalmente lo hace solo a las 3:30 am)."""
+        from . import habitos
+        return await habitos.aprender(estado)
 
     @app.post("/asistente/resumen")
     async def asistente_resumen():

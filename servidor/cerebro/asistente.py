@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import AsyncIterator
 
 from . import calculo, documentos, proveedores, selector
+from .celular_agente import PIDE_CELULAR
 from .herramientas import FRASES, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
 from .memoria import _clave, Memoria
 
@@ -154,6 +155,18 @@ class Asistente:
         formato = documentos.formato_pedido(pregunta)  # "hazme un pdf / word ..."
         wa = getattr(self, "whatsapp", None)
         p_plano = plano(pregunta).lower()
+        agente = getattr(self, "agente_celular", None)
+        if (adjunto is None and not foto and agente is not None and PIDE_CELULAR.search(p_plano)
+                and self._con_telefono()):
+            # "en mi celular abre Uber y..." : la PC maneja el telefono paso a paso (lo delicado te lo pregunta)
+            yield {"t": "herramienta", "nombre": "celular"}
+            yield {"t": "delta", "texto": "Lo hago en tu celular… "}
+            respuesta = await agente.hacer(pregunta)
+            self.mem.guardar_intercambio(pregunta, respuesta, origen, "celular", ruta_foto, 0)
+            yield {"t": "delta", "texto": respuesta}
+            yield {"t": "fin", "texto": respuesta, "proveedor": "celular",
+                   "ms": int((time.perf_counter() - t0) * 1000)}
+            return
         if (adjunto is None and not foto and wa is not None and wa.conf.get("activo")
                 and PIDE_WA.search(p_plano) and not MANDA_WA.search(p_plano)):
             # "¿que me escribio Ana por WhatsApp?": se lee en el navegador propio de la PC (fiable)

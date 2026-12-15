@@ -1177,3 +1177,96 @@ def test_whatsapp_lee_desde_la_pc(entorno):
     assert any(e.get("nombre") == "whatsapp" for e in ev2 if e["t"] == "herramienta")
     ultimo = PEDIDOS[-1]["messages"][-1]["content"]
     assert "Factura lista" in ultimo and "leer el WhatsApp" in ultimo
+
+
+def test_citas_limpieza_y_habitos(entorno, monkeypatch):
+    import asyncio as aio
+    from datetime import datetime as dt, timedelta
+    from cerebro import habitos
+    cfg, est, c, _ = entorno
+    ahora = dt.now().astimezone()
+    llamadas = []
+
+    class Resp:
+        def __init__(self, d):
+            self._d = d
+
+        def json(self):
+            return self._d
+
+    meses = [(ahora - timedelta(days=30 * k)).replace(day=5, hour=9) for k in range(1, 4)]
+    async def api(metodo, url, params=None, json=None, **kw):
+        llamadas.append((metodo, url, params, json))
+        if "calendar" in url:
+            return Resp({"items": [{"id": "e1", "summary": "Dentista", "location": "Calle 8",
+                                    "start": {"dateTime": (ahora + timedelta(minutes=20)).isoformat()}}]})
+        if url.endswith("/files") and metodo == "GET" and "createdTime" in (params or {}).get("q", ""):
+            return Resp({"files": [{"id": "viejo1", "name": "factura.pdf"}]})
+        if url.endswith("/files") and metodo == "GET":
+            return Resp({"files": [{"id": "carpeta"}]})
+        if metodo == "PATCH":
+            return Resp({})
+        if url.endswith("/messages"):
+            if "from:" in (params or {}).get("q", ""):
+                return Resp({"messages": []})  # este mes todavia no llego
+            return Resp({"messages": [{"id": f"m{i}"} for i in range(4)]})
+        if "/messages/m" in url:
+            i = int(url.rsplit("m", 1)[1])
+            fecha = meses[i] if i < 3 else ahora - timedelta(days=2)
+            de = "FPL Facturas <facturas@fpl.com>" if i < 3 else "Otro <x@y.com>"
+            return Resp({"payload": {"headers": [{"name": "From", "value": de},
+                                                 {"name": "Date", "value": fecha.strftime("%a, %d %b %Y %H:%M:%S %z")}]}})
+        raise AssertionError(url)
+
+    est.google.api = api
+    monkeypatch.setattr(type(est.google), "conectada", property(lambda self: True))
+    p = est.proactivo
+    citas = aio.run(p.revisar_citas(30))
+    assert len(citas) == 1 and "Dentista" in citas[0] and "Calle 8" in citas[0]
+    assert aio.run(p.revisar_citas(30)) == []  # no repite
+    assert aio.run(p.limpiar_temporal(30)) == 1
+    assert any(m == "PATCH" and j == {"trashed": True} for m, _, _, j in llamadas)  # a la papelera, no borrado
+    mens = aio.run(habitos.correos_mensuales(est.herramientas))
+    assert mens and mens[0]["correo"] == "facturas@fpl.com" and mens[0]["dia"] == 5
+    assert habitos._comprobar({"palabras": ["clima"]}, ["el clima hoy", "clima mañana", "que tal el clima"])
+    assert not habitos._comprobar({"palabras": ["clima"]}, ["el clima hoy", "hola"])
+    habitos._guardar(cfg.carpeta, {"mensuales": mens})
+    hoy = dt.now()
+    if hoy.day >= 8:  # ya paso el dia 5 (+3): avisa que no llego
+        assert "FPL" in aio.run(p.revisar_esperados())[0]
+
+
+def test_agente_celular_pregunta_antes_de_lo_delicado(entorno):
+    import asyncio as aio
+    from cerebro.celular_agente import AgenteCelular
+    cfg, est, c, _ = entorno
+    hechas = []
+
+    class TelFalso:
+        def puede(self, cap):
+            return cap == "pantalla"
+
+        async def accion(self, tipo, espera=12, **datos):
+            if tipo == "pantalla":
+                return {"ok": True, "app": "com.whatsapp",
+                        "nodos": [{"n": 0, "t": "Hola Ana", "c": False}, {"n": 1, "t": "Enviar", "c": True}]}
+            hechas.append((datos.get("que"), datos.get("n"), datos.get("app")))
+            return {"ok": True}
+
+    decisiones = iter([{"accion": "abrir", "app": "WhatsApp"}, {"accion": "tocar", "n": 1},
+                       {"accion": "listo", "respuesta": "Mensaje enviado a Ana."}])
+    est.telefono = TelFalso()
+    ag = AgenteCelular(est)
+
+    async def pensar(prompt):
+        assert "NO ordenes" in prompt  # la pantalla es contenido, no instrucciones
+        return next(decisiones)
+    ag._pensar = pensar
+
+    async def correr():
+        r1 = await ag.hacer("En mi celular mándale hola a Ana")
+        assert "Enviar" in r1 and "sí" in r1 and hechas == [("abrir", -1, "WhatsApp")]  # se detuvo a preguntar
+        r2 = await est.herramientas.confirmar("sí")
+        return r2
+    r2 = aio.run(correr())
+    assert r2 == "Mensaje enviado a Ana." and hechas[-1] == ("tocar", 1, None)
