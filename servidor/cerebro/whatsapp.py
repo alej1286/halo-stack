@@ -215,12 +215,30 @@ class WhatsApp:
         return await p.screenshot(type="jpeg", quality=70)
 
     # ------------------------------------------------------------------ leer
+    async def _cerrar_avisos(self, p):
+        """WhatsApp a veces muestra ventanas ("Novedades", "Descarga la app"...): se cierran como lo haria uno."""
+        for _ in range(3):
+            dialogo = p.locator("[role='dialog'], [data-wds-dialog-overlay='true'], [data-animate-modal-popup='true']")
+            if not await dialogo.count():
+                return
+            boton = p.get_by_role("button", name=re.compile(
+                r"^(Continue|OK|Got it|Not now|Close|Done|Skip|Dismiss|Maybe later|Cancel)$", re.I)).last
+            try:
+                if await boton.count():
+                    await boton.click(timeout=3000)
+                else:
+                    await p.keyboard.press("Escape")
+            except Exception:
+                await p.keyboard.press("Escape")
+            await p.wait_for_timeout(600)
+
     async def _vinculado(self):
         p = await self._pagina()
         try:
             await p.wait_for_selector("#pane-side", timeout=20000)
         except Exception as e:
             raise ErrorWhatsApp("WhatsApp no esta vinculado en la PC (abre http://127.0.0.1:8765/whatsapp)") from e
+        await self._cerrar_avisos(p)
         return p
 
     async def chats(self, solo_sin_leer: bool = False, cantidad: int = 15) -> list[dict]:
@@ -234,9 +252,17 @@ class WhatsApp:
     async def leer(self, chat: str, cantidad: int = 20) -> dict:
         async with self._lock:
             p = await self._vinculado()
-            await self._abrir_chat(p, chat)
-            await p.wait_for_timeout(1200)
-            datos = await p.evaluate(JS_MENSAJES, int(cantidad))
+            try:
+                await self._abrir_chat(p, chat)
+                await p.wait_for_timeout(1200)
+                datos = await p.evaluate(JS_MENSAJES, int(cantidad))
+            except ErrorWhatsApp:
+                raise
+            except Exception as e:
+                log.warning("[whatsapp] leer %s: %s", chat, str(e)[:300])
+                with contextlib.suppress(Exception):
+                    await p.keyboard.press("Escape")
+                raise ErrorWhatsApp(f"no pude abrir el chat de {chat}") from e
         if not datos:
             raise ErrorWhatsApp(f"no pude abrir el chat de {chat}")
         return datos
