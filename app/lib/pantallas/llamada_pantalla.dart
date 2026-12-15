@@ -105,6 +105,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   @override
   void initState() {
     super.initState();
+    widget.s.actualizador.enLlamada = true; // no se actualiza en medio de una llamada
     _det = DetectorVoz(silencioFin: Duration(milliseconds: (widget.s.ajustes.pausaLlamada * 1000).round()));
     _det.alEmpezar = _alEmpezar;
     _det.alConfirmar = _alConfirmar;
@@ -135,6 +136,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     Auricular.alCambiar = null;
     unawaited(Auricular.llamada(false));
     WakelockPlus.disable().catchError((_) {});
+    widget.s.actualizador.enLlamada = false;
     super.dispose();
   }
 

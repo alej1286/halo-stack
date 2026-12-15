@@ -63,7 +63,12 @@ print("namespace:", ns)
 # durante una llamada (y devolver siempre el sonido, aunque la app se cierre a medias).
 actividad = '''package %s
 
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageInstaller
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -77,6 +82,8 @@ import android.os.PowerManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : FlutterActivity(), SensorEventListener {
     private var silenciado = false
@@ -95,6 +102,88 @@ class MainActivity : FlutterActivity(), SensorEventListener {
             rutear()          // si otra parte del sistema cambio la salida, se corrige
             vigia.postDelayed(this, 700)
         }
+    }
+
+    // ---- actualizar la app: baja el APK de tu PC y lo instala con el instalador de Android.
+    // La primera vez Android pide confirmar; despues (Android 12+) se instala sin preguntar.
+    private var canalAct: MethodChannel? = null
+    private val ACCION = "halo.stack.INSTALACION"
+    private var receptorListo = false
+    private val receptor = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context, i: Intent) {
+            when (i.getIntExtra(PackageInstaller.EXTRA_STATUS, -999)) {
+                PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                    val confirmar: Intent? = if (Build.VERSION.SDK_INT >= 33)
+                        i.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                    else @Suppress("DEPRECATION") i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                    if (confirmar != null) {
+                        confirmar.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(confirmar)
+                    }
+                    canalAct?.invokeMethod("estado", "confirmar")
+                }
+                PackageInstaller.STATUS_SUCCESS -> canalAct?.invokeMethod("estado", "listo")
+                else -> canalAct?.invokeMethod("estado",
+                    "error: " + (i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "desconocido"))
+            }
+        }
+    }
+
+    private fun escucharInstalacion() {
+        if (receptorListo) return
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(receptor, IntentFilter(ACCION), Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(receptor, IntentFilter(ACCION))
+        receptorListo = true
+    }
+
+    private fun instalar(url: String, result: MethodChannel.Result) {
+        escucharInstalacion()
+        Thread {
+            var sesion: PackageInstaller.Session? = null
+            try {
+                val pi = packageManager.packageInstaller
+                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                params.setAppPackageName(packageName)
+                if (Build.VERSION.SDK_INT >= 31)
+                    params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                val id = pi.createSession(params)
+                val s = pi.openSession(id)
+                sesion = s
+                val con = URL(url).openConnection() as HttpURLConnection
+                con.connectTimeout = 15000
+                con.readTimeout = 60000
+                if (con.responseCode != 200) throw Exception("la PC respondio " + con.responseCode)
+                val total = con.contentLengthLong
+                con.inputStream.use { ent ->
+                    s.openWrite("HaloStack.apk", 0, if (total > 0) total else -1).use { sal ->
+                        val buf = ByteArray(1 shl 16)
+                        var hecho = 0L
+                        var ultimo = -1
+                        while (true) {
+                            val n = ent.read(buf)
+                            if (n < 0) break
+                            sal.write(buf, 0, n)
+                            hecho += n
+                            val pct = if (total > 0) (hecho * 100 / total).toInt() else -1
+                            if (pct != ultimo) {
+                                ultimo = pct
+                                runOnUiThread { canalAct?.invokeMethod("progreso", pct) }
+                            }
+                        }
+                        s.fsync(sal)
+                    }
+                }
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                val aviso = PendingIntent.getBroadcast(this, id, Intent(ACCION).setPackage(packageName), flags)
+                s.commit(aviso.intentSender)
+                s.close()
+                runOnUiThread { result.success(true) }
+            } catch (e: Exception) {
+                try { sesion?.abandon() } catch (_: Exception) {}
+                runOnUiThread { result.error("actualizar", e.message ?: e.toString(), null) }
+            }
+        }.start()
     }
 
     private fun am() = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -191,6 +280,13 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                 else -> result.notImplemented()
             }
         }
+        canalAct = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/actualizar")
+        canalAct!!.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "instalar" -> instalar(call.argument<String>("url") ?: "", result)
+                else -> result.notImplemented()
+            }
+        }
     }
 
     override fun onPause() {
@@ -201,7 +297,40 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     override fun onDestroy() {
         silenciar(false)
         modoLlamada(false)
+        if (receptorListo) try { unregisterReceiver(receptor) } catch (_: Exception) {}
         super.onDestroy()
+    }
+}
+''' % ns
+actualizada = '''package %s
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+
+/** Android avisa cuando la app termino de actualizarse: notificacion para abrirla de nuevo. */
+class Actualizada : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, i: Intent) {
+        if (i.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26)
+            nm.createNotificationChannel(NotificationChannel("halo_actualizada", "Actualizaciones",
+                NotificationManager.IMPORTANCE_DEFAULT))
+        val abrir = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+        val pi = PendingIntent.getActivity(ctx, 0, abrir, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = (if (Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(ctx, "halo_actualizada")
+                 else @Suppress("DEPRECATION") android.app.Notification.Builder(ctx))
+            .setSmallIcon(ctx.applicationInfo.icon)
+            .setContentTitle("Halo Stack se actualizo")
+            .setContentText("Toca para abrir la version nueva")
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        try { nm.notify(4243, n) } catch (_: SecurityException) {}
     }
 }
 ''' % ns
@@ -212,4 +341,5 @@ for d in destinos:
 carpeta = principal.joinpath("kotlin", *ns.split("."))
 carpeta.mkdir(parents=True, exist_ok=True)
 (carpeta / "MainActivity.kt").write_text(actividad)
+(carpeta / "Actualizada.kt").write_text(actualizada)
 print("MainActivity escrita en", carpeta)

@@ -20,7 +20,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
-from . import documentos, mantenimiento, proveedores
+from . import documentos, mantenimiento, proveedores, version_app
 from .asistente import Asistente
 from .google_cuenta import CuentaGoogle, ErrorGoogle
 from .habla import Frases, Habla
@@ -129,7 +129,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
 
             tareas = [asyncio.create_task(calentar()),
                       asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente)),
-                      asyncio.create_task(estado.proactivo.programar())]
+                      asyncio.create_task(estado.proactivo.programar()),
+                      asyncio.create_task(version_app.programar(cfg, estado.avisar))]
         yield
         for t in tareas:
             t.cancel()
@@ -555,6 +556,15 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
     @app.get("/app/version")
     async def app_version():
         return {"version": _version_apk(), "disponible": _apk() is not None}
+
+    @app.post("/app/revisar")
+    async def app_revisar():
+        """Busca ya en GitHub si hay una app nueva (lo hace solo cada 3 horas)."""
+        try:
+            nueva = await version_app.revisar(cfg, estado.avisar)
+        except Exception as e:
+            return {"version": _version_apk(), "nueva": None, "error": str(e)[:200]}
+        return {"version": _version_apk(), "nueva": nueva}
 
     @app.get("/app/HaloStack.apk")
     async def app_apk():

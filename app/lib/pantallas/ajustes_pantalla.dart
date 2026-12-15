@@ -333,6 +333,37 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         GoogleTarjeta(_c),
         const SizedBox(height: 12),
       ],
+      if (!kIsWeb) ...[
+        Text('Actualizaciones', style: titulo),
+        Card(
+          child: Column(children: [
+            SwitchListTile(
+              title: const Text('Actualizar sola'),
+              subtitle: const Text('Instala la version nueva apenas tu PC la tenga'),
+              value: a.actualizarSola,
+              onChanged: (v) async {
+                await a.setActualizarSola(v);
+                if (mounted) setState(() {});
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.system_update_outlined),
+              title: const Text('Actualizar ahora'),
+              subtitle: Text(widget.s.actualizador.instalada > 0
+                  ? 'Tienes la version ${widget.s.actualizador.instalada}'
+                  : 'Busca e instala la ultima version'),
+              enabled: conectado,
+              onTap: () async {
+                final hay = await widget.s.actualizador
+                    .revisar(_c, instalarSola: true, avisarSiNoHay: true);
+                if (!hay) _aviso(widget.s.actualizador.mensaje ?? 'Ya tienes la ultima version');
+                if (mounted) setState(() {});
+              },
+            ),
+          ]),
+        ),
+        const SizedBox(height: 12),
+      ],
       Text('Voz', style: titulo),
       Card(
         child: Column(children: [

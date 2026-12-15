@@ -14,6 +14,8 @@ class Ajustes extends ChangeNotifier {
   String get token => _p.getString('token') ?? '';
   bool get hablarRespuestas => _p.getBool('hablar') ?? false;
   bool get segundoPlano => _p.getBool('segundo_plano') ?? true;
+  /// Instalar solas las versiones nuevas de la app.
+  bool get actualizarSola => _p.getBool('actualizar_sola') ?? true;
   String get proveedor => _p.getString('proveedor') ?? '';
   /// Segundos de silencio que esperar antes de contestar en una llamada.
   double get pausaLlamada => _p.getDouble('pausa_llamada') ?? 0.8;
@@ -57,6 +59,11 @@ class Ajustes extends ChangeNotifier {
     if (s.endsWith('/')) s = s.substring(0, s.length - 1);
     await _p.setString('servidor', s);
     await _p.setString('token', token.trim());
+    notifyListeners();
+  }
+
+  Future<void> setActualizarSola(bool v) async {
+    await _p.setBool('actualizar_sola', v);
     notifyListeners();
   }
 

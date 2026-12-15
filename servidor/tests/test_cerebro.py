@@ -1123,3 +1123,26 @@ def test_adjuntos_de_correo_los_baja_el_codigo(entorno, monkeypatch):
     busqueda = [p for m, u, p in pedidos if u.endswith("/messages")][0]
     assert busqueda["q"] == 'has:attachment from:"Acme"'
     assert any("upload/drive" in u for _, u, _ in pedidos)
+
+
+def test_version_app_web_y_revisar(entorno, monkeypatch, tmp_path):
+    import zipfile as zf
+    from cerebro import version_app
+    cfg, est, c, _ = entorno
+    buf = io.BytesIO()
+    with zf.ZipFile(buf, "w") as z:
+        z.writestr("web/index.html", "<html>nueva</html>")
+        z.writestr("web/main.dart.js", "x")
+    destino = tmp_path / "web"
+    destino.mkdir()
+    (destino / "index.html").write_text("vieja")
+    version_app._instalar_web(buf.getvalue(), destino)
+    assert (destino / "index.html").read_text() == "<html>nueva</html>" and (destino / "main.dart.js").exists()
+    assert version_app.version_local(cfg.carpeta) == 0
+
+    async def falla(*a, **k):
+        raise RuntimeError("sin internet")
+    monkeypatch.setattr(version_app, "revisar", falla)
+    tok = cfg["servidor"]["token"]
+    r = c.post(f"/app/revisar?token={tok}").json()
+    assert r["nueva"] is None and "sin internet" in r["error"]

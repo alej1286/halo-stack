@@ -59,6 +59,7 @@ The memory also learns *during* the call, in long silences, so nothing is lost i
 - **Halo glasses** (phone only): connect, microphone gain, keep connected with the screen off.
 - **Models:** choose **Automatic** or a main model; add API keys (Gemini, OpenAI, Anthropic, Groq, OpenRouter, LM Studio); pick each provider's model from a list; test a provider.
 - **Voice:** phone text-to-speech voice and speed (used when the PC voice is not available).
+- **Updates** (phone only): **Update automatically** (on by default) and **Update now**. Every 3 hours the PC checks GitHub for a new release and downloads the APK and the web version; connected phones then update themselves. The first update asks you to confirm (and to allow Halo Stack to install apps); after that, Android 12+ installs updates without asking. Updates never start during a call. When an update finishes, a notification lets you reopen the app.
 
 ## Halo glasses
 
