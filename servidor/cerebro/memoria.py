@@ -95,6 +95,11 @@ def _clave(texto: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]+", t) if len(w) > 2 or w.isdigit()}
 
 
+def _plano(texto: str) -> str:
+    t = unicodedata.normalize("NFKD", texto.lower())
+    return "".join(c for c in t if not unicodedata.combining(c))
+
+
 def _nombre_seguro(nombre: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9._-]{1,120}", nombre)) and not nombre.startswith(".")
 
@@ -177,6 +182,11 @@ class Memoria:
         m = await self.emb.vectores([texto])
         with self._lock:
             igual = self.db.execute("SELECT id FROM recuerdos WHERE lower(texto)=lower(?)", (texto,)).fetchone()
+            if not igual:  # igual salvo acentos o mayusculas ("Pérez" = "Perez")
+                plano = _plano(texto)
+                igual = next((f for f in self.db.execute(
+                    "SELECT id, texto FROM recuerdos WHERE length(texto)=?", (len(texto),))
+                    if _plano(f["texto"]) == plano), None)
             if igual:
                 self.db.execute("UPDATE recuerdos SET peso=peso+1, usado=? WHERE id=?", (ahora, igual["id"]))
                 return None
@@ -336,6 +346,43 @@ class Memoria:
         self._cargar_indice()
         return n
 
+    def fusionar_duplicados(self) -> int:
+        """Junta recuerdos repetidos (mismo texto salvo acentos, o casi iguales por significado) cuando uno
+        contiene todos los detalles del otro. Se queda el mas completo; si alguno estaba fijado, queda fijado."""
+        with self._lock:
+            filas = {f["id"]: f for f in self.db.execute("SELECT id, texto, fijo, peso FROM recuerdos")}
+            if self._mat.size and self._matf is None:
+                self._matf = self._mat.astype(np.float32) / 127.0
+            borrados: set[int] = set()
+            pares = []
+            planos: dict[str, int] = {}
+            for i, f in filas.items():
+                k = _plano(" ".join(f["texto"].split()))
+                if k in planos:
+                    pares.append((planos[k], i))
+                else:
+                    planos[k] = i
+            if self._mat.size:
+                sims = self._matf @ self._matf.T
+                a, b = np.where(np.triu(sims, 1) >= DUPLICADO)
+                pares += [(int(self._ids[x]), int(self._ids[y])) for x, y in zip(a, b)]
+            for x, y in pares:
+                if x in borrados or y in borrados or x not in filas or y not in filas:
+                    continue
+                kx, ky = _clave(filas[x]["texto"]), _clave(filas[y]["texto"])
+                if ky <= kx:
+                    queda, va = x, y
+                elif kx <= ky:
+                    queda, va = y, x
+                else:
+                    continue  # cada uno tiene un detalle distinto: se guardan los dos
+                self.db.execute("UPDATE recuerdos SET peso=peso+?, fijo=max(fijo, ?) WHERE id=?",
+                                (filas[va]["peso"] or 1, filas[va]["fijo"], queda))
+                self.db.execute("DELETE FROM recuerdos WHERE id=?", (va,))
+                self._indice_quitar(va)
+                borrados.add(va)
+            return len(borrados)
+
     async def preparar(self):
         """Al arrancar: si cambio el modelo de embeddings, recalcula vectores."""
         with self._lock:
@@ -343,6 +390,7 @@ class Memoria:
                 "SELECT count(*) FROM recuerdos WHERE modelo_vec IS NOT ? ", (self.emb.nombre,)).fetchone()[0]
         if pendientes and self.emb.activo:
             await self.revectorizar(solo_pendientes=True)
+        self.fusionar_duplicados()
 
     # ------------------------------------------------------------ conversaciones
     def guardar_foto(self, jpeg: bytes) -> str | None:
@@ -412,6 +460,7 @@ class Memoria:
         tiempos = list(self._tiempos)
         return {
             "recuerdos": r[0], "fijos": r[1], "por_tipo": tipos, "sin_vector": sin_vector,
+            "embeddings_error": getattr(self.emb, "ultimo_error", None) if sin_vector else None,
             "conversaciones": c[0], "dias_archivados": a[0], "conversaciones_archivadas": a[1],
             "fotos": n_fotos,
             "bytes": {"base": base, "wal": wal, "fotos": fotos, "respaldos": respaldos,

@@ -110,6 +110,7 @@ class _GoogleTarjetaState extends State<GoogleTarjeta> {
     final e = _estado;
     final conectada = e?['conectada'] == true;
     final hayCliente = (e?['client_id'] as String?)?.isNotEmpty == true;
+    final faltan = ((e?['faltan_permisos'] as List?) ?? const []).isNotEmpty;
     return Card(
       child: Column(children: [
         ListTile(
@@ -118,8 +119,9 @@ class _GoogleTarjetaState extends State<GoogleTarjeta> {
           subtitle: Text(e == null
               ? (_error ?? 'Cargando...')
               : conectada
-                  ? 'Conectado: ${e['correo'] ?? 'tu cuenta'}. Halo puede leer correo, crear borradores (nunca envia), '
-                      'ver y agendar en el calendario (te pregunta antes) y buscar en Drive.'
+                  ? 'Conectado: ${e['correo'] ?? 'tu cuenta'}. Halo puede leer y ordenar tu correo, crear borradores '
+                      '(nunca envia), ver y agendar en el calendario (te pregunta antes), buscar, leer, crear y '
+                      'organizar en Drive, Docs y Hojas, y ver tus tareas y contactos.'
                   : hayCliente
                       ? 'Elige la cuenta de Google que tienes en este telefono.'
                       : 'Falta registrar Halo en Google (un paso en la PC).'),
@@ -140,6 +142,9 @@ class _GoogleTarjetaState extends State<GoogleTarjeta> {
                       : const Icon(Icons.login),
                   label: const Text('Continuar con Google'),
                 ),
+              if (conectada && faltan)
+                FilledButton(onPressed: _ocupado ? null : _conectar, child: const Text('Dar permisos nuevos')),
+              if (conectada && faltan) const SizedBox(width: 8),
               if (conectada)
                 OutlinedButton(onPressed: _ocupado ? null : _desconectar, child: const Text('Desconectar')),
             ]),

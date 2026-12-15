@@ -28,7 +28,8 @@ async def responder(p: dict, mensajes: list[dict], foto: bytes | None, max_token
     if tipo == "ollama":
         gen = _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas)
     elif tipo == "openai":
-        gen = _openai(p, mensajes, foto, max_tokens, temperatura)
+        gen = _openai(p, mensajes, foto, max_tokens, temperatura,
+                      herramientas if p.get("usa_herramientas") else None)
     elif tipo == "anthropic":
         gen = _anthropic(p, mensajes, foto, max_tokens, temperatura)
     elif tipo == "claude_code":
@@ -133,7 +134,8 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
             msgs.append({"role": "tool", "content": resultado[:3500], "tool_name": nombre})
 
 
-async def _openai(p, mensajes, foto, max_tokens, temperatura):
+async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None):
+    """APIs compatibles con OpenAI (Gemini, OpenAI, Groq, OpenRouter...). Con herramientas: hasta 3 rondas."""
     msgs = [dict(m) for m in mensajes]
     if foto:
         b64 = base64.b64encode(foto).decode()
@@ -141,29 +143,69 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura):
             {"type": "text", "text": msgs[-1]["content"]},
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
         ]
-    cuerpo = {"model": p["modelo"], "messages": msgs, "stream": True,
-              "max_tokens": max_tokens, "temperature": temperatura}
+    esquemas = herramientas.esquemas() if herramientas else []
     headers = {"Authorization": f"Bearer {p.get('api_key') or 'local'}"}
-    limpiar = _SinPensamiento()
-    async with _http.stream("POST", f"{p['url'].rstrip('/')}/chat/completions", json=cuerpo, headers=headers) as r:
-        if r.status_code >= 400:
-            raise ErrorProveedor(f"{p.get('nombre', 'API')} {r.status_code}: {(await r.aread()).decode()[:300]}")
-        async for linea in r.aiter_lines():
-            if not linea.startswith("data:"):
-                continue
-            dato = linea[5:].strip()
-            if dato == "[DONE]":
-                break
+    url = f"{p['url'].rstrip('/')}/chat/completions"
+    razonamiento = p.get("razonamiento")
+    for ronda in range(4):
+        cuerpo = {"model": p["modelo"], "messages": msgs, "stream": True,
+                  "max_tokens": max_tokens, "temperature": temperatura}
+        if razonamiento:
+            cuerpo["reasoning_effort"] = razonamiento  # Gemini: piensa poco = responde antes
+        if esquemas and ronda < 3:
+            cuerpo["tools"] = esquemas
+        limpiar = _SinPensamiento()
+        texto: list[str] = []
+        llamadas: dict[int, dict] = {}
+        async with _http.stream("POST", url, json=cuerpo, headers=headers) as r:
+            if r.status_code >= 400:
+                error = (await r.aread()).decode()[:300]
+                if razonamiento and r.status_code == 400 and "reasoning" in error.lower():
+                    razonamiento = None  # ese modelo no acepta el ajuste: se repite sin el
+                    continue
+                raise ErrorProveedor(f"{p.get('nombre', 'API')} {r.status_code}: {error}")
+            async for linea in r.aiter_lines():
+                if not linea.startswith("data:"):
+                    continue
+                dato = linea[5:].strip()
+                if dato == "[DONE]":
+                    break
+                try:
+                    d = json.loads(dato)
+                except json.JSONDecodeError:
+                    continue
+                for ch in d.get("choices") or []:
+                    delta = ch.get("delta") or {}
+                    for tc in delta.get("tool_calls") or []:  # llegan por partes: se juntan por indice
+                        c = llamadas.setdefault(tc.get("index", len(llamadas)),
+                                                {"id": "", "nombre": "", "args": ""})
+                        c["id"] = tc.get("id") or c["id"]
+                        fn = tc.get("function") or {}
+                        c["nombre"] += fn.get("name") or ""
+                        c["args"] += fn.get("arguments") or ""
+                    t = limpiar(delta.get("content") or "")
+                    if t:
+                        texto.append(t)
+                        yield t
+        if rr := limpiar.resto():
+            texto.append(rr)
+            yield rr
+        if not llamadas:
+            return
+        lista = [llamadas[k] for k in sorted(llamadas)][:3]
+        for i, c in enumerate(lista):
+            c["id"] = c["id"] or f"llamada_{ronda}_{i}"
+        msgs.append({"role": "assistant", "content": "".join(texto) or None, "tool_calls": [
+            {"id": c["id"], "type": "function", "function": {"name": c["nombre"], "arguments": c["args"] or "{}"}}
+            for c in lista]})
+        for c in lista:
             try:
-                d = json.loads(dato)
+                args = json.loads(c["args"] or "{}")
             except json.JSONDecodeError:
-                continue
-            for ch in d.get("choices") or []:
-                t = limpiar((ch.get("delta") or {}).get("content") or "")
-                if t:
-                    yield t
-    if r := limpiar.resto():
-        yield r
+                args = {}
+            yield {"t": "herramienta", "nombre": c["nombre"], "args": args}
+            resultado = await herramientas.ejecutar(c["nombre"], args)
+            msgs.append({"role": "tool", "tool_call_id": c["id"], "content": resultado[:3500]})
 
 
 async def _anthropic(p, mensajes, foto, max_tokens, temperatura):

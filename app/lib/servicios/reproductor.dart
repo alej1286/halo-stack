@@ -16,6 +16,17 @@ class Reproductor {
 
   Reproductor() {
     unawaited(_p.setReleaseMode(ReleaseMode.stop));
+    // como una llamada: sigue la salida que elige el telefono (auricular junto a la oreja, si no altavoz)
+    unawaited(_p.setAudioContext(AudioContext(
+      android: const AudioContextAndroid(
+        isSpeakerphoneOn: true,
+        stayAwake: true,
+        contentType: AndroidContentType.speech,
+        usageType: AndroidUsageType.voiceCommunication,
+        audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+        audioMode: AndroidAudioMode.inCommunication,
+      ),
+    )).catchError((_) {}));
     _fin = _p.onPlayerComplete.listen((_) {
       _sonando = false;
       _tocarSiguiente();

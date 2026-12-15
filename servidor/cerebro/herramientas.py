@@ -64,16 +64,49 @@ GOOGLE = [
        {"consulta": {"type": "string"}}, ["consulta"]),
     _f("drive_leer", "Lee el texto de un archivo de Drive por su id (documentos, hojas, textos).",
        {"id": {"type": "string"}}, ["id"]),
+    _f("drive_crear_documento", "Crea un Google Doc nuevo en el Drive del usuario con un titulo y un texto. "
+       "Devuelve el enlace.",
+       {"titulo": {"type": "string"}, "texto": {"type": "string"},
+        "carpeta": {"type": "string", "description": "id de carpeta (opcional)"}}, ["titulo", "texto"]),
+    _f("drive_agregar_texto", "Agrega texto al final de un Google Doc existente (id de drive_buscar).",
+       {"id": {"type": "string"}, "texto": {"type": "string"}}, ["id", "texto"]),
+    _f("drive_crear_hoja", "Crea una hoja de calculo de Google con filas (la primera fila son los titulos).",
+       {"titulo": {"type": "string"},
+        "filas": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}}, ["titulo"]),
+    _f("drive_agregar_filas", "Agrega filas al final de una hoja de calculo de Google existente.",
+       {"id": {"type": "string"},
+        "filas": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}}, ["id", "filas"]),
+    _f("drive_crear_carpeta", "Crea una carpeta en el Drive del usuario.",
+       {"nombre": {"type": "string"}, "dentro_de": {"type": "string", "description": "id de carpeta (opcional)"}},
+       ["nombre"]),
+    _f("drive_mover", "Mueve un archivo de Drive a otra carpeta.",
+       {"id": {"type": "string"}, "carpeta": {"type": "string", "description": "id de la carpeta destino"}},
+       ["id", "carpeta"]),
+    _f("gmail_archivar", "Archiva un correo (lo saca de la bandeja de entrada, no lo borra).",
+       {"id": {"type": "string"}}, ["id"]),
+    _f("gmail_marcar", "Marca un correo como leido, no leido o destacado.",
+       {"id": {"type": "string"},
+        "como": {"type": "string", "enum": ["leido", "no_leido", "destacado", "sin_destacar"]}}, ["id", "como"]),
+    _f("tareas_ver", "Muestra las tareas pendientes del usuario en Google Tasks.", {}, []),
+    _f("tareas_crear", "Crea una tarea en Google Tasks.",
+       {"titulo": {"type": "string"}, "notas": {"type": "string"},
+        "fecha": {"type": "string", "description": "AAAA-MM-DD (opcional)"}}, ["titulo"]),
+    _f("tareas_completar", "Marca una tarea como hecha (id de tareas_ver).", {"id": {"type": "string"}}, ["id"]),
+    _f("contactos_buscar", "Busca un contacto del usuario por nombre: telefono y correo.",
+       {"nombre": {"type": "string"}}, ["nombre"]),
 ]
 
 FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar": "Reviso tu correo. ",
           "gmail_leer": "", "gmail_borrador": "Preparo el borrador. ", "calendario_ver": "Reviso tu calendario. ",
-          "calendario_crear": "", "drive_buscar": "Busco en tu Drive. ", "drive_leer": ""}
+          "calendario_crear": "", "drive_buscar": "Busco en tu Drive. ", "drive_leer": "",
+          "drive_crear_documento": "Creo el documento. ", "drive_crear_hoja": "Creo la hoja. ",
+          "tareas_ver": "Reviso tus tareas. ", "contactos_buscar": "Busco el contacto. "}
 
 # preguntas que claramente necesitan tus cuentas (se atienden con un modelo que usa herramientas)
 NECESITA_GOOGLE = re.compile(
     r"\b(correo|correos|e-?mail|gmail|bandeja|borrador|calendario|agenda|ag[eé]ndame|agendar|cita|citas|"
-    r"reuni[oó]n|evento|drive|documento|archivo|hoja de c[aá]lculo)\b", re.I)
+    r"reuni[oó]n|evento|drive|documento|documentos|archivo|archivos|carpeta|hoja de c[aá]lculo|hoja|sheets?|"
+    r"docs?|tarea|tareas|pendientes|contacto|contactos|tel[eé]fono de|n[uú]mero de)\b", re.I)
 
 
 # preguntas que dependen de informacion actual: se busca en internet antes de responder
@@ -304,6 +337,105 @@ class Herramientas:
         else:
             return f"\"{meta.get('name')}\" es un archivo {tipo}; por ahora solo leo documentos, hojas y textos."
         return EXTERNO + f"{meta.get('name')}:\n{r.text[:3000]}"
+
+
+    # ------------------------------------------------------------------ Drive: crear y editar
+    DOCS = "https://docs.googleapis.com/v1/documents"
+    SHEETS = "https://sheets.googleapis.com/v4/spreadsheets"
+
+    async def _drive_crear_documento(self, titulo: str, texto: str, carpeta: str = "", **_) -> str:
+        d = (await self.google.api("POST", self.DOCS, json={"title": titulo[:200]})).json()
+        if texto:
+            await self.google.api("POST", f"{self.DOCS}/{d['documentId']}:batchUpdate", json={"requests": [
+                {"insertText": {"location": {"index": 1}, "text": texto[:50000]}}]})
+        if carpeta:
+            await self._drive_mover(d["documentId"], carpeta)
+        return f"Documento creado: {titulo} — https://docs.google.com/document/d/{d['documentId']}/edit"
+
+    async def _drive_agregar_texto(self, id: str, texto: str, **_) -> str:
+        await self.google.api("POST", f"{self.DOCS}/{id}:batchUpdate", json={"requests": [
+            {"insertText": {"endOfSegmentLocation": {}, "text": "\n" + texto[:50000]}}]})
+        return "Texto agregado al documento."
+
+    async def _drive_crear_hoja(self, titulo: str, filas: list | None = None, **_) -> str:
+        h = (await self.google.api("POST", self.SHEETS, json={"properties": {"title": titulo[:200]}})).json()
+        if filas:
+            await self._drive_agregar_filas(h["spreadsheetId"], filas)
+        return f"Hoja creada: {titulo} — https://docs.google.com/spreadsheets/d/{h['spreadsheetId']}/edit"
+
+    async def _drive_agregar_filas(self, id: str, filas: list, **_) -> str:
+        valores = [[str(c) for c in f] for f in filas if isinstance(f, list)][:500]
+        await self.google.api("POST", f"{self.SHEETS}/{id}/values/A1:append",
+                              params={"valueInputOption": "USER_ENTERED", "insertDataOption": "INSERT_ROWS"},
+                              json={"values": valores})
+        return f"{len(valores)} filas agregadas."
+
+    async def _drive_crear_carpeta(self, nombre: str, dentro_de: str = "", **_) -> str:
+        cuerpo = {"name": nombre[:200], "mimeType": "application/vnd.google-apps.folder"}
+        if dentro_de:
+            cuerpo["parents"] = [dentro_de]
+        c = (await self.google.api("POST", self.DRIVE, json=cuerpo, params={"fields": "id"})).json()
+        return f"Carpeta creada: {nombre} (id {c['id']})."
+
+    async def _drive_mover(self, id: str, carpeta: str, **_) -> str:
+        meta = (await self.google.api("GET", f"{self.DRIVE}/{id}", params={"fields": "parents,name"})).json()
+        await self.google.api("PATCH", f"{self.DRIVE}/{id}", params={
+            "addParents": carpeta, "removeParents": ",".join(meta.get("parents", [])), "fields": "id"}, json={})
+        return f"Movido: {meta.get('name', id)}."
+
+    # ------------------------------------------------------------------ Gmail: ordenar
+    async def _gmail_archivar(self, id: str, **_) -> str:
+        await self.google.api("POST", f"{self.GMAIL}/messages/{id}/modify", json={"removeLabelIds": ["INBOX"]})
+        return "Correo archivado (sigue en Todos los correos)."
+
+    async def _gmail_marcar(self, id: str, como: str, **_) -> str:
+        cambios = {"leido": {"removeLabelIds": ["UNREAD"]}, "no_leido": {"addLabelIds": ["UNREAD"]},
+                   "destacado": {"addLabelIds": ["STARRED"]}, "sin_destacar": {"removeLabelIds": ["STARRED"]}}
+        if como not in cambios:
+            return "Usa leido, no_leido, destacado o sin_destacar."
+        await self.google.api("POST", f"{self.GMAIL}/messages/{id}/modify", json=cambios[como])
+        return f"Correo marcado como {como.replace('_', ' ')}."
+
+    # ------------------------------------------------------------------ Tasks y contactos
+    TAREAS = "https://tasks.googleapis.com/tasks/v1/lists/@default/tasks"
+
+    async def _tareas_ver(self, **_) -> str:
+        r = await self.google.api("GET", self.TAREAS, params={"showCompleted": "false", "maxResults": 30})
+        ts = r.json().get("items", [])
+        if not ts:
+            return "No tienes tareas pendientes."
+        return EXTERNO + "\n".join(f"- id {t['id']}: {t.get('title', '')}"
+                                    + (f" (para {t['due'][:10]})" if t.get("due") else "") for t in ts)
+
+    async def _tareas_crear(self, titulo: str, notas: str = "", fecha: str = "", **_) -> str:
+        cuerpo = {"title": titulo[:500]}
+        if notas:
+            cuerpo["notes"] = notas[:4000]
+        if fecha:
+            cuerpo["due"] = f"{fecha[:10]}T00:00:00.000Z"
+        await self.google.api("POST", self.TAREAS, json=cuerpo)
+        return f"Tarea creada: {titulo}" + (f" para el {fecha[:10]}" if fecha else "") + "."
+
+    async def _tareas_completar(self, id: str, **_) -> str:
+        await self.google.api("PATCH", f"{self.TAREAS}/{id}", json={"status": "completed"})
+        return "Tarea marcada como hecha."
+
+    async def _contactos_buscar(self, nombre: str, **_) -> str:
+        url = "https://people.googleapis.com/v1/people:searchContacts"
+        campos = "names,emailAddresses,phoneNumbers"
+        await self.google.api("GET", url, params={"query": "", "readMask": campos})  # Google pide "calentar"
+        r = await self.google.api("GET", url, params={"query": nombre, "readMask": campos, "pageSize": 5})
+        res = r.json().get("results", [])
+        if not res:
+            return f"No encontre a {nombre} en tus contactos."
+        lineas = []
+        for x in res:
+            per = x.get("person", {})
+            n = (per.get("names") or [{}])[0].get("displayName", "")
+            tels = ", ".join(t.get("value", "") for t in per.get("phoneNumbers", []))
+            mails = ", ".join(m.get("value", "") for m in per.get("emailAddresses", []))
+            lineas.append(f"- {n}: {tels or 'sin telefono'}; {mails or 'sin correo'}")
+        return EXTERNO + "\n".join(lineas)
 
 
 def resumen_herramienta(nombre: str, args: dict) -> str:

@@ -166,6 +166,12 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         for k in ("api_key", "modelo", "activado", "url"):
             if k in datos:
                 provs[nombre][k] = datos[k]
+        # pediste usar Gemini: al poner su API key pasa a ser el modelo principal (si antes era uno local)
+        m = cfg["modelo"]
+        if (nombre == "gemini" and datos.get("api_key") and m.get("preferir_gemini", True)
+                and "gemini" in cfg.proveedores_activos()
+                and cfg["proveedores"].get(m.get("principal"), {}).get("tipo") == "ollama"):
+            m["principal"] = "gemini"
         cfg.guardar()
         if provs[nombre]["tipo"] == "claude_code" and nombre in cfg.proveedores_activos():
             asyncio.get_running_loop().create_task(proveedores.precalentar(provs[nombre]))

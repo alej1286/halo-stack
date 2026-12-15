@@ -3,6 +3,7 @@ streaming y aprende de la conversacion en segundo plano."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import json
 import re
 import time
@@ -87,6 +88,9 @@ def plano(t: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
 
 
+log = logging.getLogger("cerebro")
+
+
 class Asistente:
     def __init__(self, cfg, memoria: Memoria, herramientas=None):
         self.cfg = cfg
@@ -125,8 +129,9 @@ class Asistente:
             return
 
         nombre, p = self.proveedor(proveedor)
-        usa_herr = self.herramientas is not None and p["tipo"] == "ollama"
-        if (self.herramientas is not None and p["tipo"] not in ("ollama",) and not foto
+        sabe_herr = p["tipo"] == "ollama" or bool(p.get("usa_herramientas"))
+        usa_herr = self.herramientas is not None and sabe_herr
+        if (self.herramientas is not None and not sabe_herr and not foto
                 and self.herramientas.google.conectada and NECESITA_GOOGLE.search(pregunta)):
             # correo, calendario o Drive: lo atiende un modelo local que sabe usar herramientas
             locales = [k for k, v in self.cfg.proveedores_activos().items() if v["tipo"] == "ollama"]
@@ -148,8 +153,10 @@ class Asistente:
         primer = None
         dicho: set[str] = {FRASES["buscar_web"]} if web is not None else set()
         m = self.cfg["modelo"]
-        async for trozo in proveedores.responder(p, mensajes, foto, int(m["max_tokens"]), float(m["temperatura"]),
-                                                 herramientas=self.herramientas if usa_herr else None):
+        async for trozo in self._con_respaldo(nombre, p, mensajes, foto, usa_herr):
+            if isinstance(trozo, dict) and trozo.get("t") == "respaldo":
+                nombre = trozo["nombre"]
+                continue
             if isinstance(trozo, dict):  # el modelo esta usando una herramienta
                 yield {"t": "herramienta", "nombre": trozo["nombre"]}
                 frase = FRASES.get(trozo["nombre"], "")
@@ -173,6 +180,29 @@ class Asistente:
         if origen != "llamada" and self.cfg["memoria"].get("aprender", True) and PERSONAL.search(plano(pregunta)):
             self._pendientes.append((pregunta, respuesta))
             self.despertar()
+
+    async def _con_respaldo(self, nombre: str, p: dict, mensajes, foto, usa_herr: bool):
+        """Si un modelo de internet (Gemini...) falla antes de decir algo — por ejemplo se acabo la cuota
+        gratis del dia (429) — responde el modelo local, asi la conversacion nunca se corta."""
+        m = self.cfg["modelo"]
+        dijo = False
+        try:
+            async for trozo in proveedores.responder(p, mensajes, foto, int(m["max_tokens"]),
+                                                     float(m["temperatura"]),
+                                                     herramientas=self.herramientas if usa_herr else None):
+                dijo = dijo or isinstance(trozo, str)
+                yield trozo
+            return
+        except proveedores.ErrorProveedor as e:
+            locales = [k for k, v in self.cfg.proveedores_activos().items() if v["tipo"] == "ollama"]
+            if dijo or p["tipo"] == "ollama" or not locales:
+                raise
+            log.warning("[asistente] %s fallo (%s); responde el modelo local", nombre, e)
+        nombre2, p2 = self.proveedor("rapido" if "rapido" in locales else locales[0])
+        yield {"t": "respaldo", "nombre": nombre2}
+        async for trozo in proveedores.responder(p2, mensajes, foto, int(m["max_tokens"]), float(m["temperatura"]),
+                                                 herramientas=self.herramientas if self.herramientas else None):
+            yield trozo
 
     def _verificar_en_internet(self, pregunta: str) -> bool:
         """Hechos del mundo se verifican en internet antes de responder (precision antes que rapidez).

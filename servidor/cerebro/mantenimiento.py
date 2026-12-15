@@ -107,6 +107,7 @@ async def ejecutar(cfg, mem, asistente) -> dict:
 
     # 4) vectores pendientes (si los embeddings estuvieron caidos) y compactar
     await mem.preparar()
+    rep["duplicados_unidos"] = mem.fusionar_duplicados()
     with mem._lock:
         mem.db.execute("PRAGMA incremental_vacuum")
         if mem.fts:

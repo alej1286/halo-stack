@@ -29,6 +29,7 @@ class Embeddings:
         self._fe = None
         self._lock = asyncio.Lock()
         self._pausa_hasta = 0.0  # si fallan, no reintentar en cada pregunta
+        self.ultimo_error: str | None = None
 
     @property
     def nombre(self) -> str:
@@ -50,7 +51,9 @@ class Embeddings:
         if self._fe is None:
             from fastembed import TextEmbedding
 
-            self._fe = TextEmbedding(self.modelo)
+            # Siempre en la CPU: con onnxruntime-gpu instalado (para la voz) fastembed intentaba la GPU y
+            # chocaba con las librerias de CUDA de Whisper (CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH).
+            self._fe = TextEmbedding(self.modelo, providers=["CPUExecutionProvider"])
         return self._fe
 
     async def vectores(self, textos: list[str]) -> np.ndarray | None:
@@ -72,7 +75,8 @@ class Embeddings:
                 return None
         except Exception as e:
             print(f"[embeddings] no disponibles por ahora ({e}); busco por palabras")
-            self._pausa_hasta = time.time() + 600
+            self.ultimo_error = str(e)[:300]
+            self._pausa_hasta = time.time() + 60
             return None
         m = m.astype(np.float32)
         m /= np.linalg.norm(m, axis=1, keepdims=True) + 1e-9

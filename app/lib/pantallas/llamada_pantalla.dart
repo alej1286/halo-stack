@@ -9,6 +9,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../main.dart';
 import '../servicios/conexion.dart';
 import '../servicios/microfono.dart';
+import '../servicios/auricular.dart';
 import '../servicios/reproductor.dart';
 
 enum _Fase { iniciando, escuchando, pensando, hablando, silenciada, reconectando, guardando, terminada }
@@ -53,6 +54,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   final _scroll = ScrollController();
   final _mic = Microfono();
   final _rep = Reproductor(); // voz natural de la PC
+  bool _enOreja = false; // telefono pegado a la oreja: la voz sale por el auricular
   int _turnoRep = 0;
   Map<String, dynamic>? _vozCfg;
   late final DetectorVoz _det;
@@ -114,7 +116,14 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       if ((n - _nivel).abs() > 0.05 && mounted) setState(() => _nivel = n);
     };
     WakelockPlus.enable().catchError((_) {});
-    WidgetsBinding.instance.addPostFrameCallback((_) => _empezar());
+    Auricular.alCambiar = (cerca) {
+      if (mounted) setState(() => _enOreja = cerca);
+    };
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await Future.delayed(const Duration(milliseconds: 150)); // despues de preparar el reproductor
+      unawaited(Auricular.llamada(true));
+      _empezar();
+    });
   }
 
   @override
@@ -123,6 +132,8 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     if (_activa) unawaited(_colgar(desdeDispose: true));
     unawaited(_mic.liberar());
     unawaited(_rep.liberar());
+    Auricular.alCambiar = null;
+    unawaited(Auricular.llamada(false));
     WakelockPlus.disable().catchError((_) {});
     super.dispose();
   }
@@ -136,6 +147,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     final listos = _c.proveedoresListos.map((e) => e.key).toSet();
     final elegido = widget.s.ajustes.proveedorLlamada;
     if (elegido.isNotEmpty && listos.contains(elegido)) return elegido;
+    if (listos.contains('gemini')) return 'gemini'; // gratis, inteligente y usa tus cuentas de Google
     if (listos.contains('rapido')) return 'rapido'; // el mas fluido para conversar
     return '';
   }
@@ -660,6 +672,11 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
         Text('Halo', style: tema.textTheme.headlineSmall?.copyWith(color: Colors.white)),
         const SizedBox(height: 4),
         Text(estado, style: tema.textTheme.bodyMedium?.copyWith(color: color)),
+        if (_enOreja)
+          const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text('Auricular: solo tu escuchas', style: TextStyle(color: Colors.white54, fontSize: 12)),
+          ),
         if (_aviso != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),

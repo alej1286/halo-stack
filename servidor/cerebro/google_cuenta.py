@@ -20,10 +20,11 @@ import httpx
 
 ALCANCES = [
     "openid", "email",
-    "https://www.googleapis.com/auth/gmail.readonly",
-    "https://www.googleapis.com/auth/gmail.compose",      # crear borradores
-    "https://www.googleapis.com/auth/calendar.events",
-    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/gmail.modify",       # leer, ordenar, archivar y borradores
+    "https://www.googleapis.com/auth/calendar",           # todos tus calendarios
+    "https://www.googleapis.com/auth/drive",              # todo Drive (incluye Docs, Hojas y Presentaciones)
+    "https://www.googleapis.com/auth/tasks",              # Google Tasks
+    "https://www.googleapis.com/auth/contacts.readonly",  # contactos
 ]
 REDIRECCION = "http://127.0.0.1:8765/google/callback"
 
@@ -53,7 +54,35 @@ class CuentaGoogle:
 
     def cliente(self) -> dict:
         d = self._leer("cliente.json")
+        if not d:
+            d = self._importar_descarga()
         return d.get("installed") or d.get("web") or d
+
+    def _importar_descarga(self) -> dict:
+        """Si descargaste el archivo del cliente OAuth de Google Cloud (client_secret_....json) en Descargas,
+        se importa solo y se mueve a la carpeta de Halo: el secreto no queda suelto en Descargas."""
+        for carpeta in (Path.home() / "Downloads", Path.home() / "Descargas"):
+            try:
+                # tambien el archivo temporal de Chrome (.tmp) si quedo esperando la ventana de "Guardar como"
+                archivos = [*carpeta.glob("client_secret_*.apps.googleusercontent.com*.json"),
+                            *(f for f in carpeta.glob("*.tmp") if f.stat().st_size < 8192)]
+                archivos.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+            except OSError:
+                continue
+            for f in archivos:
+                try:
+                    datos = json.loads(f.read_text(encoding="utf-8"))
+                    c = datos.get("web") or datos.get("installed") or {}
+                    # solo el cliente del proyecto de Halo; los de otros proyectos no se tocan
+                    if not str(c.get("project_id", "")).startswith("halo-stack"):
+                        continue
+                    self.guardar_cliente(datos)
+                    if f.suffix == ".json":  # el .tmp es de Chrome: lo maneja Chrome
+                        f.unlink(missing_ok=True)
+                    return self._leer("cliente.json")
+                except Exception:
+                    continue
+        return {}
 
     def guardar_cliente(self, datos: dict):
         c = datos.get("installed") or datos.get("web") or datos
@@ -70,9 +99,12 @@ class CuentaGoogle:
         t = self._leer("token.json")
         c = self.cliente()
         # client_id es publico (no es secreto): el telefono lo necesita para pedir permiso con su cuenta
+        alcances = [a for a in ALCANCES if a.startswith("https://")]
+        dados = set((t.get("permisos") or "").split())
+        faltan = [a for a in alcances if a not in dados] if t.get("permisos") else []
         return {"cliente": bool(c.get("client_id")), "client_id": c.get("client_id"),
                 "conectada": bool(t.get("refresh_token")), "correo": t.get("correo"),
-                "alcances": [a for a in ALCANCES if a.startswith("https://")]}
+                "alcances": alcances, "faltan_permisos": faltan}
 
     def desconectar(self):
         (self.carpeta / "token.json").unlink(missing_ok=True)
@@ -134,7 +166,8 @@ class CuentaGoogle:
                 pass
         self._guardar("token.json", {"refresh_token": t.get("refresh_token"), "access_token": t["access_token"],
                                      "vence": time.time() + int(t.get("expires_in", 3600)) - 60,
-                                     "correo": correo or self._leer("token.json").get("correo")})
+                                     "correo": correo or self._leer("token.json").get("correo"),
+                                     "permisos": t.get("scope", "")})
 
     async def _token(self) -> str:
         t = self._leer("token.json")
@@ -162,6 +195,11 @@ class CuentaGoogle:
                 t["vence"] = 0
                 self._guardar("token.json", t)
                 continue
+            if r.status_code == 403 and "insufficient" in r.text.lower():
+                raise ErrorGoogle("falta un permiso de Google: en la app toca Ajustes > Cuentas de Google > "
+                                  "Dar permisos nuevos")
+            if r.status_code == 403 and ("has not been used" in r.text or "is disabled" in r.text):
+                raise ErrorGoogle("esa API de Google no esta activada en el proyecto Halo Stack")
             if r.status_code >= 400:
                 raise ErrorGoogle(f"Google {r.status_code}: {r.text[:200]}")
             return r
