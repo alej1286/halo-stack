@@ -1,8 +1,8 @@
 import 'dart:async';
 
 import 'package:app_links/app_links.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -33,8 +33,29 @@ Future<void> main() async {
   final voz = Voz(ajustes);
   final halo = Halo(ajustes, conexion, voz);
   SegundoPlano.preparar();
+  if (kIsWeb) await _vincularWeb(ajustes);
   conexion.iniciar();
   runApp(HaloStackApp(Servicios(ajustes, conexion, voz, halo)));
+}
+
+/// Version web: se sirve desde tu PC, asi que la PC es la misma direccion de la pagina.
+/// El token llega en el enlace (#t=...) que da el telefono, o solo si la abres en la misma PC.
+Future<void> _vincularWeb(Ajustes ajustes) async {
+  final base = Uri.base;
+  final origen = base.origin;
+  final enlace = Uri.splitQueryString(base.fragment.startsWith('t=') ? base.fragment : '');
+  var token = enlace['t'] ?? '';
+  if (token.isEmpty && !ajustes.configurado) {
+    try {
+      final c = Conexion(ajustes);
+      token = await c.tokenLocal(origen);
+    } catch (_) {}
+  }
+  if (token.isNotEmpty) {
+    await ajustes.vincular(origen, token);
+  } else if (ajustes.configurado && ajustes.servidor != origen) {
+    await ajustes.vincular(origen, ajustes.token);
+  }
 }
 
 class HaloStackApp extends StatelessWidget {
@@ -44,8 +65,8 @@ class HaloStackApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final esquema = ColorScheme.fromSeed(seedColor: const Color(0xFF2E7D6B), brightness: Brightness.dark);
-    return WithForegroundTask(
-      child: MaterialApp(
+    return SegundoPlano.envolver(
+      MaterialApp(
         title: 'Halo Stack',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(colorScheme: esquema, useMaterial3: true),
@@ -72,7 +93,7 @@ class _InicioState extends State<Inicio> {
   @override
   void initState() {
     super.initState();
-    _enlaces = AppLinks().uriLinkStream.listen(_abrirEnlace);
+    if (!kIsWeb) _enlaces = AppLinks().uriLinkStream.listen(_abrirEnlace);
     widget.s.halo.addListener(_haloCambio);
     widget.s.conexion.addListener(_revisarVersion);
     if (!widget.s.ajustes.configurado) _pestana = 2;
@@ -105,7 +126,7 @@ class _InicioState extends State<Inicio> {
     if (widget.s.conexion.estado == EstadoConexion.conectado && widget.s.ajustes.llamadasPendientes.isNotEmpty) {
       unawaited(LlamadaPantalla.guardarPendientes(widget.s));
     }
-    if (_revisado || widget.s.conexion.estado != EstadoConexion.conectado) return;
+    if (kIsWeb || _revisado || widget.s.conexion.estado != EstadoConexion.conectado) return;
     _revisado = true;
     try {
       final info = await PackageInfo.fromPlatform();

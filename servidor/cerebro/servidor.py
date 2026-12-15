@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 import time
 
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from . import mantenimiento, proveedores
 from .asistente import Asistente
@@ -59,6 +59,15 @@ class Estado:
         self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos())
         self.habla = habla or Habla(cfg["voz"], cfg.carpeta)
         self.inicio = time.time()
+        self.clientes: set = set()  # telefono, web... (funcion para mandarle mensajes a cada uno)
+
+    async def avisar(self, que: str, excepto=None, **extra):
+        """Sincroniza: lo que pasa en un dispositivo se refleja al instante en los demas."""
+        for mandar in list(self.clientes):
+            if mandar is excepto:
+                continue
+            with contextlib.suppress(Exception):
+                await mandar({"t": "sync", "que": que, **extra})
 
 
 PAGINA_IMPORTAR = """<!doctype html><html lang="es"><meta charset="utf-8">
@@ -135,15 +144,25 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             return JSONResponse({"error": "red no permitida"}, status_code=403)
         # /app: descarga de la app Android (solo desde tus dispositivos de Tailscale)
         abiertas = request.url.path in ("/salud", "/app", "/app/version", "/app/HaloStack.apk") or (
-            request.url.path in ("/vincular", "/google", "/google/cliente", "/google/conectar", "/google/callback",
+            request.url.path in ("/vincular", "/vincular/datos", "/google", "/google/cliente", "/google/conectar", "/google/callback",
                                  "/google/desconectar") and ip in ("127.0.0.1", "::1", "testclient")) or (
             # enlaces de un solo uso (10 min) para bajar/subir la memoria desde el navegador del telefono
-            request.url.path.startswith("/memoria/x/"))
+            request.url.path.startswith("/memoria/x/")) or (
+            # la version web de la app (archivos publicos; los datos siguen pidiendo token)
+            request.url.path == "/web" or request.url.path.startswith("/web/"))
         if not abiertas:
             auth = request.headers.get("authorization", "")
             if not token_ok(auth.removeprefix("Bearer ").strip() or request.query_params.get("token")):
                 return JSONResponse({"error": "token invalido"}, status_code=401)
-        return await call_next(request)
+        respuesta = await call_next(request)
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and respuesta.status_code < 400:
+            ruta = request.url.path
+            que = ("memoria" if ruta.startswith(("/memorias", "/memoria", "/grafo")) else
+                   "config" if ruta.startswith(("/config", "/google")) else
+                   "chat" if ruta.startswith(("/llamada", "/historial")) else None)
+            if que:  # con la config va la parte publica (sin claves) para refrescar los modelos al instante
+                asyncio.create_task(estado.avisar(que, **(cfg.publico() if que == "config" else {})))
+        return respuesta
 
     # ------------------------------------------------------------------ basico
     @app.get("/salud")
@@ -549,6 +568,8 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
             async with envio:
                 await sock.send_text(json.dumps(d, ensure_ascii=False))
 
+        estado.clientes.add(enviar)
+
         async def atender(id_: str, pregunta: str, foto: bytes | None, origen: str, prov: str | None,
                           voz: bool = False):
             # con voz=True la PC tambien habla: cada frase se sintetiza (Kokoro) apenas se completa
@@ -573,6 +594,8 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
             try:
                 async for ev in estado.asistente.responder(pregunta, foto, origen, prov):
                     await enviar({**ev, "id": id_})
+                    if ev.get("t") == "fin":  # el chat de los otros dispositivos se actualiza
+                        asyncio.create_task(estado.avisar("chat", excepto=enviar, origen=origen))
                     if cola is not None:
                         if ev.get("t") == "delta":
                             for f in frases.agregar(ev["texto"]):
@@ -666,9 +689,34 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
         except WebSocketDisconnect:
             pass
         finally:
+            estado.clientes.discard(enviar)
             for tarea in trabajos.values():
                 tarea.cancel()
             with contextlib.suppress(Exception):
                 await asyncio.gather(*trabajos.values(), return_exceptions=True)
+
+    @app.get("/vincular/datos")
+    async def vincular_datos():
+        # solo en la misma PC (el guardia ya lo limita a 127.0.0.1): la web se conecta sola ahi
+        return {"token": cfg["servidor"]["token"]}
+
+    # ------------------------------------------------------------------ version web de la app
+    carpeta_web = cfg.carpeta / "web"
+
+    @app.get("/web")
+    async def web_raiz():
+        return RedirectResponse("/web/")
+
+    @app.get("/web/{ruta:path}")
+    async def web_archivo(ruta: str):
+        base = carpeta_web.resolve()
+        destino = (base / (ruta or "index.html")).resolve()
+        if not destino.is_relative_to(base) or not destino.is_file():
+            destino = base / "index.html"  # rutas internas de la app
+        if not destino.is_file():
+            return HTMLResponse("<p>La version web todavia no esta instalada. Corre el actualizador.</p>", 404)
+        cache = "no-cache" if destino.name in ("index.html", "flutter_bootstrap.js", "version.json") \
+            else "public, max-age=604800"
+        return FileResponse(destino, headers={"Cache-Control": cache})
 
     return app

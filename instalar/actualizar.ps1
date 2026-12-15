@@ -71,6 +71,15 @@ try {
         Ok "lista en http://<tu PC>:8765/app"
     }
 
+    $webNueva = Join-Path $origen "web\index.html"
+    if (Test-Path $webNueva) {
+        Paso "Version web de la app"
+        $webDestino = Join-Path $base "web"
+        robocopy (Join-Path $origen "web") $webDestino /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+        $global:LASTEXITCODE = 0  # robocopy usa 1-7 para "copiado bien"
+        Ok "lista en http://<tu PC>:8765/web"
+    }
+
     Copy-Item (Join-Path $PSScriptRoot "conectar-claude-pro.bat") (Join-Path $base "conectar-claude-pro.bat") -Force -ErrorAction SilentlyContinue
 
     Paso "Reiniciando el cerebro"
