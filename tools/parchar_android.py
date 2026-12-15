@@ -64,32 +64,128 @@ print("namespace:", ns)
 actividad = '''package %s
 
 import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterActivity(), SensorEventListener {
     private var silenciado = false
     private val flujos = intArrayOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_NOTIFICATION,
         AudioManager.STREAM_SYSTEM)
 
+    // ---- modo llamada: al pegar el telefono a la oreja la voz sale por el auricular (solo tu la oyes)
+    private var enLlamada = false
+    private var cerca = false
+    private var bloqueoPantalla: PowerManager.WakeLock? = null
+    private var canal: MethodChannel? = null
+    private val vigia = Handler(Looper.getMainLooper())
+    private val reafirmar = object : Runnable {
+        override fun run() {
+            if (!enLlamada) return
+            rutear()          // si otra parte del sistema cambio la salida, se corrige
+            vigia.postDelayed(this, 700)
+        }
+    }
+
+    private fun am() = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
     private fun silenciar(si: Boolean) {
         if (si == silenciado) return
-        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val dir = if (si) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
         for (f in flujos) {
-            try { am.adjustStreamVolume(f, dir, 0) } catch (e: Exception) { }
+            try { am().adjustStreamVolume(f, dir, 0) } catch (e: Exception) { }
         }
         silenciado = si
     }
 
+    @Suppress("DEPRECATION")
+    private fun rutear() {
+        val a = am()
+        try {
+            if (a.mode != AudioManager.MODE_IN_COMMUNICATION) a.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= 31) {
+                val tipo = if (cerca) AudioDeviceInfo.TYPE_BUILTIN_EARPIECE else AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                val actual = a.communicationDevice
+                if (actual?.type != tipo) {
+                    a.availableCommunicationDevices.firstOrNull { it.type == tipo }?.let { a.setCommunicationDevice(it) }
+                }
+            } else {
+                if (a.isSpeakerphoneOn == cerca) a.isSpeakerphoneOn = !cerca
+            }
+        } catch (e: Exception) { }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun modoLlamada(si: Boolean) {
+        if (si == enLlamada) return
+        enLlamada = si
+        val sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        if (si) {
+            cerca = false
+            sm.getDefaultSensor(Sensor.TYPE_PROXIMITY)?.let {
+                sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+            }
+            try {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                if (pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
+                    // apaga la pantalla junto a la oreja: la mejilla no toca botones
+                    bloqueoPantalla = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "halo:oreja")
+                        .apply { acquire(4 * 60 * 60 * 1000L) }
+                }
+            } catch (e: Exception) { }
+            rutear()
+            vigia.postDelayed(reafirmar, 700)
+        } else {
+            sm.unregisterListener(this)
+            vigia.removeCallbacks(reafirmar)
+            try { bloqueoPantalla?.let { if (it.isHeld) it.release() } } catch (e: Exception) { }
+            bloqueoPantalla = null
+            cerca = false
+            val a = am()
+            try {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    a.clearCommunicationDevice()
+                } else {
+                    a.isSpeakerphoneOn = false
+                }
+                a.mode = AudioManager.MODE_NORMAL
+            } catch (e: Exception) { }
+        }
+    }
+
+    override fun onSensorChanged(e: SensorEvent) {
+        val rango = e.sensor.maximumRange
+        val ahora = e.values[0] < minOf(5f, rango)   // cerca de la oreja
+        if (ahora != cerca) {
+            cerca = ahora
+            rutear()
+            canal?.invokeMethod("oreja", cerca)
+        }
+    }
+
+    override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/audio").setMethodCallHandler { call, result ->
+        canal = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/audio")
+        canal!!.setMethodCallHandler { call, result ->
             when (call.method) {
                 "silenciarPitidos" -> {
                     silenciar(call.argument<Boolean>("si") ?: false)
+                    result.success(true)
+                }
+                "modoLlamada" -> {
+                    modoLlamada(call.argument<Boolean>("si") ?: false)
                     result.success(true)
                 }
                 else -> result.notImplemented()
@@ -104,6 +200,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         silenciar(false)
+        modoLlamada(false)
         super.onDestroy()
     }
 }

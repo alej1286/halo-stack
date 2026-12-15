@@ -322,7 +322,7 @@ def test_migracion_config(tmp_path, monkeypatch):
     assert cfg["modelo"]["principal"] == "rapido"
     assert cfg["proveedores"]["local"]["contexto"] == 4096
     assert cfg["proveedores"]["rapido"]["modelo"] == "qwen3.5:4b"
-    assert Config()["version"] == 5
+    assert Config()["version"] == 6
     assert cfg["voz"]["whisper"] == "large-v3-turbo" and cfg["voz"]["dispositivo"] == "auto"
 
 
@@ -559,7 +559,7 @@ def test_google_solo_desde_la_pc(entorno):
                                                          "client_secret": "s3"}}).json()["ok"]
     r = c.get("/google/conectar", follow_redirects=False)
     assert r.status_code in (302, 307) and "accounts.google.com" in r.headers["location"]
-    assert "code_challenge" in r.headers["location"] and "gmail.compose" in r.headers["location"]
+    assert "code_challenge" in r.headers["location"] and "gmail.modify" in r.headers["location"]
     h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
     e = c.get("/google/estado", headers=h).json()
     assert e["conectada"] is False and e["client_id"] == "abc.apps.googleusercontent.com"
@@ -640,3 +640,129 @@ def test_voz_en_proceso_aparte(tmp_path, monkeypatch):
     h._proc.wait()
     assert len(asyncio.run(h.sintetizar("Otra vez"))) == 1600 and h.usar_proceso
     h.cerrar()
+
+
+def test_google_importa_cliente_de_descargas(tmp_path, monkeypatch):
+    from cerebro.google_cuenta import CuentaGoogle
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    (tmp_path / "Downloads").mkdir()
+    otro = tmp_path / "Downloads" / "client_secret_999-zzz.apps.googleusercontent.com.json"
+    otro.write_text('{"installed": {"client_id": "999-zzz.apps.googleusercontent.com", "client_secret": "x", '
+                    '"project_id": "otro-proyecto"}}')
+    g = CuentaGoogle(tmp_path / "halo")
+    assert g.estado()["client_id"] is None and otro.exists()  # otro proyecto: no se toca
+    f = tmp_path / "Downloads" / "client_secret_123-abc.apps.googleusercontent.com.json"
+    f.write_text('{"web": {"client_id": "123-abc.apps.googleusercontent.com", "client_secret": "s", '
+                 '"project_id": "halo-stack-517802"}}')
+    assert g.estado()["client_id"] == "123-abc.apps.googleusercontent.com"
+    assert not f.exists() and otro.exists() and (tmp_path / "halo" / "google" / "cliente.json").exists()
+
+    # descarga de Chrome a medio guardar (.tmp)
+    g2 = CuentaGoogle(tmp_path / "halo2")
+    t = tmp_path / "Downloads" / "a8f5.tmp"
+    t.write_text('{"web": {"client_id": "777-x.apps.googleusercontent.com", "client_secret": "s", '
+                 '"project_id": "halo-stack-517802"}}')
+    assert g2.estado()["client_id"] == "777-x.apps.googleusercontent.com" and t.exists()
+
+
+
+class OpenAIFalso(BaseHTTPRequestHandler):
+    """Gemini (API compatible con OpenAI): pide una herramienta en partes y luego responde; o da 429."""
+    pedidos: list = []
+    cuota_agotada = False
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        cuerpo = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        OpenAIFalso.pedidos.append(cuerpo)
+        if OpenAIFalso.cuota_agotada:
+            b = b'{"error": {"code": 429, "message": "Resource exhausted"}}'
+            self.send_response(429)
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        ultimo = cuerpo["messages"][-1]
+        if ultimo["role"] == "tool":
+            trozos = [{"content": "Segun la web, "}, {"content": "Solana sube."}]
+        else:  # pide buscar_web, con el nombre y los argumentos partidos en varios mensajes
+            trozos = [{"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "buscar_", "arguments": ""}}]},
+                      {"tool_calls": [{"index": 0, "function": {"name": "web", "arguments": '{"consulta": '}}]},
+                      {"tool_calls": [{"index": 0, "function": {"arguments": '"Solana hoy"}'}}]}]
+        for d in trozos:
+            self.wfile.write(f"data: {json.dumps({'choices': [{'delta': d}]})}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+def test_gemini_con_herramientas_y_respaldo_local(entorno):
+    cfg, est, c, _ = entorno
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), OpenAIFalso)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    g = cfg["proveedores"]["gemini"]
+    assert g["modelo"] == "gemini-3.5-flash" and g["usa_herramientas"]
+    g["url"] = f"http://127.0.0.1:{srv.server_port}"
+    est.cfg["modelo"]["buscar_siempre"] = False
+
+    # al poner la API key de Gemini pasa a ser el principal (antes era el local)
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    r = c.put("/config/proveedor/gemini", json={"api_key": "AIza-prueba-123456"}, headers=h).json()
+    assert r["principal"] == "gemini" and r["proveedores"]["gemini_pro"]["listo"]
+
+    buscadas = []
+
+    async def buscar(consulta, **_):
+        buscadas.append(consulta)
+        return "1. Solana sube 5%"
+
+    est.herramientas._buscar_web = buscar
+    with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
+        json.loads(ws.receive_text())
+        ws.send_text(json.dumps({"t": "pregunta", "id": "g1", "texto": "¿qué opinas de la cripto Solana?"}))
+        ev = recibir_hasta_fin(ws)
+    fin = ev[-1]
+    assert fin["proveedor"] == "gemini" and "Solana sube" in fin["texto"], ev
+    assert buscadas == ["Solana hoy"]
+    p2 = OpenAIFalso.pedidos[-1]
+    assert p2["messages"][-1]["role"] == "tool" and p2["messages"][-1]["tool_call_id"] == "c1"
+    assert p2["messages"][-2]["tool_calls"][0]["function"]["name"] == "buscar_web"
+    assert OpenAIFalso.pedidos[0]["reasoning_effort"] == "low" and OpenAIFalso.pedidos[0]["tools"]
+
+    # se acabo la cuota gratis de Gemini: responde el modelo local sin cortar
+    OpenAIFalso.cuota_agotada = True
+    with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
+        json.loads(ws.receive_text())
+        ws.send_text(json.dumps({"t": "pregunta", "id": "g2", "texto": "Hola"}))
+        ev = recibir_hasta_fin(ws)
+    assert ev[-1]["t"] == "fin" and ev[-1]["proveedor"] == "rapido", ev
+    OpenAIFalso.cuota_agotada = False
+    srv.shutdown()
+
+
+def test_memoria_sin_duplicados_por_acentos_y_union(entorno):
+    cfg, est, c, _ = entorno
+    m = est.mem
+    a = asyncio.run(m.agregar("El hijo del usuario se llama Lucas Pérez Gómez.", fijo=True))
+    assert asyncio.run(m.agregar("El hijo del usuario se llama Lucas Perez Gomez.")) is None  # acentos
+    # duplicados que ya estaban (por ejemplo de cuando no habia vectores): se unen
+    with m._lock:
+        m.db.execute("INSERT INTO recuerdos (creado, usado, texto, tipo, origen, fijo) VALUES (1,1,?,'hecho','usuario',0)",
+                     ("el hijo del usuario se llama lucas perez gomez.",))
+        m.db.execute("INSERT INTO recuerdos (creado, usado, texto, tipo, origen, fijo) VALUES (1,1,?,'hecho','usuario',0)",
+                     ("Ana es estilista.",))
+        m.db.execute("INSERT INTO recuerdos (creado, usado, texto, tipo, origen, fijo) VALUES (1,1,?,'hecho','usuario',0)",
+                     ("Ana es estilista!",))  # mismo significado (vector casi igual)
+        m.db.execute("INSERT INTO recuerdos (creado, usado, texto, tipo, origen, fijo) VALUES (1,1,?,'hecho','usuario',0)",
+                     ("Ana vive en Miami.",))  # otro dato: no se toca
+    antes = m.estadisticas()["recuerdos"]
+    asyncio.run(m.preparar())  # pone vectores y une repetidos
+    textos = [r["texto"] for r in m.listar(50, 0, None)]
+    assert m.estadisticas()["recuerdos"] == antes - 2
+    assert sum(t.startswith("Ana es estilista") for t in textos) == 1 and "Ana vive en Miami." in textos
+    assert sum("Gomez" in t or "Gómez" in t for t in textos) == 1
+    assert any(r["id"] == a and r["fijo"] for r in m.listar(50, 0, None))
+    assert m.estadisticas()["sin_vector"] == 0

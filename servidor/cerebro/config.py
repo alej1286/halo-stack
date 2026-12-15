@@ -18,7 +18,10 @@ INSTRUCCIONES = (
     "recuerdos. Si te pasan una foto, es lo que el usuario esta viendo ahora mismo."
 )
 
-VERSION_CONFIG = 5
+VERSION_CONFIG = 6
+
+# El mejor modelo gratis de Google segun ai.google.dev/gemini-api/docs/pricing (diciembre 2026)
+GEMINI_FLASH = "gemini-3.5-flash"
 
 # Reglas que el usuario pidio para todas las respuestas (texto suyo, sin cambios de fondo)
 REGLAS_VERDAD = """SIGUE ESTAS INSTRUCCIONES:
@@ -56,6 +59,7 @@ DEFAULTS: dict = {
         "instrucciones": INSTRUCCIONES,
         "reglas": REGLAS_VERDAD,     # reglas de verdad y fuentes del usuario (siempre se aplican)
         "buscar_siempre": True,      # preguntas de hechos: se verifican en internet antes de responder
+        "preferir_gemini": True,     # al poner la API key de Gemini pasa a ser el modelo principal
         "max_tokens": 700,
         "temperatura": 0.3,
     },
@@ -69,8 +73,14 @@ DEFAULTS: dict = {
                       "nombre": "Claude API"},
         "openai": {"tipo": "openai", "url": "https://api.openai.com/v1", "api_key": "", "modelo": "",
                    "nombre": "OpenAI"},
+        # Gemini gratis (Google AI Studio). Una sola API key sirve para los dos.
         "gemini": {"tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
-                   "api_key": "", "modelo": "", "nombre": "Google Gemini"},
+                   "api_key": "", "modelo": GEMINI_FLASH, "nombre": "Google Gemini 3.5 Flash (gratis)",
+                   "usa_herramientas": True, "razonamiento": "low"},
+        "gemini_pro": {"tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                       "api_key": "", "clave_de": "gemini", "modelo": "gemini-2.5-pro",
+                       "nombre": "Google Gemini 2.5 Pro (gratis, piensa mas y es mas lento)",
+                       "usa_herramientas": True},
         "groq": {"tipo": "openai", "url": "https://api.groq.com/openai/v1", "api_key": "", "modelo": "",
                  "nombre": "Groq (rapido, con nivel gratis)"},
         "openrouter": {"tipo": "openai", "url": "https://openrouter.ai/api/v1", "api_key": "", "modelo": "",
@@ -156,6 +166,16 @@ class Config:
             for nombre in ("local", "rapido"):
                 self.datos["proveedores"][nombre]["contexto"] = 4096
             self.datos["proveedores"]["local"]["nombre"] = DEFAULTS["proveedores"]["local"]["nombre"]
+        if desde < 6:
+            # v6: Gemini gratis listo para usar herramientas (correo, Drive, calendario, internet)
+            g = self.datos["proveedores"].setdefault("gemini", dict(DEFAULTS["proveedores"]["gemini"]))
+            if not g.get("modelo"):
+                g["modelo"] = GEMINI_FLASH
+            if g.get("nombre") in (None, "Google Gemini"):
+                g["nombre"] = DEFAULTS["proveedores"]["gemini"]["nombre"]
+            g.setdefault("usa_herramientas", True)
+            g.setdefault("razonamiento", "low")
+            self.datos["modelo"].setdefault("preferir_gemini", True)
         if desde < 5:
             # v5: reglas de verdad del usuario y verificacion en internet
             m = self.datos.setdefault("modelo", {})
@@ -196,6 +216,8 @@ class Config:
         for nombre, p in self.datos["proveedores"].items():
             if p.get("activado") is False:
                 continue
+            if p.get("clave_de") and not p.get("api_key"):  # usa la API key de otro (gemini_pro -> gemini)
+                p = {**p, "api_key": self.datos["proveedores"].get(p["clave_de"], {}).get("api_key", "")}
             if p["tipo"] in ("anthropic", "openai") and not p.get("api_key"):
                 continue
             if p["tipo"] == "openai" and not p.get("modelo"):
@@ -213,7 +235,8 @@ class Config:
         prov = {}
         for n, p in self.datos["proveedores"].items():
             q = {k: v for k, v in p.items() if k != "api_key"}
-            clave = p.get("api_key") or ""
+            clave = p.get("api_key") or (self.datos["proveedores"].get(p["clave_de"], {}).get("api_key", "")
+                                         if p.get("clave_de") else "")
             q["tiene_api_key"] = bool(clave) and p["tipo"] != "ollama"
             q["api_key_final"] = clave[-4:] if len(clave) > 8 else ""
             q["listo"] = n in self.proveedores_activos()
