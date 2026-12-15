@@ -136,7 +136,10 @@ class _InicioState extends State<Inicio> {
   void _aviso(Map<String, dynamic> d) {
     final titulo = d['titulo'] as String? ?? 'Aviso';
     final texto = d['texto'] as String? ?? '';
-    unawaited(SegundoPlano.avisar(titulo, texto.split('\n').first));
+    // notificacion propia con sonido; si la app es vieja o no hay permiso, la notificacion fija de Halo
+    unawaited(widget.s.telefono.notificar(titulo, texto).then((ok) {
+      if (!ok) SegundoPlano.avisar(titulo, texto.split('\n').first);
+    }));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text('$titulo\n${texto.split('\n').first}', maxLines: 3, overflow: TextOverflow.ellipsis),

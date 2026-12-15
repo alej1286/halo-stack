@@ -42,6 +42,7 @@ class _CelularTarjetaState extends State<CelularTarjeta> with WidgetsBindingObse
       'contactos': await Permission.contacts.isGranted,
       'notificaciones': especiales['notificaciones'] ?? false,
       'superponer': especiales['superponer'] ?? false,
+      'accesibilidad': especiales['accesibilidad'] ?? false,
     };
     if (!mounted) return;
     setState(() => _permisos = p);
@@ -88,6 +89,9 @@ class _CelularTarjetaState extends State<CelularTarjeta> with WidgetsBindingObse
             'WhatsApp y SMS que te llegan (en Android: activa "Halo Stack")'),
         _fila('superponer', Icons.open_in_new, 'Abrir apps desde Halo',
             'Waze, Maps o WhatsApp aunque la app este en segundo plano (activa "Halo Stack")'),
+        _fila('accesibilidad', Icons.touch_app_outlined, 'Controlar el celular',
+            'Halo usa apps por ti cuando se lo pides (Accesibilidad > Apps instaladas > Halo Stack). '
+                'Antes de enviar, pagar o borrar siempre te pregunta'),
       ]),
     );
   }

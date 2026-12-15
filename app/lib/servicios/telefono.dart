@@ -72,6 +72,17 @@ class TelefonoNativo {
     }
   }
 
+  /// Aviso de Halo como notificacion propia (con sonido).
+  Future<bool> notificar(String titulo, String texto) async {
+    if (!disponible) return false;
+    try {
+      await _canal.invokeMethod('notificar', {'titulo': titulo, 'texto': texto});
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> abrirAjuste(String cual) async {
     if (!disponible) return;
     try {
