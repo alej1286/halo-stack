@@ -1078,3 +1078,48 @@ def test_asistente_proactivo_correo_y_adjuntos(entorno, monkeypatch):
     assert aio.run(p.revisar_correo()) == []  # ya vistos: no repite
     hist = est.mem.historial(5)
     assert hist[0]["origen"] == "aviso" and "$250" in hist[0]["respuesta"]
+
+
+
+def test_adjuntos_de_correo_los_baja_el_codigo(entorno, monkeypatch):
+    import base64 as b64
+    from cerebro import documentos as docs_mod
+    cfg, est, c, _ = entorno
+    pdf = docs_mod.crear_pdf("# Factura 77\n\nAcme Logistics: total $250, vence el 30 de diciembre.")
+    pedidos = []
+
+    class Resp:
+        def __init__(self, d):
+            self._d = d
+
+        def json(self):
+            return self._d
+
+    async def api(metodo, url, params=None, **kw):
+        pedidos.append((metodo, url, params))
+        if url.endswith("/messages"):
+            return Resp({"messages": [{"id": "m9"}]})
+        if "/attachments/" in url:
+            return Resp({"data": b64.urlsafe_b64encode(pdf).decode()})
+        if url.endswith("/messages/m9"):
+            return Resp({"payload": {"headers": [{"name": "From", "value": "Acme <a@acme.com>"},
+                                                 {"name": "Subject", "value": "Factura"}],
+                                     "parts": [{"filename": "factura.pdf", "mimeType": "application/pdf",
+                                                "body": {"attachmentId": "x1", "size": len(pdf)}}]}})
+        if "upload/drive" in url:
+            return Resp({"webViewLink": "https://drive.google.com/file/d/z"})
+        if url.endswith("/files"):
+            return Resp({"files": [{"id": "carpeta"}]})
+        raise AssertionError(url)
+
+    est.google.api = api
+    monkeypatch.setattr(type(est.google), "conectada", property(lambda self: True))
+    tok = cfg["servidor"]["token"]
+    with c.websocket_connect(f"/ws?token={tok}") as ws:
+        json.loads(ws.receive_text())
+        ws.send_text(json.dumps({"t": "pregunta", "id": "g1", "texto": "Ábreme los adjuntos del correo de Acme"}))
+        ev = recibir_hasta_fin(ws)
+    assert "factura de Acme" in ev[-1]["texto"]
+    busqueda = [p for m, u, p in pedidos if u.endswith("/messages")][0]
+    assert busqueda["q"] == 'has:attachment from:"Acme"'
+    assert any("upload/drive" in u for _, u, _ in pedidos)

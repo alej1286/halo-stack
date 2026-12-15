@@ -15,6 +15,11 @@ from . import calculo, documentos, proveedores, selector
 from .herramientas import FRASES, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
 from .memoria import _clave, Memoria
 
+PIDE_ADJUNTOS = re.compile(r"\badjunt(o|os|a|as)\b.*\b(correo|mail|email|e-mail|gmail|mensaje)|"
+                           r"\b(correo|mail|email|gmail)\b.*\badjunt")
+DE_QUIEN = re.compile(r"\b(?:de|del)\s+(?!mi\b|mis\b|los\b|las\b|un\b|una\b|correo\b|adjunt)"
+                      r"([A-Za-z0-9@.\-]+(?:\s+[A-Z][A-Za-z0-9.\-]+)?)", re.U)
+
 DIAS = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
 
 ESTILO = {
@@ -136,6 +141,17 @@ class Asistente:
         if not pregunta and foto:
             pregunta = "¿Qué es esto?"
         formato = documentos.formato_pedido(pregunta)  # "hazme un pdf / word ..."
+        if (adjunto is None and not foto and self.herramientas is not None and self.herramientas.google.conectada
+                and PIDE_ADJUNTOS.search(plano(pregunta).lower())):
+            # "abre los adjuntos del correo de Acme": lo hace el codigo (fiable) y el modelo solo explica
+            yield {"t": "herramienta", "nombre": "gmail_adjuntos"}
+            yield {"t": "delta", "texto": "Bajo los adjuntos… "}
+            try:
+                adjunto, foto_adj = await self._adjuntos_de_correo(pregunta)
+                foto = foto or foto_adj
+            except Exception as e:
+                log.warning("[adjuntos] %s", e)
+                adjunto = {"nombre": "correo", "texto": f"(No se pudieron bajar los adjuntos: {e})"}
         self._doc = {"adjunto": adjunto, "formato": formato}
         ruta_foto = await asyncio.to_thread(self.mem.guardar_foto, foto) if foto else None
 
@@ -178,7 +194,7 @@ class Asistente:
         nombre, p = self.proveedor(proveedor)
         sabe_herr = p["tipo"] == "ollama" or bool(p.get("usa_herramientas"))
         usa_herr = self.herramientas is not None and sabe_herr
-        if (self.herramientas is not None and not sabe_herr and not foto
+        if (self.herramientas is not None and not sabe_herr and not foto and not adjunto and not formato
                 and ((self.herramientas.google.conectada and NECESITA_GOOGLE.search(pregunta))
                      or (self._con_telefono() and NECESITA_TELEFONO.search(pregunta)))):
             # correo, calendario o Drive: lo atiende un modelo local que sabe usar herramientas
@@ -273,6 +289,36 @@ class Asistente:
                 self._nombres = []
             self._nombres_ts = ahora
         return any(re.search(rf"\b{re.escape(n)}\b", p) for n in self._nombres)
+
+    async def _adjuntos_de_correo(self, pregunta: str) -> tuple[dict, bytes | None]:
+        """Busca el correo (el mas reciente con adjuntos, o de quien digas), baja sus adjuntos a Drive
+        (carpeta Halo Temporal) y devuelve su contenido como adjunto para el modelo."""
+        h = self.herramientas
+        consulta = "has:attachment"
+        m = DE_QUIEN.search(pregunta)
+        if m:
+            consulta += f' from:"{m.group(1).strip()}"'
+        r = await h.google.api("GET", f"{h.GMAIL}/messages", params={"q": consulta, "maxResults": 1})
+        ids = [x["id"] for x in r.json().get("messages", [])]
+        if not ids and m:  # quizas el nombre esta en el asunto y no en el remitente
+            r = await h.google.api("GET", f"{h.GMAIL}/messages",
+                                   params={"q": f"has:attachment {m.group(1).strip()}", "maxResults": 1})
+            ids = [x["id"] for x in r.json().get("messages", [])]
+        if not ids:
+            return {"nombre": "correo", "texto": f"(No encontre correos con adjuntos para: {consulta})"}, None
+        cab = (await h.google.api("GET", f"{h.GMAIL}/messages/{ids[0]}", params={
+            "format": "metadata", "metadataHeaders": ["From", "Subject", "Date"]})).json()
+        hd = {x["name"]: x["value"] for x in cab.get("payload", {}).get("headers", [])}
+        adj = await h.bajar_adjuntos(ids[0])
+        partes = [f"Correo de {hd.get('From', '?')} | Asunto: {hd.get('Subject', '')} | {hd.get('Date', '')}"]
+        foto = None
+        for a in adj:
+            partes.append(f"### Adjunto: {a['nombre']}\nDrive: {a['enlace']}\n"
+                          + (a["texto"][:12000] if a["texto"].strip() else "(imagen o escaneo: miralo en la imagen)"))
+            if a["imagen"] and not a["texto"].strip() and foto is None:
+                foto = a["imagen"]
+        nombres = ", ".join(a["nombre"] for a in adj) or "sin adjuntos"
+        return {"nombre": nombres, "texto": "\n\n".join(partes)}, foto
 
     @property
     def carpeta_documentos(self):
