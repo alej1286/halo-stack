@@ -59,6 +59,20 @@ Extra keys:
 | `google` | `true` | Enable Google tools (when an account is connected) |
 | `brave_api_key` | `""` | Optional Brave Search API key (more stable search) |
 
+## `[asistente]`
+
+Proactive alerts. All optional.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `vigilar_correo` | `true` | Check new mail and alert about important messages |
+| `cada_minutos` | `10` | How often to check |
+| `guardar_adjuntos` | `true` | Save attachments of new mail to the Drive folder *Halo Temporal* |
+| `resumen_manana` | `"07:30"` | Time of the daily summary (empty string to turn it off) |
+| `consulta` | `in:inbox newer_than:2d -category:promotions -category:social -category:forums` | Gmail search used to find new mail |
+
+`POST /asistente/revisar` checks mail immediately; `POST /asistente/resumen` sends the daily summary now.
+
 ## `[voz]`
 
 | Key | Default | Meaning |

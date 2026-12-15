@@ -86,6 +86,11 @@ class _ChatPantallaState extends State<ChatPantalla> {
       final lista = (r['conversaciones'] as List).reversed;
       final previos = <Mensaje>[];
       for (final m in lista) {
+        if (m['origen'] == 'aviso') {
+          // la PC aviso sola (correo importante, buenos dias): solo la tarjeta del asistente
+          previos.add(Mensaje(false, '${m['pregunta']}\n${m['respuesta']}', detalle: 'aviso'));
+          continue;
+        }
         final foto = m['foto'] as String?;
         previos.add(Mensaje(true, m['pregunta'] as String,
             fotoUrl: foto != null ? _c.urlFoto(foto) : null,

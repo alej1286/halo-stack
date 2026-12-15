@@ -89,6 +89,7 @@ class _InicioState extends State<Inicio> {
   int? _nuevaVersion;
   bool _revisado = false;
   StreamSubscription<Uri>? _enlaces;
+  StreamSubscription<Map<String, dynamic>>? _avisos;
 
   @override
   void initState() {
@@ -96,6 +97,7 @@ class _InicioState extends State<Inicio> {
     if (!kIsWeb) _enlaces = AppLinks().uriLinkStream.listen(_abrirEnlace);
     widget.s.halo.addListener(_haloCambio);
     widget.s.conexion.addListener(_revisarVersion);
+    _avisos = widget.s.conexion.avisos.listen(_aviso);
     if (!widget.s.ajustes.configurado) _pestana = 2;
   }
 
@@ -113,8 +115,22 @@ class _InicioState extends State<Inicio> {
         content: Text(ok ? 'Vinculado con tu PC. Conectando...' : 'Ese enlace no es de Halo Stack')));
   }
 
+  /// La PC avisa sola (correo importante, buenos dias): notificacion + mensaje en pantalla.
+  void _aviso(Map<String, dynamic> d) {
+    final titulo = d['titulo'] as String? ?? 'Aviso';
+    final texto = d['texto'] as String? ?? '';
+    unawaited(SegundoPlano.avisar(titulo, texto.split('\n').first));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('$titulo\n${texto.split('\n').first}', maxLines: 3, overflow: TextOverflow.ellipsis),
+      duration: const Duration(seconds: 6),
+      action: SnackBarAction(label: 'Ver', onPressed: () => setState(() => _pestana = 0)),
+    ));
+  }
+
   @override
   void dispose() {
+    _avisos?.cancel();
     _enlaces?.cancel();
     widget.s.halo.removeListener(_haloCambio);
     widget.s.conexion.removeListener(_revisarVersion);

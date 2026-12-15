@@ -76,7 +76,9 @@ Answers are shown on the glasses' display and saved in the same history.
 
 - Answer questions about you from memory ("¿cómo se llama la pediatra de mi hijo?").
 - Search the internet and answer current questions **with sources**; if it cannot verify something it says "No puedo confirmar esto".
-- **Gmail:** search and read mail, create **drafts** (it never sends), archive, mark as read/unread/starred.
+- **Gmail:** search and read mail, create drafts, archive, mark as read/unread/starred. Sending an email is prepared first and only goes out after you say "sí".
+- **Email attachments:** "ábreme los adjuntos del correo de Acme" downloads them into a Google Drive folder called **Halo Temporal**, reads them and explains what they are.
+- **Alerts (proactive):** every 10 minutes the PC checks new mail (not promotions or social). Important mail — something you were expecting, a bill, a payment, a delivery, an appointment, a deadline — becomes an alert in the chat and in the phone notification; its attachments are saved to *Halo Temporal*. Every morning (07:30 by default) you get a summary of your calendar, tasks and unread mail, built only from real data.
 - **Calendar:** show events; create events only **after you confirm**.
 - **Drive:** search and read files; create Google Docs and Sheets, append text or rows, create folders, move files. It never deletes.
 - **Tasks:** list, create and complete tasks.

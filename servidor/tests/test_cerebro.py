@@ -1011,3 +1011,70 @@ def test_documentos_leer_y_crear(entorno):
                                  "archivo": b64.b64encode(b"MZ").decode()}))
         assert recibir_hasta_fin(ws)[-1]["t"] == "error"
     assert any((cfg.carpeta / "adjuntos").glob("*factura.docx"))
+
+
+def test_asistente_proactivo_correo_y_adjuntos(entorno, monkeypatch):
+    import asyncio as aio
+    import base64 as b64
+    from cerebro import documentos as docs_mod
+    cfg, est, c, _ = entorno
+    pdf = docs_mod.crear_pdf("# Factura 77\n\nTotal a pagar: $250. Vence el 30 de diciembre.")
+    llamadas = []
+
+    class Resp:
+        def __init__(self, d):
+            self._d = d
+            self.text = json.dumps(d)
+
+        def json(self):
+            return self._d
+
+    def b64u(t):
+        return b64.urlsafe_b64encode(t if isinstance(t, bytes) else t.encode()).decode()
+
+    correos = {
+        "m1": {"id": "m1", "payload": {"headers": [{"name": "From", "value": "Acme <pagos@acme.com>"},
+                                                    {"name": "Subject", "value": "Factura de diciembre"}],
+                                       "mimeType": "multipart/mixed", "parts": [
+            {"mimeType": "text/plain", "body": {"data": b64u("Adjuntamos su factura.")}},
+            {"mimeType": "application/pdf", "filename": "factura.pdf",
+             "body": {"attachmentId": "a1", "size": len(pdf)}}]}},
+        "m2": {"id": "m2", "payload": {"headers": [{"name": "From", "value": "Tienda <promo@tienda.com>"},
+                                                    {"name": "Subject", "value": "50% de descuento"}],
+                                       "mimeType": "text/plain", "body": {"data": b64u("Compra ya")}}},
+    }
+    bandeja = {"messages": []}
+
+    async def api(metodo, url, **kw):
+        llamadas.append((metodo, url))
+        if url.endswith("/messages"):
+            return Resp(bandeja)
+        if "/attachments/" in url:
+            return Resp({"data": b64.urlsafe_b64encode(pdf).decode()})
+        if "/messages/" in url:
+            return Resp(correos[url.rsplit("/", 1)[1]])
+        if "upload/drive" in url:
+            return Resp({"id": "f1", "webViewLink": "https://drive.google.com/file/d/f1"})
+        if url.endswith("/files") and metodo == "GET":
+            return Resp({"files": [{"id": "carpeta1"}]})
+        raise AssertionError(url)
+
+    async def completar(prompt, max_tokens=400, formato=None):
+        if "Factura" in prompt and "$250" in prompt:
+            return json.dumps({"importante": True, "aviso": "Factura de Acme por $250, vence el 30 de diciembre.",
+                               "relacion": "esperabas la factura de Acme"})
+        return json.dumps({"importante": False, "aviso": ""})
+
+    est.google.api = api
+    monkeypatch.setattr(type(est.google), "conectada", property(lambda self: True))
+    est.asistente.completar = completar
+    p = est.proactivo
+    bandeja["messages"] = [{"id": "viejo"}]
+    assert aio.run(p.revisar_correo()) == []  # primera vez: solo marca lo que ya habia
+    bandeja["messages"] = [{"id": "m2"}, {"id": "m1"}, {"id": "viejo"}]
+    avisos = aio.run(p.revisar_correo())
+    assert len(avisos) == 1 and "$250" in avisos[0] and "Halo Temporal" in avisos[0]
+    assert any("upload/drive" in u for _, u in llamadas)
+    assert aio.run(p.revisar_correo()) == []  # ya vistos: no repite
+    hist = est.mem.historial(5)
+    assert hist[0]["origen"] == "aviso" and "$250" in hist[0]["respuesta"]

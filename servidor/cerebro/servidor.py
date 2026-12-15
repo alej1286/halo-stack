@@ -25,6 +25,7 @@ from .asistente import Asistente
 from .google_cuenta import CuentaGoogle, ErrorGoogle
 from .habla import Frases, Habla
 from .herramientas import Herramientas
+from .proactivo import Proactivo
 from .telefono import Telefono
 from .config import Config
 from .embeddings import Embeddings
@@ -59,6 +60,7 @@ class Estado:
         self.telefono = Telefono()
         self.herramientas = Herramientas(cfg, self.google, self.telefono)
         self.asistente = Asistente(cfg, self.mem, self.herramientas)
+        self.proactivo = Proactivo(self)
         self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos())
         self.habla = habla or Habla(cfg["voz"], cfg.carpeta)
         self.inicio = time.time()
@@ -126,7 +128,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                     print(f"[cerebro] aviso al calentar: {e!r}")
 
             tareas = [asyncio.create_task(calentar()),
-                      asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente))]
+                      asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente)),
+                      asyncio.create_task(estado.proactivo.programar())]
         yield
         for t in tareas:
             t.cancel()
@@ -281,6 +284,20 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         if ruta.parent != estado.mem.fotos.resolve() or not ruta.is_file():
             raise HTTPException(404, "no existe")
         return FileResponse(ruta, media_type="image/webp")
+
+    @app.post("/asistente/revisar")
+    async def asistente_revisar():
+        """Revisa el correo ya (sin esperar los 10 minutos) y devuelve los avisos nuevos."""
+        if not estado.google.conectada:
+            raise HTTPException(400, "Google no esta conectado")
+        avisos = await estado.proactivo.revisar_correo()
+        estado.proactivo._guardar()
+        return {"avisos": avisos}
+
+    @app.post("/asistente/resumen")
+    async def asistente_resumen():
+        await estado.proactivo.resumen_del_dia()
+        return {"ok": True}
 
     @app.get("/documentos/{nombre}")
     async def documento(nombre: str):

@@ -39,6 +39,10 @@ class Conexion extends ChangeNotifier {
   bool vozPc = false;
   final Set<String> _conVoz = {}; // pedidos con voz: terminan con audio_fin
   final _sync = StreamController<String>.broadcast();
+  final _avisos = StreamController<Map<String, dynamic>>.broadcast();
+
+  /// Avisos que la PC manda sola (correo importante, buenos dias...): {titulo, texto}.
+  Stream<Map<String, dynamic>> get avisos => _avisos.stream;
 
   /// Avisos de la PC cuando algo cambia en otro dispositivo: 'chat', 'memoria' o 'config'.
   Stream<String> get sincronizar => _sync.stream;
@@ -125,6 +129,10 @@ class Conexion extends ChangeNotifier {
       vozPc = d['voz_pc'] == true;
       estado = EstadoConexion.conectado;
       notifyListeners();
+      return;
+    }
+    if (t == 'aviso') {
+      _avisos.add(d);
       return;
     }
     if (t == 'sync') {

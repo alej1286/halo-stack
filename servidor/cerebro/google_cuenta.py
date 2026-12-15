@@ -186,9 +186,9 @@ class CuentaGoogle:
         self._guardar("token.json", t)
         return t["access_token"]
 
-    async def api(self, metodo: str, url: str, **kw) -> httpx.Response:
+    async def api(self, metodo: str, url: str, headers_extra: dict | None = None, **kw) -> httpx.Response:
         for intento in (1, 2):
-            h = {"Authorization": f"Bearer {await self._token()}"}
+            h = {"Authorization": f"Bearer {await self._token()}", **(headers_extra or {})}
             r = await self._http.request(metodo, url, headers=h, **kw)
             if r.status_code == 401 and intento == 1:
                 t = self._leer("token.json")

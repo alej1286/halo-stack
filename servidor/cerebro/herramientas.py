@@ -13,6 +13,7 @@ import asyncio
 import base64
 import ipaddress
 import json
+import os
 import re
 import socket
 import time
@@ -47,7 +48,11 @@ GOOGLE = [
        "newer_than:2d, subject:). Devuelve remitente, asunto, fecha, resumen e id.",
        {"consulta": {"type": "string", "description": "por ejemplo 'is:unread newer_than:1d'"},
         "cantidad": {"type": "integer", "description": "maximo de correos (1-10)"}}, ["consulta"]),
-    _f("gmail_leer", "Lee un correo completo por su id (de gmail_buscar).", {"id": {"type": "string"}}, ["id"]),
+    _f("gmail_leer", "Lee un correo completo por su id (de gmail_buscar). Dice si trae adjuntos.",
+       {"id": {"type": "string"}}, ["id"]),
+    _f("gmail_adjuntos", "Descarga los adjuntos de un correo (id de gmail_buscar), los guarda en la carpeta "
+       "'Halo Temporal' del Google Drive del usuario y devuelve su contenido para explicarlos.",
+       {"id": {"type": "string"}}, ["id"]),
     _f("gmail_borrador", "Crea un BORRADOR de correo en Gmail (no lo envia). Para responder, pasa responder_a con "
        "el id del correo original.",
        {"para": {"type": "string", "description": "correo del destinatario"}, "asunto": {"type": "string"},
@@ -127,7 +132,7 @@ TELEFONO = [
 ]
 
 FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar": "Reviso tu correo. ",
-          "gmail_leer": "", "gmail_borrador": "Preparo el borrador. ", "calendario_ver": "Reviso tu calendario. ",
+          "gmail_leer": "", "gmail_adjuntos": "Bajo los adjuntos. ", "gmail_borrador": "Preparo el borrador. ", "calendario_ver": "Reviso tu calendario. ",
           "calendario_crear": "", "drive_buscar": "Busco en tu Drive. ", "drive_leer": "",
           "drive_crear_documento": "Creo el documento. ", "drive_crear_hoja": "Creo la hoja. ",
           "tareas_ver": "Reviso tus tareas. ", "contactos_buscar": "Busco el contacto. ",
@@ -138,7 +143,7 @@ FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar":
 NECESITA_GOOGLE = re.compile(
     r"\b(correo|correos|e-?mail|gmail|bandeja|borrador|calendario|agenda|ag[eé]ndame|agendar|cita|citas|"
     r"reuni[oó]n|evento|drive|documento|documentos|archivo|archivos|carpeta|hoja de c[aá]lculo|hoja|sheets?|"
-    r"docs?|tarea|tareas|pendientes|contacto|contactos|tel[eé]fono de|n[uú]mero de)\b", re.I)
+    r"docs?|tarea|tareas|pendientes|contacto|contactos|tel[eé]fono de|n[uú]mero de|adjuntos?|attachments?)\b", re.I)
 
 
 # pedidos que se hacen con el celular (mensajes, llamadas, rutas, recordatorios)
@@ -226,7 +231,8 @@ class Herramientas:
             fn = getattr(self, "_" + nombre, None)
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
-            return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), 25)
+            plazo = 90 if nombre == "gmail_adjuntos" else 25
+            return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
         except ErrorGoogle as e:
             return f"No se pudo: {e}"
         except asyncio.TimeoutError:
@@ -314,8 +320,86 @@ class Herramientas:
         m = (await self.google.api("GET", f"{self.GMAIL}/messages/{id}", params={"format": "full"})).json()
         h = {x["name"]: x["value"] for x in m.get("payload", {}).get("headers", [])}
         cuerpo = self._texto_correo(m.get("payload", {})).strip()
+        adj = self.partes_adjuntas(m.get("payload", {}))
+        extra = (f"\n\nAdjuntos: {', '.join(a['nombre'] for a in adj)} (usa gmail_adjuntos para abrirlos)"
+                 if adj else "")
         return EXTERNO + (f"De: {h.get('From')}\nPara: {h.get('To')}\nFecha: {h.get('Date')}\n"
-                          f"Asunto: {h.get('Subject')}\n\n{cuerpo[:3000]}")
+                          f"Asunto: {h.get('Subject')}\n\n{cuerpo[:3000]}{extra}")
+
+    # ------------------------------------------------------------------ adjuntos -> Drive
+    @staticmethod
+    def partes_adjuntas(parte: dict) -> list[dict]:
+        """[{nombre, id_adjunto, tipo, tam}] de un mensaje de Gmail (recorre las partes anidadas)."""
+        out = []
+        nombre = parte.get("filename") or ""
+        cuerpo = parte.get("body", {}) or {}
+        if nombre and cuerpo.get("attachmentId"):
+            out.append({"nombre": nombre, "id_adjunto": cuerpo["attachmentId"],
+                        "tipo": parte.get("mimeType", ""), "tam": int(cuerpo.get("size") or 0)})
+        for p in parte.get("parts", []) or []:
+            out += Herramientas.partes_adjuntas(p)
+        return out
+
+    async def carpeta_temporal(self) -> str:
+        """Id de la carpeta 'Halo Temporal' en tu Drive (la crea la primera vez)."""
+        if getattr(self, "_carpeta_tmp", None):
+            return self._carpeta_tmp
+        r = await self.google.api("GET", self.DRIVE, params={
+            "q": "name = 'Halo Temporal' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+            "fields": "files(id)", "pageSize": 1})
+        f = r.json().get("files", [])
+        if f:
+            self._carpeta_tmp = f[0]["id"]
+        else:
+            r = await self.google.api("POST", self.DRIVE, params={"fields": "id"}, json={
+                "name": "Halo Temporal", "mimeType": "application/vnd.google-apps.folder"})
+            self._carpeta_tmp = r.json()["id"]
+        return self._carpeta_tmp
+
+    async def subir_a_drive(self, nombre: str, datos: bytes, tipo: str = "application/octet-stream") -> dict:
+        frontera = "halo" + base64.b16encode(os.urandom(8)).decode()
+        meta = json.dumps({"name": nombre, "parents": [await self.carpeta_temporal()]})
+        cuerpo = (f"--{frontera}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n"
+                  f"--{frontera}\r\nContent-Type: {tipo or 'application/octet-stream'}\r\n\r\n").encode() + datos + \
+            f"\r\n--{frontera}--".encode()
+        r = await self.google.api(
+            "POST", "https://www.googleapis.com/upload/drive/v3/files",
+            params={"uploadType": "multipart", "fields": "id,name,webViewLink"}, content=cuerpo,
+            headers_extra={"Content-Type": f"multipart/related; boundary={frontera}"}, timeout=60)
+        return r.json()
+
+    async def bajar_adjuntos(self, id: str, maximo: int = 5) -> list[dict]:
+        """Baja los adjuntos de un correo, los sube a 'Halo Temporal' y saca su texto.
+        Devuelve [{nombre, enlace, texto, imagen}]."""
+        from . import documentos
+        m = (await self.google.api("GET", f"{self.GMAIL}/messages/{id}", params={"format": "full"})).json()
+        lista = [a for a in self.partes_adjuntas(m.get("payload", {})) if a["tam"] <= 20_000_000][:maximo]
+        salida = []
+        for a in lista:
+            r = await self.google.api("GET", f"{self.GMAIL}/messages/{id}/attachments/{a['id_adjunto']}")
+            datos = base64.urlsafe_b64decode(r.json()["data"] + "==")
+            enlace = ""
+            try:
+                enlace = (await self.subir_a_drive(a["nombre"], datos, a["tipo"])).get("webViewLink", "")
+            except ErrorGoogle as e:
+                enlace = f"(no se pudo subir a Drive: {e})"
+            try:
+                texto, imagen = await asyncio.to_thread(documentos.leer, a["nombre"], datos)
+            except ValueError as e:
+                texto, imagen = str(e), None
+            salida.append({"nombre": a["nombre"], "enlace": enlace, "texto": texto, "imagen": imagen})
+        return salida
+
+    async def _gmail_adjuntos(self, id: str, **_) -> str:
+        adj = await self.bajar_adjuntos(id)
+        if not adj:
+            return "Ese correo no trae adjuntos."
+        partes = []
+        for a in adj:
+            contenido = a["texto"][:4000] if a["texto"].strip() else (
+                "(es una imagen o un escaneo sin texto)" if a["imagen"] else "(sin texto)")
+            partes.append(f"### {a['nombre']}\nGuardado en Drive (carpeta Halo Temporal): {a['enlace']}\n{contenido}")
+        return EXTERNO + "\n\n".join(partes)
 
     async def _gmail_borrador(self, cuerpo: str, para: str = "", asunto: str = "", responder_a: str = "",
                               **_) -> str:

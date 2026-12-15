@@ -58,6 +58,14 @@ class SegundoPlano {
     } catch (_) {}
   }
 
+  /// Muestra un aviso de la PC en la notificacion de Halo Stack (con la app en segundo plano).
+  static Future<void> avisar(String titulo, String texto) async {
+    try {
+      if (!await FlutterForegroundTask.isRunningService) return;
+      await FlutterForegroundTask.updateService(notificationTitle: titulo, notificationText: texto);
+    } catch (_) {}
+  }
+
   static Future<void> detener() async {
     _iniciado = false;
     try {
