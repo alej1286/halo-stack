@@ -179,7 +179,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
 
     @app.put("/config/principal")
     async def config_principal(datos: dict = Body(...)):
-        if datos.get("nombre") not in cfg.proveedores_activos():
+        if datos.get("nombre") != "auto" and datos.get("nombre") not in cfg.proveedores_activos():
             raise HTTPException(400, "ese proveedor no esta listo")
         cfg["modelo"]["principal"] = datos["nombre"]
         cfg.guardar()

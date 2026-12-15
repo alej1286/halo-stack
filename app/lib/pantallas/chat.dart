@@ -245,7 +245,8 @@ class _ChatPantallaState extends State<ChatPantalla> {
   Widget _selectorModelo() {
     final listos = _c.proveedoresListos;
     final actual = widget.s.ajustes.proveedor;
-    String nombre(String k) => ((_c.proveedores[k] as Map?)?['nombre'] ?? k).toString();
+    String nombre(String k) =>
+        k == 'auto' ? 'Automatico' : ((_c.proveedores[k] as Map?)?['nombre'] ?? k).toString();
     return PopupMenuButton<String>(
       tooltip: 'Modelo',
       initialValue: actual,

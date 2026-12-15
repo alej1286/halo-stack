@@ -270,6 +270,17 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       if (conectado)
         Card(
           child: Column(children: [
+            ListTile(
+              leading: Radio<String>(
+                value: 'auto',
+                groupValue: _c.principal,
+                onChanged: (v) => _principal('auto'),
+              ),
+              title: const Text('Automatico (recomendado)'),
+              subtitle: const Text('Elige solo el modelo segun la pregunta: charla y cosas tuyas con el local '
+                  '(rapido y privado); correo, Drive, noticias y preguntas dificiles con Gemini.'),
+              onTap: () => _principal('auto'),
+            ),
             for (final e in _c.proveedores.entries)
               ListTile(
                 leading: Radio<String>(

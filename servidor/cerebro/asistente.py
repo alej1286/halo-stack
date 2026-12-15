@@ -11,7 +11,7 @@ import unicodedata
 from datetime import datetime
 from typing import AsyncIterator
 
-from . import proveedores
+from . import proveedores, selector
 from .herramientas import FRASES, NECESITA_GOOGLE, NECESITA_INTERNET
 from .memoria import Memoria
 
@@ -105,6 +105,8 @@ class Asistente:
     def proveedor(self, nombre: str | None) -> tuple[str, dict]:
         activos = self.cfg.proveedores_activos()
         nombre = nombre or self.cfg["modelo"]["principal"]
+        if nombre == "auto":
+            nombre = selector.elegir("", activos)[0] or ""
         if nombre not in activos:
             if not activos:
                 raise proveedores.ErrorProveedor("No hay ningun modelo configurado.")
@@ -128,6 +130,11 @@ class Asistente:
             yield {"t": "fin", "texto": comando, "proveedor": "memoria", "ms": 0}
             return
 
+        tipo = None
+        if proveedor in (None, "", "auto") and (proveedor == "auto" or self.cfg["modelo"]["principal"] == "auto"):
+            # modo automatico: el modelo mas rapido y eficiente para esta pregunta
+            google = self.herramientas is not None and self.herramientas.google.conectada
+            proveedor, tipo = selector.elegir(pregunta, self.cfg.proveedores_activos(), origen, bool(foto), google)
         nombre, p = self.proveedor(proveedor)
         sabe_herr = p["tipo"] == "ollama" or bool(p.get("usa_herramientas"))
         usa_herr = self.herramientas is not None and sabe_herr
@@ -172,7 +179,7 @@ class Asistente:
         respuesta = "".join(partes).strip() or "No tengo respuesta para eso."
         ms = int((time.perf_counter() - t0) * 1000)
         self.mem.guardar_intercambio(pregunta, respuesta, origen, nombre, ruta_foto, ms)
-        yield {"t": "fin", "texto": respuesta, "proveedor": nombre, "ms": ms, "ms_primer": primer,
+        yield {"t": "fin", "texto": respuesta, "proveedor": nombre, "auto": tipo, "ms": ms, "ms_primer": primer,
                "ms_contexto": ms_contexto, "ms_busqueda": getattr(self, "ms_busqueda", 0)}
 
         self._ultima = time.monotonic()
