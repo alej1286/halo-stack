@@ -4,5 +4,6 @@ class SegundoPlano {
   static void preparar() {}
   static Future<void> iniciar() async {}
   static Future<void> detener() async {}
+  static Future<void> avisar(String titulo, String texto) async {}
   static Widget envolver(Widget hijo) => hijo;
 }
