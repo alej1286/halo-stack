@@ -1,0 +1,85 @@
+# API
+
+Base URL: `http://<pc>:8765` (inside Tailscale) or `http://127.0.0.1:8765` (on the PC).
+
+## Authentication
+
+Every endpoint requires the access token, either as `Authorization: Bearer <token>` or as `?token=<token>`, **except**:
+
+| Open path | Why |
+|---|---|
+| `GET /salud` | Health check |
+| `GET /app`, `/app/version`, `/app/HaloStack.apk` | Phone downloads the app |
+| `GET /web`, `/web/...` | Web app static files (the data calls still need the token) |
+| `/memoria/x/{code}` | One-time export/import links (10 minutes) |
+| `/vincular`, `/vincular/datos`, `/google`, `/google/cliente`, `/google/conectar`, `/google/callback`, `/google/desconectar` | **Only from the PC itself (127.0.0.1)**: pairing QR, local token for the web app, Google setup |
+
+## HTTP endpoints
+
+### Status and configuration
+| Method & path | Description |
+|---|---|
+| `GET /salud` | `{"ok": true, "version"}` |
+| `GET /estado` | Version, uptime, main model, providers (without keys), memory stats |
+| `PUT /config/principal` | `{"nombre": "auto" \| "<provider>"}` |
+| `PUT /config/proveedor/{nombre}` | Update `api_key`, `modelo`, `activado`, `url` |
+| `GET /modelos/{nombre}` | List the models a provider offers |
+| `POST /probar/{nombre}` | Send a test question to a provider |
+| `GET /config/voz`, `PUT /config/voz` | PC voice settings; GET also reports the device (GPU/CPU) and recent synthesis times |
+
+### Memory
+| Method & path | Description |
+|---|---|
+| `GET /memorias?q=&limite=&desde=&tipo=` | List or search (hybrid) memories |
+| `POST /memorias` | `{"texto", "fijo"?}` → `{"id"}` (`null` if it was a duplicate) |
+| `PUT /memorias/{id}` | Edit text and/or pin |
+| `DELETE /memorias/{id}` | Delete |
+| `GET /historial?limite=&antes=` | Conversation history |
+| `GET /fotos/{nombre}` | A stored photo |
+| `GET /memoria/estadisticas` | Counts, sizes, search time, graph stats, embedding errors |
+| `GET /memoria/grafo` | Knowledge graph for the map view |
+| `GET /memoria/vectores?q=` | 2D layout of memory vectors (optionally around a query) |
+| `GET /memoria/conocimiento`, `GET /memoria/entidad/{id}` | Entities and their relations |
+| `POST /memoria/enlazar` | Link pending memories to the graph now |
+| `GET /memoria/archivo` | Archived days |
+| `GET /memoria/exportar` | Download the full memory file |
+| `POST /memoria/importar?modo=combinar\|reemplazar` | Upload a memory file |
+| `POST /memoria/enlace` | Create a one-time export/import link |
+| `POST /mantenimiento` | Run maintenance now |
+
+### Calls, Google, app
+| Method & path | Description |
+|---|---|
+| `POST /llamada/fin` | `{"desde", "hasta"?}` summarize a call and extract facts |
+| `GET /google/estado` | Connected account, client id, requested scopes, missing permissions |
+| `POST /google/codigo` | `{"codigo", "correo"?}` server auth code from the phone's Google Sign-In |
+| `POST /google/desconectar_app` | Disconnect the Google account |
+| `GET /app/version` | Version of the APK the PC serves |
+
+Every successful `POST/PUT/PATCH/DELETE` on memory, config or Google paths sends a `sync` message to all connected clients.
+
+## WebSocket `/ws?token=<token>`
+
+JSON text messages, plus binary frames for microphone audio.
+
+### Client → brain
+| Message | Meaning |
+|---|---|
+| `{"t":"pregunta","id","texto","origen","proveedor"?,"voz"?,"foto"?}` | Ask a question. `origen`: `telefono`, `llamada`, `halo`, `web`. `proveedor`: a provider id, `auto`, or empty for the main model. `voz: true` returns synthesized audio |
+| `{"t":"audio_inicio","id","origen","proveedor"?,"voz"?}` then binary PCM (16 kHz, mono, 16-bit) then `{"t":"audio_fin","id"}` | Ask by voice |
+| `{"t":"decir","id","texto"}` | Synthesize a fixed phrase with the PC voice |
+| `{"t":"cancelar","id"}` | Cancel a running answer |
+| `{"t":"ping","id"}` | Keep-alive |
+
+### Brain → client
+| Message | Meaning |
+|---|---|
+| `{"t":"hola","version","voz_pc","principal","proveedores"}` | Sent on connect |
+| `{"t":"transcripcion","id","texto","incompleta"}` | What Whisper heard |
+| `{"t":"herramienta","id","nombre","args"}` | A tool is being used (e.g. web search) |
+| `{"t":"delta","id","texto"}` | Streaming answer text |
+| `{"t":"audio","id","n","tasa":24000,"texto","pcm"}` | One synthesized phrase (base64 16-bit PCM) |
+| `{"t":"audio_fin","id","n"}` | No more audio for this answer |
+| `{"t":"fin","id","texto","proveedor","auto","ms","ms_primer","ms_contexto","ms_busqueda"}` | Answer complete. `auto` = question type when automatic routing was used |
+| `{"t":"cancelado","id"}`, `{"t":"error","id","mensaje"}`, `{"t":"pong","id"}` | |
+| `{"t":"sync","que":"chat"\|"memoria"\|"config", ...}` | Something changed on another device. `config` includes the public provider list |

@@ -1,60 +1,60 @@
 # Halo Stack
 
-Tu asistente personal con **memoria en tu PC**, que usas desde el **telefono** (donde estes) y desde los **lentes Brilliant Labs Halo**.
+A private, self-hosted personal AI assistant. Your **memory lives on your own Windows PC**, you talk to it from an **Android app** (chat or hands-free voice calls), from a **web version** of the same app, and — when they arrive — from **Brilliant Labs Halo** smart glasses.
 
 ```
- Halo ──Bluetooth──► Telefono (app Halo Stack) ──Tailscale (gratis, cifrado)──► PC (cerebro)
-  boton, mic,          voz a texto, voz, chat,                                  modelo local en la GPU,
-  camara, pantalla     camara, decodifica audio                                 memoria SQLite, Whisper
+ Halo glasses ──Bluetooth──► Android app ──┐
+                                          ├──Tailscale (free, encrypted)──► PC "brain" (always on)
+ Any browser ─── web app (same UI) ───────┘                                 · local models on the GPU (Ollama)
+                                                                            · hybrid memory (SQLite: vectors + text + graph)
+                                                                            · speech-to-text (Whisper) + natural voice (Kokoro)
+                                                                            · optional cloud models (Gemini free tier, Claude Pro…)
+                                                                            · web search + Google (Gmail, Calendar, Drive, Tasks)
 ```
 
-## Partes
+## Highlights
 
-| Carpeta | Que es |
+- **Your data stays home.** Memories, conversations and photos are stored in one SQLite file on your PC. Google tokens never leave the PC.
+- **Fast.** Memory search takes ~1–2 ms; speech recognition on the GPU ~0.5 s; the PC voice speaks 5–10× faster than real time.
+- **Automatic model selection.** Each question is routed in under 1 ms to the best model for it: small talk and personal questions stay on the local model; email, Drive, news and hard questions go to Gemini (free tier); it falls back to the local model if a cloud model fails.
+- **Hybrid memory** (vectors + full-text + knowledge graph) that deduplicates, keeps the most detailed version, corrects itself when facts change, and keeps learning while you talk — including during voice calls.
+- **Truthful by design.** Answers about the world are checked on the internet first and cite their sources; if something can't be verified, the assistant says so.
+- **Voice calls** in Latin-American Spanish with barge-in, earpiece mode when the phone is at your ear, and automatic memories when you hang up.
+- **Synced everywhere.** The Android app and the web app are the same app; what you do on one appears instantly on the other.
+- **Free or almost free.** Local models, Tailscale, GitHub Actions builds and Gemini's free tier cost nothing. Optional: your Claude Pro subscription via Claude Code.
+
+## Documentation
+
+| Guide | What's inside |
 |---|---|
-| `servidor/` | El cerebro (Python). Corre siempre en la PC. |
-| `app/` | App Android (Flutter). Se compila sola en GitHub Actions. |
-| `instalar/` | `instalar.bat`: instala o actualiza el cerebro en Windows. |
+| [Installation](docs/INSTALLATION.md) | PC requirements, one-click installer, phone app, Tailscale, Google, Gemini, Claude Pro, updating, uninstalling |
+| [User guide](docs/USER_GUIDE.md) | Chat, voice calls, memory screens, settings, web app, glasses, voice commands |
+| [Architecture](docs/ARCHITECTURE.md) | Components, data flow, latency budget, design decisions |
+| [Memory](docs/MEMORY.md) | Storage format, hybrid retrieval, continuous learning, maintenance, export/import |
+| [Models & tools](docs/MODELS.md) | Providers, automatic routing, fallback, truth rules, web search and Google tools |
+| [Configuration](docs/CONFIGURATION.md) | Every setting in `config.toml` |
+| [API](docs/API.md) | HTTP endpoints and the WebSocket protocol |
+| [Security & privacy](docs/SECURITY.md) | Access token, network exposure, Google permissions, what is sent to the cloud |
+| [Development](docs/DEVELOPMENT.md) | Repository layout, tests, CI builds, releasing |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | Logs and fixes for common problems |
 
-## El cerebro (PC)
+## Repository layout
 
-- **Modelo local**: Qwen 3.5 9B en Ollama, cargado siempre en la GPU (RTX 4060, 8 GB) y sin modo "pensar", para responder rapido. Respuestas en streaming.
-- **Cualquier proveedor**: pon tu API key desde la app (Ajustes > Modelos): OpenAI, Anthropic, Gemini, Groq (tiene nivel gratis), OpenRouter, LM Studio.
-- **Claude Pro**: si Claude Code esta instalado y con sesion iniciada en la PC, aparece como un modelo mas. Usa los limites de tu suscripcion, solo para ti y desde tu PC.
-- **Memoria optimizada** (`~/HaloStack/memoria.db`):
-  - un solo archivo SQLite en modo WAL (rapido y resistente a cortes de luz);
-  - busqueda hibrida: vectores int8 en RAM + texto completo (FTS5), en milisegundos;
-  - los embeddings corren en el CPU para no quitarle VRAM al modelo;
-  - no guarda duplicados (refuerza el recuerdo existente);
-  - aprende sola solo cuando hablas de ti (filtro barato antes de gastar GPU);
-  - cada noche: resume por dia las conversaciones de mas de 60 dias, borra fotos de mas de 30 dias (guardadas en WebP de ~60 KB), compacta la base y guarda 3 respaldos.
-- **Seguridad**: solo acepta conexiones de esta PC y de tus dispositivos en Tailscale, y siempre con el token de vinculacion.
-- Arranca solo con Windows y se reinicia si se cae. Bitacora en `~/HaloStack/logs/`.
+| Folder | What it is |
+|---|---|
+| `servidor/` | The PC "brain" (Python 3.12, FastAPI). Runs all the time. |
+| `app/` | The Android app (Flutter). Also compiled to the web app. |
+| `instalar/` | Windows installer and updater (`instalar.bat`, `actualizar.bat`). |
+| `tools/` | Build helpers used by CI (Android patching). |
+| `docs/` | This documentation. |
+| `.github/workflows/` | CI: builds the APK and the web app on every code update. |
 
-## La app (telefono)
+> The code, comments and on-screen texts are in Spanish (the assistant talks Latin-American Spanish). The documentation is in English.
 
-- **Asistente**: texto, voz (reconocimiento en el propio telefono, rapido y gratis), fotos con la camara, eleccion de modelo, respuestas que se van escribiendo en vivo y lectura en voz alta opcional.
-- **Memoria**: buscar, agregar, editar, fijar y borrar recuerdos.
-- **Lentes Halo**: clic = hablar, doble clic = foto + pregunta, clic largo = siguiente pagina o borrar. El audio de los lentes se decodifica en el telefono (LC3) y Whisper lo transcribe en la PC.
-- Se mantiene conectada con la pantalla apagada (servicio en primer plano).
+## Status
 
-Por voz: *"recuerda que ..."* guarda algo tal cual; *"olvida lo de ..."* lo borra.
+Working: chat, voice calls, memory (hybrid + graph), automatic model routing, Gemini/Claude/local models, web search, Google account tools, web app with live sync. Pending: real-world testing with the Halo glasses (hardware not yet received).
 
-## Instalar
+## License
 
-1. **PC**: doble clic en `instalar\instalar.bat` (pide permiso de administrador una vez). Instala Python (uv), Ollama y el modelo, Tailscale, el arranque automatico, y abre la pagina con el codigo QR.
-2. **Telefono**: instala Tailscale desde Play Store e inicia sesion con la **misma cuenta** que en la PC. Instala el APK de Halo Stack (pestaña Releases de este repo).
-3. En la app: Ajustes > **Escanear codigo** y apunta al QR de la PC.
-
-Para actualizar el cerebro: vuelve a correr `instalar.bat` (no toca tu memoria).
-
-## Comandos utiles (PC)
-
-```
-cd %USERPROFILE%\HaloStack\cerebro-app
-uv run python -m cerebro vincular    # pagina con el QR
-uv run python -m cerebro estado      # memoria y modelos
-uv run python -m cerebro mantener    # optimizar la memoria ahora
-```
-
-Configuracion: `%USERPROFILE%\HaloStack\config.toml`.
+Personal project. No license granted for redistribution unless stated otherwise.

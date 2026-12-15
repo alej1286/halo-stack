@@ -27,7 +27,7 @@ SALUDO = re.compile(r"^(hola|oye|hey|buenas( tardes| noches)?|buenos dias|buen d
 CHARLA = re.compile(r"^(hola|buenas|buenos|gracias|ok|okay|vale|perfecto|genial|chao|adios|que tal|como estas|"
                     r"como andas|como te va|como vas|que haces|jaja|bien|muy bien|si|no|claro|dale|listo)\b")
 PERSONAL = re.compile(r"\b(mi|mis|me|yo|conmigo|recuerdas|te dije|te conte|sabes de mi|mio|mia|mi esposa|mi hijo|"
-                      r"mi familia|mi casa|mi trabajo|mis jefes|ana)\b")
+                      r"mi familia|mi casa|mi trabajo|mis jefes)\b")
 COMPLEJO = re.compile(r"\b(explica|explicame|por que|porque|como funciona|compara|comparame|diferencia|analiza|"
                       r"analizame|resume|resumeme|redacta|escribe|traduce|planifica|plan|estrategia|ventajas|"
                       r"desventajas|recomienda|recomiendame|codigo|programa|script|funcion|error|calcula|ecuacion|"

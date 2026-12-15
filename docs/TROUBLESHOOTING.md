@@ -1,0 +1,58 @@
+# Troubleshooting
+
+## Where to look
+
+| Log | Location |
+|---|---|
+| Brain | `%USERPROFILE%\HaloStack\logs\cerebro.log` |
+| Voice worker (Kokoro) | `%USERPROFILE%\HaloStack\kokoro\kokoro.log` |
+| Voice model setup | `%USERPROFILE%\HaloStack\voz.log`, `voz-errores.log` |
+| Library install | `%USERPROFILE%\HaloStack\uv.log`, `uv-errores.log` |
+| Last update | `%USERPROFILE%\HaloStack\actualizacion.log` |
+
+Useful checks on the PC: `http://127.0.0.1:8765/salud` (is the brain up?) and, with the token, `/estado`, `/memoria/estadisticas`, `/config/voz`.
+
+## The app says "Sin conexion"
+
+1. Is Tailscale on in the phone, logged into the same account as the PC?
+2. Is the PC on and awake? (The installer disables sleep on AC power; a laptop on battery may still sleep.)
+3. Open `http://127.0.0.1:8765/salud` on the PC. If it does not answer, run `instalar\actualizar.bat`, which restarts the brain.
+4. If you changed the token, pair the phone again (Settings > PC > Scan code).
+
+## Answers are slow
+
+- Check `/config/voz`: `dispositivo` should say **GPU (proceso aparte)** and synthesis times should be well below the audio length (e.g. `900 ms / 5.8 s`). If it says CPU, see `kokoro.log`.
+- In `/memoria/estadisticas`, `ms_busqueda` should be a few milliseconds and `sin_vector` should be 0. If `embeddings_error` appears, the embedding model failed (it is pinned to CPU; re-run the updater).
+- Questions that need the internet take longer by design (search first, then answer with sources).
+- Use **Automatic** mode: small talk goes to the fast local model.
+
+## The call cuts me off or interrupts
+
+- Increase the **pause** in the call options (0.6–3 s).
+- Turn off **Interrupt by voice** if background noise triggers it.
+- In earpiece mode, keep the phone close to the ear (the proximity sensor decides earpiece vs. speaker).
+
+## Memory search returns unrelated results
+
+- Check that `sin_vector` is 0 in `/memoria/estadisticas`; memories without vectors are only found by exact words. They are re-embedded automatically at startup and every night, or via **Optimize now**.
+- Duplicates are merged automatically at startup and every night.
+
+## Gemini stopped answering
+
+The free tier has daily limits. When it fails, the local model answers automatically. Check the key in Settings > Models > Google Gemini (**Test**).
+
+## Google: "falta un permiso" or the button does nothing
+
+- On the web, Google is connected from the phone (the state then syncs).
+- If the app shows **Grant new permissions**, tap it: a newer version requested additional access.
+- "esa API de Google no esta activada": enable the API in the Google Cloud project (see [Installation](INSTALLATION.md#7-google-account-tools-gmail-calendar-drive-tasks-contacts)).
+- New Android OAuth clients can take from a few minutes to a few hours to start working.
+
+## The web app shows "not installed"
+
+Run `instalar\actualizar.bat` with the `web\` folder from the latest release next to `instalar\` and `servidor\`.
+
+## Updater fails
+
+- `uv-errores.log` shows library problems; most are temporary download failures — run it again.
+- The PC must be unlocked for the updater window to run; the brain keeps working meanwhile.

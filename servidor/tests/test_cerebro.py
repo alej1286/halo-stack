@@ -427,7 +427,8 @@ def test_llamada_y_memorias_al_colgar(entorno):
             assert recibir_hasta_fin(ws)[-1]["t"] == "fin"
     sistema = PEDIDOS[-1]["messages"][0]["content"]
     assert "llamada de voz" in sistema and "espanol latino" in sistema
-    assert est.asistente._pendientes == []  # en llamada no se aprende turno por turno
+    # en llamada tambien se aprende mientras conversas (en las pausas largas), no solo al colgar
+    assert any("Sofía" in p for p, _ in est.asistente._pendientes)
     PEDIDOS.clear()
     r = c.post("/llamada/fin", json={"desde": desde}, headers=h).json()
     assert r["turnos"] == 3 and r["recuerdos_nuevos"] == 3 and "Orlando" in r["resumen"], r
@@ -817,6 +818,8 @@ def test_web_y_sincronizacion(entorno):
     (web / "main.dart.js").write_text("// app")
     assert "Halo web" in c.get("/web/").text and "Halo web" in c.get("/web/memoria").text
     assert c.get("/web/main.dart.js").headers["cache-control"].startswith("public")
+    (web / "canvaskit.wasm").write_bytes(b"\0asm")
+    assert c.get("/web/canvaskit.wasm").headers["content-type"] == "application/wasm"
     for ruta in ("/web/../config.toml", "/web/%2e%2e/config.toml", "/web/..%2fconfig.toml"):
         assert "[servidor]" not in c.get(ruta).text and "token =" not in c.get(ruta).text  # no sale de la carpeta
     assert c.get("/memorias").status_code == 401
@@ -832,3 +835,42 @@ def test_web_y_sincronizacion(entorno):
         ws.send_text(json.dumps({"t": "pregunta", "id": "s1", "texto": "Hola"}))
         recibir_hasta_fin(ws)
         assert json.loads(otro.receive_text()) == {"t": "sync", "que": "chat", "origen": "telefono"}
+
+
+
+def test_memoria_se_actualiza_sola(entorno):
+    """Lo que cambia se corrige (sin datos contradictorios), lo corto no borra detalle y la busqueda
+    por palabras ignora el relleno."""
+    cfg, est, c, _ = entorno
+    m, a = est.mem, est.asistente
+    viejo = asyncio.run(m.agregar("El usuario trabaja en Acme Logistics como recibidor."))
+    detalle = asyncio.run(m.agregar("Ana es estilista en Miami y tiene su propia compania."))
+    # lo dice el usuario pero con menos detalle: refuerza, no borra el detalle
+    asyncio.run(m.agregar("Ana es estilista en Miami y tiene su propia compania", origen="usuario"))
+    assert any("propia compania" in r["texto"] for r in m.listar(50, 0, None))
+
+    async def modelo_falso(prompt, max_tokens=400, formato=None):
+        assert formato == "json" and f"[{viejo}]" in prompt
+        return json.dumps({"hechos": ["El usuario tiene un perro llamado Max."],
+                           "corrige": [{"id": viejo, "texto": "El usuario ahora trabaja en Amazon como supervisor."},
+                                       {"id": 99999, "texto": "inventado"},
+                                       {"id": detalle, "texto": "Nada que ver con el tema."}]})
+
+    a.completar = modelo_falso
+    asyncio.run(a._aprender("ya no trabajo en Acme Logistics, ahora trabajo en Amazon de supervisor",
+                            "Entendido."))
+    textos = [r["texto"] for r in m.listar(50, 0, None)]
+    assert "El usuario ahora trabaja en Amazon como supervisor." in textos  # corregido, no duplicado
+    assert not any("Acme Logistics" in t for t in textos)
+    assert any("perro llamado Max" in t for t in textos)
+    assert any("propia compania" in t for t in textos)  # una correccion fuera de tema se ignora
+    # aprende tambien cuando nombras a alguien conocido (sin decir "mi")
+    a._nombres, a._nombres_ts = ["ana"], time.monotonic()
+    assert a._vale_aprender("Ana consiguio un local nuevo") and not a._vale_aprender("que hora es")
+    # busqueda por palabras: el relleno no trae resultados
+    assert m._palabras("del los que", 5) == []
+    # los datos fijados van en el mensaje fijo (cache del modelo), no se repiten en cada pregunta
+    asyncio.run(m.agregar("El usuario se llama Carlos.", fijo=True))
+    msgs = asyncio.run(a._contexto("¿cómo me llamo?", "telefono"))
+    assert "Datos fijos del usuario" in msgs[0]["content"] and "Carlos" in msgs[0]["content"]
+    assert "Carlos" not in msgs[-1]["content"]

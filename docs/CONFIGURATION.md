@@ -1,0 +1,94 @@
+# Configuration
+
+The brain's settings are in `%USERPROFILE%\HaloStack\config.toml`. Most of them can be changed from the app; edit the file only for advanced settings, then restart the brain (or run `actualizar.bat`).
+
+The file is versioned. When a new version adds settings, the brain migrates the file **once** and saves it, so your later choices are never overwritten.
+
+## `[servidor]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `puerto` | `8765` | HTTP/WebSocket port |
+| `token` | random | Access token required by the app and the API. Generated on first run. Changing it unpairs every device |
+| `acceso` | `"tailscale"` | Network mode (the firewall rule only admits the Tailscale range `100.64.0.0/10`) |
+
+## `[modelo]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `principal` | `"auto"` | Main model: `auto` (automatic routing) or a provider id |
+| `instrucciones` | (built in) | Base system instructions (personality, language) |
+| `reglas` | (user's truth rules) | Appended to every system prompt |
+| `buscar_siempre` | `true` | Verify factual questions on the internet before answering |
+| `preferir_gemini` | `true` | When a Gemini key is saved and the main model is a local one, switch the main model to Gemini (does not apply in `auto`) |
+| `max_tokens` | `700` | Maximum answer length |
+| `temperatura` | `0.3` | Lower = more precise, less creative |
+
+## `[proveedores.<id>]`
+
+Common keys: `tipo` (`ollama`, `openai`, `anthropic`, `claude_code`), `url`, `api_key`, `modelo`, `nombre`, `activado`.
+Extra keys:
+
+| Key | Applies to | Meaning |
+|---|---|---|
+| `contexto` | Ollama | Context window (4096 keeps it fast and in VRAM) |
+| `usa_herramientas` | OpenAI-compatible | The model may call tools (web, Google) |
+| `razonamiento` | OpenAI-compatible | `reasoning_effort` sent to the API (`low` for Gemini Flash); dropped automatically if a model rejects it |
+| `clave_de` | any | Reuse another provider's API key (`gemini_pro` uses `gemini`'s) |
+
+## `[memoria]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `embeddings` | `fastembed:sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Embedding model (`fastembed:` runs on CPU; `ollama:` uses Ollama) |
+| `recuerdos_por_pregunta` | `6` | Memories retrieved per question |
+| `minutos_de_contexto` | `45` | Minutes of recent conversation included in each prompt |
+| `aprender` | `true` | Learn facts from conversations in the background |
+| `pausa_para_aprender` | `8` | Seconds of quiet before learning in chat (calls wait 25 s) |
+| `dias_conversaciones` | `60` | After this, conversations are summarized per day and archived |
+| `dias_fotos` | `30` | After this, photos are reduced |
+| `lado_foto` / `lado_foto_vieja` | `1024` / `512` | Longest side (px) for new / old photos (WebP) |
+| `copias_seguridad` | `3` | Backups kept |
+| `hora_mantenimiento` | `3` | Hour of the nightly maintenance |
+
+## `[herramientas]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `internet` | `true` | Enable web search and page reading |
+| `google` | `true` | Enable Google tools (when an account is connected) |
+| `brave_api_key` | `""` | Optional Brave Search API key (more stable search) |
+
+## `[voz]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `whisper` | `large-v3-turbo` | Speech-to-text model on the GPU |
+| `whisper_cpu` | `small` | Fallback model on the CPU |
+| `dispositivo` | `auto` | `auto`, `cuda` or `cpu` |
+| `idioma` | `es` | Recognition language |
+| `beam` | `1` | Beam size (1 = fastest) |
+| `vad` | `false` | Extra voice-activity filter in Whisper (the phone already detects speech) |
+| `voz_pc` | `true` | Natural PC voice (Kokoro) in calls |
+| `kokoro_voz` | `ef_dora` | `ef_dora`, `em_alex`, `em_santa` |
+| `velocidad` | `1.05` | Speech speed |
+| `habla_proceso` | `true` on Windows | Run Kokoro in a separate process (needed for GPU speed) |
+
+## Data folder
+
+`%USERPROFILE%\HaloStack\`
+
+| Path | Content |
+|---|---|
+| `config.toml` | Settings (contains API keys and the token: keep private) |
+| `memoria.db` (+ `-wal`, `-shm`) | Memory database |
+| `fotos\` | Photos (WebP) |
+| `respaldos\` | Nightly backups |
+| `google\` | Google OAuth client and token (private) |
+| `kokoro\` | Voice model files and `kokoro.log` |
+| `logs\cerebro.log` | Brain log |
+| `voz.log`, `uv.log`, `actualizacion.log` | Installer/updater logs |
+| `app\` | APK served to the phone |
+| `web\` | Web app served at `/web` |
+| `cerebro-app\` | The brain's code and Python environment |
+| `claude-pro\` | Separate Claude Code configuration for the Pro subscription |
