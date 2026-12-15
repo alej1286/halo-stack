@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import secrets
 import time
@@ -183,6 +184,8 @@ class CuentaGoogle:
             raise ErrorGoogle("Google pidio volver a conectar la cuenta (http://127.0.0.1:8765/google)")
         n = r.json()
         t.update(access_token=n["access_token"], vence=time.time() + int(n.get("expires_in", 3600)) - 60)
+        if n.get("scope"):  # los permisos que Google de verdad dio (para avisar si falta alguno)
+            t["permisos"] = n["scope"]
         self._guardar("token.json", t)
         return t["access_token"]
 
@@ -195,12 +198,17 @@ class CuentaGoogle:
                 t["vence"] = 0
                 self._guardar("token.json", t)
                 continue
+            if r.status_code == 403:
+                logging.getLogger("cerebro").warning("[google] %s %s -> 403 %s", metodo, url.split("?")[0],
+                                                     r.text[:400].replace("\n", " "))
             if r.status_code == 403 and "insufficient" in r.text.lower():
                 raise ErrorGoogle("falta un permiso de Google: en la app toca Ajustes > Cuentas de Google > "
                                   "Dar permisos nuevos")
             if r.status_code == 403 and ("has not been used" in r.text or "is disabled" in r.text):
                 raise ErrorGoogle("esa API de Google no esta activada en el proyecto Halo Stack")
             if r.status_code >= 400:
+                logging.getLogger("cerebro").warning("[google] %s %s -> %s %s", metodo, url.split("?")[0],
+                                                     r.status_code, r.text[:400].replace("\n", " "))
                 raise ErrorGoogle(f"Google {r.status_code}: {r.text[:200]}")
             return r
         raise ErrorGoogle("Google no acepto el acceso")

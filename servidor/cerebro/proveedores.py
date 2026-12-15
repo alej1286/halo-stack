@@ -118,6 +118,20 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
         if r2 := limpiar.resto():
             texto.append(r2)
             yield r2
+        dicho = "".join(texto).rstrip()
+        if not llamadas and esquemas and ronda in (1, 2) and not dicho:
+            # despues de usar una herramienta no dijo nada: se le pide la respuesta
+            msgs.append({"role": "user", "content": "(Responde ahora al usuario con lo que encontraste.)"})
+            esquemas = []
+            continue
+        if (not llamadas and esquemas and ronda < 2 and dicho
+                and not __import__("re").search(r"[.!?…:)\]\"»*`\d]$", dicho)):
+            # el modelo local a veces corta la frase justo cuando iba a usar otra herramienta:
+            # se le pide que siga (y que use la herramienta si la necesita)
+            msgs.append({"role": "assistant", "content": dicho})
+            msgs.append({"role": "user", "content": "(Sigue exactamente donde te quedaste. Si necesitas una "
+                                                    "herramienta para terminar, usala ahora.)"})
+            continue
         if not llamadas:
             return
         msgs.append({"role": "assistant", "content": "".join(texto), "tool_calls": llamadas})
