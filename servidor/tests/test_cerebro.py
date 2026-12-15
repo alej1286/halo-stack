@@ -623,3 +623,20 @@ def test_voz_de_la_pc_frase_por_frase(entorno):
     assert audios and audios[0]["n"] == 0 and audios[0]["tasa"] == 24000
     assert eventos[-1]["n"] == len(audios)
     assert [e["t"] for e in eventos].index("fin") < len(eventos) - 1  # el texto llega antes que el final del audio
+
+
+def test_voz_en_proceso_aparte(tmp_path, monkeypatch):
+    # Kokoro en su propio proceso (Windows): arranca, sintetiza y se recupera si el proceso muere
+    from cerebro.habla import Habla
+    monkeypatch.setenv("HALO_HABLA_FALSA", "1")
+    (tmp_path / "kokoro").mkdir()
+    for n in ("kokoro-v1.0.onnx", "voices-v1.0.bin"):
+        (tmp_path / "kokoro" / n).write_bytes(b"x")
+    h = Habla({"voz_pc": True, "habla_proceso": True}, tmp_path)
+    asyncio.run(h.precargar())
+    assert h.usar_proceso and "proceso aparte" in h.dispositivo
+    assert len(asyncio.run(h.sintetizar("Hola"))) == 800
+    h._proc.kill()
+    h._proc.wait()
+    assert len(asyncio.run(h.sintetizar("Otra vez"))) == 1600 and h.usar_proceso
+    h.cerrar()

@@ -29,15 +29,35 @@ class _GoogleTarjetaState extends State<GoogleTarjeta> {
   Future<void> _cargar() async {
     try {
       final e = await widget.c.get('/google/estado');
-      if (mounted) setState(() => _estado = Map<String, dynamic>.from(e as Map));
+      if (mounted) {
+        setState(() {
+          _estado = Map<String, dynamic>.from(e as Map);
+          _error = null;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     }
   }
 
   Future<void> _conectar() async {
+    await _cargar(); // por si el registro en Google se hizo despues de abrir esta pantalla
+    if (_estado == null) return; // sin conexion con la PC: el error ya se muestra en la tarjeta
     final clientId = _estado?['client_id'] as String?;
-    if (clientId == null || clientId.isEmpty) return;
+    if (clientId == null || clientId.isEmpty) {
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Falta un paso en la PC'),
+          content: const Text('Google solo muestra la lista de cuentas a apps registradas. Halo todavia no '
+              'esta registrada en Google Cloud (se hace una sola vez desde la PC). En cuanto lo este, este '
+              'boton abrira la lista de cuentas de Google de tu telefono, sin escribir contrasena.'),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Entendido'))],
+        ),
+      );
+      return;
+    }
     final alcances = List<String>.from((_estado?['alcances'] as List?) ?? const []);
     setState(() {
       _ocupado = true;
@@ -101,16 +121,15 @@ class _GoogleTarjetaState extends State<GoogleTarjeta> {
                   ? 'Conectado: ${e['correo'] ?? 'tu cuenta'}. Halo puede leer correo, crear borradores (nunca envia), '
                       'ver y agendar en el calendario (te pregunta antes) y buscar en Drive.'
                   : hayCliente
-                      ? 'Usa la cuenta de Google que tienes en este telefono.'
-                      : 'Falta un paso en la PC: abre http://127.0.0.1:8765/google y carga el cliente de Google.'),
+                      ? 'Elige la cuenta de Google que tienes en este telefono.'
+                      : 'Falta registrar Halo en Google (un paso en la PC).'),
         ),
         if (_error != null && e != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
           ),
-        if (e != null && hayCliente)
-          Padding(
+        Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: Row(children: [
               if (!conectada)
@@ -119,7 +138,7 @@ class _GoogleTarjetaState extends State<GoogleTarjeta> {
                   icon: _ocupado
                       ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                       : const Icon(Icons.login),
-                  label: const Text('Conectar con la cuenta de este telefono'),
+                  label: const Text('Continuar con Google'),
                 ),
               if (conectada)
                 OutlinedButton(onPressed: _ocupado ? null : _desconectar, child: const Text('Desconectar')),
