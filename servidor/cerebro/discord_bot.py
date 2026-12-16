@@ -134,10 +134,14 @@ class Discord:
         for m in reversed(msgs):
             cuando = datetime.fromisoformat(m["timestamp"].replace("Z", "+00:00")).astimezone()
             autor = (m.get("author") or {}).get("global_name") or (m.get("author") or {}).get("username", "?")
-            texto = (m.get("content") or "").strip() or ("[adjunto]" if m.get("attachments") else "[sin texto]")
+            texto = (m.get("content") or "").strip() or ("[adjunto]" if m.get("attachments") else
+                                                         "[aviso de Discord]" if m.get("type", 0) not in (0, 19) else "[sin texto]")
             lineas.append(f"- {cuando:%d/%m %H:%M} {autor}: {texto[:500]}")
         cabeza = f"#{c['nombre']} ({c['servidor']}), ultimos {len(lineas)} mensajes:"
-        if msgs and all(not (m.get("content") or "").strip() for m in msgs if not m.get("attachments")):
+        # mensajes normales de personas (los avisos del sistema, como "X se unio", no traen texto nunca)
+        de_personas = [m for m in msgs if m.get("type", 0) in (0, 19) and not (m.get("author") or {}).get("bot")
+                       and not m.get("attachments") and not m.get("embeds")]
+        if len(de_personas) >= 3 and all(not (m.get("content") or "").strip() for m in de_personas):
             cabeza += (" (los mensajes llegan vacios: activa 'Message Content Intent' en el portal de "
                        "Discord, seccion Bot)")
         return cabeza + "\n" + ("\n".join(lineas) or "(sin mensajes)")
@@ -191,9 +195,12 @@ class Discord:
                 if viejo or len(msgs) < 100:
                     break
         donde = ", ".join(sorted({c["servidor"] for c in lista}))
+        nota = (f" Tu bot solo puede leer estos servidores: {', '.join(servidores)}. Otros servidores (por ejemplo "
+                "una comunidad donde no eres administrador, como la de Brilliant Labs) no se pueden leer con el bot; "
+                "si el usuario se refiere a uno de esos, diselo claro.")
         if not hallados:
             return (f"No encontre \"{texto}\" en {leidos} mensajes de los ultimos {dias} dias "
-                    f"(servidores donde esta tu bot: {donde}).")
+                    f"(servidores donde esta tu bot: {donde})." + nota)
         hallados.sort(key=lambda x: x[0])
         return (f"Encontre {len(hallados)} mensajes con \"{texto}\" (revise {leidos} mensajes en: {donde}):\n"
                 + "\n".join(h[1] for h in hallados[-25:]))
