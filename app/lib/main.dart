@@ -86,7 +86,7 @@ class Inicio extends StatefulWidget {
   State<Inicio> createState() => _InicioState();
 }
 
-class _InicioState extends State<Inicio> {
+class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   int _pestana = 0;
   bool _revisado = false;
   StreamSubscription<Uri>? _enlaces;
@@ -99,6 +99,7 @@ class _InicioState extends State<Inicio> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (!kIsWeb) _enlaces = AppLinks().uriLinkStream.listen(_abrirEnlace);
     widget.s.halo.addListener(_haloCambio);
     widget.s.conexion.addListener(_revisarVersion);
@@ -148,8 +149,15 @@ class _InicioState extends State<Inicio> {
     ));
   }
 
+  /// Al volver a la app (o despertar el celular) se comprueba al instante que la PC sigue al otro lado.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState estado) {
+    if (estado == AppLifecycleState.resumed) unawaited(widget.s.conexion.comprobar());
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _avisos?.cancel();
     _sync?.cancel();
     _acciones?.cancel();

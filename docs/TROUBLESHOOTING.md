@@ -56,3 +56,10 @@ Run `instalar\actualizar.bat` with the `web\` folder from the latest release nex
 
 - `uv-errores.log` shows library problems; most are temporary download failures — run it again.
 - The PC must be unlocked for the updater window to run; the brain keeps working meanwhile.
+
+
+## The phone chat stays "thinking" forever
+
+Since app 24 this cannot happen silently: the app checks the connection every 10 seconds, resends a question that got no answer (up to 2 times) and, if the PC still does not answer, shows "No pude llegar a tu PC. Revisa que Tailscale este encendido en el celular." When you come back to the app it checks the connection within 3 seconds.
+
+On the PC, `logs/cerebro.log` shows every connection (`[ws] conectado/desconectado`), every question (`[pregunta]`) and every answer (`[respuesta] proveedor tipo ms`). If a question does not appear there, it never reached the PC.
