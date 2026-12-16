@@ -3,7 +3,7 @@ name: Compilar APK
 on:
   push:
     branches: [main]
-    paths: ["app/**", "tools/**"]
+    paths: ["app/**", "tools/**", ".github/workflows/apk.yml"]
   workflow_dispatch:
 
 permissions:
