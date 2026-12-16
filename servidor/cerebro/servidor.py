@@ -200,6 +200,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     @app.get("/estado")
     async def estado_get():
         return {"version": VERSION, "activo_desde": estado.inicio, **cfg.publico(),
+                "en_linea": len(estado.clientes), "celular_conectado": estado.telefono.conectado,
                 "memoria": estado.mem.estadisticas(),
                 "voz": getattr(estado.whisper, "descripcion", ""),
                 "ultimo_mantenimiento": estado.mem.meta("ultimo_mantenimiento")}
@@ -714,9 +715,12 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
         ip = sock.client.host if sock.client else ""
         if not ip_permitida(ip, cfg["servidor"].get("acceso", "tailscale")) or not token_ok(
                 sock.query_params.get("token")):
+            log.warning("[ws] rechazado %s (%s)", ip, "token" if ip_permitida(
+                ip, cfg["servidor"].get("acceso", "tailscale")) else "red no permitida")
             await sock.close(code=4401)
             return
         await sock.accept()
+        log.info("[ws] conectado %s (%d en linea)", ip, len(estado.clientes) + 1)
         envio = asyncio.Lock()
         trabajos: dict[str, asyncio.Task] = {}
         audio: dict = {}
@@ -758,6 +762,8 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                         foto = imagen_a  # escaneado o foto: el modelo lo "ve"
                     adjunto = {"nombre": nombre_a, "texto": texto_a}
                 async for ev in estado.asistente.responder(pregunta, foto, origen, prov, adjunto):
+                    if ev.get("t") == "fin":
+                        log.info("[respuesta] %s %s %s ms", ev.get("proveedor"), ev.get("auto") or "", ev.get("ms"))
                     await enviar({**ev, "id": id_})
                     if ev.get("t") == "fin":  # el chat de los otros dispositivos se actualiza
                         asyncio.create_task(estado.avisar("chat", excepto=enviar, origen=origen))
@@ -818,6 +824,8 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                 t, id_ = d.get("t"), str(d.get("id", ""))
                 foto = base64.b64decode(d["foto"]) if d.get("foto") else None
                 if t == "pregunta":
+                    log.info("[pregunta] %s %s: %s", ip, d.get("origen", "telefono"),
+                             str(d.get("texto", ""))[:80].replace("\n", " "))
                     archivo = None
                     if d.get("archivo"):
                         archivo = (Path(str(d.get("archivo_nombre") or "archivo")).name[:120],
@@ -868,6 +876,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
             pass
         finally:
             estado.clientes.discard(enviar)
+            log.info("[ws] desconectado %s", ip)
             estado.telefono.quitar(enviar)
             for tarea in trabajos.values():
                 tarea.cancel()

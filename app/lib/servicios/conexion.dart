@@ -54,6 +54,12 @@ class Conexion extends ChangeNotifier {
   /// Avisos de la PC cuando algo cambia en otro dispositivo: 'chat', 'memoria' o 'config'.
   Stream<String> get sincronizar => _sync.stream;
   final Map<String, StreamController<Evento>> _pendientes = {};
+  // Preguntas enviadas que todavia no recibieron nada: si la conexion estaba muerta (cambio de red,
+  // celular dormido) se vuelven a mandar solas al reconectar, en vez de esperar para siempre.
+  final Map<String, Map<String, dynamic>> _sinRespuesta = {};
+  final Map<String, int> _reenvios = {};
+  final Map<String, Timer> _vigias = {};
+  DateTime _ultimoRecibido = DateTime.now();
 
   List<MapEntry<String, dynamic>> get proveedoresListos =>
       proveedores.entries.where((e) => (e.value as Map)['listo'] == true).toList();
@@ -93,8 +99,15 @@ class Conexion extends ChangeNotifier {
       _sub = canal.stream.listen(_recibir, onDone: _caido, onError: (_) => _caido(), cancelOnError: true);
       _intentos = 0;
       error = null;
+      _ultimoRecibido = DateTime.now();
       _latido?.cancel();
-      _latido = Timer.periodic(const Duration(seconds: 25), (_) => _enviar({'t': 'ping', 'id': 'latido'}));
+      _latido = Timer.periodic(const Duration(seconds: 10), (_) {
+        if (DateTime.now().difference(_ultimoRecibido) > const Duration(seconds: 25)) {
+          _forzarReconexion(); // la PC no contesta ni el latido: conexion muerta
+          return;
+        }
+        _enviar({'t': 'ping', 'id': 'latido'});
+      });
     } catch (e) {
       error = 'No llego a la PC: ${e.toString().split('\n').first}';
       _caido();
@@ -103,19 +116,66 @@ class Conexion extends ChangeNotifier {
 
   void _caido() {
     _latido?.cancel();
+    final viejo = _sub;
+    _sub = null;
+    unawaited(viejo?.cancel());
+    unawaited(_canal?.sink.close());
     _canal = null;
     if (estado == EstadoConexion.sinConfigurar) return;
     estado = EstadoConexion.desconectado;
-    for (final c in _pendientes.values) {
-      c.add(Evento('error', {'mensaje': 'Se perdio la conexion con la PC'}));
-      c.close();
+    // lo que ya estaba respondiendo se corta con un aviso; lo que no habia llegado se reenvia al volver
+    for (final id in _pendientes.keys.toList()) {
+      if (_sinRespuesta.containsKey(id)) continue;
+      _falla(id, 'Se perdio la conexion con la PC. Vuelve a preguntar.');
     }
-    _pendientes.clear();
     notifyListeners();
-    // reintento con espera creciente: 1, 2, 4 ... hasta 30 s
-    final espera = min(30, pow(2, _intentos).toInt());
+    // reintento con espera creciente: 1, 2, 4 ... hasta 15 s (con preguntas esperando: enseguida)
+    final espera = _sinRespuesta.isNotEmpty ? 1 : min(15, pow(2, _intentos).toInt());
     _intentos++;
     _reintento = Timer(Duration(seconds: espera), _conectar);
+  }
+
+  void _forzarReconexion() {
+    if (estado == EstadoConexion.sinConfigurar || estado == EstadoConexion.conectando) return;
+    _intentos = 0;
+    _caido();
+  }
+
+  /// Al volver a la app (o al despertar el celular): comprueba en 3 s que la PC contesta; si no, reconecta.
+  Future<void> comprobar() async {
+    if (estado != EstadoConexion.conectado) {
+      if (estado == EstadoConexion.desconectado) {
+        _intentos = 0;
+        _reintento?.cancel();
+        unawaited(_conectar());
+      }
+      return;
+    }
+    final antes = _ultimoRecibido;
+    _enviar({'t': 'ping', 'id': 'latido'});
+    await Future.delayed(const Duration(seconds: 3));
+    if (_ultimoRecibido == antes && estado == EstadoConexion.conectado) _forzarReconexion();
+  }
+
+  /// Cada pregunta tiene un vigia: si en 12 s no llega nada, la conexion se da por muerta y se reenvia
+  /// (hasta 2 veces); si ya respondia y se queda 90 s callada, se avisa en vez de esperar para siempre.
+  void _vigilarPedido(String id, {Duration espera = const Duration(seconds: 12)}) {
+    _vigias[id]?.cancel();
+    _vigias[id] = Timer(espera, () {
+      if (!_pendientes.containsKey(id)) return;
+      if (_sinRespuesta.containsKey(id)) {
+        final n = (_reenvios[id] ?? 0) + 1;
+        _reenvios[id] = n;
+        if (n > 2) {
+          _falla(id, 'No pude llegar a tu PC. Revisa que Tailscale este encendido en el celular.');
+          return;
+        }
+        _forzarReconexion();
+        _vigilarPedido(id, espera: const Duration(seconds: 15));
+      } else {
+        _falla(id, 'Tu PC dejo de responder. Vuelve a preguntar.');
+      }
+    });
   }
 
   Future<void> _cerrar() async {
@@ -127,6 +187,7 @@ class Conexion extends ChangeNotifier {
   }
 
   void _recibir(dynamic msg) {
+    _ultimoRecibido = DateTime.now();
     if (msg is! String) return;
     final d = jsonDecode(msg) as Map<String, dynamic>;
     final t = d['t'] as String? ?? '';
@@ -136,6 +197,9 @@ class Conexion extends ChangeNotifier {
       vozPc = d['voz_pc'] == true;
       estado = EstadoConexion.conectado;
       notifyListeners();
+      for (final paquete in _sinRespuesta.values.toList()) {
+        _canal?.sink.add(jsonEncode(paquete));
+      }
       return;
     }
     if (t == 'aviso') {
@@ -155,12 +219,16 @@ class Conexion extends ChangeNotifier {
     final id = d['id']?.toString() ?? '';
     final c = _pendientes[id];
     if (c == null) return;
+    if (_sinRespuesta.remove(id) != null) _reenvios.remove(id);
+    // llego algo: mientras siga respondiendo, el vigia espera hasta 90 s entre eventos
+    _vigilarPedido(id, espera: const Duration(seconds: 90));
     c.add(Evento(t, d));
     final cierra = t == 'error' || t == 'cancelado' || t == 'audio_fin' || (t == 'fin' && !_conVoz.contains(id));
     if (cierra) {
       c.close();
       _pendientes.remove(id);
       _conVoz.remove(id);
+      _vigias.remove(id)?.cancel();
     }
   }
 
@@ -190,7 +258,7 @@ class Conexion extends ChangeNotifier {
     final id = _nuevoId();
     final s = _abrir(id);
     if (voz) _conVoz.add(id);
-    final ok = _enviar({
+    final paquete = {
       't': 'pregunta',
       'id': id,
       'texto': texto,
@@ -200,8 +268,14 @@ class Conexion extends ChangeNotifier {
       if (foto != null) 'foto': base64Encode(foto),
       if (archivo != null) 'archivo': base64Encode(archivo),
       if (archivo != null) 'archivo_nombre': archivoNombre ?? 'archivo',
-    });
-    if (!ok) _falla(id, 'Sin conexion con la PC');
+    };
+    _sinRespuesta[id] = paquete;
+    if (!_enviar(paquete) && estado == EstadoConexion.desconectado) {
+      _intentos = 0;
+      _reintento?.cancel();
+      unawaited(_conectar()); // sin conexion: se reconecta ya y la pregunta sale al conectar
+    }
+    _vigilarPedido(id);
     return (id, s);
   }
 
@@ -227,7 +301,11 @@ class Conexion extends ChangeNotifier {
 
   void audioFin(String id) => _enviar({'t': 'audio_fin', 'id': id});
 
-  void cancelar(String id) => _enviar({'t': 'cancelar', 'id': id});
+  void cancelar(String id) {
+    _sinRespuesta.remove(id); // cancelada: no se reenvia al reconectar
+    _vigias.remove(id)?.cancel();
+    _enviar({'t': 'cancelar', 'id': id});
+  }
 
   /// La PC dice una frase con su voz natural (saludos y avisos de la llamada).
   (String, Stream<Evento>) decir(String texto) {
@@ -239,6 +317,10 @@ class Conexion extends ChangeNotifier {
   }
 
   void _falla(String id, String msg) {
+    _sinRespuesta.remove(id);
+    _reenvios.remove(id);
+    _vigias.remove(id)?.cancel();
+    _conVoz.remove(id);
     final c = _pendientes.remove(id);
     if (c == null) return;
     scheduleMicrotask(() {

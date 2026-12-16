@@ -9,7 +9,7 @@ import json
 import re
 import time
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import AsyncIterator
 
 from . import calculo, documentos, proveedores, selector
@@ -39,6 +39,30 @@ MI_PARIENTE = re.compile(r"\bmi (esposa|esposo|mama|madre|papa|padre|hijo|hija|h
                          r"novia|novio|abuela|abuelo|tia|tio|prima|primo|suegra|suegro)\b")
 
 DIAS = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
+DIAS_ACENTO = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+         "noviembre", "diciembre"]
+PIDE_HORA = re.compile(r"^\W*(?:oye\W+|halo\W+)?(?:me dices |sabes )?(?:que|q) hora (?:es|son|tienes)\W*(?:ahora|ya)?\W*$")
+PIDE_FECHA = re.compile(r"^\W*(?:oye\W+|halo\W+)?(?:que|q) (?:dia|fecha) es (?:hoy|mañana|manana|ayer)?\W*$|"
+                        r"^\W*(?:a (?:cuanto|que) estamos|en que fecha estamos)( hoy)?\W*$")
+
+
+def hora_o_fecha(p_plano: str, ahora: datetime | None = None) -> str | None:
+    """Respuesta exacta para '¿que hora es?' o '¿que dia es hoy?' (con el reloj de la PC); si no, None."""
+    ahora = ahora or datetime.now()
+    if PIDE_HORA.match(p_plano):
+        h = ahora.hour % 12 or 12
+        parte = "de la mañana" if ahora.hour < 12 else ("de la tarde" if ahora.hour < 19 else "de la noche")
+        return f"Son las {h}:{ahora.minute:02d} {parte}." if h != 1 else f"Es la 1:{ahora.minute:02d} {parte}."
+    if PIDE_FECHA.match(p_plano):
+        dia = ahora
+        if "manana" in p_plano or "mañana" in p_plano:
+            dia = ahora + timedelta(days=1)
+        elif "ayer" in p_plano:
+            dia = ahora - timedelta(days=1)
+        cual = "Mañana es" if dia > ahora else ("Ayer fue" if dia < ahora else "Hoy es")
+        return f"{cual} {DIAS_ACENTO[dia.weekday()]} {dia.day} de {MESES[dia.month - 1]} de {dia.year}."
+    return None
 
 ESTILO = {
     "halo": "La respuesta se lee en la pantalla redonda de unos lentes: 1 a 3 frases cortas, sin listas ni markdown.",
@@ -161,6 +185,12 @@ class Asistente:
         formato = documentos.formato_pedido(pregunta)  # "hazme un pdf / word ..."
         wa = getattr(self, "whatsapp", None)
         p_plano = plano(pregunta).lower()
+        if adjunto is None and not foto and (hora := hora_o_fecha(p_plano)):
+            # "¿que hora es?" / "¿que dia es hoy?": lo sabe la PC, al instante (nunca se busca en internet)
+            self.mem.guardar_intercambio(pregunta, hora, origen, "reloj", None, 0)
+            yield {"t": "delta", "texto": hora}
+            yield {"t": "fin", "texto": hora, "proveedor": "reloj", "ms": int((time.perf_counter() - t0) * 1000)}
+            return
         agente = getattr(self, "agente_celular", None)
         if (adjunto is None and not foto and agente is not None and PIDE_CELULAR.search(p_plano)
                 and self._con_telefono()):
@@ -168,7 +198,7 @@ class Asistente:
             yield {"t": "herramienta", "nombre": "celular"}
             yield {"t": "delta", "texto": "Lo hago en tu celular… "}
             respuesta = await agente.hacer(pregunta)
-            self.mem.guardar_intercambio(pregunta, respuesta, origen, "celular", ruta_foto, 0)
+            self.mem.guardar_intercambio(pregunta, respuesta, origen, "celular", None, 0)
             yield {"t": "delta", "texto": respuesta}
             yield {"t": "fin", "texto": respuesta, "proveedor": "celular",
                    "ms": int((time.perf_counter() - t0) * 1000)}
