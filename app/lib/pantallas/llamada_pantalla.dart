@@ -192,33 +192,54 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     _det.agregar(datos);
   }
 
-  /// A los 4 s y a los 15 s: si el microfono no manda audio, se vuelve a abrir; y se avisa a la PC.
+  /// Vigila el microfono toda la llamada. En algunos telefonos (Samsung en modo llamada) Android lo deja
+  /// mudo cuando empieza a sonar la voz de Halo: si pasan 2 s sin audio, se vuelve a abrir solo.
+  /// A la PC le llega un resumen (para encontrar fallas) a los 4 s, a los 15 s y en cada reapertura.
   Future<void> _revisarMicrofono() async {
-    for (final espera in const [4, 11]) {
-      await Future.delayed(Duration(seconds: espera));
-      if (!_activa) return;
-      final sinAudio = _bytesMic == 0;
-      _c.mandar({
-        't': 'diag',
-        'bytes_mic': _bytesMic,
-        'nivel_max': double.parse(_nivelMax.toStringAsFixed(2)),
-        'fase': _fase.name,
-        'reproductor': _rep.hablando,
-        'voz_pc': _usaPc,
-        'reaperturas': _reaperturas,
-      });
-      if (sinAudio && _reaperturas < 2) {
+    var ultimo = _bytesMic;
+    var quieto = 0; // segundos sin audio nuevo
+    for (var seg = 1; _activa; seg++) {
+      await Future.delayed(const Duration(seconds: 1));
+      if (!_activa || !mounted) return;
+      if (_fase == _Fase.silenciada) {
+        ultimo = _bytesMic;
+        quieto = 0;
+        continue;
+      }
+      quieto = _bytesMic == ultimo ? quieto + 1 : 0;
+      ultimo = _bytesMic;
+      if (seg == 4 || seg == 15) _diag('revision');
+      if (quieto >= 2) {
+        if (_reaperturas >= 30) {
+          _set(() => _aviso = 'El microfono no esta mandando sonido. Cierra otras apps que lo usen y vuelve a llamar.');
+          continue;
+        }
         _reaperturas++;
+        _diag('microfono_detenido');
         await _mic.cerrar();
         try {
           await _mic.abrir(_alMic);
+          if (_aviso != null && _aviso!.startsWith('El microfono')) _set(() => _aviso = null);
         } catch (e) {
           _set(() => _aviso = 'No pude abrir el microfono: $e');
         }
-      } else if (sinAudio) {
-        _set(() => _aviso = 'El microfono no esta mandando sonido. Cierra otras apps que lo usen y vuelve a llamar.');
+        quieto = 0;
       }
     }
+  }
+
+  void _diag(String evento) {
+    _c.mandar({
+      't': 'diag',
+      'evento': evento,
+      'bytes_mic': _bytesMic,
+      'nivel_max': double.parse(_nivelMax.toStringAsFixed(2)),
+      'fase': _fase.name,
+      'reproductor': _rep.sonando,
+      'voz_pc': _usaPc,
+      'en_oreja': _enOreja,
+      'reaperturas': _reaperturas,
+    });
   }
 
   /// Habla una frase local (saludo, avisos) y luego vuelve a escuchar.

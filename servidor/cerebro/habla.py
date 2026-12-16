@@ -66,14 +66,15 @@ class Frases:
             # solo corta si despues viene un espacio: "47.300" o "Sr." a mitad de llegada no se parten
             m = re.search(r"(?<!\d)[.!?…:;](\s)|\n", self.buf)
             corte = m.end() if m else None
-            # frases largas se cortan en una coma: la primera desde 45 letras, las demas desde 90
-            limite = 45 if self.primera else 90
+            # solo la primera se corta en una coma (desde 45 letras) para empezar rapido; las demas van
+            # completas (hasta ~200 letras): cortar a media frase reinicia la entonacion y suena robotico
+            limite = 45 if self.primera else 200
             if (corte is None or corte > limite + 40) and len(self.buf) > limite and \
                     not (m and corte <= limite + 40):
-                c = re.search(r",\s", self.buf[20:])
+                c = re.search(r",\s", self.buf[20:]) if self.primera else None
                 if c and 20 + c.end() < (corte or 10**9):
                     corte = 20 + c.end()
-                elif (corte is None or corte > 130) and len(self.buf) > 130:
+                elif (corte is None or corte > 130) and len(self.buf) > (130 if self.primera else 260):
                     # frase muy larga sin comas: corta antes de una conjuncion ("... campeon | tras vencer ...")
                     cs = list(re.finditer(r"\s(?=(?:y|e|o|que|tras|para|porque|pero|aunque|despu[eé]s|cuando|"
                                           r"con|sin|donde|mientras|seg[uú]n)\s)", self.buf[40:120]))

@@ -25,6 +25,11 @@ class Microfono {
       noiseSuppress: true,
       autoGain: true,
       androidConfig: AndroidRecordConfig(audioSource: AndroidAudioSource.voiceCommunication),
+      // Por defecto el paquete PAUSA la grabacion cuando otro audio toma el foco (la voz de Halo al
+      // responder): por eso el microfono se quedaba mudo despues del saludo. En una llamada se graba siempre.
+      audioInterruption: AudioInterruptionMode.none,
+      // si cambia el microfono de entrada (p. ej. se conecta un audifono), sigue grabando con el nuevo
+      audioRouteChange: AudioRouteChangeMode.follow,
     ));
     _sub = flujo.listen(alAudio, onError: (_) {});
   }
