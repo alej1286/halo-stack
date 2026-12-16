@@ -126,9 +126,10 @@ TELEFONO = [
         "cantidad": {"type": "integer"}}, []),
     _f("llamar", "Prepara una llamada telefonica desde el celular del usuario. No se llama hasta que confirme.",
        {"para": {"type": "string", "description": "nombre del contacto o numero"}}, ["para"]),
-    _f("navegar", "Abre Waze o Google Maps en el celular con la ruta hacia una direccion o lugar.",
+    _f("navegar", "Abre la ruta hacia una direccion o lugar en el celular: Waze, Google Maps o los dos "
+       "(sin app: la que el usuario prefiere en sus ajustes).",
        {"destino": {"type": "string", "description": "direccion o nombre del lugar"},
-        "app": {"type": "string", "enum": ["waze", "maps"]}}, ["destino"]),
+        "app": {"type": "string", "enum": ["waze", "maps", "ambos"]}}, ["destino"]),
 ]
 
 FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar": "Reviso tu correo. ",
@@ -690,14 +691,29 @@ class Herramientas:
         return self._pedir_confirmacion(f"Llamo a {nombre} ({numero})", hacer)
 
     async def _navegar(self, destino: str, app: str = "", **_) -> str:
-        app = app if app in ("waze", "maps") else self.cfg.datos.get("herramientas", {}).get("navegacion", "waze")
-        r = await self.telefono.accion("navegar", destino=destino, app=app)
-        nombre = "Waze" if app == "waze" else "Google Maps"
-        if not r.get("ok"):
-            return f"No se pudo abrir {nombre}: {r.get('detalle', 'error en el celular')}"
-        if r.get("aviso"):
-            return f"Te deje un aviso en el celular: tocalo y se abre {nombre} con la ruta a {destino}."
-        return f"Listo, abrí {nombre} con la ruta a {destino}."
+        pref = self.cfg.datos.get("herramientas", {}).get("navegacion", "ambos")
+        app = app if app in ("waze", "maps", "ambos") else pref
+        nombres = {"waze": "Waze", "maps": "Google Maps"}
+        # los dos: primero Google Maps y despues Waze (queda delante; Maps sigue con la ruta detras)
+        abiertas, avisos, fallos = [], [], []
+        for a in (["maps", "waze"] if app == "ambos" else [app]):
+            r = await self.telefono.accion("navegar", destino=destino, app=a)
+            if not r.get("ok"):
+                fallos.append(f"{nombres[a]} ({r.get('detalle', 'error en el celular')})")
+            elif r.get("aviso"):
+                avisos.append(nombres[a])
+            else:
+                abiertas.append(nombres[a])
+            if app == "ambos" and a == "maps":
+                await asyncio.sleep(1.5)  # que Maps alcance a abrir la ruta antes de Waze
+        partes = []
+        if abiertas:
+            partes.append(f"Listo, abrí {' y '.join(abiertas)} con la ruta a {destino}.")
+        if avisos:
+            partes.append(f"Te deje un aviso en el celular para abrir {' y '.join(avisos)}: tocalo.")
+        if fallos:
+            partes.append(f"No se pudo abrir {', '.join(fallos)}.")
+        return " ".join(partes)
 
 
 def _plano(t: str) -> str:

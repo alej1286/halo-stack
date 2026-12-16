@@ -38,6 +38,9 @@ class Reproductor {
     _tocarSiguiente();
   }
 
+  /// true si ya llego audio que todavia no ha sonado.
+  bool get tienePendientes => _pendientes.isNotEmpty;
+
   /// true solo mientras suena audio de verdad.
   bool get sonando => _activo && _sonando;
 
@@ -77,9 +80,13 @@ class Reproductor {
     _sonando = true;
     final ms = ((datos.length - 44) / 2 / _tasa(datos) * 1000).round();
     _seguro?.cancel();
-    _seguro = Timer(Duration(milliseconds: ms + 1500), _termino);
+    final turno = _turno;
     try {
       await _p.play(BytesSource(datos, mimeType: 'audio/wav'));
+      // el seguro cuenta desde que el audio ya empezo (preparar el audio puede tardar en algunos Samsung)
+      if (turno == _turno && _sonando) {
+        _seguro = Timer(Duration(milliseconds: ms + 3000), _termino);
+      }
     } catch (_) {
       _seguro?.cancel();
       _sonando = false;

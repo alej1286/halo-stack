@@ -11,6 +11,7 @@ import '../servicios/conexion.dart';
 import '../servicios/microfono.dart';
 import '../servicios/auricular.dart';
 import '../servicios/reproductor.dart';
+import '../servicios/segundo_plano.dart';
 
 enum _Fase { iniciando, escuchando, pensando, hablando, silenciada, reconectando, guardando, terminada }
 
@@ -123,6 +124,8 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       if ((n - _nivel).abs() > 0.05 && mounted) setState(() => _nivel = n);
     };
     WakelockPlus.enable().catchError((_) {});
+    // la llamada sigue con la pantalla apagada o en otra app (Waze...): Android no corta el microfono ni el audio
+    unawaited(SegundoPlano.iniciarLlamada());
     Auricular.alCambiar = (cerca) {
       if (mounted) setState(() => _enOreja = cerca);
     };
@@ -142,6 +145,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     Auricular.alCambiar = null;
     unawaited(Auricular.llamada(false));
     WakelockPlus.disable().catchError((_) {});
+    unawaited(SegundoPlano.terminarLlamada(seguir: widget.s.halo.conectado && widget.s.ajustes.segundoPlano));
     widget.s.actualizador.enLlamada = false;
     super.dispose();
   }
@@ -426,10 +430,11 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
           _volverAEscuchar();
           break;
         }
-        // seguro: si ya termino la respuesta y nada suena por 4 s (se perdio el aviso de fin), a escuchar
-        if (_respuestaTerminada && !_sonando) {
+        // seguro: si ya termino la respuesta, nada suena ni queda audio por sonar por 10 s
+        // (se perdio el aviso de fin), a escuchar. Nunca corta una voz que esta llegando.
+        if (_respuestaTerminada && !_sonando && !_rep.tienePendientes) {
           _sinSonarDesde ??= DateTime.now();
-          if (DateTime.now().difference(_sinSonarDesde!) > const Duration(seconds: 4)) {
+          if (DateTime.now().difference(_sinSonarDesde!) > const Duration(seconds: 10)) {
             _sinSonarDesde = null;
             unawaited(_rep.parar());
             _volverAEscuchar();

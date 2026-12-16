@@ -81,11 +81,51 @@ def _opciones_ollama(p: dict) -> dict:
     return {"num_ctx": int(p.get("contexto", 4096)), "num_batch": 512}
 
 
+class _SinRepetir:
+    """Al pedirle al modelo local que siga, a veces empieza la frase desde el principio. Mientras lo que
+    llega coincide con lo ya dicho se guarda; si lo repite, solo pasa lo nuevo; si no, pasa todo."""
+
+    def __init__(self, previo: str):
+        self.previo = " ".join(previo.split())
+        self.buf = ""
+        self.listo = not self.previo
+
+    def __call__(self, t: str) -> str:
+        if self.listo or not t:
+            return t
+        self.buf += t
+        b = " ".join(self.buf.split())
+        if self.previo.startswith(b):
+            return ""  # todavia puede ser una repeticion: se espera
+        self.listo = True
+        if b.startswith(self.previo):
+            return self._despues_de_previo()
+        return self.buf  # era una continuacion de verdad
+
+    def _despues_de_previo(self) -> str:
+        # corta del buffer original la parte que repite (contando solo lo que no son espacios)
+        falta = len(self.previo.replace(" ", ""))
+        for i, c in enumerate(self.buf):
+            if not c.isspace():
+                falta -= 1
+                if falta == 0:
+                    resto = self.buf[i + 1:]
+                    return resto if resto[:1] in (" ", "") or not resto[:1].isalnum() else " " + resto
+        return ""
+
+    def resto(self) -> str:
+        if self.listo:
+            return ""
+        self.listo = True
+        return ""  # solo repitio lo que ya se dijo: nada nuevo
+
+
 async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None):
     msgs = [dict(m) for m in mensajes]
     if foto:
         msgs[-1]["images"] = [base64.b64encode(foto).decode()]
     esquemas = herramientas.esquemas() if herramientas else []
+    ya_dicho = ""  # lo que el usuario ya recibio, si se le pidio al modelo que siguiera
     for ronda in range(4):  # hasta 3 rondas de herramientas y una respuesta final
         cuerpo = {
             "model": p["modelo"], "messages": msgs, "stream": True, "think": False,
@@ -97,6 +137,7 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
         if esquemas and ronda < 3:
             cuerpo["tools"] = esquemas
         limpiar = _SinPensamiento()
+        sin_repetir = _SinRepetir(ya_dicho)
         llamadas: list[dict] = []
         texto = []
         async with _http.stream("POST", f"{p['url'].rstrip('/')}/api/chat", json=cuerpo) as r:
@@ -111,14 +152,14 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
                 msg = d.get("message", {})
                 if msg.get("tool_calls"):
                     llamadas += msg["tool_calls"]
-                t = limpiar(msg.get("content", ""))
+                t = sin_repetir(limpiar(msg.get("content", "")))
                 if t:
                     texto.append(t)
                     yield t
-        if r2 := limpiar.resto():
+        if r2 := sin_repetir(limpiar.resto()) + sin_repetir.resto():
             texto.append(r2)
             yield r2
-        dicho = "".join(texto).rstrip()
+        dicho = (ya_dicho + "".join(texto)).rstrip()
         if not llamadas and esquemas and ronda in (1, 2) and not dicho:
             # despues de usar una herramienta no dijo nada: se le pide la respuesta
             msgs.append({"role": "user", "content": "(Responde ahora al usuario con lo que encontraste.)"})
@@ -131,7 +172,9 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
             msgs.append({"role": "assistant", "content": dicho})
             msgs.append({"role": "user", "content": "(Sigue exactamente donde te quedaste. Si necesitas una "
                                                     "herramienta para terminar, usala ahora.)"})
+            ya_dicho = dicho  # si el modelo empieza de nuevo, no se repite lo que ya se dijo
             continue
+        ya_dicho = ""
         if not llamadas:
             return
         msgs.append({"role": "assistant", "content": "".join(texto), "tool_calls": llamadas})

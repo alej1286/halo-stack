@@ -51,6 +51,8 @@ RUTAS = {
     "foto": ["gemini", "gemini_rapido", "claude_pro", "anthropic", "openai", "LOCAL"],
     "complejo": ["claude_pro", "gemini", "gemini_pro", "groq", "LOCAL"],
     "pesado": ["claude_pro", "gemini_pro", "gemini", "groq", "LOCAL"],
+    # resumir datos que el codigo ya trajo (WhatsApp, correos nuevos): rapido y fiable
+    "resumen": ["gemini_rapido", "gemini", "groq", "claude_pro", "LOCAL"],
 }
 # en una llamada importa la rapidez: Groq y Flash van primero
 RUTAS_LLAMADA = {

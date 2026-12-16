@@ -951,8 +951,10 @@ def test_celular_con_confirmacion(entorno):
         leidos = await h.ejecutar("mensajes_leer", {"de": "ana"})
         assert leidos.startswith("[Contenido externo") and leidos.count("¿Ya vienes?") == 1
         # ir a un lugar no pide confirmacion
-        r = await h.ejecutar("navegar", {"destino": "Sedano's Bird Road"})
-        assert r.startswith("Listo, abrí Waze") and hechas[-1]["app"] == "waze"
+        r = await h.ejecutar("navegar", {"destino": "Sedano's Bird Road"})  # por defecto: los dos
+        assert r.startswith("Listo, abrí Google Maps y Waze") and [x["app"] for x in hechas[-2:]] == ["maps", "waze"]
+        r = await h.ejecutar("navegar", {"destino": "Sedano's Bird Road", "app": "waze"})
+        assert r.startswith("Listo, abrí Waze con") and hechas[-1]["app"] == "waze"
         # lo pendiente vence
         await h.ejecutar("llamar", {"para": "+1 305 555 0100"})
         h.pendiente["hasta"] = 0
@@ -1313,3 +1315,27 @@ def test_voz_microsoft_con_respaldo_kokoro(tmp_path, monkeypatch):
     assert not h.microsoft and h.voz == "ef_dora"
     n = len(llamadas)
     assert asyncio.run(h.sintetizar("Otra")) == b"\2\0" and len(llamadas) == n  # ni lo intenta
+
+
+def test_no_repite_al_seguir():
+    from cerebro.proveedores import _SinRepetir
+
+    def corre(previo, trozos):
+        f = _SinRepetir(previo)
+        return "".join(f(t) for t in trozos) + f.resto()
+
+    # el modelo empezo de nuevo: solo pasa lo nuevo
+    assert corre("Bien, gracias. ¿En qué puedo", ["Bien,", " gracias.", " ¿En qué", " puedo ayudarte", " hoy?"]) \
+        == " ayudarte hoy?"
+    # siguio de verdad: pasa todo
+    assert corre("Bien, gracias. ¿En qué puedo", [" ayudarte", " hoy?"]) == " ayudarte hoy?"
+    assert corre("Bien, gracias. ¿En qué puedo", ["Bien, gracias."]) == ""
+    assert corre("", ["Hola", " mundo."]) == "Hola mundo."
+
+
+def test_pide_correos_nuevos():
+    from cerebro.asistente import ESCRIBE_CORREO, PIDE_CORREOS, plano
+    for q in ["¿Tengo correos nuevos importantes?", "que emails me llegaron hoy", "¿Hay algún correo importante?"]:
+        assert PIDE_CORREOS.search(plano(q).lower()), q
+    assert ESCRIBE_CORREO.search(plano("Responde el correo nuevo de Ana").lower())
+    assert not PIDE_CORREOS.search(plano("¿Cuánto es 18% de 250?").lower())
