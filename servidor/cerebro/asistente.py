@@ -14,6 +14,7 @@ from typing import AsyncIterator
 
 from . import calculo, documentos, proveedores, selector
 from .config import CARACTER
+from .cuota import Cuota
 from .celular_agente import PIDE_CELULAR
 from .herramientas import FRASES, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
 from .memoria import _clave, Memoria
@@ -29,6 +30,8 @@ PIDE_CORREOS = re.compile(r"\b(correos?|e-?mails?|mails?|gmail|bandeja)\b.*\b(nu
 ESCRIBE_CORREO = re.compile(r"\b(manda|mandale|envia|enviale|escribe|escribele|redacta|responde|respondele|contesta|"
                             r"borrador|archiva|marca|borra)\b")
 
+RE_MODO_CLAUDE = re.compile(r"\bclaude\b.*\bmodo (ahorro|equilibrado|normal|maximo|maxima)\b|"
+                            r"\bmodo (?:de )?(ahorro|equilibrado|maximo)\b.*\bclaude\b")
 PIDE_WA = re.compile(r"\b(whats ?app|wasap|guasap|whatsap)\b")
 MANDA_WA = re.compile(r"\b(manda|mandale|mandarle|envia|enviale|enviarle|escribe|escribele|escribirle|responde|"
                       r"respondele|contesta|contestale|dile|avisale)\b")
@@ -161,6 +164,7 @@ class Asistente:
         self._ultima = 0.0
         self._aprendiendo: asyncio.Task | None = None
         self._vigilante: asyncio.Task | None = None
+        self.cuota = Cuota(cfg)  # cuanto de tu Claude Pro usa Halo (te deja reserva)
 
     def _con_telefono(self) -> bool:
         t = getattr(self.herramientas, "telefono", None)
@@ -170,7 +174,25 @@ class Asistente:
         """Los modelos listos, sin los que estan en pausa (ocupados o sin cuota hace poco). Los locales
         nunca se pausan: siempre queda uno para responder."""
         activos = self.cfg.proveedores_activos()
-        return {k: v for k, v in activos.items() if v["tipo"] == "ollama" or not proveedores.en_pausa(k)}
+        cuota = getattr(self, "cuota", None)
+        sin_claude = cuota is not None and not cuota.disponible()  # tope de Halo o limite del plan
+        return {k: v for k, v in activos.items() if v["tipo"] == "ollama" or (
+            not proveedores.en_pausa(k) and not (sin_claude and v["tipo"] == "claude_code"))}
+
+    def _orden_con_cuota(self, tipo: str, origen: str) -> list[str]:
+        """Los modelos para este tipo de pregunta, con tu Claude Pro donde lo pone el modo de cuota:
+        primero (lo que vale la pena) o de respaldo justo antes del local."""
+        local = self.cfg["modelo"].get("local_preferido", "local")
+        lista = selector.alternativas(tipo, self._activos_sin_pausa(), origen, local)
+        claude = [k for k in lista if self.cfg.proveedores_activos().get(k, {}).get("tipo") == "claude_code"]
+        if not claude or origen == "llamada":
+            return lista  # en llamada manda la rapidez (la ruta de llamada ya lo decide)
+        resto = [k for k in lista if k not in claude]
+        if self.cuota.claude_primero(tipo):
+            return claude + resto
+        locales = [i for i, k in enumerate(resto) if self.cfg.proveedores_activos().get(k, {}).get("tipo") == "ollama"]
+        pos = locales[0] if locales else len(resto)
+        return resto[:pos] + claude + resto[pos:]
 
     def proveedor(self, nombre: str | None) -> tuple[str, dict]:
         activos = self.cfg.proveedores_activos()
@@ -290,13 +312,17 @@ class Asistente:
                 tipo = "complejo"  # leer un documento o escribir uno: el modelo mas capaz
             proveedor, tipo = selector.elegir(pregunta, self._activos_sin_pausa(), origen, bool(foto), google,
                                               self.cfg["modelo"].get("local_preferido", "local"), tipo)
+            orden = self._orden_con_cuota(tipo, origen)
+            if orden:
+                proveedor = orden[0]
         nombre, p = self.proveedor(proveedor)
-        if nombre == "claude_pro" and tipo in selector.MODELO_CLAUDE:
-            p = {**p, "modelo": selector.MODELO_CLAUDE[tipo]}  # lo dificil con Sonnet; lo demas con Haiku
+        if p.get("tipo") == "claude_code":
+            # lo dificil con Sonnet, lo demas con Haiku; en ahorro o cerca del tope, Haiku (gasta menos)
+            modelo = self.cuota.modelo(tipo or "", selector.MODELO_CLAUDE.get(tipo or ""))
+            if modelo:
+                p = {**p, "modelo": modelo}
         # si este falla antes de responder (cuota gratis agotada...), los siguientes mejores en orden
-        self._alternativas = (selector.alternativas(tipo, self._activos_sin_pausa(), origen,
-                                                    self.cfg["modelo"].get("local_preferido", "local"), sin=nombre)
-                              if tipo else [])
+        self._alternativas = ([k for k in self._orden_con_cuota(tipo, origen) if k != nombre] if tipo else [])
         if self.herramientas is not None:
             self.herramientas.pregunta = pregunta  # por si un modelo olvida decir que buscar
         sabe_herr = p["tipo"] == "ollama" or bool(p.get("usa_herramientas"))
@@ -481,8 +507,12 @@ class Asistente:
                                                          float(m["temperatura"]), herramientas=herr):
                     dijo = dijo or isinstance(trozo, str)
                     yield trozo
+                if prov["tipo"] == "claude_code":
+                    self.cuota.anotar()  # una respuesta mas de tu Claude Pro
                 return
             except proveedores.ErrorProveedor as e:
+                if prov["tipo"] == "claude_code" and self.cuota.limite_del_plan(str(e)):
+                    log.warning("[cuota] tu Claude Pro llego al limite del plan: sigo con los demas modelos")
                 seg = 0
                 if prov["tipo"] != "ollama" and (seg := proveedores.pausar_si_toca(actual, e)):
                     log.info("[asistente] %s en pausa %d s", actual, seg)
@@ -525,6 +555,14 @@ class Asistente:
 
     async def _comando(self, pregunta: str) -> str | None:
         p = plano(pregunta)
+        m = RE_MODO_CLAUDE.search(p.lower())
+        if m:
+            modo = {"maximo": "maximo", "maxima": "maximo", "ahorro": "ahorro", "equilibrado": "equilibrado",
+                    "normal": "equilibrado"}[m.group(1) or m.group(2)]
+            self.cuota.poner_modo(modo)
+            e = self.cuota.estado()
+            tope = f" (hasta {e['tope_5h']} respuestas cada 5 horas)" if e["tope_5h"] else " (sin tope de Halo)"
+            return f"Listo, Claude en modo {modo}{tope}."
         m = RE_RECUERDA.match(p)
         if m:
             texto = pregunta[m.start(1):].strip().rstrip(".")

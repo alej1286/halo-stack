@@ -1725,3 +1725,53 @@ def test_palabras_clave_si_el_modelo_olvida_que_buscar():
     k = palabras_clave("Quiero que revises Discord y me dejes saber si se ha mencionado cuando tendriamos los "
                        "lentes, y cuanto costaria tener a Noa que memorizara todo")
     assert "lentes" in k and "costaria" in k and "discord" not in k and "quiero" not in k
+
+
+def test_guardian_de_cuota_de_claude(entorno):
+    from datetime import datetime, timezone
+    from cerebro.cuota import Cuota, hora_pico
+    cfg, est, c, _ = entorno
+    ahora = [1_000_000.0]
+    q = Cuota(cfg, reloj=lambda: ahora[0])
+    assert q.modo == "equilibrado" and q.disponible()
+    # equilibrado: tus cuentas y lo dificil con Claude primero; charla y cortas nunca
+    assert q.claude_primero("google") and q.claude_primero("complejo") and not q.claude_primero("normal")
+    for _ in range(35):
+        q.anotar()
+    assert not q.disponible()                       # tope de la ventana de 5 horas: deja reserva
+    ahora[0] += 5 * 3600 + 1
+    assert q.disponible()                           # se renueva
+    q.poner_modo("ahorro")
+    assert q.modelo("google", "sonnet") == "haiku" and not q.claude_primero("google")
+    q.poner_modo("maximo")
+    assert q.claude_primero("normal") and q.modelo("complejo", "sonnet") == "sonnet"
+    for _ in range(500):
+        q.anotar()
+    assert q.disponible()                           # maximo: sin tope propio
+    # el plan dice que se acabo: no se usa hasta que se renueve
+    assert q.limite_del_plan("Claude AI usage limit reached|1797460000")
+    assert not q.disponible()
+    assert not q.limite_del_plan("timeout")
+    # hora pico: dias de semana de 5 a 11 am del Pacifico
+    assert hora_pico(datetime(2026, 12, 16, 15, 0, tzinfo=timezone.utc))      # miercoles 7 am Pacifico
+    assert not hora_pico(datetime(2026, 12, 19, 15, 0, tzinfo=timezone.utc))  # sabado
+    # desde la app y por voz
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    assert c.put("/claude/cuota", headers=h, json={"modo": "ahorro"}).json()["modo"] == "ahorro"
+    assert c.put("/claude/cuota", headers=h, json={"modo": "x"}).status_code == 400
+    import asyncio
+    r = asyncio.run(est.asistente._comando("Pon Claude en modo equilibrado"))
+    assert r.startswith("Listo, Claude en modo equilibrado") and cfg["modelo"]["claude_modo"] == "equilibrado"
+
+
+def test_claude_de_respaldo_segun_modo(entorno):
+    cfg, est, c, _ = entorno
+    a = est.asistente
+    activos = {"claude_pro": {"tipo": "claude_code"}, "gemini": {"tipo": "openai"},
+               "groq": {"tipo": "openai"}, "local": {"tipo": "ollama"}}
+    cfg.proveedores_activos = lambda: activos
+    a.cuota.poner_modo("equilibrado")
+    assert a._orden_con_cuota("google", "telefono")[0] == "claude_pro"
+    a.cuota.poner_modo("ahorro")
+    orden = a._orden_con_cuota("google", "telefono")
+    assert orden[0] == "gemini" and orden.index("claude_pro") == orden.index("local") - 1  # respaldo antes del local

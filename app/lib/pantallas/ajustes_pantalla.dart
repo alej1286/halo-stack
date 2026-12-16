@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
@@ -27,6 +29,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     _c.addListener(_cambio);
     widget.s.halo.addListener(_cambio);
     widget.s.ajustes.addListener(_cambio);
+    if (_c.estado == EstadoConexion.conectado) unawaited(_leerCuota());
   }
 
   @override
@@ -39,6 +42,73 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
 
   void _cambio() {
     if (mounted) setState(() {});
+    if (_cuota == null && _c.estado == EstadoConexion.conectado) unawaited(_leerCuota());
+  }
+
+  // ------------------------------------------------------------------ cuota de tu Claude Pro
+  Map<String, dynamic>? _cuota;
+  bool _leyendoCuota = false;
+
+  Future<void> _leerCuota() async {
+    if (_leyendoCuota) return;
+    _leyendoCuota = true;
+    try {
+      final r = await _c.get('/claude/cuota');
+      if (mounted) setState(() => _cuota = (r as Map).cast<String, dynamic>());
+    } catch (_) {
+    } finally {
+      _leyendoCuota = false;
+    }
+  }
+
+  Future<void> _modoClaude(String modo) async {
+    try {
+      final r = await _c.put('/claude/cuota', {'modo': modo});
+      if (mounted) setState(() => _cuota = (r as Map).cast<String, dynamic>());
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  Widget _tarjetaCuota() {
+    final q = _cuota;
+    if (q == null) return const SizedBox.shrink();
+    final modo = (q['modo'] ?? 'equilibrado').toString();
+    final tope5 = q['tope_5h'], topeSem = q['tope_semana'];
+    final hasta = q['limite_del_plan_hasta'];
+    final uso = tope5 == null
+        ? 'Sin tope de Halo: solo el limite de tu plan. Usado: ${q['usados_5h']} en 5 h, ${q['usados_semana']} en la semana.'
+        : 'Usado por Halo: ${q['usados_5h']} de $tope5 (5 horas) y ${q['usados_semana']} de $topeSem (semana).';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Tu Claude Pro', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          const Text('Comparte limites con la app de Claude. La memoria del dia a dia nunca lo gasta.',
+              style: TextStyle(fontSize: 12)),
+          const SizedBox(height: 8),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'ahorro', label: Text('Ahorro')),
+              ButtonSegment(value: 'equilibrado', label: Text('Equilibrado')),
+              ButtonSegment(value: 'maximo', label: Text('Maximo')),
+            ],
+            selected: {modo},
+            onSelectionChanged: (v) => _modoClaude(v.first),
+          ),
+          const SizedBox(height: 6),
+          Text(switch (modo) {
+            'ahorro' => 'Claude solo para lo dificil, con Haiku. Lo demas con los modelos gratis y el local.',
+            'maximo' => 'Claude primero para casi todo.',
+            _ => 'Claude para tus cuentas, mensajes y lo dificil. Lo demas, gratis o local.',
+          }, style: const TextStyle(fontSize: 12)),
+          const SizedBox(height: 4),
+          Text(hasta != null ? 'Tu plan llego al limite: Halo sigue con los demas modelos hasta que se renueve.' : uso,
+              style: TextStyle(fontSize: 12, color: hasta != null ? Colors.orangeAccent : null)),
+        ]),
+      ),
+    );
   }
 
   void _aviso(String t) {
@@ -359,6 +429,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       ],
       Text('Modelos', style: titulo),
       if (!conectado) const Card(child: ListTile(title: Text('Conecta con tu PC para configurar los modelos'))),
+      if (conectado) _tarjetaCuota(),
       if (conectado)
         Card(
           child: Column(children: [
