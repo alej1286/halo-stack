@@ -6,9 +6,10 @@ Lo que llega de Discord son mensajes de otras personas: datos, nunca ordenes par
 """
 from __future__ import annotations
 
+import re
 import time
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
@@ -140,6 +141,62 @@ class Discord:
             cabeza += (" (los mensajes llegan vacios: activa 'Message Content Intent' en el portal de "
                        "Discord, seccion Bot)")
         return cabeza + "\n" + ("\n".join(lineas) or "(sin mensajes)")
+
+    async def buscar(self, texto: str, servidor: str | None = None, dias: int = 180, por_canal: int = 300) -> str:
+        """Busca palabras en el historial de los canales (Discord no deja buscar a los bots: se lee y se filtra).
+        texto: palabras o frases separadas por coma; vale cualquiera."""
+        lista = await self.canales()
+        if not lista:
+            raise ErrorDiscord("Tu bot no esta en ningun servidor todavia.")
+        servidores = sorted({c["servidor"] for c in lista})
+        if servidor:
+            n = _plano(servidor)
+            lista = [c for c in lista if n in _plano(c["servidor"]) or _plano(c["servidor"]) in n]
+            if not lista:
+                raise ErrorDiscord(
+                    f"Tu bot no esta en el servidor \"{servidor}\", asi que no puedo leer ahi. Solo esta en: "
+                    + ", ".join(servidores) + ". Para leer otro servidor, un administrador de ese servidor tiene "
+                    "que agregar tu bot.")
+        claves = [_plano(t) for t in re.split(r"[,;\n]| o ", texto) if len(_plano(t)) >= 2]
+        if not claves:
+            raise ErrorDiscord("Dime que palabras busco.")
+        limite = datetime.now(timezone.utc) - timedelta(days=max(1, int(dias)))
+        hallados, leidos = [], 0
+        for c in lista[:25]:
+            antes = None
+            for _ in range(max(1, min(por_canal, 1000)) // 100):
+                params = {"limit": 100}
+                if antes:
+                    params["before"] = antes
+                try:
+                    msgs = await self._get(f"/channels/{c['id']}/messages", **params)
+                except ErrorDiscord:  # un canal sin permiso no detiene la busqueda
+                    break
+                if not msgs:
+                    break
+                viejo = False
+                for m in msgs:
+                    leidos += 1
+                    cuando = datetime.fromisoformat(m["timestamp"].replace("Z", "+00:00"))
+                    if cuando < limite:
+                        viejo = True
+                        break
+                    contenido = (m.get("content") or "").strip()
+                    if contenido and any(k in _plano(contenido) for k in claves):
+                        autor = (m.get("author") or {})
+                        hallados.append((cuando, f"- {cuando.astimezone():%d/%m/%Y %H:%M} #{c['nombre']} "
+                                                  f"({c['servidor']}) {autor.get('global_name') or autor.get('username', '?')}: "
+                                                  f"{contenido[:400]}"))
+                antes = msgs[-1]["id"]
+                if viejo or len(msgs) < 100:
+                    break
+        donde = ", ".join(sorted({c["servidor"] for c in lista}))
+        if not hallados:
+            return (f"No encontre \"{texto}\" en {leidos} mensajes de los ultimos {dias} dias "
+                    f"(servidores donde esta tu bot: {donde}).")
+        hallados.sort(key=lambda x: x[0])
+        return (f"Encontre {len(hallados)} mensajes con \"{texto}\" (revise {leidos} mensajes en: {donde}):\n"
+                + "\n".join(h[1] for h in hallados[-25:]))
 
     async def nuevos(self, vistos: dict) -> list[dict]:
         """Mensajes de personas (no bots) llegados despues de lo ya visto en cada canal.

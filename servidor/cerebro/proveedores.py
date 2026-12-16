@@ -16,7 +16,7 @@ import httpx
 
 _http = httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10))
 # APIs en la nube: si en 12 s no llega nada (ni el primer trozo), se pasa al siguiente modelo
-_NUBE = httpx.Timeout(connect=6, read=12, write=20, pool=6)
+_NUBE = httpx.Timeout(connect=6, read=20, write=20, pool=6)
 
 # Modelos "en pausa": respondieron ocupado (503), sin cuota (429) o no contestaron. Mientras dure la pausa
 # ni se intentan, asi la pregunta va directo al siguiente en vez de esperar otra vez.
@@ -37,7 +37,7 @@ def pausar_si_toca(nombre: str, error: Exception) -> float:
         return max(5.0, min(n + 2, 600))
     segundos = 600 if (" 429" in t or "quota" in t.lower() or "rate limit" in t.lower()) else \
         180 if (" 503" in t or " 502" in t or " 500" in t or "overloaded" in t.lower() or "demand" in t.lower()) else \
-        120 if isinstance(error, httpx.TimeoutException) or "timed out" in t.lower() or "timeout" in t.lower() else 0
+        60 if isinstance(error, httpx.TimeoutException) or "timed out" in t.lower() or "timeout" in t.lower() else 0
     if segundos:
         _PAUSA[nombre] = time.monotonic() + segundos
     return segundos

@@ -118,12 +118,30 @@ GOOGLE = [
 ]
 
 DISCORD = [
-    _f("discord_canales", "Lista los servidores y canales de Discord donde esta el bot del usuario.", {}, []),
+    _f("discord_canales", "Lista los servidores y canales de Discord donde esta el bot del usuario. El bot SOLO "
+       "puede leer esos servidores; si el usuario habla de otro servidor (una comunidad donde el no es admin), "
+       "dile claro que el bot no esta ahi.", {}, []),
+    _f("discord_buscar", "Busca en el historial de Discord (meses atras) mensajes que mencionen algo. Usala para "
+       "'¿se ha dicho algo de X?', '¿quien dijo Y?', '¿cuando...?'. Pasa varias palabras o sinonimos separados por "
+       "coma (en espanol e ingles si aplica).",
+       {"texto": {"type": "string", "description": "palabras o frases separadas por coma, p. ej. 'envio, shipping, llegan'"},
+        "servidor": {"type": "string", "description": "nombre del servidor (opcional)"},
+        "dias": {"type": "integer", "description": "cuantos dias atras (por defecto 180)"}}, ["texto"]),
     _f("discord_leer", "Lee los ultimos mensajes de un canal de Discord (por nombre del canal o del servidor).",
        {"canal": {"type": "string", "description": "nombre del canal, p. ej. general"},
         "cantidad": {"type": "integer", "description": "cuantos mensajes (por defecto 15)"}}, ["canal"]),
     _f("discord_enviar", "Escribe un mensaje en un canal de Discord. Siempre pide confirmacion antes.",
        {"canal": {"type": "string"}, "texto": {"type": "string"}}, ["canal", "texto"]),
+]
+
+WHATSAPP = [
+    _f("whatsapp_chats", "Lista los chats del WhatsApp del usuario (WhatsApp Web en su PC, solo lectura), con el "
+       "ultimo mensaje de cada uno.",
+       {"sin_leer": {"type": "boolean", "description": "solo los que tienen mensajes sin leer"},
+        "cantidad": {"type": "integer"}}, []),
+    _f("whatsapp_leer", "Lee los ultimos mensajes de un chat o grupo de WhatsApp del usuario (solo lectura).",
+       {"chat": {"type": "string", "description": "nombre del contacto o grupo"},
+        "cantidad": {"type": "integer", "description": "cuantos mensajes (por defecto 30)"}}, ["chat"]),
 ]
 
 TELEFONO = [
@@ -151,7 +169,9 @@ FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar":
           "drive_crear_documento": "Creo el documento. ", "drive_crear_hoja": "Creo la hoja. ",
           "tareas_ver": "Reviso tus tareas. ", "contactos_buscar": "Busco el contacto. ",
           "mensajes_leer": "Reviso tus mensajes. ", "navegar": "", "mensaje_enviar": "", "llamar": "",
-          "gmail_enviar": "", "recordatorio_crear": ""}
+          "gmail_enviar": "", "recordatorio_crear": "",
+          "discord_buscar": "Busco en Discord. ", "discord_leer": "Reviso Discord. ", "discord_canales": "",
+          "whatsapp_chats": "Reviso tu WhatsApp. ", "whatsapp_leer": "Leo el chat. "}
 
 # preguntas que claramente necesitan tus cuentas (se atienden con un modelo que usa herramientas)
 NECESITA_GOOGLE = re.compile(
@@ -197,6 +217,7 @@ class Herramientas:
         self.google = google
         self.telefono = telefono
         self.discord = discord
+        self.whatsapp = None  # lo pone el servidor (WhatsApp Web de la PC, solo lectura)
         self.pendiente: dict | None = None  # accion que espera tu "si" (enviar, llamar)
         self._http = httpx.AsyncClient(timeout=10, follow_redirects=True, headers=_UA)
 
@@ -209,6 +230,9 @@ class Herramientas:
             lista += TELEFONO
         if self.discord is not None and self.discord.configurado:
             lista += DISCORD
+        wa = getattr(self, "whatsapp", None)
+        if wa is not None and wa.conf.get("activo"):
+            lista += WHATSAPP
         return lista
 
     # ------------------------------------------------------------------ confirmaciones
@@ -253,7 +277,7 @@ class Herramientas:
             fn = getattr(self, "_" + nombre, None)
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
-            plazo = 90 if nombre == "gmail_adjuntos" else 25
+            plazo = {"gmail_adjuntos": 90, "discord_buscar": 50, "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
         except ErrorGoogle as e:
             return f"No se pudo: {e}"
@@ -272,6 +296,18 @@ class Herramientas:
 
     async def _discord_leer(self, canal: str, cantidad: int = 15, **_) -> str:
         return EXTERNO + await self.discord.leer(canal, cantidad)
+
+    async def _discord_buscar(self, texto: str, servidor: str | None = None, dias: int = 180, **_) -> str:
+        return EXTERNO + await self.discord.buscar(texto, servidor, int(dias or 180))
+
+    # ------------------------------------------------------------------ WhatsApp (navegador propio de la PC)
+    async def _whatsapp_chats(self, sin_leer: bool = False, cantidad: int = 15, **_) -> str:
+        from .whatsapp import formatear_chats
+        return EXTERNO + formatear_chats(await self.whatsapp.chats(bool(sin_leer), max(1, min(int(cantidad or 15), 30))))
+
+    async def _whatsapp_leer(self, chat: str, cantidad: int = 30, **_) -> str:
+        from .whatsapp import formatear_mensajes
+        return EXTERNO + formatear_mensajes(await self.whatsapp.leer(chat, max(1, min(int(cantidad or 30), 60))))
 
     async def _discord_enviar(self, canal: str, texto: str, **_) -> str:
         c = await self.discord.buscar_canal(canal)  # falla ya si el canal no existe
