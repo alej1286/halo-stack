@@ -1339,3 +1339,15 @@ def test_pide_correos_nuevos():
         assert PIDE_CORREOS.search(plano(q).lower()), q
     assert ESCRIBE_CORREO.search(plano("Responde el correo nuevo de Ana").lower())
     assert not PIDE_CORREOS.search(plano("¿Cuánto es 18% de 250?").lower())
+
+
+def test_pausa_de_modelos_ocupados():
+    import httpx
+    from cerebro import proveedores as pv
+    pv._PAUSA.clear()
+    assert pv.pausar_si_toca("gemini", pv.ErrorProveedor("Gemini 503: high demand")) == 180
+    assert pv.en_pausa("gemini") and not pv.en_pausa("groq")
+    assert pv.pausar_si_toca("groq", pv.ErrorProveedor("Groq 429: rate limit")) == 600
+    assert pv.pausar_si_toca("openai", pv.ErrorProveedor("OpenAI 400: bad request")) == 0
+    assert pv.pausar_si_toca("x", httpx.ReadTimeout("t")) == 120
+    pv._PAUSA.clear()
