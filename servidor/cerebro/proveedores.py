@@ -15,8 +15,8 @@ from typing import AsyncIterator
 import httpx
 
 _http = httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10))
-# APIs en la nube: si en 20 s no llega nada (ni el primer trozo), se pasa al siguiente modelo
-_NUBE = httpx.Timeout(connect=6, read=20, write=20, pool=6)
+# APIs en la nube: si en 12 s no llega nada (ni el primer trozo), se pasa al siguiente modelo
+_NUBE = httpx.Timeout(connect=6, read=12, write=20, pool=6)
 
 # Modelos "en pausa": respondieron ocupado (503), sin cuota (429) o no contestaron. Mientras dure la pausa
 # ni se intentan, asi la pregunta va directo al siguiente en vez de esperar otra vez.
@@ -106,6 +106,35 @@ class _SinPensamiento:
 def _opciones_ollama(p: dict) -> dict:
     # SIEMPRE las mismas opciones de carga: si cambian, Ollama recarga el modelo (segundos perdidos)
     return {"num_ctx": int(p.get("contexto", 4096)), "num_batch": 512}
+
+
+class _SinMarcas:
+    """Quita las marcas de cita que deja gpt-oss (Groq) en el texto, como 【2†L2-L3】."""
+
+    def __init__(self):
+        self.buf = ""
+
+    def __call__(self, t: str) -> str:
+        self.buf += t
+        salida = ""
+        while self.buf:
+            i = self.buf.find("【")
+            if i == -1:
+                salida, self.buf = salida + self.buf, ""
+                break
+            salida += self.buf[:i]
+            self.buf = self.buf[i:]
+            j = self.buf.find("】")
+            if j == -1:
+                if len(self.buf) > 40:  # no era una marca: se suelta
+                    salida, self.buf = salida + self.buf, ""
+                break
+            self.buf = self.buf[j + 1:]
+        return salida
+
+    def resto(self) -> str:
+        r, self.buf = self.buf, ""
+        return r
 
 
 class _SinRepetir:
@@ -239,6 +268,7 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
         if esquemas and ronda < 3:
             cuerpo["tools"] = esquemas
         limpiar = _SinPensamiento()
+        marcas = _SinMarcas()
         texto: list[str] = []
         llamadas: dict[int, dict] = {}
         async with _http.stream("POST", url, json=cuerpo, headers=headers, timeout=_NUBE) as r:
@@ -267,11 +297,11 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
                         fn = tc.get("function") or {}
                         c["nombre"] += fn.get("name") or ""
                         c["args"] += fn.get("arguments") or ""
-                    t = limpiar(delta.get("content") or "")
+                    t = marcas(limpiar(delta.get("content") or ""))
                     if t:
                         texto.append(t)
                         yield t
-        if rr := limpiar.resto():
+        if rr := marcas(limpiar.resto()) + marcas.resto():
             texto.append(rr)
             yield rr
         if not llamadas:

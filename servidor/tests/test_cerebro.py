@@ -1351,3 +1351,16 @@ def test_pausa_de_modelos_ocupados():
     assert pv.pausar_si_toca("openai", pv.ErrorProveedor("OpenAI 400: bad request")) == 0
     assert pv.pausar_si_toca("x", httpx.ReadTimeout("t")) == 120
     pv._PAUSA.clear()
+
+
+def test_sin_marcas_de_cita():
+    from cerebro.proveedores import _SinMarcas
+
+    def corre(trozos):
+        f = _SinMarcas()
+        return "".join(f(t) for t in trozos) + f.resto()
+
+    assert corre(["Bitcoin vale $45,865 (CoinDesk) 【2", "†L2-L3】 hoy."]) == "Bitcoin vale $45,865 (CoinDesk)  hoy."
+    assert corre(["Hola 【1†L1】y【3】 fin"]) == "Hola y fin"
+    largo = "Precio 【" + "no es una marca " * 4
+    assert corre([largo]) == largo
