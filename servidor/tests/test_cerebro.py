@@ -1451,3 +1451,45 @@ def test_discord_bot(tmp_path):
         assert "No encontre el canal" in await h.ejecutar("discord_leer", {"canal": "trabajo"})
 
     asyncio.run(flujo())
+
+
+def test_gemini_devuelve_firma_de_herramientas():
+    """Gemini exige que se le devuelva la 'thought_signature' de cada llamada a herramienta."""
+    import asyncio
+    import json as _json
+    import httpx
+    from cerebro import proveedores as pv
+
+    pedidos = []
+
+    def api(req):
+        cuerpo = _json.loads(req.content)
+        pedidos.append(cuerpo)
+        if len(pedidos) == 1:
+            sse = ('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function",'
+                   '"function":{"name":"discord_canales","arguments":"{}"},'
+                   '"extra_content":{"google":{"thought_signature":"FIRMA"}}}]}}]}\n\ndata: [DONE]\n\n')
+        else:
+            sse = 'data: {"choices":[{"delta":{"content":"Esta en #general."}}]}\n\ndata: [DONE]\n\n'
+        return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    class H:
+        def esquemas(self):
+            return [{"type": "function", "function": {"name": "discord_canales", "parameters": {}}}]
+
+        async def ejecutar(self, nombre, args):
+            return "- Halo: #general"
+
+    viejo = pv._http
+    pv._http = httpx.AsyncClient(transport=httpx.MockTransport(api))
+    try:
+        async def correr():
+            p = {"tipo": "openai", "url": "https://x/v1", "modelo": "gemini", "api_key": "k", "usa_herramientas": True}
+            return [t async for t in pv.responder(p, [{"role": "user", "content": "canales"}], None, 200, 0.3,
+                                                  herramientas=H())]
+        trozos = asyncio.run(correr())
+    finally:
+        pv._http = viejo
+    assert "Esta en #general." in "".join(t for t in trozos if isinstance(t, str))
+    llamada = pedidos[1]["messages"][-2]["tool_calls"][0]
+    assert llamada["extra_content"]["google"]["thought_signature"] == "FIRMA"

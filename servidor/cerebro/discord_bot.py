@@ -32,6 +32,8 @@ class Discord:
         self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(15, connect=6))
         self._yo: dict | None = None
         self._canales: tuple[float, list[dict]] | None = None  # (cuando, lista)
+        self._servidores: tuple[float, list[dict]] | None = None
+        self._invitar: str | None = None
 
     @property
     def conf(self) -> dict:
@@ -63,16 +65,32 @@ class Discord:
         return self._yo
 
     async def enlace_invitar(self) -> str:
-        app = await self._get("/oauth2/applications/@me")
-        return (f"https://discord.com/oauth2/authorize?client_id={app['id']}&scope=bot"
-                f"&permissions={PERMISOS_BOT}")
+        if not self._invitar:
+            app = await self._get("/oauth2/applications/@me")
+            self._invitar = (f"https://discord.com/oauth2/authorize?client_id={app['id']}&scope=bot"
+                             f"&permissions={PERMISOS_BOT}")
+        return self._invitar
+
+    async def servidores(self) -> list[dict]:
+        """Servidores del bot. Discord limita mucho esta consulta: se guarda 30 s y, si pide esperar,
+        se usa la ultima lista conocida."""
+        if self._servidores and time.time() - self._servidores[0] < 30:
+            return self._servidores[1]
+        try:
+            lista = await self._get("/users/@me/guilds")
+        except ErrorDiscord as e:
+            if self._servidores and "esperar" in str(e):
+                return self._servidores[1]
+            raise
+        self._servidores = (time.time(), lista)
+        return lista
 
     async def estado(self) -> dict:
         if not self.configurado:
             return {"conectado": False}
         try:
             yo = await self.yo()
-            servidores = await self._get("/users/@me/guilds")
+            servidores = await self.servidores()
             return {"conectado": True, "bot": yo.get("username"),
                     "servidores": [g["name"] for g in servidores],
                     "invitar": await self.enlace_invitar()}
@@ -85,7 +103,7 @@ class Discord:
         if self._canales and time.time() - self._canales[0] < 300:
             return self._canales[1]
         lista = []
-        for g in await self._get("/users/@me/guilds"):
+        for g in await self.servidores():
             for c in await self._get(f"/guilds/{g['id']}/channels"):
                 if c.get("type") in TIPOS_TEXTO:
                     lista.append({"id": c["id"], "nombre": c["name"], "servidor": g["name"],

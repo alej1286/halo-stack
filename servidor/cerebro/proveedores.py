@@ -299,6 +299,8 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
                         c = llamadas.setdefault(tc.get("index", len(llamadas)),
                                                 {"id": "", "nombre": "", "args": ""})
                         c["id"] = tc.get("id") or c["id"]
+                        if tc.get("extra_content"):  # Gemini: firma del razonamiento, hay que devolverla
+                            c["extra"] = tc["extra_content"]
                         fn = tc.get("function") or {}
                         c["nombre"] += fn.get("name") or ""
                         c["args"] += fn.get("arguments") or ""
@@ -315,7 +317,8 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
         for i, c in enumerate(lista):
             c["id"] = c["id"] or f"llamada_{ronda}_{i}"
         msgs.append({"role": "assistant", "content": "".join(texto) or None, "tool_calls": [
-            {"id": c["id"], "type": "function", "function": {"name": c["nombre"], "arguments": c["args"] or "{}"}}
+            {"id": c["id"], "type": "function", "function": {"name": c["nombre"], "arguments": c["args"] or "{}"},
+             **({"extra_content": c["extra"]} if c.get("extra") else {})}
             for c in lista]})
         for c in lista:
             try:
