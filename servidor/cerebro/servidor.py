@@ -68,6 +68,7 @@ class Estado:
         self.proactivo = Proactivo(self)
         self.whatsapp = WhatsApp(cfg)
         self.asistente.whatsapp = self.whatsapp
+        self.herramientas.whatsapp = self.whatsapp  # el modelo tambien puede leer chats por su cuenta
         self.asistente.agente_celular = AgenteCelular(self)
         self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos())
         self.habla = habla or Habla(cfg["voz"], cfg.carpeta)

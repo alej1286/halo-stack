@@ -12,6 +12,19 @@ from pathlib import Path
 
 app = Path(sys.argv[1] if len(sys.argv) > 1 else "app")
 gradle = app / "android" / "app" / "build.gradle.kts"
+
+# mcumgr_flutter (actualizar el firmware de Halo, igual que Noa) aplica el plugin Wire sin version y trae
+# librerias con metadatos de Kotlin 2.4: se declaran aqui como en el settings.gradle.kts de Noa.
+ajustes_gradle = app / "android" / "settings.gradle.kts"
+if ajustes_gradle.exists():
+    t = ajustes_gradle.read_text()
+    if "com.squareup.wire" not in t:
+        t = re.sub(r"(\nplugins \{\n)", r'\1    id("com.squareup.wire") version "7.1.0" apply false\n', t, count=1)
+    m = re.search(r'id\("org\.jetbrains\.kotlin\.android"\) version "(\d+)\.(\d+)[^"]*"', t)
+    if m and (int(m.group(1)), int(m.group(2))) < (2, 4):
+        t = t[:m.start()] + 'id("org.jetbrains.kotlin.android") version "2.4.20"' + t[m.end():]
+    ajustes_gradle.write_text(t)
+    print("settings.gradle.kts:", [l for l in t.splitlines() if "id(" in l])
 s = gradle.read_text()
 
 s = re.sub(r"minSdk\s*=\s*[^\n]+", "minSdk = 26", s, count=1)

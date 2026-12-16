@@ -1349,7 +1349,7 @@ def test_pausa_de_modelos_ocupados():
     assert pv.en_pausa("gemini") and not pv.en_pausa("groq")
     assert pv.pausar_si_toca("groq", pv.ErrorProveedor("Groq 429: rate limit")) == 600
     assert pv.pausar_si_toca("openai", pv.ErrorProveedor("OpenAI 400: bad request")) == 0
-    assert pv.pausar_si_toca("x", httpx.ReadTimeout("t")) == 120
+    assert pv.pausar_si_toca("x", httpx.ReadTimeout("t")) == 60
     # el servicio dice cuanto esperar: solo eso (con 2 s de margen)
     assert round(pv.pausar_si_toca("groq", pv.ErrorProveedor("429 TPM ... Please try again in 8.985s."))) == 11
     pv._PAUSA.clear()
@@ -1608,3 +1608,70 @@ def test_discord_nuevos(tmp_path):
         assert [m["texto"] for m in n] == ["¿Me llamas?"] and vistos["c1"] == "7"
 
     asyncio.run(todo())
+
+
+def test_discord_buscar(tmp_path):
+    import asyncio
+    import httpx
+    from cerebro.config import Config
+    from cerebro.discord_bot import Discord, ErrorDiscord
+
+    def api(req: httpx.Request):
+        ruta = req.url.path.replace("/api/v10", "")
+        if ruta == "/users/@me/guilds":
+            return httpx.Response(200, json=[{"id": "g1", "name": "Halo"}])
+        if ruta == "/guilds/g1/channels":
+            return httpx.Response(200, json=[{"id": "c1", "name": "general", "type": 0, "last_message_id": "9"}])
+        if ruta == "/channels/c1/messages":
+            return httpx.Response(200, json=[
+                {"id": "9", "timestamp": "2026-12-10T15:00:00+00:00", "author": {"username": "ana"},
+                 "content": "Dicen que los lentes llegan en enero"},
+                {"id": "8", "timestamp": "2026-12-09T15:00:00+00:00", "author": {"username": "leo"},
+                 "content": "Hola a todos"}])
+        return httpx.Response(404)
+
+    cfg = Config(tmp_path / "config.toml")
+    cfg.datos["discord"] = {"token": "T", "activo": True}
+    d = Discord(cfg, httpx.AsyncClient(transport=httpx.MockTransport(api)))
+
+    async def todo():
+        r = await d.buscar("envio, llegan", dias=3650)
+        assert "ana" in r and "enero" in r and "Hola" not in r
+        with pytest.raises(ErrorDiscord, match="no esta en el servidor"):
+            await d.buscar("lentes", servidor="Brilliant Labs")
+
+    asyncio.run(todo())
+
+
+def test_espera_limite_corto_en_vez_de_bajar_al_local(tmp_path, monkeypatch):
+    import asyncio
+    from cerebro import proveedores
+    from cerebro.asistente import Asistente
+
+    llamadas = []
+
+    async def responder(p, mensajes, foto, tokens, temp, herramientas=None):
+        llamadas.append(p["nombre"])
+        if len(llamadas) == 1:
+            raise proveedores.ErrorProveedor("429 Rate limit reached ... Please try again in 0.5s")
+        yield "hola"
+
+    monkeypatch.setattr(proveedores, "responder", responder)
+    monkeypatch.setattr(proveedores, "pausar_si_toca", lambda n, e: 1)
+
+    async def dormir(s):
+        pass
+
+    monkeypatch.setattr(asyncio, "sleep", dormir)
+    a = Asistente.__new__(Asistente)
+    a.cfg = type("C", (), {"__getitem__": lambda s, k: {"modelo": {"temperatura": 0.3}}[k],
+                           "proveedores_activos": lambda s: {"groq": {"nombre": "groq", "tipo": "openai"},
+                                                             "local": {"nombre": "local", "tipo": "ollama"}}})()
+    a._alternativas = ["local"]
+    a.herramientas = None
+    a._tokens = lambda: 100
+
+    async def todo():
+        return [t async for t in a._con_respaldo("groq", {"nombre": "groq", "tipo": "openai"}, [], None, False)]
+
+    assert asyncio.run(todo()) == ["hola"] and llamadas == ["groq", "groq"]
