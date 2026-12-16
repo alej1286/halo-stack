@@ -823,7 +823,16 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
             if cola is not None:
                 async def hablar():
                     n = 0
-                    while (frase := await cola.get()) is not None:
+                    fin = False
+                    while not fin and (frase := await cola.get()) is not None:
+                        # lo que llego mientras sonaba lo anterior se dice de corrido (una sola sintesis):
+                        # la voz fluye con su entonacion natural en vez de ir pedazo por pedazo
+                        while not cola.empty() and len(frase) < 400:
+                            otra = cola.get_nowait()
+                            if otra is None:
+                                fin = True
+                                break
+                            frase = f"{frase} {otra}"
                         try:
                             pcm = await estado.habla.sintetizar(frase)
                         except Exception as e:

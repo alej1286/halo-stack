@@ -68,3 +68,16 @@ On the PC, `logs/cerebro.log` shows every connection (`[ws] conectado/desconecta
 ## The local model (Ollama) stopped
 
 The brain checks Ollama every minute. If it does not answer twice in a row it starts `ollama serve` again (hidden, with the speed settings) and loads the model back into the GPU; `logs/cerebro.log` shows `[guardian] Ollama no contestaba: lo arranco de nuevo` and then `[guardian] Ollama de vuelta`. It tries at most once every 5 minutes.
+
+## In a voice call, Halo stops hearing you after the greeting
+
+The `record` package pauses recording by default when another sound takes audio focus, and Halo's own voice does
+that when it starts speaking. The call screen now records with `audioInterruption: none` and
+`audioRouteChange: follow`. It also checks the microphone every second and reopens it if no audio arrives for 2 s.
+Each reopen is logged on the PC as `[llamada] {"evento": "microfono_detenido", ...}` in `logs/cerebro.log`.
+
+## The voice sounds choppy or robotic
+
+Answers used to be split into short pieces (even at commas), and each piece was synthesized separately, which resets
+the intonation. Now only the first piece is cut early, so the voice starts fast. The rest goes out as whole
+sentences, and sentences that are waiting are joined into a single synthesis of up to about 400 characters.
