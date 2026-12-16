@@ -5,7 +5,7 @@
 ```
 ┌──────────────────────── Phone (Android, Flutter) ────────────────────────┐
 │ Chat · Voice call · Memory · Settings                                     │
-│ Halo glasses over Bluetooth (LC3 audio decode, display, camera)           │
+│ Halo glasses over Bluetooth (Noa protocol: LC3 mic+speaker, HUD, camera)  │
 │ Mic capture with echo cancellation + own voice-activity detector          │
 │ Proximity sensor → earpiece routing in calls                              │
 └───────────────┬───────────────────────────────────────────────────────────┘
@@ -74,3 +74,26 @@ The **web app** is the same Flutter code compiled for the browser and served by 
 - **Learning in pauses, cancelled by new input**, so memory updates never slow down a conversation; in calls it waits for a longer silence because Whisper shares the GPU.
 - **Tailscale** instead of exposing a port: free, encrypted, no router configuration, works on mobile data.
 - **The phone never stores secrets other than the access token;** Google refresh tokens and API keys live only in the PC's config.
+
+## Halo glasses protocol
+
+The glasses run Brilliant Labs' open-source Noa scripts unchanged (`app/assets/halo/`, Apache-2.0, see
+`NOTICE.txt`). `app/lib/servicios/halo_movil.dart` talks to them the same way the Noa app does:
+
+- On connect it asks for the version (`0x16`): the reply carries firmware, app and package versions; the
+  scripts are uploaded (in 512-byte chunks, `subir_scripts.dart`) only when they differ, then Lua restarts.
+- Phone → glasses: button subscribe `0x10`, microphone on/off `0x11`/`0x12`, photo `0x14`, speaker start/stop
+  `0x40`/`0x41`, volume `0x80+n`, layout `0x60`, HUD text `0x71`, HUD font `0x75`. All sends go through one
+  queue with retries.
+- Glasses → phone: microphone LC3 `0x05`/`0x06`, photo `0x07`/`0x08`, button `0x0B` (1 tap, 3 long press),
+  battery `0x0C`, wake `0xFE`.
+- Speaker: the PC voice (24 kHz PCM) is resampled to 16 kHz, encoded to LC3 (10 ms, 40-byte frames) and paced
+  to the Audio TX characteristic after 200 ms of silence.
+- Firmware updates use mcumgr with the bundled image (`app/assets/firmware/halo/`).
+
+## Personality and proactivity
+
+`config.CARACTER` is added to the system message of every request, so every provider gets the same
+common-sense and tone rules. `proactivo.py` decides what is worth telling you (mail, WhatsApp previews,
+Discord, calendar) and `Proactivo.avisar` applies the restraint rules: no repeats within 24 h, quiet hours,
+a per-hour limit, grouping, and a single "meanwhile" message for what had to wait.

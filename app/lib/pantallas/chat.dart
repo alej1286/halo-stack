@@ -297,6 +297,8 @@ class _ChatPantallaState extends State<ChatPantalla> {
       EstadoHalo.escuchando => 'Lentes escuchando',
       EstadoHalo.pensando => 'Pensando...',
       EstadoHalo.foto => 'Tomando foto',
+      EstadoHalo.hablando => 'Lentes hablando',
+      EstadoHalo.actualizando => 'Actualizando lentes',
       EstadoHalo.buscando || EstadoHalo.conectando => 'Conectando lentes',
       _ => null,
     };

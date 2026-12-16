@@ -76,6 +76,10 @@ Proactive alerts. All optional.
 | `habitos` | `true` | Learn habits every night |
 | `hora_habitos` | `"03:30"` | When to learn habits (`GET /asistente/habitos` shows them, `POST` learns now) |
 | `consulta` | `in:inbox newer_than:2d -category:promotions -category:social -category:forums` | Gmail search used to find new mail |
+| `vigilar_whatsapp` | `true` | Alert about important unread WhatsApp chats (reads previews only) |
+| `vigilar_discord` | `true` | Alert about important new Discord messages in the bot's servers |
+| `horas_tranquilas` | `"22:30-07:00"` | Quiet hours: only urgent alerts; the rest wait (empty string = no quiet hours) |
+| `max_avisos_hora` | `4` | At most this many alerts per hour; extra ones are delivered together later |
 
 `POST /asistente/revisar` checks mail immediately; `POST /asistente/resumen` sends the daily summary now.
 

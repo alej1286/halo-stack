@@ -213,6 +213,23 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     }
   }
 
+  Future<void> _actualizarFirmware() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Actualizar firmware de los lentes'),
+        content: const Text('Tarda unos minutos. No apagues los lentes ni cierres la app. '
+            'Deben estar cargando o tener al menos 20 % de bateria.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Actualizar')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    _aviso(await widget.s.halo.actualizarFirmware());
+  }
+
   @override
   Widget build(BuildContext context) {
     final a = widget.s.ajustes;
@@ -261,9 +278,16 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
               EstadoHalo.error => 'Error',
               _ => 'Conectados',
             }),
-            subtitle: Text(h.mensaje ??
-                'Clic: hablar · Doble clic: foto + pregunta · Clic largo: siguiente pagina'),
+            subtitle: Text(h.mensaje ?? 'Clic: hablar o callar · Clic largo: foto + pregunta, o siguiente pagina'),
+            trailing: h.bateria == null
+                ? null
+                : Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(h.cargando ? Icons.battery_charging_full : Icons.battery_std,
+                        size: 18, color: (h.bateria ?? 100) <= 20 && !h.cargando ? Colors.orangeAccent : null),
+                    Text(' ${h.bateria}%'),
+                  ]),
           ),
+          if (h.estado == EstadoHalo.actualizando) LinearProgressIndicator(value: h.progresoFirmware),
           if (h.ultimaPregunta.isNotEmpty)
             ListTile(dense: true, title: Text('Tu: ${h.ultimaPregunta}'), subtitle: Text(h.ultimaRespuesta)),
           ListTile(
@@ -277,6 +301,43 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
               onChanged: (v) => a.setGananciaMic(v.round()),
             ),
           ),
+          SwitchListTile(
+            title: const Text('Respuestas con voz en los lentes'),
+            subtitle: const Text('La voz de la PC sale por el altavoz de Halo'),
+            value: a.vozEnLentes,
+            onChanged: a.setVozEnLentes,
+          ),
+          ListTile(
+            title: const Text('Volumen de los lentes'),
+            subtitle: Slider(
+              value: a.volumenLentes.toDouble(),
+              min: 0,
+              max: 100,
+              divisions: 20,
+              label: '${a.volumenLentes}',
+              onChanged: (v) => a.setVolumenLentes(v.round()),
+            ),
+          ),
+          ListTile(
+            title: const Text('Tamano del texto en los lentes'),
+            subtitle: Slider(
+              value: a.fuenteLentes.toDouble(),
+              min: 8,
+              max: 16,
+              divisions: 8,
+              label: '${a.fuenteLentes}',
+              onChanged: (v) => a.setFuenteLentes(v.round()),
+            ),
+          ),
+          if (h.firmware != null)
+            ListTile(
+              dense: true,
+              title: Text('Firmware ${h.firmware}'),
+              subtitle: Text(h.firmwareNuevo ? 'Hay una version nueva: $firmwareIncluido' : 'Al dia'),
+              trailing: h.firmwareNuevo
+                  ? TextButton(onPressed: _actualizarFirmware, child: const Text('Actualizar'))
+                  : null,
+            ),
           SwitchListTile(
             title: const Text('Mantener conectado con la pantalla apagada'),
             value: a.segundoPlano,
