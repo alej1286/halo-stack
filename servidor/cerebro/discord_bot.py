@@ -142,7 +142,7 @@ class Discord:
                        "Discord, seccion Bot)")
         return cabeza + "\n" + ("\n".join(lineas) or "(sin mensajes)")
 
-    async def buscar(self, texto: str, servidor: str | None = None, dias: int = 180, por_canal: int = 300) -> str:
+    async def buscar(self, texto: str, servidor: str | None = None, dias: int = 365, por_canal: int = 300) -> str:
         """Busca palabras en el historial de los canales (Discord no deja buscar a los bots: se lee y se filtra).
         texto: palabras o frases separadas por coma; vale cualquiera."""
         lista = await self.canales()

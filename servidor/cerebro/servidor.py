@@ -132,6 +132,9 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     async def ciclo(app: FastAPI):
         tareas = []
         if tareas_fondo:
+            # tu Claude Pro recibe las herramientas de Halo por MCP (llama de vuelta a este servidor)
+            proveedores.MCP_HALO = {"url": f"http://127.0.0.1:{int(cfg['servidor'].get('puerto', 8765))}",
+                                    "token": cfg["servidor"]["token"], "carpeta": str(cfg.carpeta)}
             async def calentar():
                 try:
                     voz = asyncio.create_task(estado.habla.precargar())  # proceso aparte: arranca en paralelo
@@ -388,6 +391,23 @@ ver();
         cfg.guardar()
         log.info("[discord] conectado como bot %s", e.get("bot"))
         return {"ok": True}
+
+    # ------------------------------------------------------------------ herramientas para tu Claude Pro (MCP)
+    def _solo_esta_pc(request: Request):
+        if (request.client.host if request.client else "") not in ("127.0.0.1", "::1", "testclient"):
+            raise HTTPException(403, "solo desde esta PC")
+
+    @app.get("/interno/herramientas")
+    async def interno_herramientas(request: Request):
+        _solo_esta_pc(request)
+        return estado.herramientas.esquemas()
+
+    @app.post("/interno/herramienta")
+    async def interno_herramienta(request: Request, datos: dict = Body(...)):
+        _solo_esta_pc(request)
+        nombre = str(datos.get("nombre", ""))
+        log.info("[herramienta] claude_pro usa %s", nombre)
+        return {"texto": await estado.herramientas.ejecutar(nombre, datos.get("args") or {})}
 
     @app.get("/discord/estado")
     async def discord_estado():

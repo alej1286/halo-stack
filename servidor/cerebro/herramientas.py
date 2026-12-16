@@ -163,6 +163,23 @@ TELEFONO = [
         "app": {"type": "string", "enum": ["waze", "maps", "ambos"]}}, ["destino"]),
 ]
 
+_VACIAS = set("""que quien quienes cual cuales cuando donde como cuanto cuanta cuantos cuantas porque para por
+con sin sobre entre desde hasta este esta esto estos estas ese esa eso esos esas aquel alguna alguno algun
+algo nada todo todos todas mucho muchos poco mis tus sus nuestro nuestra quiero quieres puedes puede dime
+dejes saber revises revisa busca buscar mira dijeron dijo han sido seria serian tendriamos tengo tienes mios
+tuyos momento parte servidor discord whatsapp canal canales mensaje mensajes favor gracias hola tambien aun
+ya muy mas menos solo""".split())
+
+
+def palabras_clave(pregunta: str, maximo: int = 8) -> str:
+    """Las palabras con contenido de una pregunta ("cuando llegan los lentes" -> "llegan, lentes")."""
+    vistas = []
+    for p in re.findall(r"[a-z0-9]{4,}", _plano(pregunta or "")):
+        if p not in _VACIAS and p not in vistas:
+            vistas.append(p)
+    return ", ".join(vistas[:maximo])
+
+
 FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar": "Reviso tu correo. ",
           "gmail_leer": "", "gmail_adjuntos": "Bajo los adjuntos. ", "gmail_borrador": "Preparo el borrador. ", "calendario_ver": "Reviso tu calendario. ",
           "calendario_crear": "", "drive_buscar": "Busco en tu Drive. ", "drive_leer": "",
@@ -218,6 +235,7 @@ class Herramientas:
         self.telefono = telefono
         self.discord = discord
         self.whatsapp = None  # lo pone el servidor (WhatsApp Web de la PC, solo lectura)
+        self.pregunta = ""  # lo ultimo que pregunto el usuario (para completar lo que el modelo olvide)
         self.pendiente: dict | None = None  # accion que espera tu "si" (enviar, llamar)
         self._http = httpx.AsyncClient(timeout=10, follow_redirects=True, headers=_UA)
 
@@ -297,8 +315,9 @@ class Herramientas:
     async def _discord_leer(self, canal: str, cantidad: int = 15, **_) -> str:
         return EXTERNO + await self.discord.leer(canal, cantidad)
 
-    async def _discord_buscar(self, texto: str, servidor: str | None = None, dias: int = 180, **_) -> str:
-        return EXTERNO + await self.discord.buscar(texto, servidor, int(dias or 180))
+    async def _discord_buscar(self, texto: str = "", servidor: str | None = None, dias: int = 180, **_) -> str:
+        texto = texto or palabras_clave(self.pregunta)
+        return EXTERNO + await self.discord.buscar(texto, servidor, int(dias or 365))
 
     # ------------------------------------------------------------------ WhatsApp (navegador propio de la PC)
     async def _whatsapp_chats(self, sin_leer: bool = False, cantidad: int = 15, **_) -> str:

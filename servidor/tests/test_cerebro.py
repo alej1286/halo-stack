@@ -326,7 +326,7 @@ def test_migracion_config(tmp_path, monkeypatch):
     assert cfg["modelo"]["principal"] == "auto"  # v7: automatico
     assert cfg["proveedores"]["local"]["contexto"] == 4096
     assert cfg["proveedores"]["rapido"]["modelo"] == "qwen3.5:4b"
-    assert Config()["version"] == 9
+    assert Config()["version"] == 10
     assert cfg["voz"]["whisper"] == "large-v3-turbo" and cfg["voz"]["dispositivo"] == "auto"
 
 
@@ -790,7 +790,7 @@ def test_selector_automatico():
     casos = [  # un solo modelo local (el 9B "local"): nunca se alterna entre dos (cambiar tarda 5-8 s)
         ("Hola, ¿cómo estás?", "charla", "local"),
         ("¿Cómo se llama mi esposa?", "personal", "local"),
-        ("¿Tengo correos nuevos de mi jefe?", "google", "gemini"),
+        ("¿Tengo correos nuevos de mi jefe?", "google", "claude_pro"),
         ("¿Cuál es el precio del bitcoin hoy?", "actual", "gemini"),
         ("Explícame cómo funciona un seguro HMO", "complejo", "claude_pro"),
         ("Escribe un script en Python que ordene archivos por fecha", "pesado", "claude_pro"),
@@ -822,7 +822,7 @@ def test_migracion_se_guarda_una_vez(tmp_path):
     ruta = tmp_path / "config.toml"
     ruta.write_text('version = 6\n[modelo]\nprincipal = "rapido"\n[servidor]\ntoken = "abc"\n', encoding="utf-8")
     c = Config(ruta)
-    assert c["modelo"]["principal"] == "auto" and c["version"] == 9
+    assert c["modelo"]["principal"] == "auto" and c["version"] == 10
     c["modelo"]["principal"] = "gemini"
     c.guardar()
     assert Config(ruta)["modelo"]["principal"] == "gemini"  # tu eleccion no se pisa al reiniciar
@@ -1675,3 +1675,53 @@ def test_espera_limite_corto_en_vez_de_bajar_al_local(tmp_path, monkeypatch):
         return [t async for t in a._con_respaldo("groq", {"nombre": "groq", "tipo": "openai"}, [], None, False)]
 
     assert asyncio.run(todo()) == ["hola"] and llamadas == ["groq", "groq"]
+
+
+def test_claude_pro_con_herramientas_de_halo_por_mcp(entorno, tmp_path):
+    """Tu Claude Pro usa las mismas herramientas de Halo: el servidor MCP reenvia al cerebro."""
+    import httpx
+    from cerebro import mcp_halo, proveedores, selector
+    cfg, est, c, _ = entorno
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    nombres = [e["function"]["name"] for e in c.get("/interno/herramientas", headers=h).json()]
+    assert "buscar_web" in nombres
+    assert c.get("/interno/herramientas").status_code == 401  # sin token, nada
+    r = c.post("/interno/herramienta", headers=h, json={"nombre": "buscar_web", "args": {"consulta": "x"}}).json()
+    assert "No encontre" in r["texto"]
+
+    # el servidor MCP (lo que ve Claude Code) habla JSON-RPC y llama a esas rutas
+    def puente(req: httpx.Request):
+        if req.url.path == "/interno/herramientas":
+            return httpx.Response(200, json=c.get("/interno/herramientas", headers=h).json())
+        return httpx.Response(200, json=c.post("/interno/herramienta", headers=h, json=json.loads(req.content)).json())
+
+    cli = httpx.Client(transport=httpx.MockTransport(puente), base_url="http://x")
+    ini = mcp_halo.responder({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}, cli)
+    assert ini["result"]["serverInfo"]["name"] == "halo"
+    assert mcp_halo.responder({"jsonrpc": "2.0", "method": "notifications/initialized"}, cli) is None
+    lista = mcp_halo.responder({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, cli)["result"]["tools"]
+    assert any(t["name"] == "buscar_web" and t["inputSchema"]["type"] == "object" for t in lista)
+    r = mcp_halo.responder({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                            "params": {"name": "buscar_web", "arguments": {"consulta": "x"}}}, cli)
+    assert "No encontre" in r["result"]["content"][0]["text"]
+
+    # Claude Code recibe el MCP de Halo y permiso solo para sus herramientas (nada de archivos ni comandos)
+    proveedores.MCP_HALO = {"url": "http://127.0.0.1:8765", "token": "T", "carpeta": str(tmp_path)}
+    try:
+        args = proveedores._ClaudeCaliente()._args("claude", "sonnet")
+        assert "--mcp-config" in args and "mcp__halo" in args[args.index("--allowedTools") + 1]
+        assert args[args.index("--tools") + 1] == "WebSearch,WebFetch"
+        conf = json.loads(open(args[args.index("--mcp-config") + 1], encoding="utf-8").read())
+        assert conf["mcpServers"]["halo"]["args"] == ["-m", "cerebro.mcp_halo"]
+    finally:
+        proveedores.MCP_HALO = None
+    # tus cuentas y mensajes: primero tu Claude Pro (Sonnet)
+    assert selector.RUTAS["google"][0] == "claude_pro" and selector.MODELO_CLAUDE["google"] == "sonnet"
+    assert cfg["proveedores"]["claude_pro"]["usa_herramientas"]
+
+
+def test_palabras_clave_si_el_modelo_olvida_que_buscar():
+    from cerebro.herramientas import palabras_clave
+    k = palabras_clave("Quiero que revises Discord y me dejes saber si se ha mencionado cuando tendriamos los "
+                       "lentes, y cuanto costaria tener a Noa que memorizara todo")
+    assert "lentes" in k and "costaria" in k and "discord" not in k and "quiero" not in k

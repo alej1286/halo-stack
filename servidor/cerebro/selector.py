@@ -47,12 +47,12 @@ RUTAS = {
     "corto": ["LOCAL", "groq", "gemini_rapido"],
     "normal": ["groq", "gemini_rapido", "gemini", "claude_pro", "LOCAL"],
     "actual": ["gemini", "groq", "gemini_rapido", "claude_pro", "LOCAL"],   # con la busqueda web hecha antes
-    "google": ["gemini", "gemini_rapido", "groq", "LOCAL"],                 # usan bien las herramientas
+    "google": ["claude_pro", "gemini", "gemini_rapido", "groq", "LOCAL"],   # tus cuentas: tu Claude Pro con las herramientas de Halo
     "foto": ["gemini", "gemini_rapido", "claude_pro", "anthropic", "openai", "LOCAL"],
     "complejo": ["claude_pro", "gemini", "gemini_pro", "groq", "LOCAL"],
     "pesado": ["claude_pro", "gemini_pro", "gemini", "groq", "LOCAL"],
     # resumir datos que el codigo ya trajo (WhatsApp, correos nuevos): rapido y fiable
-    "resumen": ["gemini_rapido", "gemini", "groq", "claude_pro", "LOCAL"],
+    "resumen": ["claude_pro", "gemini_rapido", "gemini", "groq", "LOCAL"],
 }
 # en una llamada importa la rapidez: Groq y Flash van primero
 RUTAS_LLAMADA = {
@@ -61,7 +61,7 @@ RUTAS_LLAMADA = {
     "complejo": ["groq", "gemini", "claude_pro", "LOCAL"],
 }
 # Claude Pro: modelo segun la dificultad (Haiku rapido; Sonnet para lo pesado)
-MODELO_CLAUDE = {"complejo": "sonnet", "pesado": "sonnet"}
+MODELO_CLAUDE = {"complejo": "sonnet", "pesado": "sonnet", "google": "sonnet", "resumen": "sonnet"}
 
 
 def ruta(tipo: str, origen: str = "telefono") -> list[str]:
