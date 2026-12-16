@@ -1350,6 +1350,8 @@ def test_pausa_de_modelos_ocupados():
     assert pv.pausar_si_toca("groq", pv.ErrorProveedor("Groq 429: rate limit")) == 600
     assert pv.pausar_si_toca("openai", pv.ErrorProveedor("OpenAI 400: bad request")) == 0
     assert pv.pausar_si_toca("x", httpx.ReadTimeout("t")) == 120
+    # el servicio dice cuanto esperar: solo eso (con 2 s de margen)
+    assert round(pv.pausar_si_toca("groq", pv.ErrorProveedor("429 TPM ... Please try again in 8.985s."))) == 11
     pv._PAUSA.clear()
 
 

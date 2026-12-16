@@ -30,6 +30,11 @@ def en_pausa(nombre: str) -> bool:
 def pausar_si_toca(nombre: str, error: Exception) -> float:
     """Pone en pausa un modelo segun el error; devuelve los segundos de pausa (0 si no hacia falta)."""
     t = str(error)
+    m = __import__("re").search(r"try again in (\d+(?:\.\d+)?)\s*(ms|s|m)\b", t, __import__("re").I)
+    if m:  # el servicio dice cuanto esperar (limite por minuto): solo eso, no 10 minutos
+        n = float(m.group(1)) * {"ms": 0.001, "s": 1, "m": 60}[m.group(2).lower()]
+        _PAUSA[nombre] = time.monotonic() + max(5.0, min(n + 2, 600))
+        return max(5.0, min(n + 2, 600))
     segundos = 600 if (" 429" in t or "quota" in t.lower() or "rate limit" in t.lower()) else \
         180 if (" 503" in t or " 502" in t or " 500" in t or "overloaded" in t.lower() or "demand" in t.lower()) else \
         120 if isinstance(error, httpx.TimeoutException) or "timed out" in t.lower() or "timeout" in t.lower() else 0
