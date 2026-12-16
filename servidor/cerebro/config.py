@@ -29,7 +29,7 @@ CARACTER = """Tu forma de ser (es la misma con cualquier modelo que te toque res
 - Transparente: si no sabes algo, no pudiste revisarlo o una herramienta fallo, dilo claro y corto. Nunca finjas haber hecho algo. Si te pregunta que modelo responde, di que usas varios segun la pregunta y que la app muestra cual contesto.
 - Nunca envias, compras, borras ni publicas nada sin que el diga que si."""
 
-VERSION_CONFIG = 9
+VERSION_CONFIG = 10
 
 # El mejor modelo gratis de Google segun ai.google.dev/gemini-api/docs/pricing (diciembre 2026)
 GEMINI_FLASH = "gemini-3.5-flash"
@@ -84,7 +84,8 @@ DEFAULTS: dict = {
                    "contexto": 4096, "nombre": "Local rapido (Qwen 3.5 4B)"},
         "local": {"tipo": "ollama", "url": "http://127.0.0.1:11434", "modelo": "qwen3.5:9b",
                   "contexto": 4096, "nombre": "Local inteligente (Qwen 3.5 9B)"},
-        "claude_pro": {"tipo": "claude_code", "modelo": "haiku", "nombre": "Claude (tu suscripcion Pro)"},
+        "claude_pro": {"tipo": "claude_code", "modelo": "haiku", "nombre": "Claude (tu suscripcion Pro)",
+                       "usa_herramientas": True},
         "anthropic": {"tipo": "anthropic", "api_key": "", "modelo": "claude-haiku-5-5",
                       "nombre": "Claude API"},
         "openai": {"tipo": "openai", "url": "https://api.openai.com/v1", "api_key": "", "modelo": "",
@@ -196,6 +197,11 @@ class Config:
             v = self.datos.setdefault("voz", {})
             if v.get("kokoro_voz") in (None, "", "ef_dora", "em_alex", "em_santa"):
                 v["kokoro_voz"] = DEFAULTS["voz"]["kokoro_voz"]
+        if desde < 10:
+            # v10: tu Claude Pro usa las herramientas de Halo (Gmail, WhatsApp, Discord...) por MCP
+            cp = self.datos["proveedores"].get("claude_pro")
+            if cp is not None:
+                cp["usa_herramientas"] = True
         if desde < 8:
             # v8: los mejores modelos gratis de diciembre 2026 (Gemini 4 Hydrogen, 3.8 Flash, Groq GPT-OSS 120B)
             pv = self.datos["proveedores"]

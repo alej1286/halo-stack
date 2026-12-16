@@ -297,6 +297,8 @@ class Asistente:
         self._alternativas = (selector.alternativas(tipo, self._activos_sin_pausa(), origen,
                                                     self.cfg["modelo"].get("local_preferido", "local"), sin=nombre)
                               if tipo else [])
+        if self.herramientas is not None:
+            self.herramientas.pregunta = pregunta  # por si un modelo olvida decir que buscar
         sabe_herr = p["tipo"] == "ollama" or bool(p.get("usa_herramientas"))
         usa_herr = self.herramientas is not None and sabe_herr
         if (self.herramientas is not None and not sabe_herr and not foto and not adjunto and not formato

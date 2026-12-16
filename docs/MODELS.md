@@ -9,7 +9,7 @@
 | `gemini` | OpenAI-compatible | `gemini-4-hydrogen` | Free tier | Google's best free model. Uses tools (web, Google). Reasoning `low` |
 | `gemini_rapido` | OpenAI-compatible | `gemini-3.8-flash` | Free tier | Shares the `gemini` key; faster, higher daily limits |
 | `gemini_pro` | OpenAI-compatible | `gemini-4-hydrogen` | Free tier | Shares the `gemini` key; same model with reasoning `high` |
-| `claude_pro` | Claude Code CLI | `haiku` | Your Claude Pro/Max subscription | Kept warm for fast answers; has web search/fetch |
+| `claude_pro` | Claude Code CLI | `haiku` | Your Claude Pro/Max subscription | Kept warm for fast answers; has web search/fetch and every Halo tool through MCP |
 | `anthropic` | Anthropic API | `claude-haiku-5-5` | Paid API key | |
 | `openai` | OpenAI API | (pick) | Paid API key | |
 | `groq` | OpenAI-compatible | `openai/gpt-oss-120b` | Free tier (about 1,000 requests/day) | Very fast; uses tools. Reasoning `low` |
@@ -31,12 +31,25 @@ With the main model set to **Automatic** (the default), each question is classif
 | Short | "¿Qué es la fotosíntesis?" | local → groq → gemini_rapido |
 | Normal | other questions | groq → gemini_rapido → gemini → claude_pro → local |
 | Current events | "precio del bitcoin hoy", "noticias…" | gemini → groq → gemini_rapido → claude_pro → local (after a web search) |
-| Google | "¿Tengo correos nuevos?", "agenda…", "busca en Drive…" | gemini → gemini_rapido → groq → local |
+| Your accounts | "¿Tengo correos nuevos?", "agenda…", Drive, WhatsApp, Discord | claude_pro (Sonnet) → gemini → gemini_rapido → groq → local |
+| Summaries | WhatsApp or mail summaries | claude_pro (Sonnet) → gemini_rapido → gemini → groq → local |
 | Photo | (with an image) | gemini → gemini_rapido → claude_pro → anthropic → openai → local |
 | Complex | "explícame…", "compara…", long questions | claude_pro (Sonnet) → gemini → gemini_pro → groq → local |
 | Heavy (chat only) | code, analysis, step-by-step, very long | claude_pro (Sonnet) → gemini_pro → gemini → groq → local |
 
-Claude Pro answers with Haiku by default and with **Sonnet** for complex and heavy questions.
+Claude Pro answers with Haiku by default and with **Sonnet** for complex and heavy questions, your accounts and summaries.
+
+### Claude Pro with Halo's tools (MCP)
+
+Claude Code gets the same tools as every other model (Gmail, Calendar, Drive, tasks, WhatsApp, Discord, the phone,
+reminders) through a small MCP server, `cerebro/mcp_halo.py`. Claude Code starts it with `--mcp-config`
+(`mcp-halo.json` in the data folder, local only) and only `mcp__halo` tools plus web search/fetch are allowed; no
+files or commands. Each tool call goes back to the running brain (`/interno/herramienta`, this PC only, with the
+token), so the same Google/WhatsApp/Discord sessions and the same "¿lo mando?" → "sí" confirmations apply. MCP is an
+open standard, so the same server works for any other MCP client later.
+
+Free models are limited (Gemini can time out; Groq allows 8,000 tokens per minute), so tool questions go to Claude Pro
+first and only fall back to them, waiting a few seconds when a free service asks to.
 
 In calls, speed comes first: normal → groq → gemini_rapido → local; current events → groq → gemini_rapido → gemini → local; complex and heavy → groq → gemini → claude_pro → local.
 
