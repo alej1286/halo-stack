@@ -98,6 +98,8 @@ def tipo_de_pregunta(pregunta: str, origen: str = "telefono", foto: bool = False
         return "charla"
     if CODIGO.search(sin_saludo):  # programar: modelo fuerte (aunque diga "archivos" o "documento")
         return "pesado" if origen != "llamada" else "complejo"
+    if re.search(r"\bdiscord\b", p):
+        return "google"  # Discord: datos del bot, se leen con herramientas (no hace falta buscar en internet)
     if (google_conectada and NECESITA_GOOGLE.search(pregunta)) or (telefono and NECESITA_TELEFONO.search(pregunta)):
         return "google"  # tus cuentas o tu celular: un modelo que use bien las herramientas
     if NECESITA_INTERNET.search(pregunta):

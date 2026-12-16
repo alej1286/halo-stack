@@ -359,7 +359,9 @@ Se guarda solo en esta PC.</p>
 <script>
 async function guardar(){const t=document.getElementById('t').value.trim();if(!t)return;
  const r=await fetch('/discord/token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:t})}).then(r=>r.json());
- document.getElementById('t').value='';ver();}
+ document.getElementById('t').value='';
+ if(!r.ok){document.getElementById('e').innerHTML='<span class="mal">No se guardo: '+esc(r.error||'token no valido')+'</span>';return;}
+ ver();}
 function esc(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
 async function ver(){const r=await fetch('/discord/estado').then(r=>r.json());const e=document.getElementById('e');
  if(!r.conectado){e.innerHTML='<span class="mal">Sin conectar</span>'+(r.error?' - '+esc(r.error):'');return;}
@@ -376,6 +378,8 @@ ver();
         estado.discord.conf["token"] = token
         estado.discord._yo = None
         estado.discord._canales = None
+        estado.discord._servidores = None
+        estado.discord._invitar = None
         e = await estado.discord.estado()
         if not e.get("conectado"):
             estado.discord.conf["token"] = anterior  # token malo: se queda el de antes
