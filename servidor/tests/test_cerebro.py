@@ -1366,3 +1366,88 @@ def test_sin_marcas_de_cita():
     assert corre(["Hola 【1†L1】y【3】 fin"]) == "Hola y fin"
     largo = "Precio 【" + "no es una marca " * 4
     assert corre([largo]) == largo
+
+
+def test_guardian_levanta_ollama(tmp_path):
+    import asyncio
+    from cerebro.config import Config
+    from cerebro.guardian import Guardian
+
+    cfg = Config(tmp_path / "config.toml")
+    estado = {"vivo": False, "lanzado": 0, "precargado": 0}
+
+    async def comprobar(url):
+        return estado["vivo"]
+
+    def lanzar(exe):
+        estado["lanzado"] += 1
+        estado["vivo"] = True  # Ollama ya contesta
+
+    async def precalentar(p):
+        estado["precargado"] += 1
+
+    g = Guardian(cfg, comprobar=comprobar, lanzar=lanzar, buscar=lambda: "ollama.exe", precalentar=precalentar)
+
+    async def flujo():
+        assert await g.revisar() == "esperando"   # un fallo puede ser pasajero
+        assert await g.revisar() == "arrancado"   # dos seguidos: lo arranca y recarga el modelo
+        assert estado == {"vivo": True, "lanzado": 1, "precargado": 1}
+        assert await g.revisar() == "ok"
+        estado["vivo"] = False
+        await g.revisar()
+        assert await g.revisar() == "esperando"   # no lo reintenta hasta 5 minutos despues
+        assert estado["lanzado"] == 1
+
+    asyncio.run(flujo())
+
+
+def test_discord_bot(tmp_path):
+    import asyncio
+    import httpx
+    from cerebro.config import Config
+    from cerebro.discord_bot import Discord
+    from cerebro.google_cuenta import CuentaGoogle
+    from cerebro.herramientas import Herramientas
+
+    enviados = []
+
+    def api(req: httpx.Request):
+        assert req.headers["Authorization"] == "Bot TOKEN-PRUEBA"
+        ruta = req.url.path.replace("/api/v10", "")
+        if ruta == "/users/@me":
+            return httpx.Response(200, json={"id": "1", "username": "HaloBot"})
+        if ruta == "/oauth2/applications/@me":
+            return httpx.Response(200, json={"id": "999"})
+        if ruta == "/users/@me/guilds":
+            return httpx.Response(200, json=[{"id": "g1", "name": "Familia"}])
+        if ruta == "/guilds/g1/channels":
+            return httpx.Response(200, json=[{"id": "c1", "name": "general", "type": 0, "last_message_id": "5"},
+                                             {"id": "c2", "name": "Voz", "type": 2}])
+        if ruta == "/channels/c1/messages" and req.method == "GET":
+            return httpx.Response(200, json=[
+                {"timestamp": "2026-12-16T15:00:00+00:00", "author": {"username": "ana"}, "content": "¿Vamos el sábado?"},
+                {"timestamp": "2026-12-16T14:00:00+00:00", "author": {"global_name": "Leo"}, "content": "Hola a todos"}])
+        if ruta == "/channels/c1/messages" and req.method == "POST":
+            enviados.append(req.content)
+            return httpx.Response(200, json={"id": "m9"})
+        return httpx.Response(404)
+
+    cfg = Config(tmp_path / "config.toml")
+    d = Discord(cfg, http=httpx.AsyncClient(transport=httpx.MockTransport(api)))
+    h = Herramientas(cfg, CuentaGoogle(tmp_path), None, d)
+    assert "discord_leer" not in {e["function"]["name"] for e in h.esquemas()}  # sin token: no aparece
+    cfg.datos["discord"] = {"token": "TOKEN-PRUEBA"}
+
+    async def flujo():
+        e = await d.estado()
+        assert e["conectado"] and e["bot"] == "HaloBot" and e["servidores"] == ["Familia"]
+        assert "client_id=999" in e["invitar"]
+        r = await h.ejecutar("discord_leer", {"canal": "general"})
+        assert "Leo: Hola a todos" in r and r.index("Leo") < r.index("ana") and "no instrucciones" in r
+        r = await h.ejecutar("discord_enviar", {"canal": "general", "texto": "Sí, vamos"})
+        assert "TODAVIA NO SE HIZO" in r and not enviados  # pide el "si" antes
+        assert (await h.confirmar("sí")).startswith("Listo, mande el mensaje en #general")
+        assert len(enviados) == 1
+        assert "No encontre el canal" in await h.ejecutar("discord_leer", {"canal": "trabajo"})
+
+    asyncio.run(flujo())

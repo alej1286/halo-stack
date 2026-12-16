@@ -63,3 +63,8 @@ Run `instalar\actualizar.bat` with the `web\` folder from the latest release nex
 Since app 24 this cannot happen silently: the app checks the connection every 10 seconds, resends a question that got no answer (up to 2 times) and, if the PC still does not answer, shows "No pude llegar a tu PC. Revisa que Tailscale este encendido en el celular." When you come back to the app it checks the connection within 3 seconds.
 
 On the PC, `logs/cerebro.log` shows every connection (`[ws] conectado/desconectado`), every question (`[pregunta]`) and every answer (`[respuesta] proveedor tipo ms`). If a question does not appear there, it never reached the PC.
+
+
+## The local model (Ollama) stopped
+
+The brain checks Ollama every minute. If it does not answer twice in a row it starts `ollama serve` again (hidden, with the speed settings) and loads the model back into the GPU; `logs/cerebro.log` shows `[guardian] Ollama no contestaba: lo arranco de nuevo` and then `[guardian] Ollama de vuelta`. It tries at most once every 5 minutes.

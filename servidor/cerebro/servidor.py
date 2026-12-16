@@ -22,12 +22,14 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 
 from . import documentos, mantenimiento, proveedores, version_app
 from .asistente import Asistente
+from .guardian import Guardian
 from .google_cuenta import CuentaGoogle, ErrorGoogle
 from .habla import Frases, Habla
 from .herramientas import Herramientas
 from .celular_agente import AgenteCelular
 from .proactivo import Proactivo
 from .telefono import Telefono
+from .discord_bot import Discord
 from .whatsapp import ErrorWhatsApp, WhatsApp
 from .config import Config
 from .embeddings import Embeddings
@@ -60,7 +62,8 @@ class Estado:
         self.mem = Memoria(cfg.carpeta, self.emb, int(cfg["memoria"].get("lado_foto", 1024)))
         self.google = CuentaGoogle(cfg.carpeta)
         self.telefono = Telefono()
-        self.herramientas = Herramientas(cfg, self.google, self.telefono)
+        self.discord = Discord(cfg)
+        self.herramientas = Herramientas(cfg, self.google, self.telefono, self.discord)
         self.asistente = Asistente(cfg, self.mem, self.herramientas)
         self.proactivo = Proactivo(self)
         self.whatsapp = WhatsApp(cfg)
@@ -113,11 +116,16 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
 
     async def _whatsapp_arrancar():
         await asyncio.sleep(30)
-        try:
-            await estado.whatsapp.iniciar()
-        except Exception as e:
-            estado.whatsapp.ultimo_error = str(e)
-            log.warning("[whatsapp] no arranco: %s", e)
+        # si el navegador anterior todavia no termino de cerrarse (tras actualizar), su perfil sigue
+        # ocupado: se reintenta unas veces antes de rendirse
+        for intento in range(4):
+            try:
+                await estado.whatsapp.iniciar()
+                return
+            except Exception as e:
+                estado.whatsapp.ultimo_error = str(e)
+                log.warning("[whatsapp] no arranco (intento %d): %s", intento + 1, e)
+                await asyncio.sleep(30 * (intento + 1))
 
     @contextlib.asynccontextmanager
     async def ciclo(app: FastAPI):
@@ -143,7 +151,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             tareas = [asyncio.create_task(calentar()),
                       asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente)),
                       asyncio.create_task(estado.proactivo.programar()),
-                      asyncio.create_task(version_app.programar(cfg, estado.avisar))]
+                      asyncio.create_task(version_app.programar(cfg, estado.avisar)),
+                      asyncio.create_task(Guardian(cfg).programar())]  # si Ollama se cae, lo levanta
             if estado.whatsapp.conf["activo"]:  # tu WhatsApp vinculado: el navegador propio arranca solo
                 tareas.append(asyncio.create_task(_whatsapp_arrancar()))
         yield
@@ -172,7 +181,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             request.url.path in ("/vincular", "/vincular/datos", "/google", "/google/cliente", "/google/conectar", "/google/callback",
                                  "/google/desconectar", "/whatsapp", "/whatsapp/qr.png", "/whatsapp/estado",
                                  "/whatsapp/iniciar", "/whatsapp/codigo", "/whatsapp/pantalla.jpg",
-                                 "/whatsapp/diagnostico") and ip in ("127.0.0.1", "::1", "testclient")) or (
+                                 "/whatsapp/diagnostico", "/discord", "/discord/token", "/discord/estado")
+                             and ip in ("127.0.0.1", "::1", "testclient")) or (
             # enlaces de un solo uso (10 min) para bajar/subir la memoria desde el navegador del telefono
             request.url.path.startswith("/memoria/x/")) or (
             # la version web de la app (archivos publicos; los datos siguen pidiendo token)
@@ -329,6 +339,54 @@ async function ver(){try{const r=await fetch('/whatsapp/estado').then(r=>r.json(
  setTimeout(ver,4000);}
 fetch('/whatsapp/iniciar',{method:'POST'}).then(()=>ver());
 </script></body></html>""")
+
+    # ------------------------------------------------------------------ Discord (bot oficial)
+    # Pagina solo para esta PC: aqui se pega el token del bot (lo pega el usuario; se guarda solo en la PC).
+    @app.get("/discord", response_class=HTMLResponse)
+    async def discord_pagina():
+        return HTMLResponse("""<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Halo - Discord</title>
+<style>body{font-family:system-ui,sans-serif;background:#111;color:#eee;max-width:640px;margin:40px auto;padding:0 16px}
+input{width:100%;padding:10px;font-size:15px;background:#222;color:#eee;border:1px solid #444;border-radius:8px}
+button{margin-top:10px;padding:10px 18px;font-size:15px;border:0;border-radius:8px;background:#5865f2;color:#fff;cursor:pointer}
+a{color:#8ea1ff}.ok{color:#7c7}.mal{color:#f77}</style></head><body>
+<h2>Discord para tu asistente</h2>
+<p>Pega aqui el token de tu bot (Discord Developer Portal &gt; tu aplicacion &gt; Bot &gt; Reset Token &gt; Copy).
+Se guarda solo en esta PC.</p>
+<input id="t" type="password" placeholder="Token del bot" autocomplete="off">
+<button onclick="guardar()">Guardar</button>
+<div id="e" style="margin-top:20px">Revisando...</div>
+<script>
+async function guardar(){const t=document.getElementById('t').value.trim();if(!t)return;
+ const r=await fetch('/discord/token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:t})}).then(r=>r.json());
+ document.getElementById('t').value='';ver();}
+function esc(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
+async function ver(){const r=await fetch('/discord/estado').then(r=>r.json());const e=document.getElementById('e');
+ if(!r.conectado){e.innerHTML='<span class="mal">Sin conectar</span>'+(r.error?' - '+esc(r.error):'');return;}
+ e.innerHTML='<p class="ok">Conectado como bot <b>'+esc(r.bot)+'</b></p>'+
+  '<p>Servidores donde esta: '+(r.servidores.length?esc(r.servidores.join(', ')):'ninguno todavia')+'</p>'+
+  '<p><a href="'+r.invitar+'" target="_blank">Agregar el bot a un servidor</a></p>';}
+ver();
+</script></body></html>""")
+
+    @app.post("/discord/token")
+    async def discord_token(datos: dict):
+        token = str(datos.get("token", "")).strip()
+        anterior = estado.discord.conf.get("token", "")
+        estado.discord.conf["token"] = token
+        estado.discord._yo = None
+        estado.discord._canales = None
+        e = await estado.discord.estado()
+        if not e.get("conectado"):
+            estado.discord.conf["token"] = anterior  # token malo: se queda el de antes
+            return {"ok": False, "error": e.get("error", "token no valido")}
+        cfg.guardar()
+        log.info("[discord] conectado como bot %s", e.get("bot"))
+        return {"ok": True}
+
+    @app.get("/discord/estado")
+    async def discord_estado():
+        return await estado.discord.estado()
 
     @app.post("/whatsapp/iniciar")
     async def whatsapp_iniciar():
