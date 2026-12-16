@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import AsyncIterator
 
 from . import calculo, documentos, proveedores, selector
+from .config import CARACTER
 from .celular_agente import PIDE_CELULAR
 from .herramientas import FRASES, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
 from .memoria import _clave, Memoria
@@ -322,7 +323,6 @@ class Asistente:
         partes: list[str] = [FRASES["buscar_web"]] if web is not None else []
         primer = None
         dicho: set[str] = {FRASES["buscar_web"]} if web is not None else set()
-        m = self.cfg["modelo"]
         async for trozo in self._con_respaldo(nombre, p, mensajes, foto, usa_herr):
             if isinstance(trozo, dict) and trozo.get("t") == "respaldo":
                 nombre = trozo["nombre"]
@@ -527,7 +527,8 @@ class Asistente:
         ahora = datetime.now()
         cm = self.cfg["memoria"]
         reglas = self.cfg["modelo"].get("reglas", "")
-        sistema = f"{self.cfg['modelo']['instrucciones']}\n{reglas}\n{ESTILO.get(origen, ESTILO['telefono'])}"
+        sistema = (f"{self.cfg['modelo']['instrucciones']}\n{CARACTER}\n{reglas}\n"
+                   f"{ESTILO.get(origen, ESTILO['telefono'])}")
         if herramientas:
             sistema += "\n" + USO_HERRAMIENTAS
         fijos = self.mem.fijos()

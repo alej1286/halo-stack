@@ -29,6 +29,9 @@ class Ajustes extends ChangeNotifier {
   double get velocidadVoz => _p.getDouble('velocidad_voz') ?? 0.55;
   int get gananciaMic => _p.getInt('ganancia_mic') ?? 0;
   String? get ultimoHalo => _p.getString('ultimo_halo');
+  int get volumenLentes => _p.getInt('volumen_lentes') ?? 70;
+  int get fuenteLentes => _p.getInt('fuente_lentes') ?? 12;
+  bool get vozEnLentes => _p.getBool('voz_lentes') ?? true;
 
   bool get configurado => servidor.isNotEmpty && token.isNotEmpty;
 
@@ -123,6 +126,21 @@ class Ajustes extends ChangeNotifier {
 
   Future<void> setGananciaMic(int v) async {
     await _p.setInt('ganancia_mic', v);
+    notifyListeners();
+  }
+
+  Future<void> setVolumenLentes(int v) async {
+    await _p.setInt('volumen_lentes', v);
+    notifyListeners();
+  }
+
+  Future<void> setFuenteLentes(int v) async {
+    await _p.setInt('fuente_lentes', v);
+    notifyListeners();
+  }
+
+  Future<void> setVozEnLentes(bool v) async {
+    await _p.setBool('voz_lentes', v);
     notifyListeners();
   }
 

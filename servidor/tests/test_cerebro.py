@@ -1493,3 +1493,118 @@ def test_gemini_devuelve_firma_de_herramientas():
     assert "Esta en #general." in "".join(t for t in trozos if isinstance(t, str))
     llamada = pedidos[1]["messages"][-2]["tool_calls"][0]
     assert llamada["extra_content"]["google"]["thought_signature"] == "FIRMA"
+
+
+def test_caracter_igual_con_cualquier_modelo():
+    from cerebro.asistente import Asistente
+    from cerebro.config import CARACTER
+    import inspect
+    # el bloque de caracter va en el mensaje de sistema que comparten todos los proveedores
+    assert "CARACTER" in inspect.getsource(Asistente._contexto)
+    assert "sentido comun" in CARACTER.lower() and "mesura" in CARACTER.lower()
+
+
+def test_proactivo_con_mesura(tmp_path):
+    import asyncio
+    from datetime import datetime
+    from types import SimpleNamespace
+    from cerebro.config import Config
+    from cerebro.proactivo import Proactivo
+
+    cfg = Config(tmp_path / "config.toml")
+    entregados = []
+
+    class Mem:
+        def guardar_intercambio(self, titulo, texto, *a):
+            entregados.append((titulo, texto))
+
+        async def buscar_hibrido(self, q, k=6):
+            return [], []
+
+    async def avisar(*a, **k):
+        pass
+
+    respuestas = []
+
+    class Asis:
+        _ultima = 0
+
+        async def completar(self, prompt, max_tokens=400, formato=None):
+            respuestas.append(prompt)
+            return json.dumps({"avisos": [{"n": 1, "aviso": "Tu mama pregunta si vas el domingo.", "urgente": False}]})
+
+    chats = [[{"nombre": "Grupo", "vista": "jaja", "sin_leer": 3}],
+             [{"nombre": "Grupo", "vista": "jaja", "sin_leer": 3}, {"nombre": "Mama", "vista": "¿Vienes el domingo?",
+                                                                     "sin_leer": 1}]]
+
+    class WA:
+        conf = {"activo": True}
+
+        async def chats(self, solo_sin_leer=False, cantidad=15):
+            return chats.pop(0) if chats else []
+
+    e = SimpleNamespace(cfg=cfg, mem=Mem(), avisar=avisar, asistente=Asis(), whatsapp=WA(), discord=None,
+                        herramientas=None)
+    p = Proactivo(e)
+    p.datos["avisados"] = {}
+    cfg.datos["asistente"] = {"horas_tranquilas": "", "max_avisos_hora": 2}
+
+    async def todo():
+        assert await p.revisar_mensajes() == []          # primera vez: solo marca lo que ya habia
+        av = await p.revisar_mensajes()                   # solo lo nuevo de Mama, nunca el grupo viejo
+        assert len(av) == 1 and "domingo" in av[0] and "Mama" in respuestas[-1] and "jaja" not in respuestas[-1]
+        assert len(entregados) == 1
+        # sin repetir
+        assert not await p.avisar("Tu mama pregunta si vas el domingo.", "x", clave=f"wa|Mama|¿Vienes el domingo?")
+        # limite por hora: el tercero espera
+        assert await p.avisar("dos", "B")
+        assert not await p.avisar("tres", "C")
+        assert len(p.datos["pendientes"]) == 1
+        # lo urgente pasa siempre
+        assert await p.avisar("urgente", "D", urgente=True)
+        # horas tranquilas
+        cfg.datos["asistente"]["horas_tranquilas"] = "22:30-07:00"
+        assert p.en_horas_tranquilas(datetime(2026, 1, 1, 23, 0)) and p.en_horas_tranquilas(datetime(2026, 1, 1, 6, 0))
+        assert not p.en_horas_tranquilas(datetime(2026, 1, 1, 12, 0))
+        # lo pendiente sale junto cuando se puede
+        cfg.datos["asistente"] = {"horas_tranquilas": "", "max_avisos_hora": 10}
+        await p._liberar_pendientes()
+        assert entregados[-1][1] == "tres" and not p.datos["pendientes"]
+
+    asyncio.run(todo())
+
+
+def test_discord_nuevos(tmp_path):
+    import asyncio
+    import httpx
+    from cerebro.config import Config
+    from cerebro.discord_bot import Discord
+
+    ultimo = {"v": "5"}
+
+    def api(req: httpx.Request):
+        ruta = req.url.path.replace("/api/v10", "")
+        if ruta == "/users/@me/guilds":
+            return httpx.Response(200, json=[{"id": "g1", "name": "Familia"}])
+        if ruta == "/guilds/g1/channels":
+            return httpx.Response(200, json=[{"id": "c1", "name": "general", "type": 0, "last_message_id": ultimo["v"]}])
+        if ruta == "/channels/c1/messages":
+            assert req.url.params["after"] == "5"
+            return httpx.Response(200, json=[
+                {"id": "7", "author": {"username": "bot", "bot": True}, "content": "auto"},
+                {"id": "6", "author": {"global_name": "Ana"}, "content": "¿Me llamas?"}])
+        return httpx.Response(404)
+
+    cfg = Config(tmp_path / "config.toml")
+    cfg.datos["discord"] = {"token": "T", "activo": True}
+    d = Discord(cfg, httpx.AsyncClient(transport=httpx.MockTransport(api)))
+    vistos: dict = {}
+
+    async def todo():
+        assert await d.nuevos(vistos) == [] and vistos == {"c1": "5"}   # primera vez solo marca
+        ultimo["v"] = "7"
+        d._canales = None
+        n = await d.nuevos(vistos)
+        assert [m["texto"] for m in n] == ["¿Me llamas?"] and vistos["c1"] == "7"
+
+    asyncio.run(todo())

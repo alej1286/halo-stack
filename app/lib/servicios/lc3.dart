@@ -66,6 +66,85 @@ class DecodificadorLc3 {
   }
 }
 
+typedef _EncSetupNativo = Pointer<Void> Function(Int32 dtUs, Int32 srHz, Int32 srPcmHz, Pointer<Void> mem);
+typedef _EncSetupDart = Pointer<Void> Function(int dtUs, int srHz, int srPcmHz, Pointer<Void> mem);
+typedef _EncodeNativo = Int32 Function(
+    Pointer<Void> enc, Int32 fmt, Pointer<Void> pcm, Int32 stride, Int32 nbytes, Pointer<Void> salida);
+typedef _EncodeDart = int Function(Pointer<Void> enc, int fmt, Pointer<Void> pcm, int stride, int nbytes, Pointer<Void> salida);
+
+/// Codificador LC3 para el altavoz de Halo: PCM 16 kHz mono 16 bits -> tramas de 40 bytes (10 ms, 32 kbps),
+/// igual que la app Noa (DeviceController.haloSpeakerLc3*).
+class CodificadorLc3 {
+  static const int dtUs = 10000;
+  static const int tasa = 16000;
+  static const int bytesTrama = 40;
+  static const int muestras = 160;
+
+  late final DynamicLibrary _lib;
+  late final _EncodeDart _encode;
+  late final Pointer<Void> _mem;
+  late final Pointer<Void> _enc;
+  late final Pointer<Int16> _entrada;
+  late final Pointer<Uint8> _salida;
+  final List<int> _resto = []; // muestras que no completan una trama
+  bool _cerrado = false;
+
+  CodificadorLc3() {
+    _lib = DynamicLibrary.open('liblc3.so');
+    final tam = _lib.lookupFunction<_TamNativo, _TamDart>('lc3_encoder_size');
+    final setup = _lib.lookupFunction<_EncSetupNativo, _EncSetupDart>('lc3_setup_encoder');
+    _encode = _lib.lookupFunction<_EncodeNativo, _EncodeDart>('lc3_encode');
+    _mem = calloc<Uint8>(tam(dtUs, tasa)).cast<Void>();
+    _enc = setup(dtUs, tasa, tasa, _mem);
+    _entrada = calloc<Int16>(muestras);
+    _salida = calloc<Uint8>(bytesTrama);
+  }
+
+  /// Recibe muestras PCM 16 kHz y devuelve las tramas LC3 completas (40 bytes cada una).
+  List<Uint8List> codificar(Int16List pcm) {
+    _resto.addAll(pcm);
+    final tramas = <Uint8List>[];
+    while (_resto.length >= muestras && !_cerrado) {
+      _entrada.asTypedList(muestras).setAll(0, _resto.sublist(0, muestras));
+      _resto.removeRange(0, muestras);
+      _encode(_enc, 0 /* S16 */, _entrada.cast<Void>(), 1, bytesTrama, _salida.cast<Void>());
+      tramas.add(Uint8List.fromList(_salida.asTypedList(bytesTrama)));
+    }
+    return tramas;
+  }
+
+  /// Completa con silencio lo que quede (fin de una frase).
+  List<Uint8List> vaciar() {
+    if (_resto.isEmpty) return const [];
+    return codificar(Int16List(muestras - _resto.length));
+  }
+
+  void cerrar() {
+    if (_cerrado) return;
+    _cerrado = true;
+    calloc.free(_mem);
+    calloc.free(_entrada);
+    calloc.free(_salida);
+  }
+}
+
+/// Cambia la tasa de muestreo (p. ej. la voz de la PC a 24 kHz -> 16 kHz del altavoz de Halo).
+Int16List remuestrear(Int16List entrada, int de, int a) {
+  if (de == a || entrada.isEmpty) return entrada;
+  final n = (entrada.length * a / de).floor();
+  final salida = Int16List(n);
+  final paso = de / a;
+  for (var i = 0; i < n; i++) {
+    final pos = i * paso;
+    final j = pos.floor();
+    final f = pos - j;
+    final x0 = entrada[j];
+    final x1 = j + 1 < entrada.length ? entrada[j + 1] : x0;
+    salida[i] = (x0 + (x1 - x0) * f).round().clamp(-32768, 32767);
+  }
+  return salida;
+}
+
 /// Corta la grabacion sola cuando dejas de hablar (energia por bloques de 10 ms).
 class DetectorSilencio {
   final double silencio;

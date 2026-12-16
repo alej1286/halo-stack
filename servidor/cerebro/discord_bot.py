@@ -141,6 +141,30 @@ class Discord:
                        "Discord, seccion Bot)")
         return cabeza + "\n" + ("\n".join(lineas) or "(sin mensajes)")
 
+    async def nuevos(self, vistos: dict) -> list[dict]:
+        """Mensajes de personas (no bots) llegados despues de lo ya visto en cada canal.
+        vistos: {id_canal: id_ultimo_mensaje}; se actualiza. La primera vez solo marca (no avisa de lo viejo)."""
+        salida = []
+        for c in (await self.canales())[:20]:
+            ultimo = vistos.get(c["id"])
+            if ultimo is None:
+                vistos[c["id"]] = c["ultimo"]
+                continue
+            if int(c["ultimo"]) <= int(ultimo):
+                continue
+            msgs = await self._get(f"/channels/{c['id']}/messages", after=ultimo, limit=20)
+            for m in sorted(msgs, key=lambda x: int(x["id"])):
+                vistos[c["id"]] = max(vistos[c["id"]], m["id"], key=int)
+                autor = m.get("author") or {}
+                if autor.get("bot"):
+                    continue
+                texto = (m.get("content") or "").strip() or ("[adjunto]" if m.get("attachments") else "")
+                if texto:
+                    salida.append({"origen": "Discord", "chat": f"#{c['nombre']} ({c['servidor']})",
+                                   "de": autor.get("global_name") or autor.get("username", "?"),
+                                   "texto": texto[:400], "clave": f"dc|{m['id']}"})
+        return salida
+
     async def resumen_canales(self) -> str:
         lista = await self.canales()
         if not lista:

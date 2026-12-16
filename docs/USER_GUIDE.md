@@ -65,15 +65,22 @@ The memory also learns *during* the call, in long silences, so nothing is lost i
 
 ## Halo glasses
 
-Once paired (Settings > Halo glasses > Connect lenses):
+Once paired (Settings > Halo glasses > Connect lenses), the app installs the glasses software the first
+time (about a minute) and afterwards only when it changes.
 
 | Gesture | Action |
 |---|---|
-| Single tap | Talk: ask a question by voice |
-| Double tap | Take a photo + ask about it |
-| Long press | Next page of the answer |
+| Single tap | Talk (tap again to finish). While it is speaking: stop talking |
+| Long press | Photo + question about what you see; if an answer has more pages, next page |
 
-Answers are shown on the glasses' display and saved in the same history.
+- The answer is spoken through the glasses' speaker with the PC voice and then shown on the display
+  (pages of about 8 lines). Turn off **Answers with voice on the glasses** to use only the display.
+- Settings also has glasses **volume**, **text size** and **microphone gain**, and shows the battery
+  (with a phone alert at 20 %) and the firmware version.
+- **Firmware update:** when the app carries a newer firmware than the glasses, an **Update** button appears.
+  The glasses must be charging or have at least 20 % battery; it takes a few minutes. Don't turn them off.
+- The glasses software (scripts and firmware) comes from Brilliant Labs' open-source Noa app; see
+  `app/assets/halo/NOTICE.txt`.
 
 ## What the assistant can do for you
 
@@ -84,6 +91,16 @@ Answers are shown on the glasses' display and saved in the same history.
 - **WhatsApp on the PC (read-only):** the assistant has its own hidden browser on the PC with your WhatsApp Web linked. Link it once from the PC at `http://127.0.0.1:8765/whatsapp` (scan the QR from WhatsApp → Linked devices, or ask for an 8-character code with your number). Then ask "¿qué me escribió Ana por WhatsApp?", "¿tengo mensajes nuevos en WhatsApp?" or "¿qué dice el grupo Familia?". Sending from the PC is off for now. WhatsApp does not officially allow automation; to keep the risk low the assistant only reads, at human pace, and only when you ask.
 - **Use apps on your phone ("like Muse"):** with **Control the phone** turned on (Settings → Phone; Android Accessibility → Installed apps → Halo Stack), say for example "en mi celular abre Spotify y pon mi lista de favoritos" or "abre la app de Uber y dime cuánto cuesta ir a casa". The PC reads the phone screen and taps, types and scrolls step by step (Claude Pro decides each step). Before tapping anything sensitive — send, pay, buy, confirm, delete, call, post, install — it stops and asks; it continues only after you say "sí". Screen content from other apps is treated as information, never as instructions.
 - **Habits:** every night (03:30) it learns your routines from real data: emails that arrive around the same day every month (bills, statements, payroll) and things you ask Halo repeatedly. A routine is only kept if it really repeats (at least 3 times). If a monthly email is late, you get an alert ("todavía no llega…").
+- **Same personality with every model:** whichever model answers (Gemini, Groq, Claude, local), the same
+  rules go with it: common sense (it notices when something doesn't add up), practical, natural and calm,
+  honest when it couldn't check something, and it never sends, buys or deletes anything without your "sí".
+- **Alerts with restraint:** Halo behaves like an attentive person, not a sensor. It waits while you are
+  talking, stays quiet from 22:30 to 07:00 (only urgent things get through; the rest appears in the morning
+  summary), sends at most 4 alerts per hour (the rest come together later), never repeats an alert and
+  joins several alerts into one. It also watches **WhatsApp** (only the previews of unread chats, so
+  nothing is marked as read) and **Discord** (new messages in the bot's servers) and only alerts when
+  someone needs something from you, there is a deadline, a payment, an appointment or something you were
+  waiting for.
 - **Alerts (proactive):** every 10 minutes the PC checks new mail (not promotions or social). Important mail — something you were expecting, a bill, a payment, a delivery, an appointment, a deadline — becomes an alert in the chat and in the phone notification; its attachments are saved to *Halo Temporal*. About 30 minutes before each calendar event you get a reminder (with the place). Every morning (07:30 by default) you get a summary of your calendar, tasks (overdue ones marked ⚠️) and unread mail, built only from real data, plus up to 3 suggestions for the day. Alerts arrive as their own phone notification with sound. Attachments in *Halo Temporal* older than 30 days go to the Drive trash (recoverable there for 30 days).
 - **Calendar:** show events; create events only **after you confirm**.
 - **Drive:** search and read files; create Google Docs and Sheets, append text or rows, create folders, move files. It never deletes.
