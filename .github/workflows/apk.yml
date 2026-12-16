@@ -21,6 +21,17 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Maven Central limita las descargas desde servidores compartidos (error 429): lo ya bajado se guarda
+      # entre compilaciones (aunque una falle), asi cada vez se baja poco o nada
+      - name: Restaurar descargas de Gradle
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: gradle-${{ runner.os }}-
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -65,7 +76,22 @@ jobs:
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        run: flutter build apk --release --target-platform android-arm64 --build-number ${{ github.run_number }}
+        # Maven Central a veces responde 429 (demasiadas peticiones): hasta 3 intentos con pausa
+        run: |
+          for i in 1 2 3; do
+            flutter build apk --release --target-platform android-arm64 --build-number ${{ github.run_number }} && exit 0
+            echo "Intento $i fallo; reintento en $((i * 60)) s"; sleep $((i * 60))
+          done
+          exit 1
+
+      - name: Guardar descargas de Gradle
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Nombre del APK
         run: cp app/build/app/outputs/flutter-apk/app-release.apk HaloStack-${{ github.run_number }}.apk

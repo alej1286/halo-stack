@@ -44,7 +44,39 @@ class SegundoPlano {
     );
   }
 
+  static bool _enLlamada = false;
+
+  /// Durante una llamada: microfono y audio protegidos aunque la pantalla se apague o abras otra app.
+  static Future<void> iniciarLlamada() async {
+    _enLlamada = true;
+    try {
+      if (await FlutterForegroundTask.isRunningService) await FlutterForegroundTask.stopService();
+      await FlutterForegroundTask.requestNotificationPermission();
+      await FlutterForegroundTask.startService(
+        serviceId: 4242,
+        serviceTypes: [
+          ForegroundServiceTypes.microphone,
+          ForegroundServiceTypes.mediaPlayback,
+          ForegroundServiceTypes.connectedDevice,
+        ],
+        notificationTitle: 'Llamada con Halo',
+        notificationText: 'Puedes apagar la pantalla o usar otra app',
+        callback: iniciarTarea,
+      );
+      _iniciado = true;
+    } catch (_) {}
+  }
+
+  /// Al colgar: vuelve al servicio normal si hay lentes conectados; si no, lo apaga.
+  static Future<void> terminarLlamada({required bool seguir}) async {
+    if (!_enLlamada) return;
+    _enLlamada = false;
+    await detener();
+    if (seguir) await iniciar();
+  }
+
   static Future<void> iniciar() async {
+    if (_enLlamada) return; // la llamada ya mantiene todo vivo
     if (_iniciado || await FlutterForegroundTask.isRunningService) return;
     try {
       await FlutterForegroundTask.requestNotificationPermission();
@@ -67,6 +99,7 @@ class SegundoPlano {
   }
 
   static Future<void> detener() async {
+    if (_enLlamada) return; // no se apaga en medio de una llamada
     _iniciado = false;
     try {
       await FlutterForegroundTask.stopService();

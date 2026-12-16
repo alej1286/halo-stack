@@ -117,6 +117,7 @@ DEFAULTS: dict = {
         "internet": True,            # buscar_web y leer_pagina
         "google": True,              # Gmail, Calendar y Drive (si conectas tu cuenta)
         "brave_api_key": "",         # opcional: busqueda mas estable (gratis 2000 al mes)
+        "navegacion": "ambos",       # rutas en el celular: "ambos" (Google Maps y Waze), "waze" o "maps"
     },
     "voz": {
         "whisper": "large-v3-turbo",  # el que mejor entiende espanol; en la GPU tarda ~0.3 s

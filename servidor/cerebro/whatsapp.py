@@ -82,6 +82,14 @@ class ErrorWhatsApp(Exception):
     pass
 
 
+async def _clic(elemento):
+    """Clic rapido: si una capa de WhatsApp tapa la fila (pasa a veces), se fuerza en vez de esperar 30 s."""
+    try:
+        await elemento.click(timeout=4000)
+    except Exception:
+        await elemento.click(force=True, timeout=4000)
+
+
 class WhatsApp:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -118,7 +126,8 @@ class WhatsApp:
             canal = str(self.conf.get("motor", "chrome"))  # "motor": el ajuste viejo "navegador" ya no se usa
             opciones = dict(
                 headless=True, locale="en-US", viewport={"width": 1280, "height": 900},
-                args=["--lang=en-US", "--disable-blink-features=AutomationControlled"],
+                args=["--lang=en-US", "--disable-blink-features=AutomationControlled",
+                      "--disable-gpu"],  # oculto: no necesita la GPU (la memoria de video queda para los modelos)
                 ignore_default_args=["--enable-automation"])
             self._ctx = None
             for c in dict.fromkeys([canal, "chrome", ""]):  # el elegido y, si falta, otro
@@ -276,7 +285,7 @@ class WhatsApp:
             t = titulos.nth(i)
             titulo = await t.get_attribute("title") or ""
             if plano(titulo) == buscado or (buscado and buscado in plano(titulo)):
-                await t.click()
+                await _clic(t)
                 return
         # 2) si no, el buscador de WhatsApp (escribe como una persona)
         caja = p.locator("#side [contenteditable='true']").first
@@ -288,7 +297,7 @@ class WhatsApp:
         if not await res.count():
             await p.keyboard.press("Escape")
             raise ErrorWhatsApp(f"no encontre el chat '{chat}' en WhatsApp")
-        await res.first.click()
+        await _clic(res.first)
         await p.keyboard.press("Escape")
 
     async def diagnostico(self) -> dict:

@@ -58,6 +58,7 @@ Extra keys:
 | `internet` | `true` | Enable web search and page reading |
 | `google` | `true` | Enable Google tools (when an account is connected) |
 | `brave_api_key` | `""` | Optional Brave Search API key (more stable search) |
+| `navegacion` | `ambos` | Routes on the phone: `ambos` (Google Maps, then Waze in front), `waze` or `maps`. Saying "en Waze" or "en Google Maps" overrides it |
 
 ## `[asistente]`
 
