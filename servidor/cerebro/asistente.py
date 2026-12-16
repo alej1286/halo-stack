@@ -407,7 +407,7 @@ class Asistente:
         partes = []
         if chats:
             partes.append("Chats con mensajes sin leer:\n" + formatear_chats(chats))
-            for c in chats[:3]:  # lo nuevo de los 3 primeros
+            for c in chats[:1]:  # la lista ya trae el ultimo mensaje de cada uno; se abre a fondo solo el primero
                 with contextlib.suppress(Exception):
                     d = await wa.leer(c["nombre"], max(3, min(int(c.get("sin_leer") or 3), 12)))
                     partes.append(formatear_mensajes(d))
@@ -477,6 +477,12 @@ class Asistente:
             except proveedores.ErrorProveedor as e:
                 if prov["tipo"] != "ollama" and (seg := proveedores.pausar_si_toca(actual, e)):
                     log.info("[asistente] %s en pausa %d s", actual, seg)
+                    # el mismo servicio (p. ej. Google) ocupado: sus otros modelos tambien, y se saltan ya
+                    hermanos = [k for k, v in activos.items() if k != actual and v.get("url") == prov.get("url")
+                                and v["tipo"] != "ollama"]
+                    for k in hermanos:
+                        proveedores._PAUSA[k] = proveedores._PAUSA[actual]
+                    siguientes = [x for x in siguientes if x not in hermanos]
                 if dijo or not siguientes:
                     raise
                 log.warning("[asistente] %s fallo (%s); pruebo %s", actual, e, siguientes[0])

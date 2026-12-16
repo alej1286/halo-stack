@@ -265,9 +265,11 @@ class Herramientas:
         if not resultados:
             def ddg():
                 from ddgs import DDGS
-                return DDGS(timeout=5).text(consulta, region="us-es", max_results=5)
-            try:  # tope: nunca mas de 10 s buscando
-                encontrados = await asyncio.wait_for(asyncio.to_thread(ddg), timeout=10)
+                # motores que responden rapido; "auto" probaba muchos y algunos tardaban mas de 10 s
+                return DDGS(timeout=4).text(consulta, region="us-es", max_results=5,
+                                            backend="startpage,mojeek,brave,duckduckgo")
+            try:  # tope: nunca mas de 8 s buscando
+                encontrados = await asyncio.wait_for(asyncio.to_thread(ddg), timeout=8)
             except Exception as e:
                 log.warning("[web] busqueda fallo: %s", str(e)[:150])
                 encontrados = []
