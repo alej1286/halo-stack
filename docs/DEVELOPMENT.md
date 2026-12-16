@@ -17,6 +17,7 @@ servidor/                 PC brain (Python 3.12, managed with uv)
     conocimiento.py       Knowledge graph
     embeddings.py         fastembed (CPU)
     voz.py                Whisper speech-to-text
+    guardian.py           Restarts Ollama if it stops answering
     habla.py              Text-to-speech: Microsoft neural voices, Kokoro fallback (worker process)
     mantenimiento.py      Nightly maintenance
     config.py             Defaults, migrations, provider activation

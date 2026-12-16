@@ -89,3 +89,14 @@ Answers are shown on the glasses' display and saved in the same history.
 - **Drive:** search and read files; create Google Docs and Sheets, append text or rows, create folders, move files. It never deletes.
 - **Tasks:** list, create and complete tasks.
 - **Contacts:** look up phone numbers and emails.
+
+
+## Discord (official bot)
+
+The assistant reads and writes on Discord through your own **official bot**, which Discord allows and which does not put your personal account at risk. It only sees the servers you add it to; it cannot see your direct messages.
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application (for example "Halo"), open **Bot**, turn on **Message Content Intent**, and press **Reset Token** > **Copy**.
+2. On the PC, open `http://127.0.0.1:8765/discord`, paste the token and press **Guardar**.
+3. On that page, press **Agregar el bot a un servidor** and choose your server.
+
+Then ask things like "¿Qué dicen en #general de Discord?" or "Escribe en el canal familia de Discord que llego a las 8". Writing always asks for your "sí" first.

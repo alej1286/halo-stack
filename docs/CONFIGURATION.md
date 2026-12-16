@@ -123,3 +123,10 @@ The browser profile (your linked session) is stored in `HaloStack\whatsapp`. To 
 | `web\` | Web app served at `/web` |
 | `cerebro-app\` | The brain's code and Python environment |
 | `claude-pro\` | Separate Claude Code configuration for the Pro subscription |
+
+
+## `[discord]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `token` | `""` | Token of your Discord bot. Set it from `http://127.0.0.1:8765/discord` on the PC (it is checked before saving and never sent to the app) |

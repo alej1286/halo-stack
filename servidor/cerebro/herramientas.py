@@ -25,6 +25,7 @@ from email.message import EmailMessage
 
 import httpx
 
+from .discord_bot import ErrorDiscord
 from .google_cuenta import CuentaGoogle, ErrorGoogle
 
 log = logging.getLogger("cerebro")
@@ -116,6 +117,15 @@ GOOGLE = [
         "cuando": {"type": "string", "description": "AAAA-MM-DDTHH:MM hora local"}}, ["texto", "cuando"]),
 ]
 
+DISCORD = [
+    _f("discord_canales", "Lista los servidores y canales de Discord donde esta el bot del usuario.", {}, []),
+    _f("discord_leer", "Lee los ultimos mensajes de un canal de Discord (por nombre del canal o del servidor).",
+       {"canal": {"type": "string", "description": "nombre del canal, p. ej. general"},
+        "cantidad": {"type": "integer", "description": "cuantos mensajes (por defecto 15)"}}, ["canal"]),
+    _f("discord_enviar", "Escribe un mensaje en un canal de Discord. Siempre pide confirmacion antes.",
+       {"canal": {"type": "string"}, "texto": {"type": "string"}}, ["canal", "texto"]),
+]
+
 TELEFONO = [
     _f("mensaje_enviar", "Prepara un mensaje por WhatsApp o SMS desde el celular del usuario. No se envia hasta "
        "que el usuario confirme; la herramienta te dice que preguntarle.",
@@ -182,10 +192,11 @@ def _privada(host: str) -> bool:
 
 
 class Herramientas:
-    def __init__(self, cfg, google: CuentaGoogle, telefono=None):
+    def __init__(self, cfg, google: CuentaGoogle, telefono=None, discord=None):
         self.cfg = cfg
         self.google = google
         self.telefono = telefono
+        self.discord = discord
         self.pendiente: dict | None = None  # accion que espera tu "si" (enviar, llamar)
         self._http = httpx.AsyncClient(timeout=10, follow_redirects=True, headers=_UA)
 
@@ -196,6 +207,8 @@ class Herramientas:
             lista += GOOGLE
         if h.get("telefono", True) and self.telefono is not None and self.telefono.conectado:
             lista += TELEFONO
+        if self.discord is not None and self.discord.configurado:
+            lista += DISCORD
         return lista
 
     # ------------------------------------------------------------------ confirmaciones
@@ -244,12 +257,26 @@ class Herramientas:
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
         except ErrorGoogle as e:
             return f"No se pudo: {e}"
+        except ErrorDiscord as e:
+            return f"No se pudo en Discord: {e}"
         except asyncio.TimeoutError:
             return "Tardo demasiado; intenta de nuevo."
         except TypeError as e:
             return f"Faltan datos para {nombre}: {e}"
         except Exception as e:
             return f"Error en {nombre}: {e.__class__.__name__}: {e}"
+
+    # ------------------------------------------------------------------ Discord (bot oficial)
+    async def _discord_canales(self, **_) -> str:
+        return "Servidores y canales de Discord donde esta tu bot:\n" + await self.discord.resumen_canales()
+
+    async def _discord_leer(self, canal: str, cantidad: int = 15, **_) -> str:
+        return EXTERNO + await self.discord.leer(canal, cantidad)
+
+    async def _discord_enviar(self, canal: str, texto: str, **_) -> str:
+        c = await self.discord.buscar_canal(canal)  # falla ya si el canal no existe
+        return self._pedir_confirmacion(f"Mando en Discord, en #{c['nombre']} ({c['servidor']}): \"{texto}\"",
+                                        lambda: self.discord.enviar(c, texto))
 
     # ------------------------------------------------------------------ internet
     async def _buscar_web(self, consulta: str, **_) -> str:
