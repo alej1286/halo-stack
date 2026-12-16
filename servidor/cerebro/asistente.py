@@ -161,6 +161,12 @@ class Asistente:
         t = getattr(self.herramientas, "telefono", None)
         return bool(t is not None and t.conectado)
 
+    def _activos_sin_pausa(self) -> dict:
+        """Los modelos listos, sin los que estan en pausa (ocupados o sin cuota hace poco). Los locales
+        nunca se pausan: siempre queda uno para responder."""
+        activos = self.cfg.proveedores_activos()
+        return {k: v for k, v in activos.items() if v["tipo"] == "ollama" or not proveedores.en_pausa(k)}
+
     def proveedor(self, nombre: str | None) -> tuple[str, dict]:
         activos = self.cfg.proveedores_activos()
         nombre = nombre or self.cfg["modelo"]["principal"]
@@ -277,13 +283,13 @@ class Asistente:
                 tipo = "resumen"  # datos que el codigo ya trajo: el modelo rapido basta
             elif (adjunto or formato) and tipo not in ("foto", "pesado"):
                 tipo = "complejo"  # leer un documento o escribir uno: el modelo mas capaz
-            proveedor, tipo = selector.elegir(pregunta, self.cfg.proveedores_activos(), origen, bool(foto), google,
+            proveedor, tipo = selector.elegir(pregunta, self._activos_sin_pausa(), origen, bool(foto), google,
                                               self.cfg["modelo"].get("local_preferido", "local"), tipo)
         nombre, p = self.proveedor(proveedor)
         if nombre == "claude_pro" and tipo in selector.MODELO_CLAUDE:
             p = {**p, "modelo": selector.MODELO_CLAUDE[tipo]}  # lo dificil con Sonnet; lo demas con Haiku
         # si este falla antes de responder (cuota gratis agotada...), los siguientes mejores en orden
-        self._alternativas = (selector.alternativas(tipo, self.cfg.proveedores_activos(), origen,
+        self._alternativas = (selector.alternativas(tipo, self._activos_sin_pausa(), origen,
                                                     self.cfg["modelo"].get("local_preferido", "local"), sin=nombre)
                               if tipo else [])
         sabe_herr = p["tipo"] == "ollama" or bool(p.get("usa_herramientas"))
@@ -469,6 +475,8 @@ class Asistente:
                     yield trozo
                 return
             except proveedores.ErrorProveedor as e:
+                if prov["tipo"] != "ollama" and (seg := proveedores.pausar_si_toca(actual, e)):
+                    log.info("[asistente] %s en pausa %d s", actual, seg)
                 if dijo or not siguientes:
                     raise
                 log.warning("[asistente] %s fallo (%s); pruebo %s", actual, e, siguientes[0])

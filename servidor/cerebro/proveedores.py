@@ -9,11 +9,33 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from typing import AsyncIterator
 
 import httpx
 
 _http = httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10))
+# APIs en la nube: si en 20 s no llega nada (ni el primer trozo), se pasa al siguiente modelo
+_NUBE = httpx.Timeout(connect=6, read=20, write=20, pool=6)
+
+# Modelos "en pausa": respondieron ocupado (503), sin cuota (429) o no contestaron. Mientras dure la pausa
+# ni se intentan, asi la pregunta va directo al siguiente en vez de esperar otra vez.
+_PAUSA: dict[str, float] = {}
+
+
+def en_pausa(nombre: str) -> bool:
+    return time.monotonic() < _PAUSA.get(nombre, 0)
+
+
+def pausar_si_toca(nombre: str, error: Exception) -> float:
+    """Pone en pausa un modelo segun el error; devuelve los segundos de pausa (0 si no hacia falta)."""
+    t = str(error)
+    segundos = 600 if (" 429" in t or "quota" in t.lower() or "rate limit" in t.lower()) else \
+        180 if (" 503" in t or " 502" in t or " 500" in t or "overloaded" in t.lower() or "demand" in t.lower()) else \
+        120 if isinstance(error, httpx.TimeoutException) or "timed out" in t.lower() or "timeout" in t.lower() else 0
+    if segundos:
+        _PAUSA[nombre] = time.monotonic() + segundos
+    return segundos
 
 
 class ErrorProveedor(Exception):
@@ -36,8 +58,13 @@ async def responder(p: dict, mensajes: list[dict], foto: bytes | None, max_token
         gen = _claude_code(p, mensajes, foto)
     else:
         raise ErrorProveedor(f"tipo de proveedor desconocido: {tipo}")
-    async for trozo in gen:
-        yield trozo
+    try:
+        async for trozo in gen:
+            yield trozo
+    except httpx.TimeoutException as e:  # la nube no contesto a tiempo: se trata como un fallo normal
+        raise ErrorProveedor(f"{p.get('nombre', tipo)}: no contesto a tiempo (timeout)") from e
+    except httpx.TransportError as e:  # sin internet, conexion cortada...
+        raise ErrorProveedor(f"{p.get('nombre', tipo)}: sin conexion ({type(e).__name__})") from e
 
 
 class _SinPensamiento:
@@ -214,7 +241,7 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
         limpiar = _SinPensamiento()
         texto: list[str] = []
         llamadas: dict[int, dict] = {}
-        async with _http.stream("POST", url, json=cuerpo, headers=headers) as r:
+        async with _http.stream("POST", url, json=cuerpo, headers=headers, timeout=_NUBE) as r:
             if r.status_code >= 400:
                 error = (await r.aread()).decode()[:300]
                 if razonamiento and r.status_code == 400 and "reasoning" in error.lower():
@@ -277,7 +304,8 @@ async def _anthropic(p, mensajes, foto, max_tokens, temperatura):
     cuerpo = {"model": p["modelo"], "system": sistema, "messages": msgs, "max_tokens": max_tokens,
               "temperature": temperatura, "stream": True}
     headers = {"x-api-key": p["api_key"], "anthropic-version": "2023-06-01"}
-    async with _http.stream("POST", "https://api.anthropic.com/v1/messages", json=cuerpo, headers=headers) as r:
+    async with _http.stream("POST", "https://api.anthropic.com/v1/messages", json=cuerpo, headers=headers,
+                            timeout=_NUBE) as r:
         if r.status_code >= 400:
             raise ErrorProveedor(f"Anthropic {r.status_code}: {(await r.aread()).decode()[:300]}")
         async for linea in r.aiter_lines():

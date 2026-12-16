@@ -40,7 +40,7 @@ Claude Pro answers with Haiku by default and with **Sonnet** for complex and hea
 
 In calls, speed comes first: normal → groq → gemini_rapido → local; current events → groq → gemini_rapido → gemini → local; complex and heavy → groq → gemini → claude_pro → local.
 
-**Fallback:** if the chosen model fails before producing any text (for example, a free daily quota is used up), the **next provider in the same list** answers, and the local model is always last, so the conversation never breaks.
+**Fallback:** if the chosen model fails before producing any text (for example, a free daily quota is used up), the **next provider in the same list** answers, and the local model is always last, so the conversation never breaks. A cloud model that answers "busy" (503) is skipped for 3 minutes, one out of quota (429) for 10 minutes, and one that sends nothing for 20 seconds for 2 minutes, so the next questions go straight to a model that works.
 
 You can always override: choose a specific model in Chat, in the call options, or as the main model in Settings.
 
