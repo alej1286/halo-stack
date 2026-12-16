@@ -1,4 +1,4 @@
-name: Desempacar codigo
+name: Unpack code archive
 
 # When the code arrives as a single archive (codigo.tar.gz), this workflow unpacks it
 # into the repo, commits it and starts the APK build.
