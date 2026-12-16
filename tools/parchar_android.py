@@ -28,6 +28,8 @@ if ajustes_gradle.exists():
 s = gradle.read_text()
 
 s = re.sub(r"minSdk\s*=\s*[^\n]+", "minSdk = 26", s, count=1)
+# mcumgr_flutter (firmware de Halo) y sus librerias piden compilar contra Android 37 (es compatible hacia atras)
+s = re.sub(r"compileSdk\s*=\s*[^\n]+", "compileSdk = 37", s, count=1)
 
 if "externalNativeBuild" not in s:
     s = s.replace(
