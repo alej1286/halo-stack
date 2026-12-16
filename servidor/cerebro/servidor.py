@@ -239,6 +239,18 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             asyncio.get_running_loop().create_task(proveedores.precalentar(provs[nombre]))
         return cfg.publico()
 
+    @app.get("/claude/cuota")
+    async def claude_cuota():
+        return estado.asistente.cuota.estado()
+
+    @app.put("/claude/cuota")
+    async def claude_cuota_modo(datos: dict = Body(...)):
+        try:
+            estado.asistente.cuota.poner_modo(str(datos.get("modo", "")))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return estado.asistente.cuota.estado()
+
     @app.put("/config/principal")
     async def config_principal(datos: dict = Body(...)):
         if datos.get("nombre") != "auto" and datos.get("nombre") not in cfg.proveedores_activos():

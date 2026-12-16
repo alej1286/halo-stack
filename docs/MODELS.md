@@ -39,6 +39,24 @@ With the main model set to **Automatic** (the default), each question is classif
 
 Claude Pro answers with Haiku by default and with **Sonnet** for complex and heavy questions, your accounts and summaries.
 
+### Claude Pro quota guard
+
+Your Claude Pro limits (a 5-hour window and a weekly limit) are shared by Halo, the Claude app and Claude Code. In
+Halo the memory work (listening, transcription, saving memories, learning habits) runs on the PC and never uses
+Claude. `cerebro/cuota.py` counts Halo's Claude answers and chooses where Claude goes, by mode (Settings → Models →
+Your Claude Pro, or say "pon Claude en modo ahorro"):
+
+| Mode | Claude first for | Halo's own cap (5 h / week) | Model |
+|---|---|---|---|
+| Ahorro | complex and heavy questions | 12 / 80 | always Haiku |
+| Equilibrado (default) | your accounts, summaries, complex, heavy (summaries go to free models first in weekday peak hours, 5–11 am Pacific) | 35 / 250 | Sonnet for hard and account questions; Haiku from 80% of the cap |
+| Maximo | almost everything | none (only the plan's limit) | Sonnet for hard and account questions |
+
+When a question type doesn't go to Claude first, Claude stays as a fallback just before the local model. If Claude
+reports that the plan limit was reached, Halo stops using it until it resets (or for 1 hour if no time is given)
+and carries on with the other models. `GET /claude/cuota` shows usage; `PUT /claude/cuota {"modo": ...}` changes
+the mode.
+
 ### Claude Pro with Halo's tools (MCP)
 
 Claude Code gets the same tools as every other model (Gmail, Calendar, Drive, tasks, WhatsApp, Discord, the phone,
