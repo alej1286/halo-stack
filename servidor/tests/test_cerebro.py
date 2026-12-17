@@ -2037,7 +2037,7 @@ def test_discord_busqueda_rapida_y_publicar(tmp_path):
                 datos = [{"id": "501", "name": "general", "type": 0}, {"id": "502", "name": "updates", "type": 0},
                          {"id": "503", "name": "ideas", "type": 15}]
             elif u.path.endswith("/members/search"):
-                datos = [{"user": vendedor, "nick": None}] if q["query"][0].lower().startswith("bob") else []
+                datos = [{"user": vendedor, "nick": None}] if q["query"][0].lower().startswith("ven") else []
             elif u.path.endswith("/messages/search"):
                 lista = [m for m in msgs if m["author"]["id"] in q.get("author_id", [m["author"]["id"]])]
                 if "channel_id" in q:
@@ -2241,6 +2241,115 @@ def test_consumo_real_del_plan_de_claude(tmp_path):
     for frase in ("¿cuánto Claude llevo?", "como voy de consumo de claude", "cuanto me queda de claude"):
         assert RE_CONSUMO_CLAUDE.search(plano(frase).lower()), frase
     assert not RE_CONSUMO_CLAUDE.search("que es claude")
+
+
+def _plaid_falso(pedidos):
+    """Plaid de mentira con las mismas respuestas que la API real (link, exchange, accounts, transactions/sync)."""
+    import httpx
+
+    hoy = __import__("datetime").date.today()
+    mes = hoy.strftime("%Y-%m")
+
+    def mov(i, fecha, monto, nombre, cat, cuenta="c1", pendiente=False):
+        return {"transaction_id": f"t{i}", "account_id": cuenta, "date": fecha, "amount": monto, "name": nombre,
+                "merchant_name": nombre, "pending": pendiente, "personal_finance_category": {"primary": cat}}
+    meses = [(hoy.replace(day=1) - __import__("datetime").timedelta(days=30 * k)).strftime("%Y-%m") for k in range(4)]
+    pagina1 = [mov(1, f"{mes}-02", 52.30, "Publix", "FOOD_AND_DRINK"), mov(2, f"{mes}-03", 15.99, "Netflix", "ENTERTAINMENT"),
+               mov(3, f"{mes}-05", -2500.00, "Nomina Empresa", "INCOME"), mov(4, f"{mes}-06", 800.00, "Pago tarjeta", "LOAN_PAYMENTS")]
+    pagina2 = [mov(10 + k, f"{m}-03", 15.99, "Netflix", "ENTERTAINMENT") for k, m in enumerate(meses[1:])] + [
+        mov(20, f"{mes}-07", 40.00, "Shell", "TRANSPORTATION", pendiente=True)]
+
+    def api(req):
+        d = __import__("json").loads(req.content)
+        pedidos.append((req.url.path, d))
+        assert d["client_id"] == "0123456789abcdef01234567" and d["secret"] == "0123456789abcdef0123456789abcd"
+        p = req.url.path
+        if p == "/link/token/create":
+            assert d["language"] == "es" and d["products"] == ["transactions"]
+            return httpx.Response(200, json={"link_token": "link-production-abc"})
+        if p == "/item/public_token/exchange":
+            return httpx.Response(200, json={"access_token": "access-production-xyz", "item_id": "item1"})
+        if p == "/accounts/get":
+            return httpx.Response(200, json={"accounts": [
+                {"account_id": "c1", "name": "Checking", "official_name": "Chase Total Checking", "mask": "1234",
+                 "type": "depository", "subtype": "checking",
+                 "balances": {"current": 1520.55, "available": 1400.0, "iso_currency_code": "USD"}},
+                {"account_id": "c2", "name": "Freedom", "mask": "0349", "type": "credit", "subtype": "credit card",
+                 "balances": {"current": 300.0, "limit": 5000.0, "iso_currency_code": "USD"}}]})
+        if p == "/transactions/sync":
+            if not d["cursor"]:
+                return httpx.Response(200, json={"added": pagina1, "modified": [], "removed": [],
+                                                 "next_cursor": "c-1", "has_more": True})
+            if d["cursor"] == "c-1":
+                return httpx.Response(200, json={"added": pagina2, "modified": [], "removed": [{"transaction_id": "t4x"}],
+                                                 "next_cursor": "c-2", "has_more": False})
+            return httpx.Response(200, json={"added": [], "modified": [], "removed": [], "next_cursor": "c-2",
+                                             "has_more": False})
+        if p == "/item/remove":
+            return httpx.Response(200, json={})
+        return httpx.Response(400, json={"error_code": "INVALID_REQUEST", "error_message": "?"})
+    return httpx.AsyncClient(transport=httpx.MockTransport(api)), mes
+
+
+def test_finanzas_plaid_solo_lectura(tmp_path):
+    """Plaid: las llaves y accesos quedan solo en la PC; saldos, movimientos y resumen del mes salen de lo que
+    devuelve Plaid; pagar la tarjeta o mover dinero entre tus cuentas no cuenta como gasto."""
+    import asyncio
+    import json
+    from cerebro.config import Config
+    from cerebro.finanzas import ErrorPlaid, Finanzas
+    from cerebro.google_cuenta import CuentaGoogle
+    from cerebro.herramientas import NECESITA_FINANZAS, Herramientas
+
+    pedidos = []
+    http, mes = _plaid_falso(pedidos)
+    cfg = Config(tmp_path / "config.toml")
+    f = Finanzas(cfg, tmp_path / "plaid.json", http)
+    h = Herramientas(cfg, CuentaGoogle(tmp_path), None, None)
+    h.finanzas = f
+    assert not f.configurado and "finanzas_saldos" not in {e["function"]["name"] for e in h.esquemas()}
+    with pytest.raises(ErrorPlaid):
+        f.poner_llaves("no-es-una-llave", "x")
+    f.poner_llaves("0123456789abcdef01234567", "0123456789abcdef0123456789abcd")
+
+    async def flujo():
+        assert await f.link_token() == "link-production-abc"
+        e = await f.conectar("public-production-1", "Chase")
+        assert e["bancos"][0]["banco"] == "Chase" and e["bancos"][0]["movimientos"] == 8
+        assert {"finanzas_saldos", "finanzas_movimientos", "finanzas_resumen"} <= {
+            x["function"]["name"] for x in h.esquemas()}
+        s = await h.ejecutar("finanzas_saldos", {})
+        assert "Chase Chase Total Checking ...1234" in s and "1,520.55 USD" in s and "disponible 1,400.00" in s
+        assert "debes 300.00 de un limite de 5,000.00" in s
+        m = await h.ejecutar("finanzas_movimientos", {"buscar": "netflix"})
+        assert m.count("Netflix") == 4 and "gasto 15.99" in m and "[entretenimiento]" in m
+        m = await h.ejecutar("finanzas_movimientos", {"categoria": "comida"})
+        assert "Publix" in m and "Netflix" not in m
+        r = await h.ejecutar("finanzas_resumen", {})
+        assert f"Mes {mes}: gastos 68.29, ingresos 2,500.00" in r  # Publix + Netflix (sin pago de tarjeta ni pendiente)
+        assert "comida y restaurantes 52.30" in r and "Netflix 15.99" in r.split("Cargos que se repiten")[1]
+        # la segunda vez (menos de 10 min) no se le vuelve a pedir a Plaid
+        antes = len(pedidos)
+        await h.ejecutar("finanzas_saldos", {})
+        assert len(pedidos) == antes
+        await f.quitar("item1")
+        assert not f.conectado
+    asyncio.run(flujo())
+    guardado = json.loads((tmp_path / "plaid.json").read_text(encoding="utf-8"))
+    assert guardado["secret"] and guardado["bancos"] == {}
+    estado = __import__("json").dumps(f.estado())
+    assert "0123456789abcdef0123456789abcd" not in estado and "access-" not in estado  # nada secreto a la app
+    for q in ("¿cuánto gasté este mes en comida?", "¿cuál es mi saldo?", "¿qué cargos me hicieron ayer?"):
+        assert NECESITA_FINANZAS.search(q), q
+
+
+def test_pagina_plaid_solo_en_la_pc(entorno):
+    cfg, est, c, _ = entorno
+    r = c.get("/plaid")
+    assert r.status_code == 200 and "cdn.plaid.com/link/v2/stable/link-initialize.js" in r.text
+    assert c.get("/plaid/estado").json()["configurado"] is False
+    r = c.post("/plaid/llaves", json={"client_id": "x", "secret": "y"})
+    assert r.json()["ok"] is False and "24" in r.json()["error"]
 
 
 def test_modelo_que_sigue_fallando_descansa_mas():
@@ -2485,8 +2594,8 @@ def test_sin_coletillas_de_maquina():
               "dólares.\nLa búsqueda devolvió 3 resultados.")
     assert r.strip() == "Tienes 3 correos de Ana: uno es la factura de 3.5 dólares."
     # lo que queda a medias justo antes de usar una herramienta ("Voy a revisar tu Discord:") no se dice
-    assert pasar("Voy a revisar tu Discord: Vendedor no ha escrito hoy.", 30, herramienta_en=1).strip() == \
-        "Vendedor no ha escrito hoy."
+    assert pasar("Voy a revisar tu Discord: Ana no ha escrito hoy.", 30, herramienta_en=1).strip() == \
+        "Ana no ha escrito hoy."
     # llegue como llegue partido (de 1 en 1 letra hasta 13), el resultado es el mismo
     for n in range(1, 14):
         assert pasar("Vives en la calle 18. Si necesitas revisar algo más, dime. Voy a revisar de nuevo. Ok.",

@@ -132,8 +132,8 @@ where you are not an admin.
 
 The session stays saved on the PC and the tab opens by itself when the PC starts.
 
-**Search (fast, live, no copies).** Ask things like "¿Qué fue lo último que escribió vendedor en Discord?" or open
-questions such as "¿Vendedor prometió algo sobre los lentes que todavía no cumple?". The assistant asks Discord for
+**Search (fast, live, no copies).** Ask things like "¿Qué fue lo último que escribió Ana en Discord?" or open
+questions such as "¿El vendedor prometió algo sobre los lentes que todavía no cumple?". The assistant asks Discord for
 the results the same way Discord's own page does when you use its search box: 25 messages at a time, over the whole
 history, filtered by person, words, channel or date (up to 200 messages per question). Nothing is copied to the PC;
 every question is searched live. The page's session header is only read in memory while the tab is open and is
@@ -149,3 +149,11 @@ for #general of Brilliant Labs (or the channel you name), reads it back to you a
 
 Discord's rules do not allow automating personal accounts, so there is a small risk for the account. To keep it
 low, the assistant only acts when you ask, waits between pages and posts only what you approve.
+
+## Your bank accounts (Plaid, read-only)
+
+1. Create a Plaid account (free trial) and turn on two-factor authentication so the Production secret is shown.
+2. On the PC, open http://127.0.0.1:8765/plaid, paste the Client ID and Production secret, and press "Conectar un banco".
+3. Sign in to your bank inside Plaid's own window. Halo never sees your bank password.
+
+Keys and bank access are stored only on the PC (`plaid.json`), never in the repo or the phone. Halo only reads balances and transactions; it cannot move money. Ask things like "¿cuánto gasté este mes?", "¿cuál es mi saldo?", "¿qué suscripciones pago?".

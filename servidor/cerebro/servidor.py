@@ -17,6 +17,8 @@ from urllib.parse import urlencode
 import time
 from pathlib import Path
 
+import httpx
+
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
@@ -30,6 +32,7 @@ from .celular_agente import AgenteCelular
 from .proactivo import Proactivo
 from .telefono import Telefono
 from .discord_web import DiscordWeb
+from .finanzas import ErrorPlaid, Finanzas
 from .whatsapp import ErrorWhatsApp, WhatsApp
 from .config import Config
 from .embeddings import Embeddings
@@ -69,6 +72,8 @@ class Estado:
         self.proactivo = Proactivo(self)
         self.asistente.whatsapp = self.whatsapp
         self.herramientas.whatsapp = self.whatsapp  # el modelo tambien puede leer chats por su cuenta
+        self.finanzas = Finanzas(cfg)  # tus bancos por Plaid (solo lectura; llaves y accesos solo en esta PC)
+        self.herramientas.finanzas = self.finanzas
         self.asistente.agente_celular = AgenteCelular(self)
         self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos())
         self.herramientas.whisper = self.whisper  # para escuchar notas de voz de WhatsApp
@@ -193,7 +198,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                                  "/whatsapp/iniciar", "/whatsapp/codigo", "/whatsapp/pantalla.jpg",
                                  "/whatsapp/diagnostico", "/discord", "/discord/iniciar", "/discord/estado",
                                  "/discord/qr.png", "/discord/pantalla.jpg", "/discord/diagnostico",
-                                 "/discord/probar")
+                                 "/discord/probar", "/plaid", "/plaid/llaves", "/plaid/estado",
+                                 "/plaid/link_token", "/plaid/conectar", "/plaid/quitar")
                              and ip in ("127.0.0.1", "::1", "testclient")) or (
             # enlaces de un solo uso (10 min) para bajar/subir la memoria desde el navegador del telefono
             request.url.path.startswith("/memoria/x/")) or (
@@ -363,6 +369,47 @@ async function ver(){try{const r=await fetch('/whatsapp/estado').then(r=>r.json(
  setTimeout(ver,4000);}
 fetch('/whatsapp/iniciar',{method:'POST'}).then(()=>ver());
 </script></body></html>""")
+
+    # ------------------------------------------------------------------ tus bancos por Plaid (solo en esta PC)
+    @app.get("/plaid", response_class=HTMLResponse)
+    async def plaid_pagina():
+        return HTMLResponse(PAGINA_PLAID)
+
+    @app.get("/plaid/estado")
+    async def plaid_estado():
+        return estado.finanzas.estado()
+
+    @app.post("/plaid/llaves")
+    async def plaid_llaves(datos: dict = Body(...)):
+        try:
+            estado.finanzas.poner_llaves(datos.get("client_id", ""), datos.get("secret", ""),
+                                         datos.get("entorno", "production"))
+            await estado.finanzas.link_token()  # prueba que Plaid acepta las llaves
+        except (ErrorPlaid, httpx.HTTPError) as e:
+            return {"ok": False, "error": str(e)[:300]}
+        return {"ok": True, **estado.finanzas.estado()}
+
+    @app.post("/plaid/link_token")
+    async def plaid_link_token(datos: dict = Body(default={})):
+        try:
+            return {"link_token": await estado.finanzas.link_token(datos.get("actualizar", ""))}
+        except (ErrorPlaid, httpx.HTTPError) as e:
+            return {"error": str(e)[:300]}
+
+    @app.post("/plaid/conectar")
+    async def plaid_conectar(datos: dict = Body(...)):
+        try:
+            return {"ok": True, **await estado.finanzas.conectar(datos["public_token"], datos.get("banco", ""))}
+        except (ErrorPlaid, httpx.HTTPError, KeyError) as e:
+            return {"ok": False, "error": str(e)[:300]}
+
+    @app.post("/plaid/quitar")
+    async def plaid_quitar(datos: dict = Body(...)):
+        try:
+            await estado.finanzas.quitar(str(datos.get("id", "")))
+        except (ErrorPlaid, httpx.HTTPError) as e:
+            return {"ok": False, "error": str(e)[:300]}
+        return {"ok": True, **estado.finanzas.estado()}
 
     # ------------------------------------------------------------------ Discord (tu cuenta, en el navegador oculto)
     @app.get("/discord", response_class=HTMLResponse)
@@ -1076,3 +1123,54 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
         return FileResponse(destino, media_type=tipos.get(destino.suffix.lower()), headers={"Cache-Control": cache})
 
     return app
+
+
+# Pagina para conectar tus bancos (solo se abre en esta PC). Plaid Link es la ventana oficial de Plaid: ahi escribes
+# la contrasena de tu banco; Halo nunca la ve. Las llaves de Plaid se guardan solo en esta PC (plaid.json).
+PAGINA_PLAID = """<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Halo - tus bancos</title>
+<style>body{font-family:system-ui,sans-serif;background:#111;color:#eee;max-width:680px;margin:40px auto;padding:0 16px}
+input,select{width:100%;padding:8px;margin:4px 0 10px;background:#222;color:#eee;border:1px solid #444;border-radius:6px}
+button{padding:10px 16px;border:0;border-radius:8px;background:#2e7d6b;color:#fff;font-size:15px;cursor:pointer}
+button.gris{background:#444}.ok{color:#5f5}.mal{color:#f77}.caja{background:#1b1b1b;padding:14px;border-radius:10px;margin:14px 0}
+small{color:#999}</style>
+<script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script></head><body>
+<h2>Tus bancos para Halo (solo lectura)</h2>
+<p><small>Halo solo lee saldos y movimientos. No mueve dinero ni paga nada. Las llaves y los accesos se guardan
+solo en esta PC.</small></p>
+<div class="caja" id="llaves"><b>1. Llaves de Plaid</b><br><small>En dashboard.plaid.com: Developers &gt; Keys.</small>
+<label>Client ID</label><input id="cid" autocomplete="off" spellcheck="false">
+<label>Secret (el de Production)</label><input id="sec" type="password" autocomplete="new-password">
+<label>Entorno</label><select id="ent"><option value="production">Production (tus bancos de verdad)</option>
+<option value="sandbox">Sandbox (bancos de prueba)</option></select>
+<button onclick="guardar()">Guardar llaves</button> <span id="m1"></span></div>
+<div class="caja"><b>2. Bancos conectados</b><div id="bancos"><small>Cargando...</small></div><br>
+<button onclick="conectar()">Conectar un banco</button> <span id="m2"></span></div>
+<script>
+const $=id=>document.getElementById(id);
+async function api(r,d){const x=await fetch(r,d?{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify(d)}:{});return x.json()}
+function pintar(e){
+ if(e.configurado){$('llaves').querySelector('b').textContent='1. Llaves de Plaid: listas ('+e.entorno+')';}
+ const b=e.bancos||[];
+ $('bancos').innerHTML=b.length?b.map(x=>'<p><b>'+x.banco+'</b> - '+x.cuentas.join(', ')+'<br><small>'+x.movimientos+
+  ' movimientos, actualizado '+(x.actualizado||'-')+'</small> <button class="gris" onclick="quitar(\\''+x.id+'\\',\\''+
+  x.banco.replace(/'/g,'')+'\\')">Quitar</button></p>').join(''):'<small>Ninguno todavia.</small>';}
+async function cargar(){pintar(await api('/plaid/estado'))}
+async function guardar(){$('m1').textContent='Probando...';
+ const r=await api('/plaid/llaves',{client_id:$('cid').value,secret:$('sec').value,entorno:$('ent').value});
+ $('sec').value='';
+ if(r.ok){$('m1').innerHTML='<span class=ok>Listo, Plaid acepto las llaves.</span>';pintar(r)}
+ else $('m1').innerHTML='<span class=mal>'+r.error+'</span>'}
+async function conectar(){$('m2').textContent='Abriendo Plaid...';
+ const t=await api('/plaid/link_token',{});
+ if(!t.link_token){$('m2').innerHTML='<span class=mal>'+(t.error||'No se pudo abrir Plaid')+'</span>';return}
+ Plaid.create({token:t.link_token,
+  onSuccess:async(pt,meta)=>{$('m2').textContent='Conectando '+((meta.institution||{}).name||'')+'...';
+   const r=await api('/plaid/conectar',{public_token:pt,banco:(meta.institution||{}).name||''});
+   $('m2').innerHTML=r.ok?'<span class=ok>Conectado. Ya puedes preguntarle a Halo por tus cuentas.</span>'
+    :'<span class=mal>'+r.error+'</span>';if(r.ok)pintar(r)},
+  onExit:(err)=>{$('m2').textContent=err?'Plaid se cerro: '+(err.display_message||err.error_message||''):''}}).open()}
+async function quitar(id,nombre){if(!confirm('¿Desconectar '+nombre+' de Halo? Se borran sus datos de esta PC.'))return;
+ pintar(await api('/plaid/quitar',{id}))}
+cargar();
+</script></body></html>"""

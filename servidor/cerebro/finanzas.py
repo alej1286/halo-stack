@@ -1,0 +1,272 @@
+"""Tus cuentas de banco por Plaid (solo lectura): saldos, movimientos y en que se va el dinero.
+
+- Las llaves de Plaid (client_id y secret) y el acceso a cada banco se guardan SOLO en esta PC (plaid.json),
+  nunca en el repositorio ni en la app.
+- Los bancos se conectan en la ventana de Plaid (http://127.0.0.1:8765/plaid, en esta PC): la contrasena del
+  banco la escribes tu ahi; Halo nunca la ve.
+- Solo lee. No mueve dinero, no paga, no transfiere.
+- Los movimientos se guardan en esta PC (para no pedirle todo a Plaid cada vez y poder sumar por mes).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+import unicodedata
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import httpx
+
+log = logging.getLogger("cerebro")
+URLS = {"production": "https://production.plaid.com", "sandbox": "https://sandbox.plaid.com"}
+
+# categorias de Plaid (personal_finance_category.primary) dichas como persona
+CATEGORIAS = {
+    "INCOME": "ingresos", "TRANSFER_IN": "transferencias recibidas", "TRANSFER_OUT": "transferencias enviadas",
+    "LOAN_PAYMENTS": "pagos de prestamos y tarjetas", "BANK_FEES": "cargos del banco", "ENTERTAINMENT": "entretenimiento",
+    "FOOD_AND_DRINK": "comida y restaurantes", "GENERAL_MERCHANDISE": "compras", "HOME_IMPROVEMENT": "casa",
+    "MEDICAL": "salud", "PERSONAL_CARE": "cuidado personal", "GENERAL_SERVICES": "servicios",
+    "GOVERNMENT_AND_NON_PROFIT": "gobierno y donaciones", "TRANSPORTATION": "transporte", "TRAVEL": "viajes",
+    "RENT_AND_UTILITIES": "renta y servicios de la casa", "OTHER": "otros",
+}
+# lo que no es gasto de verdad (mover dinero entre tus cuentas o recibirlo)
+NO_GASTO = {"INCOME", "TRANSFER_IN", "TRANSFER_OUT", "LOAN_PAYMENTS"}
+
+
+def plano(t: str) -> str:
+    t = unicodedata.normalize("NFKD", (t or "").lower())
+    return "".join(c for c in t if not unicodedata.combining(c))
+
+
+class ErrorPlaid(Exception):
+    pass
+
+
+class Finanzas:
+    def __init__(self, cfg, ruta: Path | None = None, http: httpx.AsyncClient | None = None):
+        self.cfg = cfg
+        self.ruta = ruta or Path(cfg.carpeta) / "plaid.json"
+        self._http = http or httpx.AsyncClient(timeout=30)
+        self._lock = asyncio.Lock()
+        self.datos = self._leer()
+
+    # ------------------------------------------------------------------ guardado (solo en esta PC)
+    def _leer(self) -> dict:
+        try:
+            d = json.loads(self.ruta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            d = {}
+        d.setdefault("client_id", "")
+        d.setdefault("secret", "")
+        d.setdefault("entorno", "production")
+        d.setdefault("bancos", {})  # item_id -> {access_token, banco, cursor, movimientos{id: ...}, cuentas[...]}
+        return d
+
+    def _guardar(self):
+        tmp = self.ruta.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.datos, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(self.ruta)
+
+    @property
+    def configurado(self) -> bool:
+        return bool(self.datos["client_id"] and self.datos["secret"])
+
+    @property
+    def conectado(self) -> bool:
+        return self.configurado and bool(self.datos["bancos"])
+
+    def poner_llaves(self, client_id: str, secret: str, entorno: str = "production"):
+        client_id, secret = (client_id or "").strip(), (secret or "").strip()
+        if not re.fullmatch(r"[0-9a-f]{24}", client_id):
+            raise ErrorPlaid("El Client ID de Plaid son 24 letras y numeros (lo ves en el panel de Plaid).")
+        if not re.fullmatch(r"[0-9a-f]{30}", secret):
+            raise ErrorPlaid("El secret de Plaid son 30 letras y numeros (Developers > Keys).")
+        if entorno not in URLS:
+            raise ErrorPlaid("Entorno invalido.")
+        self.datos.update(client_id=client_id, secret=secret, entorno=entorno)
+        self._guardar()
+
+    def estado(self) -> dict:
+        """Lo que se puede mostrar (sin llaves ni tokens)."""
+        return {"configurado": self.configurado, "entorno": self.datos["entorno"],
+                "bancos": [{"id": k, "banco": b.get("banco", "?"),
+                            "cuentas": [f"{c.get('nombre')} ...{c.get('mask') or ''}" for c in b.get("cuentas", [])],
+                            "movimientos": len(b.get("movimientos", {})),
+                            "actualizado": b.get("actualizado")} for k, b in self.datos["bancos"].items()]}
+
+    # ------------------------------------------------------------------ Plaid
+    async def _post(self, ruta: str, cuerpo: dict) -> dict:
+        if not self.configurado:
+            raise ErrorPlaid("Plaid no esta configurado (abre http://127.0.0.1:8765/plaid en la PC).")
+        r = await self._http.post(URLS[self.datos["entorno"]] + ruta, json={
+            "client_id": self.datos["client_id"], "secret": self.datos["secret"], **cuerpo})
+        d = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        if r.status_code >= 400:
+            codigo = d.get("error_code", r.status_code)
+            if codigo in ("ITEM_LOGIN_REQUIRED", "PENDING_EXPIRATION"):
+                raise ErrorPlaid("El banco pide volver a iniciar sesion en Plaid (abre /plaid en la PC y "
+                                 "vuelve a conectarlo).")
+            raise ErrorPlaid(f"Plaid {codigo}: {d.get('display_message') or d.get('error_message') or r.text[:200]}")
+        return d
+
+    async def link_token(self, actualizar_item: str = "") -> str:
+        cuerpo = {"client_name": "Halo", "language": "es", "country_codes": ["US"],
+                  "user": {"client_user_id": "halo-usuario"}}
+        if actualizar_item:  # volver a iniciar sesion en un banco ya conectado
+            cuerpo["access_token"] = self.datos["bancos"][actualizar_item]["access_token"]
+        else:
+            cuerpo["products"] = ["transactions"]
+            cuerpo["transactions"] = {"days_requested": 730}
+        return (await self._post("/link/token/create", cuerpo))["link_token"]
+
+    async def conectar(self, public_token: str, banco: str = "") -> dict:
+        d = await self._post("/item/public_token/exchange", {"public_token": public_token})
+        self.datos["bancos"][d["item_id"]] = {"access_token": d["access_token"], "banco": banco or "Banco",
+                                              "cursor": "", "movimientos": {}, "cuentas": []}
+        self._guardar()
+        log.info("[finanzas] banco conectado: %s", banco)
+        try:
+            await self.actualizar()
+        except Exception as e:  # los movimientos pueden tardar unos minutos en estar listos la primera vez
+            log.info("[finanzas] primera lectura: %s", e)
+        return self.estado()
+
+    async def quitar(self, item_id: str):
+        b = self.datos["bancos"].get(item_id)
+        if not b:
+            return
+        try:
+            await self._post("/item/remove", {"access_token": b["access_token"]})
+        finally:
+            self.datos["bancos"].pop(item_id, None)
+            self._guardar()
+
+    async def actualizar(self, si_mas_viejo_que: float = 0) -> None:
+        """Trae saldos y movimientos nuevos de cada banco (transactions/sync: solo lo que cambio)."""
+        async with self._lock:
+            for item_id, b in list(self.datos["bancos"].items()):
+                if si_mas_viejo_que and time.time() - float(b.get("actualizado_ts", 0)) < si_mas_viejo_que:
+                    continue
+                cuentas = (await self._post("/accounts/get", {"access_token": b["access_token"]}))["accounts"]
+                b["cuentas"] = [{"id": c["account_id"], "nombre": c.get("official_name") or c.get("name"),
+                                 "mask": c.get("mask"), "tipo": c.get("type"), "subtipo": c.get("subtype"),
+                                 "saldo": (c.get("balances") or {}).get("current"),
+                                 "disponible": (c.get("balances") or {}).get("available"),
+                                 "limite": (c.get("balances") or {}).get("limit"),
+                                 "moneda": (c.get("balances") or {}).get("iso_currency_code") or "USD"}
+                                for c in cuentas]
+                cursor = b.get("cursor", "")
+                for _ in range(40):
+                    d = await self._post("/transactions/sync", {"access_token": b["access_token"],
+                                                                "cursor": cursor, "count": 500})
+                    for t in d.get("added", []) + d.get("modified", []):
+                        b["movimientos"][t["transaction_id"]] = {
+                            "cuenta": t.get("account_id"), "fecha": t.get("date"), "monto": t.get("amount"),
+                            "nombre": t.get("merchant_name") or t.get("name"),
+                            "categoria": ((t.get("personal_finance_category") or {}).get("primary") or "OTHER"),
+                            "pendiente": bool(t.get("pending"))}
+                    for t in d.get("removed", []):
+                        b["movimientos"].pop(t.get("transaction_id"), None)
+                    cursor = d.get("next_cursor", cursor)
+                    if not d.get("has_more"):
+                        break
+                b["cursor"] = cursor
+                b["actualizado_ts"] = time.time()
+                b["actualizado"] = datetime.now().strftime("%d/%m %H:%M")
+            self._guardar()
+
+    # ------------------------------------------------------------------ lo que se le cuenta al usuario
+    def _cuentas(self) -> list[dict]:
+        return [{**c, "banco": b.get("banco", "")} for b in self.datos["bancos"].values() for c in b.get("cuentas", [])]
+
+    def _movs(self) -> list[dict]:
+        nombres = {c["id"]: f"{c['banco']} {c['nombre']} ...{c.get('mask') or ''}" for c in self._cuentas()}
+        out = []
+        for b in self.datos["bancos"].values():
+            for m in b.get("movimientos", {}).values():
+                out.append({**m, "cuenta_nombre": nombres.get(m.get("cuenta"), "")})
+        return sorted(out, key=lambda m: m.get("fecha") or "", reverse=True)
+
+    def texto_saldos(self) -> str:
+        cs = self._cuentas()
+        if not cs:
+            return "Todavia no hay bancos conectados."
+        lineas = []
+        for c in cs:
+            saldo = c.get("saldo")
+            extra = ""
+            if c.get("tipo") == "credit" and c.get("limite"):
+                extra = f" (debes {saldo:,.2f} de un limite de {c['limite']:,.2f})" if saldo is not None else ""
+            elif c.get("disponible") is not None and c.get("disponible") != saldo:
+                extra = f" (disponible {c['disponible']:,.2f})"
+            lineas.append(f"- {c['banco']} {c['nombre']} ...{c.get('mask') or ''} [{c.get('subtipo') or c.get('tipo')}]: "
+                          + (f"{saldo:,.2f} {c.get('moneda')}" if saldo is not None else "sin saldo") + extra)
+        hora = max((b.get("actualizado") or "" for b in self.datos["bancos"].values()), default="")
+        return f"Saldos (actualizados {hora}):\n" + "\n".join(lineas)
+
+    def texto_movimientos(self, desde: str = "", hasta: str = "", buscar: str = "", categoria: str = "",
+                          cantidad: int = 40) -> str:
+        movs = self._movs()
+        if desde:
+            movs = [m for m in movs if (m.get("fecha") or "") >= desde]
+        if hasta:
+            movs = [m for m in movs if (m.get("fecha") or "") <= hasta]
+        if buscar:
+            q = plano(buscar)
+            movs = [m for m in movs if q in plano(m.get("nombre") or "")]
+        if categoria:
+            q = plano(categoria)
+            claves = [k for k, v in CATEGORIAS.items() if q in plano(v) or q in k.lower()]
+            movs = [m for m in movs if m.get("categoria") in claves]
+        if not movs:
+            return "No encontre movimientos con eso."
+        lineas = [f"- {m['fecha']} {m.get('nombre') or '?'}: "
+                  + (f"gasto {m['monto']:,.2f}" if (m.get("monto") or 0) > 0 else f"entrada {-m['monto']:,.2f}")
+                  + f" [{CATEGORIAS.get(m.get('categoria'), 'otros')}] {m['cuenta_nombre']}"
+                  + (" (pendiente)" if m.get("pendiente") else "") for m in movs[:max(1, min(cantidad, 200))]]
+        return f"Movimientos ({len(movs)} en total; del mas nuevo al mas viejo):\n" + "\n".join(lineas)
+
+    def texto_resumen(self, mes: str = "") -> str:
+        """Gastos del mes por categoria y donde mas se fue el dinero, mas ingresos y cargos que se repiten."""
+        mes = mes or date.today().strftime("%Y-%m")
+        movs = [m for m in self._movs() if (m.get("fecha") or "").startswith(mes) and not m.get("pendiente")]
+        if not movs:
+            return f"No hay movimientos de {mes} todavia."
+        por_cat: dict[str, float] = defaultdict(float)
+        por_lugar: dict[str, float] = defaultdict(float)
+        ingresos = 0.0
+        for m in movs:
+            monto = float(m.get("monto") or 0)  # Plaid: positivo = sale dinero, negativo = entra
+            cat = m.get("categoria")
+            if monto < 0:  # entrada (sueldo, reembolso...), salvo mover dinero entre tus cuentas
+                if cat not in ("TRANSFER_IN", "TRANSFER_OUT", "LOAN_PAYMENTS"):
+                    ingresos += -monto
+                continue
+            if cat in NO_GASTO:  # pagar la tarjeta o pasar dinero a otra cuenta no es un gasto nuevo
+                continue
+            por_cat[CATEGORIAS.get(m.get("categoria"), "otros")] += monto
+            por_lugar[m.get("nombre") or "?"] += monto
+        gasto = sum(por_cat.values())
+        cats = sorted(por_cat.items(), key=lambda x: -x[1])
+        lugares = sorted(por_lugar.items(), key=lambda x: -x[1])[:8]
+        # cargos que se repiten: el mismo comercio en 3 meses distintos de los ultimos 4
+        hace4 = (date.today().replace(day=1) - timedelta(days=95)).strftime("%Y-%m")
+        meses_por: dict[str, set] = defaultdict(set)
+        montos_por: dict[str, list] = defaultdict(list)
+        for m in self._movs():
+            if (m.get("fecha") or "") >= hace4 and (m.get("monto") or 0) > 0 and m.get("categoria") not in NO_GASTO:
+                meses_por[m.get("nombre") or "?"].add(m["fecha"][:7])
+                montos_por[m.get("nombre") or "?"].append(float(m["monto"]))
+        fijos = sorted(((n, sum(v) / len(v)) for n, v in montos_por.items() if len(meses_por[n]) >= 3),
+                       key=lambda x: -x[1])[:10]
+        partes = [f"Mes {mes}: gastos {gasto:,.2f}, ingresos {ingresos:,.2f} (sin contar pagos de tarjetas ni "
+                  "transferencias entre tus cuentas).",
+                  "Por categoria: " + "; ".join(f"{c} {v:,.2f}" for c, v in cats),
+                  "Donde mas: " + "; ".join(f"{n} {v:,.2f}" for n, v in lugares)]
+        if fijos:
+            partes.append("Cargos que se repiten cada mes (promedio): " + "; ".join(f"{n} {v:,.2f}" for n, v in fijos))
+        return "\n".join(partes)

@@ -126,7 +126,7 @@ DISCORD = [
        "del servidor (casi siempre ingles). Se puede combinar autor, texto y canal. Para investigar, pide mas "
        "mensajes (cantidad hasta 200) o limita por dias. Pasa el servidor si se deduce de la pregunta (p. ej. los "
        "lentes Halo son de Brilliant Labs, servidor Brilliant Labs): buscar en todos tarda mas.",
-       {"autor": {"type": "string", "description": "nombre de quien escribio, p. ej. vendedor (opcional)"},
+       {"autor": {"type": "string", "description": "nombre de quien escribio, p. ej. ana (opcional)"},
         "texto": {"type": "string", "description": "palabras a buscar (opcional si hay autor)"},
         "servidor": {"type": "string", "description": "nombre del servidor (opcional; sin el, busca en todos)"},
         "canal": {"type": "string", "description": "solo en ese canal, p. ej. general (opcional)"},
@@ -145,6 +145,20 @@ DISCORD = [
        {"texto": {"type": "string", "description": "el mensaje, ya en ingles"},
         "canal": {"type": "string", "description": "canal (por defecto general)"},
         "servidor": {"type": "string", "description": "servidor (por defecto Brilliant Labs)"}}, ["texto"]),
+]
+
+FINANZAS = [
+    _f("finanzas_saldos", "Saldos de las cuentas de banco y tarjetas del usuario (Plaid, solo lectura).", {}, []),
+    _f("finanzas_movimientos", "Movimientos de sus cuentas (gastos y entradas), del mas nuevo al mas viejo. Filtra "
+       "por fechas (AAAA-MM-DD), por comercio (buscar) o por categoria (comida, transporte, compras, salud...).",
+       {"desde": {"type": "string", "description": "fecha inicial AAAA-MM-DD (opcional)"},
+        "hasta": {"type": "string", "description": "fecha final AAAA-MM-DD (opcional)"},
+        "buscar": {"type": "string", "description": "comercio o texto, p. ej. Amazon (opcional)"},
+        "categoria": {"type": "string", "description": "categoria, p. ej. comida (opcional)"},
+        "cantidad": {"type": "integer", "description": "cuantos (por defecto 40)"}}, []),
+    _f("finanzas_resumen", "Resumen de un mes: gastos e ingresos, por categoria, donde mas se fue el dinero y los "
+       "cargos que se repiten cada mes. Usala para '¿en que se me va el dinero?', '¿cuanto gaste este mes?'.",
+       {"mes": {"type": "string", "description": "AAAA-MM (por defecto el mes actual)"}}, []),
 ]
 
 WHATSAPP = [
@@ -208,9 +222,17 @@ FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar":
           "discord_buscar": "Busco en Discord. ", "discord_leer": "Reviso Discord. ", "discord_servidores": "",
           "discord_publicar": "",
           "whatsapp_chats": "Reviso tu WhatsApp. ", "whatsapp_leer": "Leo el chat. ",
-          "whatsapp_grupos": "Reviso tus grupos, dame un momento. "}
+          "whatsapp_grupos": "Reviso tus grupos, dame un momento. ",
+          "finanzas_saldos": "Reviso tus cuentas. ", "finanzas_movimientos": "Reviso tus movimientos. ",
+          "finanzas_resumen": "Reviso tus gastos. "}
 
 # preguntas que claramente necesitan tus cuentas (se atienden con un modelo que usa herramientas)
+# tu dinero (Plaid): saldos, gastos, movimientos
+NECESITA_FINANZAS = re.compile(
+    r"\b(saldos?|gast[eéoó]|gastos?|gastado|gastando|banco|bancos|bancaria|tarjetas? de cr[eé]dito|transacci[oó]n(es)?|"
+    r"movimientos|cargos?|me cobraron|presupuesto|ingresos|cu[aá]nto dinero|cu[aá]nta plata|me alcanza|"
+    r"suscripciones|mis finanzas|mi econom[ií]a|estado de cuenta)\b", re.I)
+
 NECESITA_GOOGLE = re.compile(
     r"\b(correo|correos|e-?mail|gmail|bandeja|borrador|calendario|agenda|ag[eé]ndame|agendar|cita|citas|"
     r"reuni[oó]n|evento|drive|documento|documentos|archivo|archivos|carpeta|hoja de c[aá]lculo|hoja|sheets?|"
@@ -255,6 +277,7 @@ class Herramientas:
         self.telefono = telefono
         self.discord = discord
         self.whatsapp = None  # lo pone el servidor (WhatsApp Web de la PC, solo lectura)
+        self.finanzas = None  # lo pone el servidor (tus bancos por Plaid, solo lectura)
         self.pregunta = ""  # lo ultimo que pregunto el usuario (para completar lo que el modelo olvide)
         self.pendiente: dict | None = None  # accion que espera tu "si" (enviar, llamar)
         self.whisper = None  # lo pone el servidor (para escuchar notas de voz de WhatsApp)
@@ -272,6 +295,9 @@ class Herramientas:
         wa = getattr(self, "whatsapp", None)
         if wa is not None and wa.conf.get("activo"):
             lista += WHATSAPP
+        fz = getattr(self, "finanzas", None)
+        if fz is not None and fz.conectado:
+            lista += FINANZAS
         return lista
 
     # ------------------------------------------------------------------ confirmaciones
@@ -316,6 +342,7 @@ class Herramientas:
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
             plazo = {"gmail_adjuntos": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
+                     "finanzas_saldos": 45, "finanzas_movimientos": 45, "finanzas_resumen": 45,
                      "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
         except asyncio.TimeoutError:
@@ -326,6 +353,26 @@ class Herramientas:
         except Exception as e:  # Google, Discord, WhatsApp o cualquier otro
             log.info("[herramientas] %s: %s: %s", nombre, e.__class__.__name__, e)
             return fallo(nombre, str(e))
+
+    # ------------------------------------------------------------------ tu dinero (Plaid, solo lectura)
+    async def _finanzas_al_dia(self):
+        try:
+            await self.finanzas.actualizar(si_mas_viejo_que=600)  # lo de hace menos de 10 min sirve
+        except Exception as e:  # si Plaid no contesta, se usa lo ultimo guardado
+            log.info("[finanzas] actualizar: %s", e)
+
+    async def _finanzas_saldos(self, **_) -> str:
+        await self._finanzas_al_dia()
+        return self.finanzas.texto_saldos()
+
+    async def _finanzas_movimientos(self, desde: str = "", hasta: str = "", buscar: str = "", categoria: str = "",
+                                    cantidad: int = 40, **_) -> str:
+        await self._finanzas_al_dia()
+        return self.finanzas.texto_movimientos(desde, hasta, buscar, categoria, int(cantidad or 40))
+
+    async def _finanzas_resumen(self, mes: str = "", **_) -> str:
+        await self._finanzas_al_dia()
+        return self.finanzas.texto_resumen(mes)
 
     # ------------------------------------------------------------------ Discord (tu cuenta, solo lectura)
     async def _discord_servidores(self, servidor: str = "", **_) -> str:

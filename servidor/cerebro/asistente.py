@@ -16,7 +16,7 @@ from . import calculo, documentos, proveedores, selector
 from .config import CARACTER
 from .cuota import Cuota
 from .celular_agente import PIDE_CELULAR
-from .herramientas import FRASES, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
+from .herramientas import FRASES, NECESITA_FINANZAS, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
 from .memoria import _clave, Memoria
 
 PIDE_ADJUNTOS = re.compile(r"\badjunt(o|os|a|as)\b.*\b(correo|mail|email|e-mail|gmail|mensaje)|"
@@ -486,6 +486,7 @@ class Asistente:
                 and not formato
                 and self._verificar_en_internet(pregunta)
                 and not NECESITA_GOOGLE.search(pregunta)
+                and not NECESITA_FINANZAS.search(pregunta)
                 and not (self._con_telefono() and NECESITA_TELEFONO.search(pregunta))
                 and self.cfg.datos.get("herramientas", {}).get("internet", True)):
             yield {"t": "herramienta", "nombre": "buscar_web"}
