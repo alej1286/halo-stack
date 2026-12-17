@@ -48,8 +48,10 @@ WEB = [
        {"url": {"type": "string"}}, ["url"]),
 ]
 GOOGLE = [
-    _f("gmail_buscar", "Busca correos en el Gmail del usuario. Acepta la sintaxis de Gmail (from:, is:unread, "
-       "newer_than:2d, subject:). Devuelve remitente, asunto, fecha, resumen e id.",
+    _f("gmail_buscar", "Busca correos en el Gmail del usuario. Acepta la sintaxis de Gmail (from:, to:, in:sent, "
+       "is:unread, newer_than:2d, subject:). Devuelve remitente, asunto, fecha, resumen e id, y marca los que envio "
+       "el. Antes de decir que algo le toca a el (firmar, mandar, responder), busca tambien lo que EL envio "
+       "('in:sent to:persona') para ver si ya lo hizo.",
        {"consulta": {"type": "string", "description": "por ejemplo 'is:unread newer_than:1d'"},
         "cantidad": {"type": "integer", "description": "maximo de correos (1-10)"}}, ["consulta"]),
     _f("gmail_leer", "Lee un correo completo por su id (de gmail_buscar). Dice si trae adjuntos.",
@@ -232,6 +234,12 @@ NECESITA_FINANZAS = re.compile(
     r"\b(saldos?|gast[eéoó]|gastos?|gastado|gastando|banco|bancos|bancaria|tarjetas? de cr[eé]dito|transacci[oó]n(es)?|"
     r"movimientos|cargos?|me cobraron|presupuesto|ingresos|cu[aá]nto dinero|cu[aá]nta plata|me alcanza|"
     r"suscripciones|mis finanzas|mi econom[ií]a|estado de cuenta)\b", re.I)
+
+# lo que sabes de el o de sus tramites: se contesta con memoria + correo/Drive (un modelo que revise), no de memoria
+NECESITA_EXPEDIENTE = re.compile(
+    r"\b(qu[eé] (m[aá]s )?sabes de m[ií]|qu[eé] sabes (de|sobre) mis?|mis? casos?|mis? tr[aá]mites?|mis? documentos|"
+    r"mi expediente|mi situaci[oó]n|inmigraci[oó]n|mi abogad[oa]|la abogada|la paralegal|qu[eé] me (falta|toca)|"
+    r"qu[eé] tengo pendiente|est[aá] pendiente|ya (lo )?(envi[eé]|mand[eé]|firm[eé]))\b", re.I)
 
 NECESITA_GOOGLE = re.compile(
     r"\b(correo|correos|e-?mail|gmail|bandeja|borrador|calendario|agenda|ag[eé]ndame|agendar|cita|citas|"
@@ -486,6 +494,8 @@ class Herramientas:
             m = d.json()
             h = {x["name"]: x["value"] for x in m.get("payload", {}).get("headers", [])}
             no_leido = " (sin leer)" if "UNREAD" in m.get("labelIds", []) else ""
+            if "SENT" in m.get("labelIds", []):
+                no_leido += " (LO ENVIO EL)"
             lineas.append(f"- id {m['id']}{no_leido}: de {h.get('From', '?')} | {h.get('Subject', '(sin asunto)')} | "
                           f"{h.get('Date', '')[:22]}\n  {m.get('snippet', '')[:160]}")
         return EXTERNO + "\n".join(lineas)

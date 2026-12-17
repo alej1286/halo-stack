@@ -1,6 +1,7 @@
 """Documentos: entender lo que subes (PDF, Word, Excel, texto) y crear PDF o Word cuando lo pides.
 
-- Leer: se saca el texto. Un PDF escaneado (sin texto) se convierte en imagen para que el modelo lo "vea".
+- Leer: se saca el texto. Los PDF escaneados y las fotos se leen con OCR en esta PC (RapidOCR, sin internet ni
+  cuota), pagina por pagina; ademas la imagen va al modelo para que la "vea" cuando es un solo archivo.
 - Crear: el modelo escribe el documento en markdown sencillo (# titulos, listas, tablas |...|, **negritas**)
   y aqui se convierte en .pdf o .docx. Asi funciona con cualquier modelo, incluido Claude Pro.
 - Los archivos quedan en ~/HaloStack/documentos (creados) y ~/HaloStack/adjuntos (los que subes).
@@ -14,6 +15,8 @@ import unicodedata
 from pathlib import Path
 
 MAX_TEXTO = 60_000  # caracteres de un adjunto que se le pasan al modelo
+MAX_PAGINAS_OCR = 20  # paginas escaneadas que se leen con OCR por documento
+AVISO_OCR = "(Texto leido con OCR de una imagen: puede confundir O/0, I/1/l o acentos; usalo con sentido comun.)"
 EXT_IMAGEN = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic"}
 EXT_TEXTO = {".txt", ".md", ".csv", ".json", ".xml", ".html", ".htm", ".log", ".tsv"}
 
@@ -51,11 +54,64 @@ def nombre_seguro(nombre: str, maximo: int = 60) -> str:
 
 
 # ---------------------------------------------------------------------------- leer adjuntos
+_OCR = None
+
+
+def _motor_ocr():
+    global _OCR
+    if _OCR is None:
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            _OCR = RapidOCR()
+        except Exception:  # sin OCR instalado: se usa solo el modelo que ve
+            _OCR = False
+    return _OCR or None
+
+
+def ocr(imagen) -> str:
+    """Texto de una imagen (PIL o bytes) con OCR local. Lineas en orden de lectura (arriba-abajo, izq-der)."""
+    motor = _motor_ocr()
+    if motor is None:
+        return ""
+    try:
+        import numpy as np
+        from PIL import Image
+        if isinstance(imagen, (bytes, bytearray)):
+            imagen = Image.open(io.BytesIO(imagen))
+        imagen = imagen.convert("RGB")
+        if max(imagen.size) > 3000:
+            imagen.thumbnail((3000, 3000))
+        res, _ = motor(np.array(imagen))
+    except Exception:
+        return ""
+    if not res:
+        return ""
+    cajas = []
+    for caja, texto, conf in res:
+        if float(conf) < 0.5 or not str(texto).strip():
+            continue
+        ys = [p[1] for p in caja]
+        xs = [p[0] for p in caja]
+        cajas.append((min(ys), max(ys), min(xs), str(texto).strip()))
+    # agrupa en renglones: cajas cuyo centro vertical cae dentro del mismo renglon
+    cajas.sort(key=lambda c: (c[0] + c[1]) / 2)
+    renglones: list[list] = []
+    for c in cajas:
+        centro = (c[0] + c[1]) / 2
+        if renglones and abs(centro - renglones[-1][0]) <= max(8.0, (c[1] - c[0]) * 0.6):
+            renglones[-1][1].append(c)
+        else:
+            renglones.append([centro, [c]])
+    return "\n".join("  ".join(c[3] for c in sorted(r[1], key=lambda c: c[2])) for r in renglones)
+
+
 def leer(nombre: str, datos: bytes) -> tuple[str, bytes | None]:
-    """Devuelve (texto, imagen). La imagen es para PDFs escaneados (primera pagina) o fotos."""
+    """Devuelve (texto, imagen). Fotos y PDF escaneados se leen con OCR; la imagen (primeras paginas) tambien
+    se devuelve para que un modelo que ve pueda mirarla."""
     ext = Path(nombre).suffix.lower()
     if ext in EXT_IMAGEN:
-        return "", datos
+        texto = ocr(datos)
+        return (f"{AVISO_OCR}\n{texto}" if texto.strip() else ""), datos
     if ext == ".pdf":
         return _leer_pdf(datos)
     if ext == ".docx":
@@ -83,11 +139,30 @@ def _leer_pdf(datos: bytes) -> tuple[str, bytes | None]:
         if sum(len(p) for p in paginas) > MAX_TEXTO:
             paginas.append("(... el documento sigue; se leyo solo el principio)")
             break
+    # paginas escaneadas (casi sin texto): se leen con OCR en esta PC, todas (hasta MAX_PAGINAS_OCR)
+    vacias = [i for i, p in enumerate(paginas[:len(lector.pages)])
+              if p.startswith("--- Pagina") and len((p.split("\n", 1)[1] if "\n" in p else "").strip()) < 40]
+    imagen = None
+    if vacias:
+        hubo_ocr = False
+        try:
+            import pypdfium2 as pdfium
+            doc = pdfium.PdfDocument(datos)
+            for i in vacias[:MAX_PAGINAS_OCR]:
+                t = ocr(doc[i].render(scale=2.2).to_pil())
+                if t.strip():
+                    paginas[i] = f"--- Pagina {i + 1} (OCR) ---\n{t}"
+                    hubo_ocr = True
+            if len(vacias) > MAX_PAGINAS_OCR:
+                paginas.append(f"(Se leyeron con OCR las primeras {MAX_PAGINAS_OCR} paginas escaneadas.)")
+        except Exception:
+            pass
+        if hubo_ocr:
+            paginas.insert(0, AVISO_OCR)
+        imagen = pdf_a_imagen(datos)  # ademas, para que un modelo que ve lo mire
     texto = "\n\n".join(paginas)
-    util = len(re.sub(r"--- Pagina \d+ ---|\s", "", texto))
-    if util < 40 * max(1, min(len(lector.pages), 3)):  # escaneado: se "ve" como imagen
-        return texto if util else "", pdf_a_imagen(datos)
-    return texto[:MAX_TEXTO], None
+    util = len(re.sub(r"--- Pagina \d+[^\n]*---|\s", "", texto.replace(AVISO_OCR, "")))
+    return (texto[:MAX_TEXTO] if util else ""), imagen
 
 
 def pdf_a_imagen(datos: bytes, paginas: int = 2) -> bytes | None:

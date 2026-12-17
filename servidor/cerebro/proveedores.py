@@ -111,6 +111,10 @@ _GEMINI = "generativelanguage.googleapis.com"
 _FIRMA_RESERVA = {"google": {"thought_signature": "skip_thought_signature_validator"}}
 
 
+# una linea de Claude Code puede traer la foto entera (base64): el limite normal de asyncio (64 KB) la corta
+LIMITE_LINEA = 64 * 1024 * 1024
+
+
 async def responder(p: dict, mensajes: list[dict], foto: bytes | None, max_tokens: int,
                     temperatura: float, herramientas=None) -> AsyncIterator[str | dict]:
     """mensajes: [{"role": "system"|"user"|"assistant", "content": str}]
@@ -553,7 +557,8 @@ class _ClaudeCaliente:
         proc = await asyncio.create_subprocess_exec(
             *self._args(exe, modelo), cwd=carpeta, env=entorno_claude_pro(),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
+            creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0),
+            limit=LIMITE_LINEA)
         return proc
 
     async def preparar(self, modelo: str):
@@ -743,7 +748,8 @@ async def _claude_code_con_foto(p, mensajes, foto):
         proc = await asyncio.create_subprocess_exec(
             *args, cwd=carpeta, env=entorno_claude_pro(), stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
+            creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0),
+            limit=LIMITE_LINEA)
         proc.stdin.write(prompt.encode())
         await proc.stdin.drain()
         proc.stdin.close()

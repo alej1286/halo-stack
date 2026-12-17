@@ -16,7 +16,7 @@ from . import calculo, documentos, proveedores, selector
 from .config import CARACTER
 from .cuota import Cuota
 from .celular_agente import PIDE_CELULAR
-from .herramientas import FRASES, NECESITA_FINANZAS, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
+from .herramientas import FRASES, NECESITA_EXPEDIENTE, NECESITA_FINANZAS, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
 from .memoria import _clave, Memoria
 
 PIDE_ADJUNTOS = re.compile(r"\badjunt(o|os|a|as)\b.*\b(correo|mail|email|e-mail|gmail|mensaje)|"
@@ -272,6 +272,17 @@ de casa o de plan), da el numero y el texto nuevo completo. Si no, [].
 Responde solo el JSON: {{"hechos": ["..."], "corrige": [{{"id": 0, "texto": "..."}}]}}
 """
 
+PROMPT_DOCUMENTOS = """Son documentos personales que el usuario le dio a su asistente ({nombres}).
+Extrae los datos duraderos que le sirvan despues: numeros de caso, recibo o expediente, fechas y plazos, estado de
+cada tramite, montos, direcciones, personas y su papel, decisiones, y lo que pide o exige cada documento.
+Una frase corta y completa por dato, en tercera persona ("El usuario ..."), diciendo de que documento sale.
+Solo lo que dice el texto: no inventes ni interpretes. De cuentas de banco o tarjetas, solo los ultimos 4 digitos.
+Maximo 30.
+<<<
+{texto}
+>>>
+Responde solo el JSON: {{"hechos": ["..."]}}"""
+
 # palabras que indican que el usuario hablo de si mismo (filtro barato antes de gastar GPU)
 PERSONAL = re.compile(
     r"\b(mi|mis|me|yo|mio|mia|tengo|soy|estoy|trabajo|vivo|prefiero|me gusta|odio|esposa|esposo|"
@@ -489,6 +500,7 @@ class Asistente:
                 and self._verificar_en_internet(pregunta)
                 and not NECESITA_GOOGLE.search(pregunta)
                 and not NECESITA_FINANZAS.search(pregunta)
+                and not NECESITA_EXPEDIENTE.search(pregunta)
                 and not (self._con_telefono() and NECESITA_TELEFONO.search(pregunta))
                 and self.cfg.datos.get("herramientas", {}).get("internet", True)):
             yield {"t": "herramienta", "nombre": "buscar_web"}
@@ -557,6 +569,7 @@ class Asistente:
                 respuesta += f"\n\nNo me salió el {tipo_doc} esta vez; si quieres lo intento de nuevo."
         ms = int((time.perf_counter() - t0) * 1000)
         guardada = f"📎 {adjunto['nombre']}\n{pregunta}" if adjunto else pregunta
+
         self.mem.guardar_intercambio(guardada, respuesta, origen, nombre, ruta_foto, ms)
         yield {"t": "fin", "texto": respuesta, "proveedor": nombre, "auto": tipo, "ms": ms, "ms_primer": primer,
                "ms_contexto": ms_contexto, "ms_busqueda": getattr(self, "ms_busqueda", 0), "archivos": archivos}
@@ -643,7 +656,7 @@ class Asistente:
                      "factura, identificacion, captura, foto de algo...). Luego copia TODO el texto que se lee, tal "
                      "cual (nombres, fechas, montos, numeros de cuenta o caso). Si no hay texto, describe lo que se ve "
                      "con detalle util."}]
-        for nombre in self._orden_con_cuota("foto", origen)[:3]:
+        for nombre in self._orden_con_cuota("foto", origen)[:5]:
             _, p = self.proveedor(nombre)
             partes: list[str] = []
             try:
@@ -675,15 +688,22 @@ class Asistente:
                 texto, imagen = f"(No se pudo leer: {e})", None
             leidos.append({"nombre": nombre, "texto": texto or "", "imagen": imagen})
         foto = None
+        def poco(t: str) -> bool:  # el OCR casi no saco nada (foto de un objeto, escaneo muy malo)
+            return len(re.sub(r"\s", "", t.replace(documentos.AVISO_OCR, ""))) < 40
         if len(leidos) == 1:
             d = leidos[0]
-            if d["imagen"] and not d["texto"].strip():
-                foto = d["imagen"]  # escaneado o foto: el modelo lo "ve"
+            if d["imagen"]:
+                foto = d["imagen"]  # escaneado o foto: el modelo lo "ve" ademas del texto del OCR
         else:
-            sin_texto = [d for d in leidos if d["imagen"] and not d["texto"].strip()]
-            vistos = await asyncio.gather(*(self._ver_imagen(d["imagen"], origen) for d in sin_texto))
+            sin_texto = [d for d in leidos if d["imagen"] and poco(d["texto"])]
+            turno = asyncio.Semaphore(2)  # de a dos: todas a la vez agotan la cuota gratis por minuto
+
+            async def ver(img):
+                async with turno:
+                    return await self._ver_imagen(img, origen)
+            vistos = await asyncio.gather(*(ver(d["imagen"]) for d in sin_texto))
             for d, v in zip(sin_texto, vistos):
-                d["texto"] = v or "(imagen que no se pudo leer)"
+                d["texto"] = v or d["texto"] or "(imagen sin texto que se pudiera leer)"
         # cada archivo con su parte del espacio (asi uno largo no tapa a los demas)
         cupo = max(4000, documentos.MAX_TEXTO // max(1, len(leidos)))
         partes = []
@@ -712,6 +732,89 @@ class Asistente:
         log.info("[archivos] %d leidos (%d caracteres, %d recuerdos relacionados)", len(leidos),
                  len(adjunto["texto"]), len(adjunto["relacion"]))
         return adjunto, foto
+
+    async def _completar_nube(self, prompt: str, max_tokens: int = 2500, espera: float = 150) -> str:
+        """Una respuesta entera (sin streaming) del mejor modelo libre, de fondo; el local si los demas fallan."""
+        mensajes = [{"role": "user", "content": prompt}]
+        for nombre in self._orden_con_cuota("complejo", "fondo")[:4]:
+            _, p = self.proveedor(nombre)
+            partes: list[str] = []
+            try:
+                async def leer():
+                    async for t in proveedores.responder(p, mensajes, None, max_tokens, 0.1):
+                        if isinstance(t, str):
+                            partes.append(t)
+                await asyncio.wait_for(leer(), espera)
+            except Exception as e:
+                log.info("[documentos] %s no pudo: %s", nombre, str(e)[:120])
+                continue
+            texto = re.sub(r"<think>.*?</think>", "", "".join(partes), flags=re.S).strip()
+            if texto:
+                return texto
+        return ""
+
+    async def archivar_pendientes(self, minimo_segundos: float = 120) -> int:
+        """El archivero: cada archivo que le pasaste (guardado en 'adjuntos') se lee una vez de fondo, fotos y
+        escaneos incluidos, y sus datos duraderos quedan en tu memoria. Asi sabe tus numeros de caso, fechas y
+        estados aunque no se los vuelvas a pasar. Devuelve cuantos datos nuevos guardo."""
+        carpeta = self.cfg.carpeta / "adjuntos"
+        registro = self.cfg.carpeta / "adjuntos_archivados.json"
+        try:
+            hechos_ya = set(json.loads(registro.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            hechos_ya = set()
+        if not carpeta.is_dir():
+            return 0
+        tandas: dict[str, list] = {}
+        ahora = time.time()
+        for f in sorted(carpeta.iterdir()):
+            if (not f.is_file() or f.name in hechos_ya or f.name.endswith(".md")
+                    or ahora - f.stat().st_mtime < minimo_segundos):  # lo recien subido: primero se contesta
+                continue
+            m = re.match(r"(\d{4}-\d{2}-\d{2}_\d{6})_(.+)$", f.name)
+            tandas.setdefault(m.group(1) if m else f.name, []).append((f, m.group(2) if m else f.name))
+        nuevos = 0
+        for _, archivos in tandas.items():
+            try:
+                adjunto, foto = await self.preparar_archivos([(n, f.read_bytes()) for f, n in archivos], "fondo")
+                texto = adjunto.get("texto") or ""
+                if foto is not None and len(re.sub(r"\s", "", texto.replace(documentos.AVISO_OCR, ""))) < 40:
+                    # foto sin texto que el OCR pudiera leer: un modelo que ve la describe
+                    texto = (texto + "\n" + await self._ver_imagen(foto, "fondo")).strip()
+                if len(texto.strip()) >= 30:
+                    nuevos += await self._registrar_documentos(adjunto["nombre"], texto)
+            except Exception as e:
+                log.warning("[documentos] no pude archivar %s: %s", archivos[0][1], e)
+                continue
+            hechos_ya.update(f.name for f, _ in archivos)
+            registro.write_text(json.dumps(sorted(hechos_ya)), encoding="utf-8")
+        return nuevos
+
+    async def programar_archivero(self, cada: float = 300):
+        await asyncio.sleep(180)  # que primero arranque todo
+        while True:
+            try:
+                if time.monotonic() - self._ultima > 60:  # no compite con lo que estas preguntando
+                    await self.archivar_pendientes()
+            except Exception as e:
+                log.warning("[documentos] archivero: %s", e)
+            await asyncio.sleep(cada)
+
+    async def _registrar_documentos(self, nombres: str, texto: str) -> int:
+        """Guarda en la memoria los datos duraderos de los documentos que le pasaste (no la interpretacion del
+        asistente): asi despues sabe tus numeros de caso, fechas y estados sin que se los vuelvas a dar."""
+        try:
+            r = await self._completar_nube(PROMPT_DOCUMENTOS.format(nombres=nombres[:300], texto=texto[:30000]))
+            hechos = [str(h).strip() for h in (_leer_objeto(r).get("hechos") or []) if str(h).strip()][:30]
+            n = 0
+            for h in hechos:
+                if await self.mem.agregar(h, "archivo", "hecho") is not None:
+                    n += 1
+            log.info("[documentos] %d datos nuevos guardados de: %s", n, nombres[:120])
+            return n
+        except Exception as e:
+            log.warning("[documentos] no pude registrar: %s", e)
+            return 0
 
     async def _adjuntos_de_correo(self, pregunta: str) -> tuple[dict, bytes | None]:
         """Busca el correo (el mas reciente con adjuntos, o de quien digas), baja sus adjuntos a Drive
