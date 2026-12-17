@@ -100,7 +100,8 @@ class Whisper:
             nombres = []
         return base + (" Nombres: " + ", ".join(nombres) + "." if nombres else "")
 
-    async def transcribir(self, pcm16: bytes) -> str:
+    async def transcribir(self, pcm16: bytes, idioma: str | None = "config") -> str:
+        """idioma: "config" (el de los ajustes), None para detectarlo solo (notas de voz en ingles o espanol)."""
         if len(pcm16) < TASA * 2 * 0.25:
             return ""
         audio = np.frombuffer(pcm16[: len(pcm16) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768.0
@@ -109,12 +110,12 @@ class Whisper:
         prompt = self._prompt()
         async with self._lock:
             await self.precargar()
-            return await asyncio.to_thread(self._transcribir, audio, prompt)
+            return await asyncio.to_thread(self._transcribir, audio, prompt, idioma)
 
-    def _transcribir(self, audio, prompt: str) -> str:
+    def _transcribir(self, audio, prompt: str, idioma: str | None = "config") -> str:
         t0 = time.perf_counter()
         segs, _ = self._cargar().transcribe(
-            audio, language=self.cfg.get("idioma") or None, beam_size=int(self.cfg.get("beam", 1)),
+            audio, language=(self.cfg.get("idioma") or None) if idioma == "config" else idioma, beam_size=int(self.cfg.get("beam", 1)),
             # el telefono ya recorta los silencios: sin VAD extra y en una sola pasada (temperature=0),
             # asi no hay re-decodificaciones que tripliquen el tiempo
             vad_filter=bool(self.cfg.get("vad", False)), temperature=0.0,

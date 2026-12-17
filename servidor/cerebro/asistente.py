@@ -33,11 +33,12 @@ ESCRIBE_CORREO = re.compile(r"\b(manda|mandale|envia|enviale|escribe|escribele|r
 RE_MODO_CLAUDE = re.compile(r"\bclaude\b.*\bmodo (ahorro|equilibrado|normal|maximo|maxima)\b|"
                             r"\bmodo (?:de )?(ahorro|equilibrado|maximo)\b.*\bclaude\b")
 PIDE_WA = re.compile(r"\b(whats ?app|wasap|guasap|whatsap)\b")
+GRUPOS_WA = re.compile(r"\b(mis grupos|los grupos|en grupos|de grupos|grupos de whats ?app|grupos)\b")
 MANDA_WA = re.compile(r"\b(manda|mandale|mandarle|envia|enviale|enviarle|escribe|escribele|escribirle|responde|"
                       r"respondele|contesta|contestale|dile|avisale)\b")
 QUIEN_WA = re.compile(r"(?:\b(?:de|con|del chat de|el chat de|chat con|grupo|el grupo)\s+|"
                       r"\b[Qq]u[eé] (?:me )?(?:escribi[oó]|dijo|mand[oó]|puso|dice)\s+)"
-                      r"(?!mi\b|mis\b|los\b|las\b|whats)([A-ZÁÉÍÓÚÑ][\wáéíóúñ.\-]+(?:\s+[A-ZÁÉÍÓÚÑ][\wáéíóúñ.\-]+)?)")
+                      r"(?!mi\b|mis\b|los\b|las\b|[Ww]hats|[Ww]asap|[Gg]uasap)([A-ZÁÉÍÓÚÑ][\wáéíóúñ.\-]+(?:\s+[A-ZÁÉÍÓÚÑ][\wáéíóúñ.\-]+)?)")
 
 MI_PARIENTE = re.compile(r"\bmi (esposa|esposo|mama|madre|papa|padre|hijo|hija|hermano|hermana|jefe|jefa|"
                          r"novia|novio|abuela|abuelo|tia|tio|prima|primo|suegra|suegro)\b")
@@ -82,6 +83,36 @@ ESTILO = {
                 "para seguir la conversacion cuando venga al caso."),
 }
 
+PIDE_CODIGO = re.compile(r"\b(c[oó]digo|script|programa|programar|comando|f[oó]rmula|json|python|html|regex)\b", re.I)
+
+
+class SinCodigo:
+    """Quita los bloques de codigo (```...```) que un modelo suelte sin que el usuario los pidiera: el usuario
+    habla con una persona, no lee codigo. Funciona sobre el texto que va llegando por partes."""
+
+    def __init__(self):
+        self.dentro = False
+        self.cola = ""  # por si las comillas ``` llegan partidas entre dos trozos
+
+    def pasar(self, trozo: str) -> str:
+        t, out = self.cola + trozo, []
+        self.cola = ""
+        while t:
+            i = t.find("```")
+            if i < 0:
+                n = len(t) - len(t.rstrip("`"))  # comillas al final: pueden ser el inicio de ```
+                if n:
+                    self.cola, t = t[-n:], t[:-n]
+                if not self.dentro:
+                    out.append(t)
+                break
+            if not self.dentro:
+                out.append(t[:i])
+            self.dentro = not self.dentro
+            t = t[i + 3:]
+        return "".join(out)
+
+
 CHARLA = re.compile(r"^(hola|buenas|buenos|gracias|ok|okay|vale|perfecto|genial|chao|adios|que tal|como estas|"
                     r"como andas|como te va|como vas|como te sientes|que haces|jaja|bien|muy bien|si|no|claro)\b")
 SOBRE_MI = re.compile(r"\b(mi|mis|me|yo|conmigo|recuerdas|te dije|te conte|sabes de mi|mio|mia)\b")
@@ -100,10 +131,15 @@ USO_HERRAMIENTAS = (
     "con confirmado=true solo despues de que el usuario diga que si. Para Discord y WhatsApp hazlo tu con "
     "las herramientas en vez de preguntar que necesita: para '¿se ha dicho algo de X?' o '¿quien dijo...?' usa "
     "discord_buscar con pocas palabras clave, y para 'lo ultimo que dijo X' usa discord_buscar con autor; "
-    "para un chat de WhatsApp usa whatsapp_chats y whatsapp_leer. Discord y WhatsApp son solo lectura: no se "
-    "puede escribir desde aqui. Si la pregunta sobre Discord es abierta (por ejemplo, si alguien prometio algo y "
+    "para un chat de WhatsApp usa whatsapp_chats y whatsapp_leer, y para lo que no ha leido en sus grupos "
+    "whatsapp_grupos. WhatsApp: cada mensaje se le lee en el idioma en que se lo escribieron (no lo traduzcas "
+    "si esta en ingles, salvo que lo pida) y si responde, el mensaje va en el mismo idioma en que esa persona "
+    "le escribio (si le escribieron en ingles, redactalo tu en ingles). En Discord, si "
+    "pide dejar saber algo, una preocupacion o una pregunta en un canal (por defecto #general de Brilliant Labs, la comunidad de los lentes Halo), usa "
+    "discord_publicar con el texto ya redactado en ingles y pregunta exactamente lo que te dice; nunca digas que "
+    "ya se publico. Lo de Discord resumelo siempre en espanol. Si la pregunta sobre Discord es abierta (por ejemplo, si alguien prometio algo y "
     "no lo cumple, que se dice de un tema, como va algo), investiga tu solo antes de contestar: decide que buscar, "
-    "trae suficientes mensajes de esa persona (cantidad 75-100 o los ultimos 60-90 dias), busca tambien con "
+    "trae suficientes mensajes de esa persona (cantidad 100-200 o los ultimos 60-90 dias), busca tambien con "
     "palabras clave del tema (en ingles si el servidor es en ingles: ship, shipping, delay, release, update, "
     "soon, refund...) y lee lo reciente del canal principal. Luego responde con lo que encontraste: que se "
     "prometio (fecha, canal y sus palabras, citadas cortas), que paso despues y que dicen los demas ahora. "
@@ -251,7 +287,9 @@ class Asistente:
                 adjunto = await self._whatsapp_contexto(pregunta)
             except Exception as e:
                 log.warning("[whatsapp] %s", e)
-                adjunto = {"nombre": "WhatsApp", "origen": "whatsapp", "texto": f"(No pude leer WhatsApp: {e})"}
+                adjunto = {"nombre": "WhatsApp", "origen": "whatsapp",
+                           "texto": "[NOTA INTERNA, no la repitas] No se pudo leer WhatsApp ahora. Dile en una "
+                                    "frase normal que no le cargo el WhatsApp y que lo revisas en un ratito."}
         if (adjunto is None and not foto and self.herramientas is not None and self.herramientas.google.conectada
                 and PIDE_ADJUNTOS.search(plano(pregunta).lower())):
             # "abre los adjuntos del correo de Acme": lo hace el codigo (fiable) y el modelo solo explica
@@ -361,6 +399,8 @@ class Asistente:
         partes: list[str] = [FRASES["buscar_web"]] if web is not None else []
         primer = None
         dicho: set[str] = {FRASES["buscar_web"]} if web is not None else set()
+        pide_codigo = bool(formato) or bool(PIDE_CODIGO.search(pregunta))
+        sin_codigo = SinCodigo()
         async for trozo in self._con_respaldo(nombre, p, mensajes, foto, usa_herr):
             if isinstance(trozo, dict) and trozo.get("t") == "respaldo":
                 nombre = trozo["nombre"]
@@ -377,11 +417,19 @@ class Asistente:
                 primer = int((time.perf_counter() - t0) * 1000)
                 if formato:  # el documento no se muestra entero en el chat: se entrega el archivo
                     yield {"t": "delta", "texto": f"Escribiendo tu {'PDF' if formato == 'pdf' else 'Word'}…"}
+            if not pide_codigo:
+                trozo = sin_codigo.pasar(trozo)
+                if not trozo:
+                    continue
             partes.append(trozo)
             if not formato:
                 yield {"t": "delta", "texto": trozo}
+        if not pide_codigo and sin_codigo.cola and not sin_codigo.dentro:
+            partes.append(sin_codigo.cola)
+            if not formato:
+                yield {"t": "delta", "texto": sin_codigo.cola}
         respuesta = "".join(partes).strip() or (
-            "Se me quedó en blanco la respuesta (el modelo no devolvió nada). Dímelo otra vez en un momento.")
+            "Perdona, se me fue la idea. ¿Me lo repites?")
         archivos = []
         if formato and len(respuesta) > 40:
             tipo_doc = "PDF" if formato == "pdf" else "Word"
@@ -392,7 +440,7 @@ class Asistente:
                 respuesta = f"Listo, aquí está tu {tipo_doc}: {documentos.titulo_de(respuesta)}\n\n📄 {ruta.name}"
             except Exception as e:
                 log.warning("[documentos] no pude crear el %s: %s", formato, e)
-                respuesta += f"\n\n(No pude crear el {tipo_doc}: {e})"
+                respuesta += f"\n\nNo me salió el {tipo_doc} esta vez; si quieres lo intento de nuevo."
         ms = int((time.perf_counter() - t0) * 1000)
         guardada = f"📎 {adjunto['nombre']}\n{pregunta}" if adjunto else pregunta
         self.mem.guardar_intercambio(guardada, respuesta, origen, nombre, ruta_foto, ms)
@@ -438,6 +486,16 @@ class Asistente:
         r = MI_PARIENTE.search(plano(pregunta).lower())
         if not nombre and r:  # "mi esposa" -> su nombre, segun tu memoria
             nombre = self.mem.grafo.quien_es(r.group(1))
+        if not nombre and GRUPOS_WA.search(plano(pregunta).lower()):
+            # "¿que se hablo en mis grupos?": lo no leido de cada grupo, con las notas de voz escuchadas
+            from .whatsapp import formatear_grupos
+            w = getattr(self.herramientas, "whisper", None)
+            transcribir = (lambda pcm: w.transcribir(pcm, idioma=None)) if w is not None else None
+            grupos = await wa.grupos_no_leidos(transcribir, max_grupos=6, segundos=200)
+            return {"nombre": "WhatsApp: tus grupos", "origen": "whatsapp",
+                    "texto": ("Resumele en espanol, grupo por grupo: de que se hablo, inquietudes, acuerdos y si "
+                              "alguien le pidio algo a el (eso primero). Cuentaselo como una persona que lo vio: sin hablar de 'la lectura', 'los "
+                              "datos' ni numeros de telefono, y sin repasar respuestas anteriores.\n\n" + formatear_grupos(grupos))}
         if nombre:
             datos = await wa.leer(nombre, 25)
             return {"nombre": f"WhatsApp: {datos.get('chat') or nombre}", "origen": "whatsapp",

@@ -4,6 +4,10 @@
 - Usa WhatsApp Web oficial en Chrome, con su propia sesion guardada en ~/HaloStack/whatsapp.
 - Lo maneja leyendo la pagina y haciendo clics como una persona; no toca el codigo interno de WhatsApp.
 - Por ahora SOLO LEE: lista de chats, mensajes de un chat. Enviar queda apagado.
+- Resumen de grupos: abre los grupos con mensajes sin leer, toma lo que hay despues de "N mensajes no leidos" y
+  escucha las notas de voz: al darles play (en silencio) la pagina crea el audio ya descifrado; se copia de ahi
+  y se transcribe en la PC con Whisper. Ojo: abrir un chat lo marca como leido en WhatsApp, igual que si lo
+  abrieras tu.
 - Vincular: la pagina http://127.0.0.1:8765/whatsapp muestra el codigo QR para escanear desde
   WhatsApp > Dispositivos vinculados (o un codigo de 8 letras con tu numero).
 """
@@ -39,7 +43,11 @@ JS_CHATS = r"""
     }
     const hora = [...f.querySelectorAll('div, span')].map(e => e.childElementCount === 0 ? e.textContent.trim() : '')
       .find(x => /^(\d{1,2}:\d{2}\s?(AM|PM)?|Yesterday|Today|[A-Z][a-z]+day|\d{1,2}\/\d{1,2}\/\d{2,4})$/.test(x)) || '';
-    out.push({nombre, vista: vista === nombre ? '' : vista, sin_leer: sinLeer, hora});
+    const limpia = (vista || '').replace(/[\u200e\u200f\u202a-\u202e~]/g, '').trim();
+    const grupo = !!f.querySelector('[data-icon*="group"]') || /^[^:\n]{1,40}:\s/.test(limpia)
+      || [...f.querySelectorAll('svg title')].some(t => /group/i.test(t.textContent || ''))
+      || !!f.querySelector('[data-testid*="group"]');
+    out.push({nombre, vista: vista === nombre ? '' : vista, sin_leer: sinLeer, hora, grupo});
   }
   return out;
 }
@@ -72,6 +80,91 @@ JS_MENSAJES = r"""
   return {chat: titulo ? (titulo.getAttribute('title') || titulo.innerText) : '', mensajes: out.slice(-n)};
 }
 """
+
+
+# notas de voz: guarda (en memoria de la pagina) los audios ya descifrados que crea WhatsApp al reproducirlos,
+# y reproduce todo en silencio (es el navegador oculto del asistente)
+JS_AUDIO = r"""
+(() => {
+  window.__haloAudios = [];
+  const crear = URL.createObjectURL;
+  URL.createObjectURL = function (o) {
+    const u = crear.apply(this, arguments);
+    try {
+      if (o && o.type && /^audio\//.test(o.type)) {
+        window.__haloAudios.push(o);
+        if (window.__haloAudios.length > 6) window.__haloAudios.shift();
+      }
+    } catch (e) {}
+    return u;
+  };
+  const play = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () { try { this.muted = true; this.volume = 0; } catch (e) {} return play.apply(this, arguments); };
+})();
+"""
+
+# los mensajes despues de "N mensajes no leidos" del chat abierto (marca cada fila para poder darle play)
+JS_NO_LEIDOS = r"""
+(maximo) => {
+  const main = document.querySelector('#main');
+  if (!main) return null;
+  const titulo = (main.querySelector('header span[title]') || main.querySelector('header span[dir="auto"]'));
+  const filas = [...main.querySelectorAll('[role="row"]')];
+  const esDivisor = f => /^\s*\d+\s+(unread messages?|mensajes? no le[ií]dos?)\s*$/i.test(f.innerText || '');
+  let i0 = filas.findIndex(esDivisor);
+  const divisor = i0 >= 0;
+  const out = [], autores = new Set();
+  filas.forEach((f, i) => {
+    if (divisor && i <= i0) return;
+    const pre = f.querySelector('[data-pre-plain-text]');
+    const salida = !!f.querySelector('.message-out');
+    let quien = '', cuando = '';
+    if (pre) {
+      const m = pre.getAttribute('data-pre-plain-text').match(/^\[([^\]]+)\]\s*(.*?):\s*$/);
+      if (m) { cuando = m[1]; quien = m[2]; }
+    }
+    const texto = [...f.querySelectorAll('span.selectable-text')].map(s => s.innerText).join('\n').trim();
+    const voz = !!f.querySelector('[data-icon*="audio-play"], [data-icon*="ptt"], button[aria-label*="voice message" i], button[aria-label*="play" i]');
+    const imagen = !!f.querySelector('img[src^="blob:"]');
+    const doc = f.querySelector('[data-icon*="document"], [title^="Download"]');
+    const tipo = voz ? 'nota de voz' : (texto ? 'texto' : (imagen ? 'imagen' : (doc ? 'documento' : '')));
+    if (!tipo) return;
+    if (!salida && quien) autores.add(quien);
+    f.setAttribute('data-halo-i', String(i));
+    out.push({i, de: salida ? 'Tu' : (quien || '?'), cuando, texto, tipo});
+  });
+  const sub = main.querySelector('header [title*=","]');
+  return {chat: titulo ? (titulo.getAttribute('title') || titulo.innerText) : '', divisor,
+          grupo: autores.size >= 2 || !!sub, mensajes: out.slice(-maximo)};
+}
+"""
+
+JS_AUDIO_TOMAR = r"""
+async (antes) => {
+  const a = window.__haloAudios || [];
+  if (a.length <= antes) return null;
+  const b = a[a.length - 1];
+  const buf = new Uint8Array(await b.arrayBuffer());
+  let s = '';
+  for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+"""
+
+
+def audio_a_pcm(datos: bytes) -> bytes:
+    """Nota de voz (ogg/opus) -> PCM 16 bits, mono, 16 kHz (lo que usa Whisper)."""
+    import io
+    import av
+    salida = bytearray()
+    with av.open(io.BytesIO(datos)) as cont:
+        rs = av.AudioResampler(format="s16", layout="mono", rate=16000)
+        for marco in cont.decode(audio=0):
+            for m in rs.resample(marco):
+                salida += bytes(m.planes[0])[: m.samples * 2]
+        for m in rs.resample(None):
+            salida += bytes(m.planes[0])[: m.samples * 2]
+    return bytes(salida)
 
 
 def plano(t: str) -> str:
@@ -157,6 +250,8 @@ class WhatsApp:
                 break
             if self._ctx is None:
                 raise ErrorWhatsApp("no pude abrir ningun navegador para WhatsApp")
+            with contextlib.suppress(Exception):
+                await self._ctx.add_init_script(JS_AUDIO)
             self.pagina = self._ctx.pages[0] if self._ctx.pages else await self._ctx.new_page()
             await self.pagina.goto(URL, wait_until="domcontentloaded", timeout=60000)
             log.info("[whatsapp] navegador listo")
@@ -283,6 +378,115 @@ class WhatsApp:
             raise ErrorWhatsApp(f"no pude abrir el chat de {chat}")
         return datos
 
+    async def _escuchar(self, p, i: int, transcribir) -> str:
+        """Da play (en silencio) a la nota de voz de la fila i, copia el audio descifrado y lo transcribe."""
+        fila = p.locator(f"#main [data-halo-i='{i}']")
+        boton = fila.locator("button[aria-label*='play' i], [data-icon*='audio-play'], [data-icon*='ptt-play']").first
+        if not await boton.count():
+            return ""
+        antes = await p.evaluate("() => (window.__haloAudios || []).length")
+        await boton.scroll_into_view_if_needed(timeout=5000)
+        await boton.click(timeout=5000)
+        b64 = None
+        for _ in range(20):
+            await p.wait_for_timeout(400)
+            b64 = await p.evaluate(JS_AUDIO_TOMAR, antes)
+            if b64:
+                break
+        with contextlib.suppress(Exception):  # pausa
+            pausa = fila.locator("button[aria-label*='pause' i], [data-icon*='audio-pause']").first
+            if await pausa.count():
+                await pausa.click(timeout=3000)
+        if not b64:
+            return ""
+        import base64
+        pcm = await asyncio.to_thread(audio_a_pcm, base64.b64decode(b64))
+        return (await transcribir(pcm)).strip()
+
+    async def no_leidos(self, chat: str, transcribir=None, maximo: int = 200, max_audios: int = 20) -> dict:
+        """Los mensajes sin leer de un chat (lo que hay despues de "N mensajes no leidos"), con las notas de
+        voz transcritas. Abrirlo lo marca como leido en WhatsApp."""
+        async with self._lock:
+            p = await self._vinculado()
+            await self._abrir_chat(p, chat)
+            await p.wait_for_timeout(1500)
+            datos = await p.evaluate(JS_NO_LEIDOS, int(maximo))
+            # si son muchos, el aviso "N no leidos" queda arriba: se sube un poco, como uno
+            for _ in range(8):
+                if not datos or datos.get("divisor"):
+                    break
+                with contextlib.suppress(Exception):
+                    caja = await p.locator("#main").bounding_box()
+                    await p.mouse.move(caja["x"] + caja["width"] / 2, caja["y"] + caja["height"] / 2)
+                    await p.mouse.wheel(0, -2500)
+                await p.wait_for_timeout(900)
+                datos = await p.evaluate(JS_NO_LEIDOS, int(maximo))
+            if not datos:
+                raise ErrorWhatsApp(f"no pude abrir el chat de {chat}")
+            if transcribir is not None:
+                audios = [m for m in datos["mensajes"] if m["tipo"] == "nota de voz"][-max_audios:]
+                for m in audios:
+                    try:
+                        m["texto"] = await self._escuchar(p, m["i"], transcribir)
+                    except Exception as e:
+                        log.info("[whatsapp] nota de voz en %s: %s", chat, str(e)[:200])
+        return datos
+
+    _BOTONES = "#side button, #side [role='tab'], #side [role='button'], [role='tablist'] button, [role='tab']"
+
+    async def _filtro(self, p, nombre: str) -> bool:
+        """Toca un filtro de la lista ("Groups 4", "All"...). True si lo encontro."""
+        b = p.locator(self._BOTONES).filter(has_text=re.compile(rf"^\s*({nombre})\s*\d*\s*$", re.I)).first
+        if not await b.count():
+            return False
+        await _clic(b)
+        await p.wait_for_timeout(1200)
+        return True
+
+    async def chats_de_grupos(self, dejar_filtro: bool = False) -> list[dict]:
+        """Tus grupos, con el filtro "Grupos" de la lista de WhatsApp (no abre ningun chat). Si no aparece ese
+        filtro, se adivina por la lista. dejar_filtro: la lista queda mostrando solo grupos (asi estan a mano)."""
+        async with self._lock:
+            p = await self._vinculado()
+            if await self._filtro(p, "Groups|Grupos"):
+                lista = await p.evaluate(JS_CHATS) or []
+                for c in lista:
+                    c["grupo"] = True
+                if not dejar_filtro:
+                    with contextlib.suppress(Exception):
+                        await self._filtro(p, "All|Todos")
+                return lista
+            log.info("[whatsapp] no vi el filtro Grupos: los adivino por la lista")
+            return [c for c in (await p.evaluate(JS_CHATS) or []) if c.get("grupo")]
+
+    async def grupos_no_leidos(self, transcribir=None, max_grupos: int = 8, segundos: int = 240) -> list[dict]:
+        """Lo que no has leido en tus grupos (con los audios). Los grupos con mas mensajes primero."""
+        import time
+        lista = [c for c in await self.chats_de_grupos(dejar_filtro=True) if c.get("sin_leer")]
+        lista.sort(key=lambda c: -int(c.get("sin_leer") or 0))
+        inicio, out = time.monotonic(), []
+        try:
+            for c in lista[:max_grupos]:
+                if time.monotonic() - inicio > segundos:
+                    break
+                try:
+                    d = await self.no_leidos(c["nombre"], transcribir, maximo=max(int(c.get("sin_leer") or 0), 10))
+                except Exception as e:
+                    log.info("[whatsapp] grupo %s: %s", c["nombre"], str(e)[:200])
+                    continue
+                if d.get("mensajes"):
+                    d["chat"] = c["nombre"]  # el nombre de la lista (el encabezado a veces trae los participantes)
+                    d["sin_leer"] = c.get("sin_leer")
+                    out.append(d)
+        finally:
+            with contextlib.suppress(Exception):
+                async with self._lock:
+                    p = await self._vinculado()
+                    with contextlib.suppress(Exception):
+                        await p.keyboard.press("Escape")
+                    await self._filtro(p, "All|Todos")
+        return out
+
     async def _abrir_chat(self, p, chat: str):
         buscado = plano(chat)
         # 1) si esta en la lista visible, clic en esa fila
@@ -292,10 +496,13 @@ class WhatsApp:
             t = titulos.nth(i)
             titulo = await t.get_attribute("title") or ""
             if plano(titulo) == buscado or (buscado and buscado in plano(titulo)):
+                with contextlib.suppress(Exception):
+                    await t.scroll_into_view_if_needed(timeout=3000)
                 await _clic(t)
                 return
         # 2) si no, el buscador de WhatsApp (escribe como una persona)
-        caja = p.locator("#side [contenteditable='true']").first
+        caja = p.locator("#side [contenteditable='true'], #side input[type='text'], #side [role='textbox'], "
+                         "#side input[aria-label*='Search' i]").first
         await caja.click(timeout=10000)
         await p.keyboard.press("Control+A")
         await p.keyboard.type(chat, delay=70)
@@ -322,6 +529,33 @@ def formatear_chats(lista: list[dict]) -> str:
     return "\n".join(f"- {c['nombre']}" + (f" ({c['sin_leer']} sin leer)" if c.get("sin_leer") else "")
                      + (f" [{c['hora']}]" if c.get("hora") else "") + (f": {c['vista']}" if c.get("vista") else "")
                      for c in lista)
+
+
+def formatear_grupos(grupos: list[dict], max_chars: int = 14000) -> str:
+    """Para el modelo: cada grupo con sus mensajes sin leer; las notas de voz ya transcritas.
+    max_chars: tope total (cabe en los modelos rapidos gratis); de cada grupo se quedan los mas recientes."""
+    if not grupos:
+        return "No hay mensajes sin leer en tus grupos de WhatsApp."
+    partes = []
+    por_grupo = max(1500, max_chars // len(grupos))
+    for g in grupos:
+        cab = f"## Grupo: {g['chat']} ({len(g['mensajes'])} mensajes sin leer)"
+        cuerpo = []
+        for m in g["mensajes"]:
+            if m["tipo"] == "nota de voz":
+                texto = f"[nota de voz] {m['texto']}" if m["texto"] else "[nota de voz que no se pudo escuchar]"
+            else:
+                texto = m["texto"] or f"[{m['tipo']}]"
+            cuerpo.append(f"- {m['cuando']} {m['de']}: {texto[:700]}")
+        usado, quedan = 0, []
+        for linea in reversed(cuerpo):  # de lo mas nuevo hacia atras, hasta llenar su parte
+            if usado + len(linea) > por_grupo:
+                quedan.append("- (hay mensajes mas viejos que no caben aqui)")
+                break
+            quedan.append(linea)
+            usado += len(linea)
+        partes.append("\n".join([cab] + list(reversed(quedan))))
+    return "\n\n".join(partes)
 
 
 def formatear_mensajes(d: dict) -> str:
