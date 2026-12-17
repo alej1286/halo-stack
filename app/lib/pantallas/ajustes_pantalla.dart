@@ -106,9 +106,56 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
           const SizedBox(height: 4),
           Text(hasta != null ? 'Tu plan llego al limite: Halo sigue con los demas modelos hasta que se renueve.' : uso,
               style: TextStyle(fontSize: 12, color: hasta != null ? Colors.orangeAccent : null)),
+          ..._barrasPlan(q['plan']),
         ]),
       ),
     );
+  }
+
+  /// El % real de tu plan (lo informa Claude Code en cada respuesta): ventana de 5 horas y semana.
+  List<Widget> _barrasPlan(dynamic plan) {
+    if (plan is! Map) {
+      return const [
+        SizedBox(height: 6),
+        Text('Tu plan: el porcentaje aparece despues de la proxima respuesta con Claude.',
+            style: TextStyle(fontSize: 12, color: Colors.white54)),
+      ];
+    }
+    const dias = ['lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo'];
+    String hora(DateTime d) => '${d.hour % 12 == 0 ? 12 : d.hour % 12}:${d.minute.toString().padLeft(2, '0')} '
+        '${d.hour < 12 ? 'am' : 'pm'}';
+    Widget barra(String titulo, dynamic v, bool semana) {
+      if (v is! Map) return const SizedBox.shrink();
+      final pct = ((v['porcentaje'] ?? 0) as num).toDouble();
+      final r = v['renueva'];
+      final cuando = r is num ? DateTime.fromMillisecondsSinceEpoch((r * 1000).round()) : null;
+      final renueva = cuando == null
+          ? ''
+          : semana
+              ? ' · se renueva el ${dias[cuando.weekday - 1]} ${hora(cuando)}'
+              : ' · se renueva a las ${hora(cuando)}';
+      final color = pct >= 90 ? Colors.redAccent : (pct >= 70 ? Colors.orangeAccent : Colors.tealAccent);
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('$titulo: ${pct.toStringAsFixed(0)}%$renueva', style: const TextStyle(fontSize: 12)),
+          const SizedBox(height: 4),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(value: (pct / 100).clamp(0.0, 1.0), minHeight: 8, color: color),
+          ),
+        ]),
+      );
+    }
+
+    return [
+      const SizedBox(height: 4),
+      barra('Tu plan, ventana de 5 horas', plan['cinco_horas'], false),
+      barra('Tu plan, semana', plan['semana'], true),
+      const SizedBox(height: 4),
+      const Text('Incluye todo lo que usas: Halo, la app de Claude y Claude Code.',
+          style: TextStyle(fontSize: 11, color: Colors.white54)),
+    ];
   }
 
   void _aviso(String t) {

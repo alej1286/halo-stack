@@ -2209,6 +2209,40 @@ document.querySelectorAll('#pane-side span[title]').forEach(s => s.addEventListe
     asyncio.run(todo())
 
 
+def test_consumo_real_del_plan_de_claude(tmp_path):
+    """Claude Code informa en cada respuesta el % usado de tu plan (5 horas y semana); Halo lo guarda, lo muestra
+    en Ajustes y lo dice si preguntas. Si el plan dice que se acabo, Halo deja de usar Claude hasta la renovacion."""
+    from cerebro.asistente import RE_CONSUMO_CLAUDE, plano
+    from cerebro.config import Config
+    from cerebro.cuota import Cuota
+
+    ahora = [1_800_000_000.0]
+    q = Cuota(Config(tmp_path / "config.toml"), reloj=lambda: ahora[0])
+    assert q.plan() is None and "Todavia no tengo" in q.resumen_hablado()
+    q.anotar_plan({"status": "allowed", "resetsAt": 1_800_003_600, "rateLimitType": "five_hour",
+                   "unifiedWindows": {"five_hour": {"utilization": 0.09, "resetsAt": 1_800_003_600},
+                                      "seven_day": {"utilization": 0.15, "resetsAt": 1_800_300_000}}})
+    p = q.estado()["plan"]
+    assert p["cinco_horas"] == {"porcentaje": 9.0, "renueva": 1_800_003_600}
+    assert p["semana"]["porcentaje"] == 15.0
+    r = q.resumen_hablado()
+    assert "9% de tu limite de 5 horas" in r and "15% del semanal" in r and "%-" not in r
+    # milisegundos y 0-100 (otras versiones) tambien
+    q.anotar_plan({"unifiedWindows": {"five_hour": {"utilization": 42.0, "resetsAt": 1_800_003_600_000}}})
+    assert q.plan()["cinco_horas"] == {"porcentaje": 42.0, "renueva": 1_800_003_600}
+    # pasada la hora de renovacion, ese % ya no cuenta
+    ahora[0] = 1_800_004_000.0
+    assert q.plan()["cinco_horas"]["porcentaje"] == 0.0 and q.plan()["semana"]["porcentaje"] == 15.0
+    # el plan dice que se acabo: no se usa Claude hasta que se renueve
+    q.anotar_plan({"status": "rejected", "resetsAt": 1_800_010_000})
+    assert not q.disponible() and q.estado()["limite_del_plan_hasta"] == 1_800_010_000
+    # sobrevive a reinicios
+    assert Cuota(Config(tmp_path / "config.toml"), reloj=lambda: ahora[0]).plan()["semana"]["porcentaje"] == 15.0
+    for frase in ("¿cuánto Claude llevo?", "como voy de consumo de claude", "cuanto me queda de claude"):
+        assert RE_CONSUMO_CLAUDE.search(plano(frase).lower()), frase
+    assert not RE_CONSUMO_CLAUDE.search("que es claude")
+
+
 def test_modelo_que_sigue_fallando_descansa_mas():
     """Gemini gratis en horas pico: cada fallo seguido duplica la pausa (hasta 20 min); al volver a
     funcionar, la pausa vuelve a ser corta."""
