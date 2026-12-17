@@ -278,6 +278,9 @@ PERSONAL = re.compile(
     r"hijo|hija|mama|papa|jefe|cumpleanos|siempre|nunca|quiero|voy a|planeo)\b", re.I)
 
 RE_RECUERDA = re.compile(r"^\s*(?:por favor\s*,?\s*)?(?:recuerda|apunta|anota|guarda|memoriza)(?:\s+que)?\s*[:,]?\s+(.+)$", re.I)
+# "¿cuanto Claude llevo?", "¿como voy de consumo de Claude?", "¿cuanto me queda de Claude?"
+RE_CONSUMO_CLAUDE = re.compile(r"\b(cuanto|como voy|como va|que tanto|consumo|limite|queda|gastado|usado|uso)\b.*"
+                               r"\bclaude\b|\bclaude\b.*\b(consumo|limite|cuota|me queda|llevo|gastado|usado)\b")
 RE_OLVIDA = re.compile(r"^\s*(?:por favor\s*,?\s*)?(?:olvida|borra|elimina)(?:\s+(?:lo de|que|el recuerdo de|eso de))?\s*[:,]?\s+(.+)$", re.I)
 
 
@@ -299,6 +302,7 @@ class Asistente:
         self._aprendiendo: asyncio.Task | None = None
         self._vigilante: asyncio.Task | None = None
         self.cuota = Cuota(cfg)  # cuanto de tu Claude Pro usa Halo (te deja reserva)
+        proveedores.AL_LIMITE_DEL_PLAN = self.cuota.anotar_plan  # el % real de tu plan, en cada respuesta
 
     def _con_telefono(self) -> bool:
         t = getattr(self.herramientas, "telefono", None)
@@ -752,6 +756,8 @@ class Asistente:
             e = self.cuota.estado()
             tope = f" (hasta {e['tope_5h']} respuestas cada 5 horas)" if e["tope_5h"] else " (sin tope de Halo)"
             return f"Listo, Claude en modo {modo}{tope}."
+        if RE_CONSUMO_CLAUDE.search(p.lower()):
+            return self.cuota.resumen_hablado()
         m = RE_RECUERDA.match(p)
         if m:
             texto = pregunta[m.start(1):].strip().rstrip(".")

@@ -130,6 +130,72 @@ class Cuota:
             return "haiku"
         return sugerido
 
+    # ------------------------------------------------------------------ lo que dice tu plan (Claude Code)
+    def anotar_plan(self, info: dict):
+        """rate_limit_event de Claude Code: % usado de tu plan (ventana de 5 horas y semana) y cuando se renueva.
+        Es el mismo limite que ves en claude.ai (lo comparten Halo, la app de Claude y Claude Code)."""
+        def seg(t):
+            t = float(t or 0)
+            return t / 1000 if t > 1e11 else t  # a veces viene en milisegundos
+
+        def pct(u):
+            u = float(u)
+            return round(u * 100 if u <= 1.0 else u, 1)  # 0-1 o 0-100 segun la version
+        ventanas = {}
+        for k, v in ((info.get("unifiedWindows") or {}).items()):
+            if isinstance(v, dict) and v.get("utilization") is not None:
+                ventanas[k] = {"porcentaje": pct(v["utilization"]), "renueva": seg(v.get("resetsAt"))}
+        tipo = info.get("rateLimitType")
+        if tipo and info.get("utilization") is not None and tipo not in ventanas:
+            ventanas[tipo] = {"porcentaje": pct(info["utilization"]), "renueva": seg(info.get("resetsAt"))}
+        if not self.datos.get("plan_visto"):
+            import logging
+            logging.getLogger("cerebro").info("[cuota] Claude Code informa del plan: %s", json.dumps(info)[:400])
+            self.datos["plan_visto"] = True
+        if ventanas:
+            self.datos["plan"] = {**(self.datos.get("plan") or {}), **ventanas, "visto": self.reloj()}
+        if info.get("status") == "rejected" and info.get("resetsAt"):  # el plan dice que se acabo
+            self.datos["pausa_hasta"] = max(float(self.datos.get("pausa_hasta", 0)), seg(info["resetsAt"]))
+        self._guardar()
+
+    def plan(self) -> dict | None:
+        p = self.datos.get("plan")
+        if not p:
+            return None
+        ahora = self.reloj()
+        out = {}
+        for k, nombre in (("five_hour", "cinco_horas"), ("seven_day", "semana")):
+            v = p.get(k)
+            if v:
+                renovado = v.get("renueva") and v["renueva"] < ahora  # ya se renovo desde que lo vimos
+                out[nombre] = {"porcentaje": 0.0 if renovado else v["porcentaje"],
+                               "renueva": None if renovado else int(v["renueva"] or 0) or None}
+        out["visto"] = int(p.get("visto", 0))
+        return out
+
+    def resumen_hablado(self) -> str:
+        """Para "¿cuanto Claude llevo?": dicho como persona."""
+        from datetime import datetime
+        p = self.plan()
+        en5, en_semana = self.usados()
+        partes = []
+        if p and p.get("cinco_horas"):
+            c = p["cinco_horas"]
+            h = datetime.fromtimestamp(c["renueva"]) if c.get("renueva") else None
+            partes.append(f"Llevas el {c['porcentaje']:.0f}% de tu limite de 5 horas"
+                          + (f", que se renueva a las {h.hour % 12 or 12}:{h.minute:02d} "
+                             f"{'am' if h.hour < 12 else 'pm'}" if h else ""))
+        if p and p.get("semana"):
+            s = p["semana"]
+            dias = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
+            partes.append(f"y el {s['porcentaje']:.0f}% del semanal"
+                          + (f", que se renueva el {dias[datetime.fromtimestamp(s['renueva']).weekday()]}"
+                             if s.get("renueva") else ""))
+        if not partes:
+            partes.append("Todavia no tengo el porcentaje de tu plan: lo veo la proxima vez que conteste con Claude")
+        return (" ".join(partes) + f". Halo lo uso {en5} veces en estas 5 horas y {en_semana} en la semana "
+                f"(modo {self.modo}).")
+
     def estado(self) -> dict:
         tope5, tope_semana = TOPES[self.modo]
         en5, en_semana = self.usados()
@@ -137,4 +203,4 @@ class Cuota:
         return {"modo": self.modo, "modos": list(MODOS), "usados_5h": en5, "tope_5h": tope5,
                 "usados_semana": en_semana, "tope_semana": tope_semana,
                 "limite_del_plan_hasta": int(pausa) if pausa > self.reloj() else None,
-                "hora_pico": hora_pico(), "disponible": self.disponible()}
+                "hora_pico": hora_pico(), "disponible": self.disponible(), "plan": self.plan()}

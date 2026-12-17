@@ -41,6 +41,12 @@ Claude Pro answers with Haiku by default and with **Sonnet** for complex and hea
 
 ### Claude Pro quota guard
 
+**How much of your plan you have used:** on every answer, Claude Code reports your plan's real usage (the
+percentage of the 5-hour window and of the week, and when each one renews). Halo keeps the latest value and shows
+it as two bars in Settings → Your Claude Pro; ask "¿cuánto Claude llevo?" to hear it. It covers everything that
+uses the plan (Halo, the Claude app and Claude Code). If the plan reports that a limit was reached, Halo stops using
+Claude until it renews and keeps going with the other models.
+
 Your Claude Pro limits (a 5-hour window and a weekly limit) are shared by Halo, the Claude app and Claude Code. In
 Halo the memory work (listening, transcription, saving memories, learning habits) runs on the PC and never uses
 Claude. `cerebro/cuota.py` counts Halo's Claude answers and chooses where Claude goes, by mode (Settings → Models →

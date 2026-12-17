@@ -607,6 +607,10 @@ class _ClaudeCaliente:
 caliente = _ClaudeCaliente()
 
 
+# Lo que Claude Code informa de tu plan en cada respuesta (rate_limit_event): el % usado de la ventana de 5 horas
+# y de la semana, y cuando se renuevan. El asistente lo pone aqui para guardarlo (ver cuota.py).
+AL_LIMITE_DEL_PLAN = None  # funcion(info: dict) o None
+
 # herramientas propias de Claude Code -> el nombre de Halo (para la frase "Déjame buscarlo…")
 _HERR_CLAUDE = {"WebSearch": "buscar_web", "WebFetch": "leer_pagina"}
 
@@ -641,6 +645,9 @@ async def _leer_claude(proc, timeout: float = 60, avisar: bool = False):
                         yield {"t": "herramienta", "nombre": nombre}
             elif d.get("type") == "user":  # volvio el resultado de la herramienta
                 usando = False
+            elif d.get("type") == "rate_limit_event" and AL_LIMITE_DEL_PLAN is not None:
+                with __import__("contextlib").suppress(Exception):
+                    AL_LIMITE_DEL_PLAN(d.get("rate_limit_info") or {})
             elif d.get("type") == "result":
                 final = d.get("result") or ""
                 if d.get("is_error") and not dio_texto:
