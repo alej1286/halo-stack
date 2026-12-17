@@ -686,6 +686,7 @@ class Asistente:
                     yield trozo
                 if prov["tipo"] == "claude_code":
                     self.cuota.anotar()  # una respuesta mas de tu Claude Pro
+                proveedores._FALLOS.pop(actual, None)  # volvio a funcionar: la proxima pausa vuelve a ser corta
                 return
             except proveedores.ErrorProveedor as e:
                 if prov["tipo"] == "claude_code" and self.cuota.limite_del_plan(str(e)):
