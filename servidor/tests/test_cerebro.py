@@ -2255,7 +2255,8 @@ def _plaid_falso(pedidos):
                 "merchant_name": nombre, "pending": pendiente, "personal_finance_category": {"primary": cat}}
     meses = [(hoy.replace(day=1) - __import__("datetime").timedelta(days=30 * k)).strftime("%Y-%m") for k in range(4)]
     pagina1 = [mov(1, f"{mes}-02", 52.30, "Publix", "FOOD_AND_DRINK"), mov(2, f"{mes}-03", 15.99, "Netflix", "ENTERTAINMENT"),
-               mov(3, f"{mes}-05", -2500.00, "Nomina Empresa", "INCOME"), mov(4, f"{mes}-06", 800.00, "Pago tarjeta", "LOAN_PAYMENTS")]
+               mov(3, f"{mes}-05", -2500.00, "Nomina Empresa", "INCOME"), mov(4, f"{mes}-06", 800.00, "Pago tarjeta", "LOAN_PAYMENTS"),
+               mov(5, f"{mes}-06", -9000.00, "Prestamo", "LOAN_DISBURSEMENTS")]
     pagina2 = [mov(10 + k, f"{m}-03", 15.99, "Netflix", "ENTERTAINMENT") for k, m in enumerate(meses[1:])] + [
         mov(20, f"{mes}-07", 40.00, "Shell", "TRANSPORTATION", pendiente=True)]
 
@@ -2315,7 +2316,7 @@ def test_finanzas_plaid_solo_lectura(tmp_path):
     async def flujo():
         assert await f.link_token() == "link-production-abc"
         e = await f.conectar("public-production-1", "Chase")
-        assert e["bancos"][0]["banco"] == "Chase" and e["bancos"][0]["movimientos"] == 8
+        assert e["bancos"][0]["banco"] == "Chase" and e["bancos"][0]["movimientos"] == 9
         assert {"finanzas_saldos", "finanzas_movimientos", "finanzas_resumen"} <= {
             x["function"]["name"] for x in h.esquemas()}
         s = await h.ejecutar("finanzas_saldos", {})
@@ -2327,7 +2328,7 @@ def test_finanzas_plaid_solo_lectura(tmp_path):
         assert "Publix" in m and "Netflix" not in m
         r = await h.ejecutar("finanzas_resumen", {})
         assert f"Mes {mes}: gastos 68.29, ingresos 2,500.00" in r  # Publix + Netflix (sin pago de tarjeta ni pendiente)
-        assert "comida y restaurantes 52.30" in r and "Netflix 15.99" in r.split("Cargos que se repiten")[1]
+        assert "te depositaron 9,000.00 de un prestamo" in r and "comida y restaurantes 52.30" in r and "Netflix 15.99" in r.split("Cargos que se repiten")[1]
         # la segunda vez (menos de 10 min) no se le vuelve a pedir a Plaid
         antes = len(pedidos)
         await h.ejecutar("finanzas_saldos", {})
