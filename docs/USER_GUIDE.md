@@ -161,3 +161,5 @@ Keys and bank access are stored only on the PC (`plaid.json`), never in the repo
 ## Several files at once
 
 In the chat, tap the paperclip and pick up to 10 files at once (PDF, Word, Excel, text, photos; 10 MB each, 30 MB total). With no question, the assistant says what each file is, pulls out the useful details (dates, deadlines, amounts, case or account numbers, people), flags what doesn't match or is due soon, relates them to each other and to what it already knows about you, and lists what you need to do, most urgent first. Photos and scans among several files are first turned into text by a model that can see images. A single photo still goes straight to the model.
+
+Scanned PDFs and photos are read with OCR on the PC (RapidOCR, no internet or quota), every page up to 20 per file. Every file you upload is also read once in the background and its lasting details (case and receipt numbers, dates, statuses, people, addresses) are saved to memory, so the assistant knows them later without you sending them again.

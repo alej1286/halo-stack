@@ -165,7 +165,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente)),
                       asyncio.create_task(estado.proactivo.programar()),
                       asyncio.create_task(version_app.programar(cfg, estado.avisar)),
-                      asyncio.create_task(Guardian(cfg).programar())]  # si Ollama se cae, lo levanta
+                      asyncio.create_task(Guardian(cfg).programar()),  # si Ollama se cae, lo levanta
+                      asyncio.create_task(estado.asistente.programar_archivero())]  # tus archivos -> tu memoria
             if estado.whatsapp.conf["activo"] or estado.discord.configurado:
                 # tu WhatsApp y/o tu Discord vinculados: el navegador propio arranca solo
                 tareas.append(asyncio.create_task(_whatsapp_arrancar()))

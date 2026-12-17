@@ -64,6 +64,13 @@ class OllamaFalso(BaseHTTPRequestHandler):
             texto = "El usuario pregunto por el clima y su perro."
         elif "pidio un archivo" in ultimo:
             texto = "Aqui tienes:\n\n# Carta de prueba\n\nEstimado **Carlos**, le escribo por el envío.\n\n- Punto uno\n"
+        elif "Son documentos personales que el usuario le dio" in ultimo:
+            hechos = []
+            if "Factura 881" in ultimo:
+                hechos.append("El usuario tiene la factura 881 de Acme Logistics por $120 que vence el 20 de diciembre")
+            if "Contrato de renta" in ultimo:
+                hechos.append("El usuario paga $1,800 al mes de renta segun su contrato")
+            texto = json.dumps({"hechos": hechos})
         elif "Primero di en una linea que es esta imagen" in ultimo:
             texto = "Recibo de Publix del 15/12/2026. Total $45.10."
         elif "Revisalos como lo haria su asistente personal" in ultimo:
@@ -1093,6 +1100,52 @@ def test_varios_archivos_a_la_vez(entorno):
     assert any(n.endswith("recibo.png") for n in guardados) and any(n.endswith("renta.txt") for n in guardados)
     h = est.mem.recientes(60)[-1] if est.mem.recientes(60) else None
     assert h is None or "4 archivos" in h["pregunta"]
+    # el archivero: lo que dicen los documentos queda en la memoria, una sola vez, para saberlo sin volver a pasarlos
+    assert asyncio.run(est.asistente.archivar_pendientes(minimo_segundos=0)) == 2
+    textos = [r["texto"] for r in est.mem.db.execute("SELECT texto FROM recuerdos WHERE origen='archivo'")]
+    assert any("factura 881" in t for t in textos) and any("1,800" in t for t in textos), textos
+    assert asyncio.run(est.asistente.archivar_pendientes(minimo_segundos=0)) == 0  # ya archivados
+    assert "recibo.png" in (cfg.carpeta / "adjuntos_archivados.json").read_text()
+
+
+def test_pdf_escaneado_y_fotos_se_leen_con_ocr():
+    """Un PDF hecho de imagenes (escaneo) y una foto de un documento se leen con OCR en la PC, todas las paginas,
+    sin depender de un modelo que vea (que a veces no tiene cuota)."""
+    from PIL import Image, ImageDraw, ImageFont
+    from cerebro import documentos
+
+    def pagina(lineas):
+        img = Image.new("RGB", (1650, 2100), "white")
+        d = ImageDraw.Draw(img)
+        try:
+            f = ImageFont.truetype("DejaVuSans.ttf", 40)
+        except OSError:
+            f = ImageFont.load_default(size=40)
+        for i, linea in enumerate(lineas):
+            d.text((90, 120 + i * 110), linea, fill="black", font=f)
+        return img
+    p1 = pagina(["Notice of Action", "Receipt Number: IOE0123456789", "Received Date: 07/16/2024"])
+    p2 = pagina(["Page two of the notice", "Biometrics appointment: 08/20/2024"])
+    buf = io.BytesIO()
+    p1.save(buf, "PDF", save_all=True, append_images=[p2], resolution=200)
+    texto, imagen = documentos.leer("recibo.pdf", buf.getvalue())
+    assert "(OCR)" in texto and "Notice of Action" in texto and "Biometrics" in texto, texto
+    assert "07/16/2024" in texto and "08/20/2024" in texto
+    assert imagen is not None  # ademas la imagen, para un modelo que ve
+    foto = io.BytesIO()
+    pagina(["Florida Driver License", "Expires 12/25/2030"]).save(foto, "JPEG")
+    texto, imagen = documentos.leer("licencia.jpg", foto.getvalue())
+    assert "Driver License" in texto and "12/25/2030" in texto and imagen is not None
+
+
+def test_preguntas_de_sus_casos_revisan_correo():
+    """'¿Que sabes de mi de inmigracion?' o '¿ya firme?' no se contestan de memoria con el modelo local: van al que
+    revisa su correo (tambien lo que el envio)."""
+    from cerebro.selector import tipo_de_pregunta
+    for q in ("¿Qué sabes de mí de inmigración?", "¿Qué tengo pendiente con la abogada?", "¿Ya firmé el G-28?",
+              "¿cómo va mi caso?"):
+        assert tipo_de_pregunta(q, "llamada", False, True) == "google", q
+    assert tipo_de_pregunta("¿Cómo estás?", "llamada", False, True) != "google"
 
 
 def test_asistente_proactivo_correo_y_adjuntos(entorno, monkeypatch):
