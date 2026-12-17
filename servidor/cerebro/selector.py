@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from .herramientas import NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
+from .herramientas import NECESITA_FINANZAS, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
 
 
 def _plano(t: str) -> str:
@@ -100,6 +100,8 @@ def tipo_de_pregunta(pregunta: str, origen: str = "telefono", foto: bool = False
         return "pesado" if origen != "llamada" else "complejo"
     if re.search(r"\bdiscord\b", p):
         return "google"  # Discord: datos del bot, se leen con herramientas (no hace falta buscar en internet)
+    if NECESITA_FINANZAS.search(pregunta):
+        return "google"  # tu dinero: un modelo que use bien las herramientas (si Plaid no esta, lo dira)
     if (google_conectada and NECESITA_GOOGLE.search(pregunta)) or (telefono and NECESITA_TELEFONO.search(pregunta)):
         return "google"  # tus cuentas o tu celular: un modelo que use bien las herramientas
     if NECESITA_INTERNET.search(pregunta):
