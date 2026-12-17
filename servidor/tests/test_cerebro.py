@@ -1587,6 +1587,7 @@ def test_caracter_igual_con_cualquier_modelo():
     # el bloque de caracter va en el mensaje de sistema que comparten todos los proveedores
     assert "CARACTER" in inspect.getsource(Asistente._contexto)
     assert "sentido comun" in CARACTER.lower() and "mesura" in CARACTER.lower()
+    assert "hazlo de una vez" in CARACTER and "no preguntes" in CARACTER.lower()  # actua, no pregunta
 
 
 def test_proactivo_con_mesura(tmp_path):
@@ -2452,6 +2453,19 @@ def test_sin_coletillas_de_maquina():
     # lo que queda a medias justo antes de usar una herramienta ("Voy a revisar tu Discord:") no se dice
     assert pasar("Voy a revisar tu Discord: Vendedor no ha escrito hoy.", 30, herramienta_en=1).strip() == \
         "Vendedor no ha escrito hoy."
+    # llegue como llegue partido (de 1 en 1 letra hasta 13), el resultado es el mismo
+    for n in range(1, 14):
+        assert pasar("Vives en la calle 18. Si necesitas revisar algo más, dime. Voy a revisar de nuevo. Ok.",
+                     n).strip() == "Vives en la calle 18. Ok.", n
+        assert pasar("Hola. ¿En qué te puedo ayudar hoy?", n).strip() == "Hola.", n
+        texto = "Tienes 3 correos: uno de Ana. Mañana llueve."
+        assert pasar(texto, n) == texto, n
+    # cierres de robot (lo que dijo en la llamada real del 17 de diciembre)
+    assert pasar("Sí, te escucho. ¿En qué te puedo ayudar hoy?").strip() == "Sí, te escucho."
+    assert pasar("Vives en la calle 18. Si necesitas revisar algo más, dime.").strip() == "Vives en la calle 18."
+    assert pasar("Listo, quedó guardado. ¿Quieres que haga algo más?").strip() == "Listo, quedó guardado."
+    assert pasar("No dudes en decirme. Mañana llueve.").strip() == "Mañana llueve."
+    assert pasar("¿Quieres que te lo recuerde mañana a las 8?") == "¿Quieres que te lo recuerde mañana a las 8?"
     normal = ("¡Hola! Mañana tienes cita con el Dr. Pérez a las 9:30. Revisé que el lugar queda a 10 minutos, "
               "así que sal a las 9:10. ¿Quieres que te lo recuerde?")
     assert pasar(normal) == normal  # nada que quitar

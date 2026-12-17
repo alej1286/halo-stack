@@ -84,6 +84,11 @@ class DetectorVoz {
 
   final BytesBuilder _resto = BytesBuilder(copy: false);
   final List<Uint8List> _previo = [];
+  // nivel de los ultimos 2 s (todas las tramas): su 10% mas bajo es el ruido de fondo REAL de ahora, aunque
+  // cambie a mitad del turno (telefono pegado a la oreja: roce y respiracion por encima del silencio de antes)
+  final List<double> _historia = [];
+  static const int _tramasHistoria = 100;
+  final List<double> _turno = []; // niveles del turno actual, para juzgar al final si fue voz o solo ruido
   double _piso = -55; // dBFS del ruido de fondo
   int _calibradas = 0;
   bool _hablando = false;
@@ -98,8 +103,15 @@ class DetectorVoz {
 
   bool get hablando => _hablando;
 
+  double _percentil10() {
+    if (_historia.isEmpty) return _piso;
+    final o = List<double>.from(_historia)..sort();
+    return o[(o.length * 0.1).floor()];
+  }
+
   void reiniciar() {
     _resto.clear();
+    _turno.clear();
     _previo.clear();
     _hablando = false;
     _confirmado = false;
@@ -129,6 +141,9 @@ class DetectorVoz {
     final rms = math.sqrt(suma / n);
     final db = 20 * math.log(rms / 32768 + 1e-9) / math.ln10;
     alNivel?.call(((db + 60) / 50).clamp(0.0, 1.0).toDouble());
+    _historia.add(db);
+    if (_historia.length > _tramasHistoria) _historia.removeAt(0);
+    final fondo = _percentil10();
 
     if (_calibradas < 15) {
       // primeros 300 ms: aprende el ruido de fondo
@@ -146,11 +161,14 @@ class DetectorVoz {
       } else if (db < _piso + 8) {
         _piso = _piso * 0.98 + db * 0.02;
       }
+      // ruido parejo mas alto que antes (te pegaste el telefono a la oreja): el piso sube a ese ruido
+      if (_historia.length >= 50 && fondo - 1 > _piso) _piso = _piso * 0.9 + (fondo - 1) * 0.1;
       _previo.add(Uint8List.fromList(t));
       if (_previo.length > 15) _previo.removeAt(0);
       _votos = db > umbralVoz ? _votos + 1 : math.max(0, _votos - 1);
       if (_votos >= (estricto ? 8 : 4)) {
         _hablando = true;
+        _turno.clear();
         _confirmado = false;
         _msVoz = _votos * 20;
         _msSilencio = 0;
@@ -167,9 +185,13 @@ class DetectorVoz {
 
     alAudio?.call(Uint8List.fromList(t));
     _msTurno += 20;
-    if (db > umbralSilencio) {
+    _turno.add(db);
+    // silencio = cerca del ruido de fondo de AHORA (no solo del de antes de empezar a hablar)
+    final silencioAhora = math.max(umbralSilencio, fondo + 6);
+    final vozAhora = math.max(umbralVoz - 3, fondo + 12);
+    if (db > silencioAhora) {
       _msSilencio = 0;
-      if (db > umbralVoz - 3) _msVoz += 20;
+      if (db > vozAhora) _msVoz += 20;
     } else {
       _msSilencio += 20;
     }
@@ -178,7 +200,10 @@ class DetectorVoz {
       alConfirmar?.call();
     }
     if (_msSilencio >= silencioFin.inMilliseconds || _msTurno >= maximoTurno.inMilliseconds) {
-      final valido = _msVoz >= minimoVoz.inMilliseconds;
+      // se juzga con el ruido de fondo de AHORA: el roce al pegarse el telefono a la oreja no cuenta como voz
+      final umbralFinal = math.max(umbralVoz - 3, fondo + 12);
+      final valido = _turno.where((x) => x > umbralFinal).length * 20 >= minimoVoz.inMilliseconds;
+      _turno.clear();
       _hablando = false;
       _confirmado = false;
       _votos = 0;
