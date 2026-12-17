@@ -27,14 +27,14 @@ URLS = {"production": "https://production.plaid.com", "sandbox": "https://sandbo
 # categorias de Plaid (personal_finance_category.primary) dichas como persona
 CATEGORIAS = {
     "INCOME": "ingresos", "TRANSFER_IN": "transferencias recibidas", "TRANSFER_OUT": "transferencias enviadas",
-    "LOAN_PAYMENTS": "pagos de prestamos y tarjetas", "BANK_FEES": "cargos del banco", "ENTERTAINMENT": "entretenimiento",
+    "LOAN_PAYMENTS": "pagos de prestamos y tarjetas", "LOAN_DISBURSEMENTS": "prestamos recibidos", "BANK_FEES": "cargos del banco", "ENTERTAINMENT": "entretenimiento",
     "FOOD_AND_DRINK": "comida y restaurantes", "GENERAL_MERCHANDISE": "compras", "HOME_IMPROVEMENT": "casa",
     "MEDICAL": "salud", "PERSONAL_CARE": "cuidado personal", "GENERAL_SERVICES": "servicios",
     "GOVERNMENT_AND_NON_PROFIT": "gobierno y donaciones", "TRANSPORTATION": "transporte", "TRAVEL": "viajes",
     "RENT_AND_UTILITIES": "renta y servicios de la casa", "OTHER": "otros",
 }
 # lo que no es gasto de verdad (mover dinero entre tus cuentas o recibirlo)
-NO_GASTO = {"INCOME", "TRANSFER_IN", "TRANSFER_OUT", "LOAN_PAYMENTS"}
+NO_GASTO = {"INCOME", "TRANSFER_IN", "TRANSFER_OUT", "LOAN_PAYMENTS", "LOAN_DISBURSEMENTS"}
 
 
 def plano(t: str) -> str:
@@ -201,7 +201,9 @@ class Finanzas:
             extra = ""
             if c.get("tipo") == "credit" and c.get("limite"):
                 extra = f" (debes {saldo:,.2f} de un limite de {c['limite']:,.2f})" if saldo is not None else ""
-            elif c.get("disponible") is not None and c.get("disponible") != saldo:
+            elif c.get("tipo") == "loan":
+                extra = " (lo que falta por pagar del prestamo)"
+            elif c.get("disponible") is not None and abs((c.get("disponible") or 0) - (saldo or 0)) >= 1:
                 extra = f" (disponible {c['disponible']:,.2f})"
             lineas.append(f"- {c['banco']} {c['nombre']} ...{c.get('mask') or ''} [{c.get('subtipo') or c.get('tipo')}]: "
                           + (f"{saldo:,.2f} {c.get('moneda')}" if saldo is not None else "sin saldo") + extra)
@@ -224,7 +226,7 @@ class Finanzas:
             movs = [m for m in movs if m.get("categoria") in claves]
         if not movs:
             return "No encontre movimientos con eso."
-        lineas = [f"- {m['fecha']} {m.get('nombre') or '?'}: "
+        lineas = [f"- {m['fecha']} {(m.get('nombre') or '?')[:60]}: "
                   + (f"gasto {m['monto']:,.2f}" if (m.get("monto") or 0) > 0 else f"entrada {-m['monto']:,.2f}")
                   + f" [{CATEGORIAS.get(m.get('categoria'), 'otros')}] {m['cuenta_nombre']}"
                   + (" (pendiente)" if m.get("pendiente") else "") for m in movs[:max(1, min(cantidad, 200))]]
@@ -238,18 +240,23 @@ class Finanzas:
             return f"No hay movimientos de {mes} todavia."
         por_cat: dict[str, float] = defaultdict(float)
         por_lugar: dict[str, float] = defaultdict(float)
-        ingresos = 0.0
+        ingresos = prestamos = 0.0
         for m in movs:
             monto = float(m.get("monto") or 0)  # Plaid: positivo = sale dinero, negativo = entra
             cat = m.get("categoria")
-            if monto < 0:  # entrada (sueldo, reembolso...), salvo mover dinero entre tus cuentas
-                if cat not in ("TRANSFER_IN", "TRANSFER_OUT", "LOAN_PAYMENTS"):
-                    ingresos += -monto
+            if cat == "INCOME":  # sueldo, intereses...
+                ingresos += -monto
                 continue
-            if cat in NO_GASTO:  # pagar la tarjeta o pasar dinero a otra cuenta no es un gasto nuevo
+            if cat == "LOAN_DISBURSEMENTS":  # un prestamo que te depositaron no es ingreso
+                prestamos += -monto
                 continue
+            if cat in NO_GASTO:  # pagar la tarjeta o pasar dinero entre tus cuentas no es gasto ni ingreso
+                continue
+            # un reembolso (monto negativo) descuenta de su categoria y de su comercio
             por_cat[CATEGORIAS.get(m.get("categoria"), "otros")] += monto
             por_lugar[m.get("nombre") or "?"] += monto
+        por_cat = {k: v for k, v in por_cat.items() if v > 0.005}
+        por_lugar = {k: v for k, v in por_lugar.items() if v > 0.005}
         gasto = sum(por_cat.values())
         cats = sorted(por_cat.items(), key=lambda x: -x[1])
         lugares = sorted(por_lugar.items(), key=lambda x: -x[1])[:8]
@@ -264,7 +271,8 @@ class Finanzas:
         fijos = sorted(((n, sum(v) / len(v)) for n, v in montos_por.items() if len(meses_por[n]) >= 3),
                        key=lambda x: -x[1])[:10]
         partes = [f"Mes {mes}: gastos {gasto:,.2f}, ingresos {ingresos:,.2f} (sin contar pagos de tarjetas ni "
-                  "transferencias entre tus cuentas).",
+                  "transferencias entre tus cuentas)."
+                  + (f" Ademas te depositaron {prestamos:,.2f} de un prestamo." if prestamos else ""),
                   "Por categoria: " + "; ".join(f"{c} {v:,.2f}" for c, v in cats),
                   "Donde mas: " + "; ".join(f"{n} {v:,.2f}" for n, v in lugares)]
         if fijos:
