@@ -1377,6 +1377,7 @@ def test_pausa_de_modelos_ocupados():
     import httpx
     from cerebro import proveedores as pv
     pv._PAUSA.clear()
+    pv._FALLOS.clear()
     assert pv.pausar_si_toca("gemini", pv.ErrorProveedor("Gemini 503: high demand")) == 180
     assert pv.en_pausa("gemini") and not pv.en_pausa("groq")
     assert pv.pausar_si_toca("groq", pv.ErrorProveedor("Groq 429: rate limit")) == 600
@@ -1385,6 +1386,7 @@ def test_pausa_de_modelos_ocupados():
     # el servicio dice cuanto esperar: solo eso (con 2 s de margen)
     assert round(pv.pausar_si_toca("groq", pv.ErrorProveedor("429 TPM ... Please try again in 8.985s."))) == 11
     pv._PAUSA.clear()
+    pv._FALLOS.clear()
 
 
 def test_sin_marcas_de_cita():
@@ -1558,6 +1560,7 @@ def test_cupo_por_minuto_no_gasta_viajes():
     assert len(pedidos) == 1  # ni lo intento
     assert 25 < pv.pausar_si_toca("groq", e.value) <= 32  # la pausa justa, no 10 minutos
     pv._PAUSA.clear()
+    pv._FALLOS.clear()
     # con cupo de sobra o sin cabeceras, todo normal
     pv._CUPO.clear()
     cabeceras.update({"x-ratelimit-remaining-tokens": "7000"})
@@ -2205,6 +2208,20 @@ document.querySelectorAll('#pane-side span[title]').forEach(s => s.addEventListe
     asyncio.run(todo())
 
 
+def test_modelo_que_sigue_fallando_descansa_mas():
+    """Gemini gratis en horas pico: cada fallo seguido duplica la pausa (hasta 20 min); al volver a
+    funcionar, la pausa vuelve a ser corta."""
+    from cerebro import proveedores as pv
+    pv._PAUSA.clear()
+    pv._FALLOS.clear()
+    e = pv.ErrorProveedor("Gemini: no contesto a tiempo (timeout)")
+    assert [pv.pausar_si_toca("gemini_rapido", e) for _ in range(6)] == [60, 120, 240, 480, 960, 1200]
+    pv._FALLOS.pop("gemini_rapido", None)
+    assert pv.pausar_si_toca("gemini_rapido", e) == 60
+    pv._PAUSA.clear()
+    pv._FALLOS.clear()
+
+
 def test_grupos_primera_vez_del_dia_abre(tmp_path):
     """Sin nada guardado hoy, fuera de llamada abre lo nuevo en el momento (con tope de tiempo)."""
     import asyncio
@@ -2356,6 +2373,7 @@ def test_modelo_lento_se_salta_pronto(entorno, monkeypatch):
     async def correr(origen, nombre="gemini"):
         vistos.clear()
         proveedores._PAUSA.clear()
+        proveedores._FALLOS.clear()
         a._ultimo_origen = origen
         a._alternativas = ["groq"]
         out = [t async for t in a._con_respaldo(nombre, lento if nombre == "gemini" else
@@ -2370,6 +2388,7 @@ def test_modelo_lento_se_salta_pronto(entorno, monkeypatch):
     aio.run(correr("llamada", "gemini_pro"))
     assert vistos[0] == 6
     proveedores._PAUSA.clear()
+    proveedores._FALLOS.clear()
     t = proveedores._plazo({"_espera": 6})
     assert t.read == 6 and t.connect == 6 and proveedores._plazo({}).read == 20
     assert isinstance(t, httpx.Timeout)

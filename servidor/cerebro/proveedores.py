@@ -46,8 +46,17 @@ def pausar_si_toca(nombre: str, error: Exception) -> float:
         180 if (" 503" in t or " 502" in t or " 500" in t or "overloaded" in t.lower() or "demand" in t.lower()) else \
         60 if isinstance(error, httpx.TimeoutException) or "timed out" in t.lower() or "timeout" in t.lower() else 0
     if segundos:
-        _PAUSA[nombre] = time.monotonic() + segundos
+        # si sigue fallando (Gemini gratis en horas pico), cada vez descansa el doble, hasta 20 minutos:
+        # asi no se pierden 6 s por pregunta probandolo
+        ahora = time.monotonic()
+        recientes = [x for x in _FALLOS.get(nombre, []) if ahora - x < 1800] + [ahora]
+        _FALLOS[nombre] = recientes
+        segundos = min(segundos * 2 ** (len(recientes) - 1), max(segundos, 1200))
+        _PAUSA[nombre] = ahora + segundos
     return segundos
+
+
+_FALLOS: dict[str, list[float]] = {}  # fallos recientes por modelo (para alargar la pausa si se repiten)
 
 
 class ErrorProveedor(Exception):
