@@ -591,6 +591,8 @@ class GruposDelDia:
         """El contexto para contestar. rapido (en llamada): no abre grupos; usa lo guardado y la vista previa de
         la lista (~2 s) y abre lo nuevo de fondo para la siguiente pregunta."""
         d = self._hoy()
+        if d.get("resumen") or d.get("nuevos"):
+            rapido = True  # ya hay algo de hoy: se contesta al instante y lo nuevo se lee de fondo
         ocupado = self._fondo is not None and not self._fondo.done()
         lista = []
         if not ocupado:

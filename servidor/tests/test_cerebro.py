@@ -2205,6 +2205,27 @@ document.querySelectorAll('#pane-side span[title]').forEach(s => s.addEventListe
     asyncio.run(todo())
 
 
+def test_grupos_primera_vez_del_dia_abre(tmp_path):
+    """Sin nada guardado hoy, fuera de llamada abre lo nuevo en el momento (con tope de tiempo)."""
+    import asyncio
+    from cerebro.whatsapp import GruposDelDia
+
+    class WA:
+        abiertos = []
+
+        async def chats_de_grupos(self):
+            return [{"nombre": "Vecinos", "sin_leer": 2, "grupo": True}]
+
+        async def grupos_no_leidos(self, transcribir=None, max_grupos=8, segundos=240, max_audios=20, lista=None):
+            self.abiertos.append(segundos)
+            return [{"chat": "Vecinos", "mensajes": [{"cuando": "10:00", "de": "Ana", "tipo": "texto",
+                                                       "texto": "cortan el agua el lunes"}]}]
+
+    wa = WA()
+    r = asyncio.run(GruposDelDia(wa, tmp_path / "g.json").al_dia(segundos=20))
+    assert wa.abiertos == [20] and "cortan el agua el lunes" in r and "Ana" not in r
+
+
 def test_resumen_de_whatsapp_hablado_sin_quien_ni_telefonos():
     """El usuario quiere ponerse al dia con las ideas, hablado, no un anexo de quien dijo que con telefonos."""
     from cerebro.proactivo import PROMPT_GRUPOS
@@ -2279,11 +2300,13 @@ def test_grupos_del_dia_al_instante(tmp_path, monkeypatch):
         assert "reunion el viernes" in r and "Grupo: Trabajo" in r and "[nota de voz] llevo la comida" in r
         assert "Luis" not in r  # sin quien dijo que
         assert "No hay nada nuevo sin leer" in r
-        # fuera de llamada: abre lo nuevo en el momento
+        # fuera de llamada, con algo ya guardado hoy: tambien al instante, y lo nuevo de fondo
         wa.sin_leer[0]["sin_leer"] = 1
+        t0 = t.perf_counter()
         r = await dia.al_dia()
-        assert wa.abiertos[-1] == "Padres del cole" and r.count("Grupo: Padres del cole") == 1
-        assert "reunion el viernes" in r
+        assert t.perf_counter() - t0 < 0.2 and "reunion el viernes" in r and "Padres del cole (1 sin leer)" in r
+        await dia._fondo
+        assert wa.abiertos[-1] == "Padres del cole"
         # si la lista no contesta (WhatsApp ocupado), igual responde con lo guardado
         async def colgado():
             await asyncio.sleep(30)
@@ -2311,8 +2334,8 @@ async def _wait_for_corto(aw, timeout):
 
 
 def test_modelo_lento_se_salta_pronto(entorno, monkeypatch):
-    """Un modelo gratis que no dice la primera palabra a tiempo se salta: 6 s en llamada (la voz no se
-    calla), 10 s si no; el que 'piensa a fondo' conserva su espera normal fuera de llamada."""
+    """Un modelo gratis que no dice la primera palabra en 6 s se salta (la voz no se calla); el que
+    'piensa a fondo' conserva su espera normal fuera de llamada."""
     import asyncio as aio
     import httpx
     from cerebro import proveedores
@@ -2341,7 +2364,7 @@ def test_modelo_lento_se_salta_pronto(entorno, monkeypatch):
     assert aio.run(correr("llamada")) == ["hola"] and vistos == [6, 6]  # se salto al siguiente
     assert proveedores._PAUSA.get("gemini")  # y queda en pausa: la siguiente pregunta ni lo intenta
     aio.run(correr("telefono"))
-    assert vistos == [10, 10]
+    assert vistos == [6, 6]
     aio.run(correr("telefono", "gemini_pro"))
     assert vistos[0] is None  # el que piensa a fondo: su espera normal
     aio.run(correr("llamada", "gemini_pro"))
