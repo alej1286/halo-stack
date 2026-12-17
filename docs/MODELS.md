@@ -73,6 +73,10 @@ In calls, speed comes first: normal → groq → gemini_rapido → local; curren
 
 **Fallback:** if the chosen model fails before producing any text (for example, a free daily quota is used up), the **next provider in the same list** answers, and the local model is always last, so the conversation never breaks. A cloud model that answers "busy" (503) is skipped for 3 minutes, one out of quota (429) for 10 minutes, and one that sends nothing for 12 seconds for 2 minutes (when one Google model is busy, the other Google models are skipped too), so the next questions go straight to a model that works.
 
+**Per-minute limits:** Groq (and OpenAI) report in every answer how many tokens are left in the current minute. When the next request would not fit, it is not sent at all (no wasted round trip ending in a 429): the brain waits a few seconds if that is enough, otherwise the next provider answers right away. In the middle of a tool round, a short wait (up to 8 s) is taken so the round can finish.
+
+**Gemini tool calls:** Gemini 3+ requires its reasoning signature (`thought_signature`) to be sent back with tool calls. The brain keeps it whether it arrives on the tool call or on the text before it, and if it never arrives it sends Google's documented placeholder, so tool questions no longer fail with `400 Function call is missing a thought_signature`.
+
 You can always override: choose a specific model in Chat, in the call options, or as the main model in Settings.
 
 ## Truth rules

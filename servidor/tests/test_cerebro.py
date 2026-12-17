@@ -341,10 +341,40 @@ def test_app_sin_token(entorno):
     assert "Descargar" in c.get("/app").text
 
 
-def test_claude_code_streaming(entorno, monkeypatch):
+_CLAUDE_FALSO = """#!{python}
+# Claude Code de mentira: anota sus argumentos y contesta en stream-json
+import json, os, sys
+carpeta = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(carpeta, "llamadas"), "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+if os.environ.get("FAKE_VIEJO") and "--tools" in sys.argv:
+    sys.stderr.write("error: unknown option '--tools'\\n")
+    sys.exit(1)
+sys.stdin.readline()
+for t in ("Canberra ", "es la ", "capital."):
+    print(json.dumps({{"type": "stream_event", "event": {{"type": "content_block_delta",
+                     "delta": {{"type": "text_delta", "text": t}}}}}}), flush=True)
+print(json.dumps({{"type": "result", "result": "Canberra es la capital.", "is_error": False}}), flush=True)
+"""
+
+
+@pytest.fixture
+def claude_falso(tmp_path, monkeypatch):
+    """Carpeta con un ejecutable `claude` falso al principio del PATH (no depende de nada fuera de la prueba)."""
+    import os
+    import sys
+    carpeta = tmp_path / "fakebin"
+    carpeta.mkdir()
+    exe = carpeta / "claude"
+    exe.write_text(_CLAUDE_FALSO.format(python=sys.executable))
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{carpeta}{os.pathsep}{os.environ['PATH']}")
+    return carpeta
+
+
+def test_claude_code_streaming(entorno, claude_falso, monkeypatch):
     cfg, est, c, _ = entorno
     import os
-    monkeypatch.setenv("PATH", "/tmp/fakebin:" + os.environ["PATH"])
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.z.ai/api/anthropic")
     h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
     assert c.post("/probar/claude_pro", headers=h).status_code == 400  # sin sesion Pro todavia
@@ -352,12 +382,12 @@ def test_claude_code_streaming(entorno, monkeypatch):
     open(os.path.join(carpeta_claude_pro(), ".credentials.json"), "w").write("{}")
     env = entorno_claude_pro()
     assert "ANTHROPIC_BASE_URL" not in env and env["CLAUDE_CONFIG_DIR"].endswith("claude-pro")
-    open("/tmp/fakebin/llamadas", "w").close()
+    (claude_falso / "llamadas").write_text("")
     r = c.post("/probar/claude_pro", headers=h).json()
     assert r["ok"] and r["respuesta"] == "Canberra es la capital.", r
     r = c.post("/probar/claude_pro", headers=h).json()  # usa el proceso que quedo esperando
     assert r["ok"] and r["respuesta"] == "Canberra es la capital.", r
-    llamadas = [json.loads(x) for x in open("/tmp/fakebin/llamadas")]
+    llamadas = [json.loads(x) for x in open(claude_falso / "llamadas")]
     assert all("--system-prompt" in a and "--tools" in a and "haiku" in a for a in llamadas), llamadas
     # Claude Code viejo que no conoce --tools: reintenta sin ese ajuste
     from cerebro import proveedores
@@ -1495,6 +1525,108 @@ def test_gemini_devuelve_firma_de_herramientas():
     assert llamada["extra_content"]["google"]["thought_signature"] == "FIRMA"
 
 
+def _correr_openai(api, url, herramientas=None, veces=1):
+    """Corre responder() contra una API falsa (httpx.MockTransport); devuelve el texto de cada vez."""
+    import httpx
+    from cerebro import proveedores as pv
+
+    viejo = pv._http
+    pv._http = httpx.AsyncClient(transport=httpx.MockTransport(api))
+    p = {"tipo": "openai", "url": url, "modelo": "m", "api_key": "k", "usa_herramientas": True}
+
+    async def una():
+        return "".join(t for t in [x async for x in pv.responder(
+            p, [{"role": "user", "content": "canales"}], None, 200, 0.3, herramientas=herramientas)]
+            if isinstance(t, str))
+    try:
+        return [asyncio.run(una()) for _ in range(veces)]
+    finally:
+        pv._http = viejo
+
+
+class _HerrDiscord:
+    def esquemas(self):
+        return [{"type": "function", "function": {"name": "discord_canales", "parameters": {}}}]
+
+    async def ejecutar(self, nombre, args):
+        return "- Halo: #general"
+
+
+def _api_con_herramienta(pedidos, primer_delta):
+    import httpx
+
+    def api(req):
+        pedidos.append(json.loads(req.content))
+        if len(pedidos) % 2 == 1:
+            sse = "".join(f"data: {json.dumps({'choices': [{'delta': d}]})}\n\n" for d in primer_delta)
+        else:
+            sse = 'data: {"choices":[{"delta":{"content":"Esta en #general."}}]}\n\n'
+        return httpx.Response(200, text=sse + "data: [DONE]\n\n", headers={"content-type": "text/event-stream"})
+    return api
+
+
+def test_gemini_firma_en_el_texto_o_de_reserva():
+    """El 400 'Function call is missing a thought_signature': la firma puede llegar en el trozo de texto
+    (no en la llamada) o no llegar; la primera llamada de cada paso siempre la lleva para Gemini."""
+    gemini = "https://generativelanguage.googleapis.com/v1beta/openai"
+    llamada = {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "discord_canales", "arguments": "{}"}}]}
+    pedidos = []
+    texto = _correr_openai(_api_con_herramienta(pedidos, [
+        {"content": "Reviso. ", "extra_content": {"google": {"thought_signature": "SUELTA"}}}, llamada]),
+        gemini, _HerrDiscord())
+    assert "Esta en #general." in texto[0]
+    assert pedidos[1]["messages"][-2]["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == "SUELTA"
+    pedidos.clear()
+    _correr_openai(_api_con_herramienta(pedidos, [llamada]), gemini, _HerrDiscord())
+    firma = pedidos[1]["messages"][-2]["tool_calls"][0]["extra_content"]["google"]["thought_signature"]
+    assert firma == "skip_thought_signature_validator"
+    pedidos.clear()  # a otras APIs (Groq, OpenAI) no se les manda nada de Google
+    _correr_openai(_api_con_herramienta(pedidos, [llamada]), "https://api.groq.com/openai/v1", _HerrDiscord())
+    assert "extra_content" not in pedidos[1]["messages"][-2]["tool_calls"][0]
+
+
+def test_cupo_por_minuto_no_gasta_viajes():
+    """Groq avisa en cada respuesta cuantos tokens le quedan en el minuto. Si la siguiente pregunta no cabe,
+    no se envia (antes recibia 429 'Rate limit reached... tokens per minute'): sale el mismo aviso y el
+    asistente espera o pasa al siguiente modelo."""
+    import httpx
+    from cerebro import proveedores as pv
+
+    pv._CUPO.clear()
+    pedidos = []
+    cabeceras = {"content-type": "text/event-stream", "x-ratelimit-remaining-tokens": "40",
+                 "x-ratelimit-reset-tokens": "30s"}
+
+    def api(req):
+        pedidos.append(1)
+        return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"Hola."}}]}\n\ndata: [DONE]\n\n',
+                              headers=cabeceras)
+    url = "https://api.groq.com/openai/v1"
+    assert _correr_openai(api, url) == ["Hola."]
+    with pytest.raises(pv.ErrorProveedor) as e:
+        _correr_openai(api, url)
+    assert len(pedidos) == 1  # ni lo intento
+    assert 25 < pv.pausar_si_toca("groq", e.value) <= 32  # la pausa justa, no 10 minutos
+    pv._PAUSA.clear()
+    # con cupo de sobra o sin cabeceras, todo normal
+    pv._CUPO.clear()
+    cabeceras.update({"x-ratelimit-remaining-tokens": "7000"})
+    assert _correr_openai(api, url, veces=2) == ["Hola.", "Hola."]
+    # a mitad de usar herramientas con espera corta: espera y sigue en vez de fallar
+    pv._CUPO.clear()
+    pedidos2 = []
+    base = _api_con_herramienta(pedidos2, [{"tool_calls": [{"index": 0, "id": "c1", "function": {
+        "name": "discord_canales", "arguments": "{}"}}]}])
+
+    def api2(req):
+        r = base(req)
+        r.headers.update({"x-ratelimit-remaining-tokens": "10", "x-ratelimit-reset-tokens": "300ms"})
+        return r
+    assert "Esta en #general." in _correr_openai(api2, url, _HerrDiscord())[0]
+    assert len(pedidos2) == 2
+    pv._CUPO.clear()
+
+
 def test_caracter_igual_con_cualquier_modelo():
     from cerebro.asistente import Asistente
     from cerebro.config import CARACTER
@@ -1555,7 +1687,7 @@ def test_proactivo_con_mesura(tmp_path):
         assert len(av) == 1 and "domingo" in av[0] and "Mama" in respuestas[-1] and "jaja" not in respuestas[-1]
         assert len(entregados) == 1
         # sin repetir
-        assert not await p.avisar("Tu mama pregunta si vas el domingo.", "x", clave=f"wa|Mama|¿Vienes el domingo?")
+        assert not await p.avisar("Tu mama pregunta si vas el domingo.", "x", clave="wa|Mama|¿Vienes el domingo?")
         # limite por hora: el tercero espera
         assert await p.avisar("dos", "B")
         assert not await p.avisar("tres", "C")

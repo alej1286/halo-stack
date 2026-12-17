@@ -53,7 +53,7 @@ cd servidor
 uv run pytest -q tests
 ```
 
-The suite (27 tests) uses fake model servers and hash embeddings, so it runs in ~15 s without a GPU or internet. It covers pairing and auth, providers and fallback, tool calling (Ollama and OpenAI-compatible), automatic routing, memory dedupe/merge/corrections/continuous learning, the graph, calls, voice events, the Kokoro worker process, Google flows, the web app and cross-device sync.
+The suite (56 tests) uses fake model servers and hash embeddings, so it runs in ~30 s without a GPU or internet. Claude Code is replaced by a fake `claude` executable created inside the test's temporary folder, so nothing outside the repository is needed. It covers pairing and auth, providers and fallback, tool calling (Ollama and OpenAI-compatible), automatic routing, memory dedupe/merge/corrections/continuous learning, the graph, calls, voice events, the Kokoro worker process, Google flows, the web app and cross-device sync.
 
 ## CI and releases
 
