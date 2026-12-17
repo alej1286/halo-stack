@@ -877,7 +877,7 @@ def test_web_y_sincronizacion(entorno):
     (web / "index.html").write_text("<html>Halo web</html>")
     (web / "main.dart.js").write_text("// app")
     assert "Halo web" in c.get("/web/").text and "Halo web" in c.get("/web/memoria").text
-    assert c.get("/web/main.dart.js").headers["cache-control"].startswith("public")
+    assert c.get("/web/main.dart.js").headers["cache-control"] == "no-cache"  # cada version nueva llega sin Ctrl+F5
     (web / "canvaskit.wasm").write_bytes(b"\0asm")
     assert c.get("/web/canvaskit.wasm").headers["content-type"] == "application/wasm"
     for ruta in ("/web/../config.toml", "/web/%2e%2e/config.toml", "/web/..%2fconfig.toml"):
