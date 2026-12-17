@@ -156,9 +156,9 @@ WHATSAPP = [
        {"chat": {"type": "string", "description": "nombre del contacto o grupo"},
         "cantidad": {"type": "integer", "description": "cuantos mensajes (por defecto 30)"}}, ["chat"]),
     _f("whatsapp_grupos", "Trae lo que el usuario NO ha leido en sus grupos de WhatsApp, con las notas de voz "
-       "escuchadas y escritas. Usalo para '¿que se hablo en mis grupos?'. Resumele en espanol grupo por grupo: "
-       "temas, inquietudes, acuerdos y si le pidieron algo a el (eso primero). Abrir los grupos los marca como "
-       "leidos.",
+       "escuchadas y escritas. Usalo para '¿que se hablo en mis grupos?'. Cuentaselo hablado, en un parrafo, "
+       "por ideas y no grupo por grupo ni quien dijo que (el resultado trae como). Abrir los grupos los marca "
+       "como leidos.",
        {"grupo": {"type": "string", "description": "solo ese grupo (opcional)"}}, []),
 ]
 
