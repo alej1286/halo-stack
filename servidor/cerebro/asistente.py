@@ -34,6 +34,9 @@ RE_MODO_CLAUDE = re.compile(r"\bclaude\b.*\bmodo (ahorro|equilibrado|normal|maxi
                             r"\bmodo (?:de )?(ahorro|equilibrado|maximo)\b.*\bclaude\b")
 PIDE_WA = re.compile(r"\b(whats ?app|wasap|guasap|whatsap)\b")
 GRUPOS_WA = re.compile(r"\b(mis grupos|los grupos|en grupos|de grupos|grupos de whats ?app|grupos)\b")
+# "¿que se hablo en mis grupos?" sin decir WhatsApp: sus grupos son los de WhatsApp (salvo que nombre otra app)
+SUS_GRUPOS = re.compile(r"\b(mis grupos|los grupos)\b")
+OTRA_APP = re.compile(r"\b(discord|telegram|signal|facebook|slack|teams)\b")
 MANDA_WA = re.compile(r"\b(manda|mandale|mandarle|envia|enviale|enviarle|escribe|escribele|escribirle|responde|"
                       r"respondele|contesta|contestale|dile|avisale)\b")
 QUIEN_WA = re.compile(r"(?:\b(?:de|con|del chat de|el chat de|chat con|grupo|el grupo)\s+|"
@@ -357,7 +360,8 @@ class Asistente:
                    "ms": int((time.perf_counter() - t0) * 1000)}
             return
         if (adjunto is None and not foto and wa is not None and wa.conf.get("activo")
-                and PIDE_WA.search(p_plano) and not MANDA_WA.search(p_plano)):
+                and (PIDE_WA.search(p_plano) or (SUS_GRUPOS.search(p_plano) and not OTRA_APP.search(p_plano)))
+                and not MANDA_WA.search(p_plano)):
             # "¿que me escribio Ana por WhatsApp?": se lee en el navegador propio de la PC (fiable)
             yield {"t": "herramienta", "nombre": "whatsapp"}
             yield {"t": "delta", "texto": "Reviso tu WhatsApp… "}
@@ -582,7 +586,7 @@ class Asistente:
             # "¿que se hablo en mis grupos?": el resumen de la manana + solo lo nuevo (en llamada, al instante)
             w = getattr(self.herramientas, "whisper", None)
             transcribir = (lambda pcm: w.transcribir(pcm, idioma=None)) if w is not None else None
-            texto = await wa.dia.al_dia(transcribir, rapido=origen == "llamada")
+            texto = await wa.dia.al_dia(transcribir, rapido=origen == "llamada", segundos=20)
             return {"nombre": "WhatsApp: tus grupos", "origen": "whatsapp",
                     "texto": ("En espanol. " + RESUMEN_HABLADO + " Si ya hay un resumen de la manana, no lo repitas "
                               "entero: una frase y el enfasis en lo nuevo. Sin repasar respuestas anteriores.\n\n"
@@ -602,7 +606,8 @@ class Asistente:
             w = getattr(self.herramientas, "whisper", None)
             transcribir = (lambda pcm: w.transcribir(pcm, idioma=None)) if w is not None else None
             with contextlib.suppress(Exception):
-                partes.append("Sus grupos:\n" + (await wa.dia.al_dia(transcribir, rapido=origen == "llamada")
+                partes.append("Sus grupos:\n" + (await wa.dia.al_dia(transcribir, rapido=origen == "llamada",
+                                                                    segundos=20)
                                                   or "nada nuevo"))
         if directos:
             partes.append("Mensajes que le escribieron a el directamente (aqui si importa quien, en una frase):\n"

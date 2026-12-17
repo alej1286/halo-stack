@@ -2222,6 +2222,13 @@ def test_resumen_de_whatsapp_hablado_sin_quien_ni_telefonos():
     assert "grupo por" not in PROMPT_GRUPOS and "{estilo}" in PROMPT_GRUPOS
 
 
+def test_mis_grupos_sin_decir_whatsapp():
+    from cerebro.asistente import GRUPOS_WA, OTRA_APP, PIDE_WA, SUS_GRUPOS
+    for q in ("que se hablo en mis grupos", "de que hablaron en los grupos hoy"):
+        assert SUS_GRUPOS.search(q) and not OTRA_APP.search(q) and GRUPOS_WA.search(q) and not PIDE_WA.search(q)
+    assert OTRA_APP.search("que se hablo en mis grupos de discord")
+
+
 def test_grupos_del_dia_al_instante(tmp_path, monkeypatch):
     """'¿Que se hablo en mis grupos?' en llamada: contesta al instante con el resumen de la manana y la vista
     previa de lo nuevo (sin abrir grupos), y lo nuevo se lee de fondo para la siguiente pregunta. Fuera de

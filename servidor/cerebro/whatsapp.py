@@ -609,6 +609,8 @@ class GruposDelDia:
             self._agregar(grupos)
             d = self._hoy()
             sin_abrir = [c for c in lista if c["nombre"] not in {g["chat"] for g in grupos}]
+            if sin_abrir:  # lo que no alcanzo, de fondo: para la siguiente pregunta
+                self._fondo = asyncio.create_task(self._leer_de_fondo(transcribir, sin_abrir))
             return self._componer(d, sin_abrir)
         return self._componer(d, [])
 
