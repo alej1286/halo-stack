@@ -82,8 +82,11 @@ ESTILO = {
                 "una persona por telefono: 1 o 2 frases cortas, sin listas, sin markdown, sin emojis, sin "
                 "simbolos ni abreviaturas (escribe los numeros como se dicen si son cortos). Lo que dice el "
                 "usuario viene de reconocimiento de voz y puede tener errores: interpreta con sentido comun y, "
-                "si de verdad no se entiende, pide que lo repita. Puedes terminar con una pregunta corta "
-                "para seguir la conversacion cuando venga al caso."),
+                "si de verdad no se entiende, pide que lo repita. Habla como se habla, no como se escribe: frases "
+                "cortas, palabras sencillas, el dato primero. Lo que ya sabes de el dilo y ya, sin citar de donde "
+                "lo sabes ('Tu cita es el lunes', no 'segun lo que me contaste en la llamada del...'); de sus cuentas "
+                "basta 'lo vi en tu correo'. No termines con preguntas de relleno ni ofreciendo ayuda: si "
+                "terminaste, calla y deja que el hable."),
 }
 
 PIDE_CODIGO = re.compile(r"\b(c[oó]digo|script|programa|programar|comando|f[oó]rmula|json|python|html|regex)\b", re.I)
@@ -128,6 +131,11 @@ RELLENO = re.compile(
     r"|(?:revise|busque|consulte|lei) (?:solo|solamente|unicamente)"
     r"|(?:la busqueda|el resultado|la herramienta) (?:no )?(?:devolvio|arrojo|dio|trajo|mostro)"
     r"|(?:encontre|tengo|ya tengo) (?:la informacion|los resultados|resultados|lo que necesitaba)\s*[.:!]"
+    # cierres de robot: ofrecer ayuda en vez de terminar
+    r"|(?:y )?(?:en que|que mas|en que mas) (?:mas )?(?:te|le) (?:puedo|podria) (?:ayudar|servir)"
+    r"|(?:y )?si (?:necesitas|quieres|deseas) (?:\w+ ){0,3}(?:algo mas|mas ayuda|ayuda|cualquier cosa|otra cosa)"
+    r"|(?:quieres|deseas|necesitas) (?:que (?:haga|revise|busque|te ayude con) )?algo mas"
+    r"|no dudes en|espero que (?:esto )?(?:te )?(?:ayude|sirva)|estoy aqui para (?:ayudarte|lo que necesites)"
     r")")
 
 
@@ -135,7 +143,8 @@ RELLENO = re.compile(
 INICIOS_RELLENO = {"perfecto", "entendido", "bien", "ok", "okay", "listo", "claro", "vale", "de", "muy", "voy",
                    "vamos", "dejame", "permiteme", "ahora", "primero", "tambien", "intentare", "intentemos", "otra",
                    "reviso", "busco", "consulto", "miro", "verifico", "compruebo", "intento", "solo", "solamente",
-                   "unicamente", "revise", "busque", "consulte", "lei", "la", "el", "encontre", "tengo", "ya"}
+                   "unicamente", "revise", "busque", "consulte", "lei", "la", "el", "encontre", "tengo", "ya",
+                   "en", "que", "y", "si", "quieres", "deseas", "necesitas", "no", "espero", "estoy"}
 
 
 class SinRelleno:
@@ -150,7 +159,7 @@ class SinRelleno:
 
     @staticmethod
     def _es_relleno(frase: str) -> bool:
-        f = plano(frase.strip()).lower()
+        f = plano(frase.strip()).lower().lstrip("¿¡ ")
         return bool(f) and len(f) <= 120 and bool(RELLENO.match(f))
 
     def pasar(self, trozo: str) -> str:
@@ -160,8 +169,10 @@ class SinRelleno:
             m = self._FIN.search(self.cola)
             if self.libre:
                 if not m:
-                    out.append(self.cola)
-                    self.cola = ""
+                    # un punto al final del trozo puede ser fin de frase: se guarda hasta ver lo que sigue
+                    corte = len(self.cola) - 1 if self.cola[-1] in ".!?…:" else len(self.cola)
+                    out.append(self.cola[:corte])
+                    self.cola = self.cola[corte:]
                     break
                 out.append(self.cola[:m.end()])
                 self.cola = self.cola[m.end():]
@@ -172,7 +183,7 @@ class SinRelleno:
                 if not self._es_relleno(frase):
                     out.append(frase)
                 continue
-            w = re.match(r"\s*([^\s,.!?:¡¿]+)[\s,.!?:]", self.cola)
+            w = re.match(r"[\s¿¡]*([^\s,.!?:¡¿]+)[\s,.!?:]", self.cola)
             if w and plano(w.group(1)).lower() not in INICIOS_RELLENO:
                 self.libre = True
                 continue
