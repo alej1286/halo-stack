@@ -25,7 +25,7 @@ from email.message import EmailMessage
 
 import httpx
 
-from .discord_web import ErrorDiscord, plano as plano_simple
+from .discord_web import plano as plano_simple
 from .google_cuenta import CuentaGoogle, ErrorGoogle
 
 log = logging.getLogger("cerebro")
@@ -315,7 +315,7 @@ class Herramientas:
             fn = getattr(self, "_" + nombre, None)
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
-            plazo = {"gmail_adjuntos": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 240, "discord_leer": 40, "discord_servidores": 40,
+            plazo = {"gmail_adjuntos": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
                      "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
         except asyncio.TimeoutError:
@@ -366,14 +366,16 @@ class Herramientas:
         return EXTERNO + formatear_mensajes(await self.whatsapp.leer(chat, max(1, min(int(cantidad or 30), 60))))
 
     async def _whatsapp_grupos(self, grupo: str = "", **_) -> str:
-        from .whatsapp import formatear_grupos
+        from .whatsapp import RESUMEN_HABLADO, formatear_grupos
         w = self.whisper
         transcribir = (lambda pcm: w.transcribir(pcm, idioma=None)) if w is not None else None
         if grupo:
             d = await self.whatsapp.no_leidos(grupo, transcribir)
             return EXTERNO + formatear_grupos([d] if d.get("mensajes") else [])
-        return EXTERNO + formatear_grupos(await self.whatsapp.grupos_no_leidos(transcribir, max_grupos=6,
-                                                                                 segundos=200))
+        # resumen de la manana + solo lo nuevo (corto: por Claude Pro la herramienta no puede pasar de ~50 s)
+        texto = await self.whatsapp.dia.al_dia(transcribir, segundos=30)
+        return (EXTERNO + "Como contarselo: " + RESUMEN_HABLADO + "\n\n"
+                + (texto or "No hay mensajes sin leer en sus grupos de WhatsApp hoy."))
 
     # ------------------------------------------------------------------ internet
     async def _buscar_web(self, consulta: str, **_) -> str:

@@ -2188,10 +2188,14 @@ document.querySelectorAll('#pane-side span[title]').forEach(s => s.addEventListe
             grupos = await wa.grupos_no_leidos(transcribir)
             assert await wa.pagina.evaluate("window.__abiertos") == ["Padres del cole"]  # Carlos no se abre
             assert await wa.pagina.evaluate("window.__mudo") is True
-            texto = formatear_grupos(grupos)
+            texto = formatear_grupos(grupos, autores=True)
             assert "viejo, ya leido" not in texto
             assert "Ana: mañana no hay clases" in texto and "Mike: Is the trip still on?" in texto
             assert "Luis: [nota de voz] llevo la comida el sabado" in texto
+            # para el resumen: las ideas, sin quien dijo que (el usuario lo pidio asi)
+            resumen = formatear_grupos(grupos)
+            assert "mañana no hay clases" in resumen and "Ana:" not in resumen and "Luis:" not in resumen
+            assert "[nota de voz] llevo la comida el sabado" in resumen
             assert oidos and 30000 < oidos[0] < 34000
         finally:
             await ctx.close()
@@ -2199,6 +2203,235 @@ document.querySelectorAll('#pane-side span[title]').forEach(s => s.addEventListe
             await pw.stop()
 
     asyncio.run(todo())
+
+
+def test_resumen_de_whatsapp_hablado_sin_quien_ni_telefonos():
+    """El usuario quiere ponerse al dia con las ideas, hablado, no un anexo de quien dijo que con telefonos."""
+    from cerebro.proactivo import PROMPT_GRUPOS
+    from cerebro.whatsapp import RESUMEN_HABLADO, formatear_grupos
+
+    g = [{"chat": "JUNTOS PODEMOS", "mensajes": [
+        {"cuando": "8:01", "de": "+1 (555) 010-0199", "tipo": "texto", "texto": "La reunion la movieron a febrero"},
+        {"cuando": "8:05", "de": "Pedro", "tipo": "texto", "texto": "Hay que llevar el recibo"}]}]
+    t = formatear_grupos(g)
+    assert "555" not in t and "Pedro" not in t and "movieron a febrero" in t
+    t = formatear_grupos(g, autores=True)
+    assert "555" not in t and "alguien: La reunion" in t and "Pedro: Hay que llevar" in t
+    for palabra in ("sin listas", "sin decir quien dijo", "sin numeros de telefono", "por tema"):
+        assert palabra in RESUMEN_HABLADO
+    assert "grupo por" not in PROMPT_GRUPOS and "{estilo}" in PROMPT_GRUPOS
+
+
+def test_grupos_del_dia_al_instante(tmp_path, monkeypatch):
+    """'¿Que se hablo en mis grupos?' en llamada: contesta al instante con el resumen de la manana y la vista
+    previa de lo nuevo (sin abrir grupos), y lo nuevo se lee de fondo para la siguiente pregunta. Fuera de
+    llamada abre solo lo nuevo. Al otro dia empieza de cero."""
+    import asyncio
+    import time as t
+    from cerebro.whatsapp import GruposDelDia
+
+    class WA:
+        def __init__(self):
+            self.sin_leer = [{"nombre": "Padres del cole", "sin_leer": 2, "vista": "Ana: no hay clases",
+                              "grupo": True}, {"nombre": "Trabajo", "sin_leer": 0, "grupo": True}]
+            self.abiertos = []
+
+        async def chats_de_grupos(self):
+            return [dict(c) for c in self.sin_leer]
+
+        async def grupos_no_leidos(self, transcribir=None, max_grupos=8, segundos=240, max_audios=20, lista=None):
+            await asyncio.sleep(0.3)  # abrir grupos y escuchar audios tarda
+            out = []
+            for c in (lista or []):
+                if c.get("sin_leer"):
+                    self.abiertos.append(c["nombre"])
+                    out.append({"chat": c["nombre"], "mensajes": [
+                        {"cuando": "9:10", "de": "Ana", "tipo": "texto", "texto": "mañana no hay clases"},
+                        {"cuando": "9:12", "de": "Luis", "tipo": "nota de voz", "texto": "llevo la comida"}]})
+            for c in self.sin_leer:
+                c["sin_leer"] = 0  # abrirlo lo marca como leido
+            return out
+
+    wa = WA()
+    dia = GruposDelDia(wa, tmp_path / "grupos_hoy.json")
+
+    async def flujo():
+        assert (await dia.al_dia(rapido=True)).startswith("Grupos con mensajes nuevos")  # sin resumen aun
+        await dia._fondo
+        dia.guardar_resumen("Padres del cole: reunion el viernes.")
+        assert wa.abiertos == ["Padres del cole"]
+        wa.sin_leer[1]["sin_leer"] = 3
+        wa.sin_leer[1]["vista"] = "Jefe: ¿quien cubre el sabado?"
+        t0 = t.perf_counter()
+        r = await dia.al_dia(rapido=True)
+        assert t.perf_counter() - t0 < 0.2  # al instante: no espera a abrir grupos
+        assert "reunion el viernes" in r and "Trabajo (3 sin leer)" in r and "quien cubre el sabado" in r
+        await dia._fondo  # mientras, de fondo se abre lo nuevo
+        assert wa.abiertos == ["Padres del cole", "Trabajo"]
+        r = await dia.al_dia(rapido=True)
+        assert "reunion el viernes" in r and "Grupo: Trabajo" in r and "[nota de voz] llevo la comida" in r
+        assert "Luis" not in r  # sin quien dijo que
+        assert "No hay nada nuevo sin leer" in r
+        # fuera de llamada: abre lo nuevo en el momento
+        wa.sin_leer[0]["sin_leer"] = 1
+        r = await dia.al_dia()
+        assert wa.abiertos[-1] == "Padres del cole" and r.count("Grupo: Padres del cole") == 1
+        assert "reunion el viernes" in r
+        # si la lista no contesta (WhatsApp ocupado), igual responde con lo guardado
+        async def colgado():
+            await asyncio.sleep(30)
+        wa.chats_de_grupos = colgado
+        t0 = t.perf_counter()
+        monkeypatch.setattr(asyncio, "wait_for", _wait_for_corto)
+        r = await dia.al_dia(rapido=True)
+        assert "reunion el viernes" in r and t.perf_counter() - t0 < 2
+
+    asyncio.run(flujo())
+    import json
+    d = json.loads((tmp_path / "grupos_hoy.json").read_text(encoding="utf-8"))
+    d["fecha"] = "2000-01-01"
+    (tmp_path / "grupos_hoy.json").write_text(json.dumps(d), encoding="utf-8")
+    wa2 = WA()
+    wa2.sin_leer = []
+    assert asyncio.run(GruposDelDia(wa2, tmp_path / "grupos_hoy.json").al_dia(rapido=True)) == ""  # otro dia
+
+
+_wait_for_original = __import__("asyncio").wait_for
+
+
+async def _wait_for_corto(aw, timeout):
+    return await _wait_for_original(aw, min(timeout, 0.5))
+
+
+def test_modelo_lento_se_salta_pronto(entorno, monkeypatch):
+    """Un modelo gratis que no dice la primera palabra a tiempo se salta: 6 s en llamada (la voz no se
+    calla), 10 s si no; el que 'piensa a fondo' conserva su espera normal fuera de llamada."""
+    import asyncio as aio
+    import httpx
+    from cerebro import proveedores
+    cfg, est, c, _ = entorno
+    a = est.asistente
+    vistos = []
+
+    async def falso(prov, *args, **kw):
+        vistos.append(prov.get("_espera"))
+        if len(vistos) == 1:
+            raise proveedores.ErrorProveedor(f"{prov.get('nombre')}: no contesto a tiempo (timeout)")
+        yield "hola"
+    monkeypatch.setattr(proveedores, "responder", falso)
+    lento = {"tipo": "openai", "nombre": "Gemini lento", "url": "https://x.test/v1", "modelo": "m"}
+    otro = {"tipo": "openai", "nombre": "Groq", "url": "https://y.test/v1", "modelo": "m"}
+    monkeypatch.setattr(a.cfg, "proveedores_activos", lambda: {"gemini": lento, "groq": otro})
+
+    async def correr(origen, nombre="gemini"):
+        vistos.clear()
+        proveedores._PAUSA.clear()
+        a._ultimo_origen = origen
+        a._alternativas = ["groq"]
+        out = [t async for t in a._con_respaldo(nombre, lento if nombre == "gemini" else
+                                                {**lento, "nombre": "Gemini pensando a fondo"}, [], None, False)]
+        return [t for t in out if isinstance(t, str)]
+    assert aio.run(correr("llamada")) == ["hola"] and vistos == [6, 6]  # se salto al siguiente
+    assert proveedores._PAUSA.get("gemini")  # y queda en pausa: la siguiente pregunta ni lo intenta
+    aio.run(correr("telefono"))
+    assert vistos == [10, 10]
+    aio.run(correr("telefono", "gemini_pro"))
+    assert vistos[0] is None  # el que piensa a fondo: su espera normal
+    aio.run(correr("llamada", "gemini_pro"))
+    assert vistos[0] == 6
+    proveedores._PAUSA.clear()
+    t = proveedores._plazo({"_espera": 6})
+    assert t.read == 6 and t.connect == 6 and proveedores._plazo({}).read == 20
+    assert isinstance(t, httpx.Timeout)
+
+
+def test_claude_pro_avisa_cuando_usa_herramientas():
+    """Por la via de Claude Pro (MCP) tambien se dice "Busco en Discord…" al usar una herramienta: no hay
+    silencio en una llamada. Y mientras la herramienta trabaja, se le da mas tiempo que a una respuesta."""
+    import asyncio
+    import json as js
+    import sys
+    from cerebro import proveedores
+    from cerebro.herramientas import FRASES
+
+    lineas = [
+        {"type": "stream_event", "event": {"type": "content_block_start", "index": 0,
+                                           "content_block": {"type": "tool_use", "name": "mcp__halo__discord_buscar"}}},
+        {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result"}]}},
+        {"type": "stream_event", "event": {"type": "content_block_delta",
+                                           "delta": {"type": "text_delta", "text": "Vendedor dijo..."}}},
+        {"type": "result", "result": "Vendedor dijo...", "is_error": False}]
+    guion = "import sys,time\n" + "".join(
+        f"print({js.dumps(js.dumps(x))}, flush=True)\n" + ("time.sleep(1.5)\n" if i == 0 else "")
+        for i, x in enumerate(lineas))
+
+    async def correr(avisar, espera=60):
+        proc = await asyncio.create_subprocess_exec(sys.executable, "-c", guion, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE)
+        out = [t async for t in proveedores._leer_claude(proc, timeout=espera, avisar=avisar)]
+        await proc.wait()
+        return out
+
+    assert asyncio.run(correr(True)) == [{"t": "herramienta", "nombre": "discord_buscar"}, "Vendedor dijo..."]
+    assert FRASES["discord_buscar"]
+    assert asyncio.run(correr(False)) == ["Vendedor dijo..."]  # completar(): solo texto
+    # la herramienta tarda 1.5 s y la espera normal es 1 s: no se corta porque esta trabajando
+    assert asyncio.run(correr(False, espera=1)) == ["Vendedor dijo..."]
+
+
+def test_sin_coletillas_de_maquina():
+    """'Voy a revisar de nuevo…', 'Solo revisé el servidor de…' y parecidos no llegan ni a la voz ni al chat;
+    lo que el modelo encontro pasa intacto, aunque llegue partido en trozos."""
+    from cerebro.asistente import SinRelleno
+
+    def pasar(texto, partes=7, herramienta_en=None):
+        f, out = SinRelleno(), []
+        trozos = [texto[i:i + partes] for i in range(0, len(texto), partes)]
+        for i, t in enumerate(trozos):
+            if herramienta_en is not None and i == herramienta_en:
+                out.append(f.antes_de_herramienta())
+            out.append(f.pasar(t))
+        out.append(f.fin())
+        return "".join(out)
+
+    r = pasar("Voy a revisar de nuevo. Vendedor dijo el 15 de diciembre que el plan Pro tiene memoria ilimitada. "
+              "Solo revisé el servidor de Brilliant Labs.")
+    assert r.strip() == "Vendedor dijo el 15 de diciembre que el plan Pro tiene memoria ilimitada."
+    r = pasar("Perfecto, déjame buscar otra vez en tu correo.\nTienes 3 correos de Ana: uno es la factura de 3.5 "
+              "dólares.\nLa búsqueda devolvió 3 resultados.")
+    assert r.strip() == "Tienes 3 correos de Ana: uno es la factura de 3.5 dólares."
+    # lo que queda a medias justo antes de usar una herramienta ("Voy a revisar tu Discord:") no se dice
+    assert pasar("Voy a revisar tu Discord: Vendedor no ha escrito hoy.", 30, herramienta_en=1).strip() == \
+        "Vendedor no ha escrito hoy."
+    normal = ("¡Hola! Mañana tienes cita con el Dr. Pérez a las 9:30. Revisé que el lugar queda a 10 minutos, "
+              "así que sal a las 9:10. ¿Quieres que te lo recuerde?")
+    assert pasar(normal) == normal  # nada que quitar
+    largo = "Solo revisé " + "x " * 80 + "y es lo que hay."
+    assert pasar(largo) == largo  # frases largas con contenido no se tocan
+
+
+def test_bitacora_sigue_escribiendo_si_windows_no_deja_rotar(tmp_path, monkeypatch):
+    """En la PC el log se quedo mudo al llegar a 1 MB: Windows no deja renombrar un archivo abierto por otro
+    programa. Ahora guarda una copia, lo vacia y sigue escribiendo."""
+    import logging
+    import os
+    from cerebro.__main__ import BitacoraSegura
+
+    ruta = tmp_path / "cerebro.log"
+    h = BitacoraSegura(ruta, maxBytes=2000, backupCount=3, encoding="utf-8")
+    log = logging.getLogger("prueba_bitacora")
+    log.handlers, log.propagate = [h], False
+    log.setLevel(logging.INFO)
+
+    def no_deja(*a, **k):
+        raise PermissionError(32, "El proceso no tiene acceso al archivo porque esta siendo utilizado")
+    monkeypatch.setattr(os, "rename", no_deja)
+    monkeypatch.setattr(os, "replace", no_deja)
+    for i in range(200):
+        log.info("linea %03d %s", i, "x" * 40)
+    h.close()
+    assert "linea 199" in ruta.read_text(encoding="utf-8")  # siguio escribiendo hasta el final
+    assert ruta.stat().st_size < 4000 and (tmp_path / "cerebro.log.1").exists()
 
 
 def test_pregunta_larga_no_parece_conexion_caida(entorno, monkeypatch):
