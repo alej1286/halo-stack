@@ -670,14 +670,15 @@ class Asistente:
         reintentado: set[str] = set()
         # primera palabra de un modelo en la nube: si no llega en pocos segundos se pasa al siguiente
         # (Gemini gratis a veces se queda pensando 20 s); en llamada aun menos, para que la voz no se calle
-        espera = 6 if getattr(self, "_ultimo_origen", "") == "llamada" else 10
+        espera = 6
+        en_llamada = getattr(self, "_ultimo_origen", "") == "llamada"
         while True:
             dijo = False
             try:
                 herr = self.herramientas if (usa_herr or prov["tipo"] == "ollama" or prov.get("usa_herramientas")) else None
                 lento = "pensando" in prov.get("nombre", "").lower() or actual.endswith("_pro")
                 if prov["tipo"] in ("openai", "anthropic") and not prov.get("_espera") and (
-                        espera <= 6 or not lento):  # el que piensa a fondo tarda adrede (fuera de llamada)
+                        en_llamada or not lento):  # el que piensa a fondo tarda adrede (fuera de llamada)
                     prov = {**prov, "_espera": espera}
                 async for trozo in proveedores.responder(prov, mensajes, foto, self._tokens(),
                                                          float(m["temperatura"]), herramientas=herr):
