@@ -113,6 +113,84 @@ class SinCodigo:
         return "".join(out)
 
 
+# Coletillas de maquina que cuentan lo que el modelo hace en vez de decir lo que encontro ("Voy a revisar de
+# nuevo…", "Solo revise el servidor de…"). Se comparan sin acentos y solo frases cortas (<=120 letras).
+RELLENO = re.compile(
+    r"^(?:(?:perfecto|entendido|bien|ok|okay|listo|claro|vale|de acuerdo|muy bien)[,.!]?\s+)?(?:"
+    r"(?:voy a|vamos a|dejame|permiteme|ahora voy a|primero voy a|tambien voy a|intentare|intentemos)\s+"
+    r"(?:volver a\s+|otra vez\s+)?(?:revisar|buscar|mirar|consultar|leer|verificar|comprobar|intentar|ver|chequear|"
+    r"investigar|hacer|probar|traer|abrir|usar)"
+    r"|(?:ahora |primero |tambien |de nuevo |otra vez )?(?:reviso|busco|consulto|miro|verifico|compruebo|intento)\b"
+    r"|(?:solo|solamente|unicamente) (?:revise|busque|mire|consulte|lei|pude revisar|pude buscar|pude ver|tengo acceso)"
+    r"|(?:revise|busque|consulte|lei) (?:solo|solamente|unicamente)"
+    r"|(?:la busqueda|el resultado|la herramienta) (?:no )?(?:devolvio|arrojo|dio|trajo|mostro)"
+    r"|(?:encontre|tengo|ya tengo) (?:la informacion|los resultados|resultados|lo que necesitaba)\s*[.:!]"
+    r")")
+
+
+# primeras palabras con que puede empezar una coletilla: solo esas frases se retienen hasta saber si lo son
+INICIOS_RELLENO = {"perfecto", "entendido", "bien", "ok", "okay", "listo", "claro", "vale", "de", "muy", "voy",
+                   "vamos", "dejame", "permiteme", "ahora", "primero", "tambien", "intentare", "intentemos", "otra",
+                   "reviso", "busco", "consulto", "miro", "verifico", "compruebo", "intento", "solo", "solamente",
+                   "unicamente", "revise", "busque", "consulte", "lei", "la", "el", "encontre", "tengo", "ya"}
+
+
+class SinRelleno:
+    """Quita las coletillas de maquina frase por frase. Solo retiene una frase si su primera palabra puede
+    empezar una coletilla; el resto pasa al instante (el chat sigue apareciendo palabra por palabra)."""
+
+    _FIN = re.compile(r"[.!?…:](?=\s)|\n")
+
+    def __init__(self):
+        self.cola = ""
+        self.libre = False  # la frase actual ya se sabe que no es coletilla
+
+    @staticmethod
+    def _es_relleno(frase: str) -> bool:
+        f = plano(frase.strip()).lower()
+        return bool(f) and len(f) <= 120 and bool(RELLENO.match(f))
+
+    def pasar(self, trozo: str) -> str:
+        self.cola += trozo
+        out = []
+        while self.cola:
+            m = self._FIN.search(self.cola)
+            if self.libre:
+                if not m:
+                    out.append(self.cola)
+                    self.cola = ""
+                    break
+                out.append(self.cola[:m.end()])
+                self.cola = self.cola[m.end():]
+                self.libre = False
+                continue
+            if m:  # frase completa: se decide
+                frase, self.cola = self.cola[:m.end()], self.cola[m.end():]
+                if not self._es_relleno(frase):
+                    out.append(frase)
+                continue
+            w = re.match(r"\s*([^\s,.!?:¡¿]+)[\s,.!?:]", self.cola)
+            if w and plano(w.group(1)).lower() not in INICIOS_RELLENO:
+                self.libre = True
+                continue
+            if len(self.cola) > 300:  # sin fin de frase a la vista: no se puede retener mas
+                out.append(self.cola)
+                self.cola = ""
+            break
+        return "".join(out)
+
+    def antes_de_herramienta(self):
+        """Lo que quedo a medias justo antes de usar una herramienta es casi siempre "Voy a revisar…:"."""
+        c, libre = self.cola, self.libre
+        self.cola, self.libre = "", False
+        return "" if (not libre and (self._es_relleno(c) or c.rstrip().endswith(":"))) else c
+
+    def fin(self) -> str:
+        c, libre = self.cola, self.libre
+        self.cola, self.libre = "", False
+        return "" if (not libre and self._es_relleno(c)) else c
+
+
 CHARLA = re.compile(r"^(hola|buenas|buenos|gracias|ok|okay|vale|perfecto|genial|chao|adios|que tal|como estas|"
                     r"como andas|como te va|como vas|como te sientes|que haces|jaja|bien|muy bien|si|no|claro)\b")
 SOBRE_MI = re.compile(r"\b(mi|mis|me|yo|conmigo|recuerdas|te dije|te conte|sabes de mi|mio|mia)\b")
@@ -284,7 +362,7 @@ class Asistente:
             yield {"t": "herramienta", "nombre": "whatsapp"}
             yield {"t": "delta", "texto": "Reviso tu WhatsApp… "}
             try:
-                adjunto = await self._whatsapp_contexto(pregunta)
+                adjunto = await self._whatsapp_contexto(pregunta, origen)
             except Exception as e:
                 log.warning("[whatsapp] %s", e)
                 adjunto = {"nombre": "WhatsApp", "origen": "whatsapp",
@@ -401,11 +479,16 @@ class Asistente:
         dicho: set[str] = {FRASES["buscar_web"]} if web is not None else set()
         pide_codigo = bool(formato) or bool(PIDE_CODIGO.search(pregunta))
         sin_codigo = SinCodigo()
+        sin_relleno = SinRelleno() if not formato else None
         async for trozo in self._con_respaldo(nombre, p, mensajes, foto, usa_herr):
             if isinstance(trozo, dict) and trozo.get("t") == "respaldo":
                 nombre = trozo["nombre"]
                 continue
             if isinstance(trozo, dict):  # el modelo esta usando una herramienta
+                resto = sin_relleno.antes_de_herramienta() if sin_relleno else ""
+                if resto:
+                    partes.append(resto)
+                    yield {"t": "delta", "texto": resto}
                 yield {"t": "herramienta", "nombre": trozo["nombre"]}
                 frase = FRASES.get(trozo["nombre"], "")
                 if frase and frase not in dicho and not "".join(partes).strip():
@@ -421,13 +504,22 @@ class Asistente:
                 trozo = sin_codigo.pasar(trozo)
                 if not trozo:
                     continue
+            if sin_relleno:
+                trozo = sin_relleno.pasar(trozo)
+                if not trozo:
+                    continue
             partes.append(trozo)
             if not formato:
                 yield {"t": "delta", "texto": trozo}
         if not pide_codigo and sin_codigo.cola and not sin_codigo.dentro:
-            partes.append(sin_codigo.cola)
-            if not formato:
-                yield {"t": "delta", "texto": sin_codigo.cola}
+            cola = sin_relleno.pasar(sin_codigo.cola) if sin_relleno else sin_codigo.cola
+            if cola:
+                partes.append(cola)
+                if not formato:
+                    yield {"t": "delta", "texto": cola}
+        if sin_relleno and (cola := sin_relleno.fin()):
+            partes.append(cola)
+            yield {"t": "delta", "texto": cola}
         respuesta = "".join(partes).strip() or (
             "Perdona, se me fue la idea. ¿Me lo repites?")
         archivos = []
@@ -477,9 +569,9 @@ class Asistente:
             self._nombres_ts = ahora
         return any(re.search(rf"\b{re.escape(n)}\b", p) for n in self._nombres)
 
-    async def _whatsapp_contexto(self, pregunta: str) -> dict:
+    async def _whatsapp_contexto(self, pregunta: str, origen: str = "telefono") -> dict:
         """Lo que hay en tu WhatsApp para contestar: el chat de quien nombras, o los que no has leido."""
-        from .whatsapp import formatear_chats, formatear_mensajes
+        from .whatsapp import RESUMEN_HABLADO, formatear_chats, formatear_mensajes
         wa = self.whatsapp
         m = QUIEN_WA.search(pregunta)
         nombre = m.group(1).strip() if m else None
@@ -487,30 +579,38 @@ class Asistente:
         if not nombre and r:  # "mi esposa" -> su nombre, segun tu memoria
             nombre = self.mem.grafo.quien_es(r.group(1))
         if not nombre and GRUPOS_WA.search(plano(pregunta).lower()):
-            # "¿que se hablo en mis grupos?": lo no leido de cada grupo, con las notas de voz escuchadas
-            from .whatsapp import formatear_grupos
+            # "¿que se hablo en mis grupos?": el resumen de la manana + solo lo nuevo (en llamada, al instante)
             w = getattr(self.herramientas, "whisper", None)
             transcribir = (lambda pcm: w.transcribir(pcm, idioma=None)) if w is not None else None
-            grupos = await wa.grupos_no_leidos(transcribir, max_grupos=6, segundos=200)
+            texto = await wa.dia.al_dia(transcribir, rapido=origen == "llamada")
             return {"nombre": "WhatsApp: tus grupos", "origen": "whatsapp",
-                    "texto": ("Resumele en espanol, grupo por grupo: de que se hablo, inquietudes, acuerdos y si "
-                              "alguien le pidio algo a el (eso primero). Cuentaselo como una persona que lo vio: sin hablar de 'la lectura', 'los "
-                              "datos' ni numeros de telefono, y sin repasar respuestas anteriores.\n\n" + formatear_grupos(grupos))}
+                    "texto": ("En espanol. " + RESUMEN_HABLADO + " Si ya hay un resumen de la manana, no lo repitas "
+                              "entero: una frase y el enfasis en lo nuevo. Sin repasar respuestas anteriores.\n\n"
+                              + (texto or "No hay mensajes sin leer en sus grupos de WhatsApp hoy."))}
         if nombre:
             datos = await wa.leer(nombre, 25)
             return {"nombre": f"WhatsApp: {datos.get('chat') or nombre}", "origen": "whatsapp",
                     "texto": formatear_mensajes(datos)}
-        chats = await wa.chats(solo_sin_leer=True, cantidad=8)
+        chats = await wa.chats(solo_sin_leer=True, cantidad=12)
+        if not chats:
+            return {"nombre": "WhatsApp", "origen": "whatsapp", "texto": "No hay mensajes sin leer en WhatsApp. "
+                    "Chats recientes:\n" + formatear_chats(await wa.chats(cantidad=10))}
+        # "resumen de lo que no he visto": lo de sus grupos (leido a fondo, con audios) + lo que le escribieron a el
+        directos = [c for c in chats if not c.get("grupo")]
         partes = []
-        if chats:
-            partes.append("Chats con mensajes sin leer:\n" + formatear_chats(chats))
-            for c in chats[:1]:  # la lista ya trae el ultimo mensaje de cada uno; se abre a fondo solo el primero
-                with contextlib.suppress(Exception):
-                    d = await wa.leer(c["nombre"], max(3, min(int(c.get("sin_leer") or 3), 12)))
-                    partes.append(formatear_mensajes(d))
-        else:
-            partes.append("No hay mensajes sin leer. Chats recientes:\n" + formatear_chats(await wa.chats(cantidad=10)))
-        return {"nombre": "WhatsApp", "origen": "whatsapp", "texto": "\n\n".join(partes)}
+        if any(c.get("grupo") for c in chats):
+            w = getattr(self.herramientas, "whisper", None)
+            transcribir = (lambda pcm: w.transcribir(pcm, idioma=None)) if w is not None else None
+            with contextlib.suppress(Exception):
+                partes.append("Sus grupos:\n" + (await wa.dia.al_dia(transcribir, rapido=origen == "llamada")
+                                                  or "nada nuevo"))
+        if directos:
+            partes.append("Mensajes que le escribieron a el directamente (aqui si importa quien, en una frase):\n"
+                          + formatear_chats([{**c, "nombre": c["nombre"] if not re.match(r"^\+?[\d\s().-]{7,}$",
+                                                                                     c["nombre"]) else "un numero que no tiene guardado"}
+                                             for c in directos]))
+        return {"nombre": "WhatsApp: lo que no ha visto", "origen": "whatsapp",
+                "texto": "En espanol. " + RESUMEN_HABLADO + "\n\n" + "\n\n".join(partes)}
 
     async def _adjuntos_de_correo(self, pregunta: str) -> tuple[dict, bytes | None]:
         """Busca el correo (el mas reciente con adjuntos, o de quien digas), baja sus adjuntos a Drive
@@ -563,10 +663,17 @@ class Asistente:
             siguientes = [selector.local_preferido(activos, m.get("local_preferido", "local")) or locales[0]]
         actual, prov = nombre, p
         reintentado: set[str] = set()
+        # primera palabra de un modelo en la nube: si no llega en pocos segundos se pasa al siguiente
+        # (Gemini gratis a veces se queda pensando 20 s); en llamada aun menos, para que la voz no se calle
+        espera = 6 if getattr(self, "_ultimo_origen", "") == "llamada" else 10
         while True:
             dijo = False
             try:
                 herr = self.herramientas if (usa_herr or prov["tipo"] == "ollama" or prov.get("usa_herramientas")) else None
+                lento = "pensando" in prov.get("nombre", "").lower() or actual.endswith("_pro")
+                if prov["tipo"] in ("openai", "anthropic") and not prov.get("_espera") and (
+                        espera <= 6 or not lento):  # el que piensa a fondo tarda adrede (fuera de llamada)
+                    prov = {**prov, "_espera": espera}
                 async for trozo in proveedores.responder(prov, mensajes, foto, self._tokens(),
                                                          float(m["temperatura"]), herramientas=herr):
                     dijo = dijo or isinstance(trozo, str)

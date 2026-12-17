@@ -17,10 +17,32 @@ from logging.handlers import RotatingFileHandler
 from .config import Config
 
 
-def _bitacora(cfg: Config):
+class BitacoraSegura(RotatingFileHandler):
+    """Como RotatingFileHandler, pero si Windows no deja renombrar el archivo (otro programa lo tiene abierto)
+    guarda una copia y lo vacia, en vez de quedarse sin escribir nada para siempre."""
+
+    def doRollover(self):
+        try:
+            super().doRollover()
+            return
+        except OSError:
+            pass
+        import shutil
+        try:
+            if self.stream is None:
+                self.stream = self._open()
+            self.stream.flush()
+            shutil.copyfile(self.baseFilename, self.baseFilename + ".1")
+            self.stream.seek(0)
+            self.stream.truncate()
+        except OSError:
+            pass
+
+
+def _bitacora(cfg: Config, nombre: str = "cerebro.log"):
     carpeta = cfg.carpeta / "logs"
     carpeta.mkdir(exist_ok=True)
-    h = RotatingFileHandler(carpeta / "cerebro.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    h = BitacoraSegura(carpeta / nombre, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
     h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logging.basicConfig(level=logging.INFO, handlers=[h])
 
@@ -85,7 +107,7 @@ def main(argv=None):
         import time
         from pathlib import Path
 
-        _bitacora(cfg)
+        _bitacora(cfg, "vigilante.log")  # su propio archivo: dos programas en uno no lo dejan rotar en Windows
         codigo = Path(__file__).parent
 
         def huella():

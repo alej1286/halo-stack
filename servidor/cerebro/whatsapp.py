@@ -194,6 +194,7 @@ class WhatsApp:
         self._lock = asyncio.Lock()
         self._iniciando: asyncio.Task | None = None
         self.ultimo_error = ""
+        self.dia = GruposDelDia(self, Path(cfg.carpeta) / "grupos_hoy.json")
 
     @property
     def conf(self) -> dict:
@@ -459,10 +460,14 @@ class WhatsApp:
             log.info("[whatsapp] no vi el filtro Grupos: los adivino por la lista")
             return [c for c in (await p.evaluate(JS_CHATS) or []) if c.get("grupo")]
 
-    async def grupos_no_leidos(self, transcribir=None, max_grupos: int = 8, segundos: int = 240) -> list[dict]:
-        """Lo que no has leido en tus grupos (con los audios). Los grupos con mas mensajes primero."""
+    async def grupos_no_leidos(self, transcribir=None, max_grupos: int = 8, segundos: int = 240,
+                               max_audios: int = 20, lista: list[dict] | None = None) -> list[dict]:
+        """Lo que no has leido en tus grupos (con los audios). Los grupos con mas mensajes primero.
+        lista: los grupos ya vistos con chats_de_grupos (asi no se vuelve a mirar la lista)."""
         import time
-        lista = [c for c in await self.chats_de_grupos(dejar_filtro=True) if c.get("sin_leer")]
+        if lista is None:
+            lista = await self.chats_de_grupos(dejar_filtro=True)
+        lista = [c for c in lista if c.get("sin_leer")]
         lista.sort(key=lambda c: -int(c.get("sin_leer") or 0))
         inicio, out = time.monotonic(), []
         try:
@@ -470,7 +475,8 @@ class WhatsApp:
                 if time.monotonic() - inicio > segundos:
                     break
                 try:
-                    d = await self.no_leidos(c["nombre"], transcribir, maximo=max(int(c.get("sin_leer") or 0), 10))
+                    d = await self.no_leidos(c["nombre"], transcribir, maximo=max(int(c.get("sin_leer") or 0), 10),
+                                             max_audios=max_audios)
                 except Exception as e:
                     log.info("[whatsapp] grupo %s: %s", c["nombre"], str(e)[:200])
                     continue
@@ -523,6 +529,96 @@ class WhatsApp:
                 "html_chat": await p.evaluate("() => (document.querySelector('#main')||{}).outerHTML?.slice(-6000)")}
 
 
+class GruposDelDia:
+    """Lo de tus grupos de hoy, guardado en la PC (sobrevive reinicios): el resumen de la manana y lo que se
+    fue leyendo despues. Asi "¿que se hablo en mis grupos?" contesta al instante y solo busca lo nuevo
+    (abrir un grupo en WhatsApp lo marca como leido, asi que lo leido se queda aqui)."""
+
+    MAX_NUEVOS = 12000  # caracteres de "lo nuevo" que se guardan (lo mas reciente)
+
+    def __init__(self, wa, ruta):
+        self.wa = wa
+        self.ruta = ruta
+        self._fondo: asyncio.Task | None = None
+
+    def _hoy(self) -> dict:
+        import json
+        from datetime import date
+        hoy = date.today().isoformat()
+        try:
+            d = json.loads(self.ruta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            d = {}
+        if d.get("fecha") != hoy:
+            d = {"fecha": hoy, "resumen": "", "hora": "", "nuevos": []}
+        return d
+
+    def _guardar(self, d: dict):
+        import json
+        with contextlib.suppress(OSError):
+            self.ruta.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+
+    def guardar_resumen(self, texto: str):
+        from datetime import datetime
+        d = self._hoy()
+        d.update(resumen=(texto or "").strip(), hora=datetime.now().strftime("%H:%M"), nuevos=[])
+        self._guardar(d)
+
+    def _agregar(self, grupos: list[dict]):
+        from datetime import datetime
+        if not grupos:
+            return
+        d = self._hoy()
+        d["nuevos"].append({"hora": datetime.now().strftime("%H:%M"), "texto": formatear_grupos(grupos, 8000)})
+        while len(d["nuevos"]) > 1 and sum(len(n["texto"]) for n in d["nuevos"]) > self.MAX_NUEVOS:
+            d["nuevos"].pop(0)
+        self._guardar(d)
+
+    def _componer(self, d: dict, pendientes: list[dict]) -> str:
+        partes = []
+        if d.get("resumen"):
+            partes.append(f"Resumen de esta manana ({d['hora']}), ya hecho:\n{d['resumen']}")
+        for n in d.get("nuevos", []):
+            partes.append(f"Lo que se leyo despues, a las {n['hora']}:\n{n['texto']}")
+        if pendientes:
+            partes.append("Grupos con mensajes nuevos sin abrir todavia (solo la vista previa del ultimo mensaje; "
+                          "dile que ya los estas revisando a fondo):\n" + formatear_chats(pendientes))
+        elif partes:
+            partes.append("No hay nada nuevo sin leer en sus grupos desde entonces.")
+        return "\n\n".join(partes)
+
+    async def al_dia(self, transcribir=None, rapido: bool = False, segundos: int = 60) -> str:
+        """El contexto para contestar. rapido (en llamada): no abre grupos; usa lo guardado y la vista previa de
+        la lista (~2 s) y abre lo nuevo de fondo para la siguiente pregunta."""
+        d = self._hoy()
+        ocupado = self._fondo is not None and not self._fondo.done()
+        lista = []
+        if not ocupado:
+            try:
+                lista = [c for c in await asyncio.wait_for(self.wa.chats_de_grupos(), 8 if rapido else 20)
+                         if c.get("sin_leer")]
+            except Exception as e:
+                log.info("[whatsapp] lista de grupos: %s", str(e)[:200])
+        if rapido:
+            if lista:
+                self._fondo = asyncio.create_task(self._leer_de_fondo(transcribir, lista))
+            hay = d.get("resumen") or d.get("nuevos") or lista
+            return self._componer(d, lista) if hay else ""
+        if lista:
+            grupos = await self.wa.grupos_no_leidos(transcribir, max_grupos=6, segundos=segundos, lista=lista)
+            self._agregar(grupos)
+            d = self._hoy()
+            sin_abrir = [c for c in lista if c["nombre"] not in {g["chat"] for g in grupos}]
+            return self._componer(d, sin_abrir)
+        return self._componer(d, [])
+
+    async def _leer_de_fondo(self, transcribir, lista):
+        try:
+            self._agregar(await self.wa.grupos_no_leidos(transcribir, max_grupos=6, segundos=150, lista=lista))
+        except Exception as e:
+            log.info("[whatsapp] grupos de fondo: %s", str(e)[:200])
+
+
 def formatear_chats(lista: list[dict]) -> str:
     if not lista:
         return "No hay chats."
@@ -531,9 +627,23 @@ def formatear_chats(lista: list[dict]) -> str:
                      for c in lista)
 
 
-def formatear_grupos(grupos: list[dict], max_chars: int = 14000) -> str:
+# Como quiere el usuario que le cuenten lo que no ha leido: hablado, por ideas, sin quien dijo que.
+RESUMEN_HABLADO = (
+    "Ponlo al dia como alguien que ya leyo todo y se lo cuenta en voz, en 20 a 40 segundos: solo las ideas, "
+    "noticias y datos valiosos que se dijeron desde la ultima vez que entro, juntados por tema (no chat por chat "
+    "ni persona por persona). En prosa corrida, sin listas, vinetas, negritas ni titulos; sin decir quien dijo "
+    "que, sin nombres de grupos salvo que haga falta para entender, sin numeros de telefono, sin citas textuales "
+    "y sin sugerirle 'acciones posibles'. Si alguien le pidio algo directamente a el, dilo primero en una frase. "
+    "Ignora saludos, cadenas, mensajes motivacionales, memes, stickers y publicidad. Si no hubo nada valioso, "
+    "dilo en una frase. Para leer quien dijo que, el entra al chat.")
+
+_TELEFONO = re.compile(r"^\+?[\d\s().-]{7,}$")
+
+
+def formatear_grupos(grupos: list[dict], max_chars: int = 14000, autores: bool = False) -> str:
     """Para el modelo: cada grupo con sus mensajes sin leer; las notas de voz ya transcritas.
-    max_chars: tope total (cabe en los modelos rapidos gratis); de cada grupo se quedan los mas recientes."""
+    max_chars: tope total (cabe en los modelos rapidos gratis); de cada grupo se quedan los mas recientes.
+    autores: para el resumen no hace falta quien dijo que (y asi no se cuelan numeros de telefono)."""
     if not grupos:
         return "No hay mensajes sin leer en tus grupos de WhatsApp."
     partes = []
@@ -546,7 +656,9 @@ def formatear_grupos(grupos: list[dict], max_chars: int = 14000) -> str:
                 texto = f"[nota de voz] {m['texto']}" if m["texto"] else "[nota de voz que no se pudo escuchar]"
             else:
                 texto = m["texto"] or f"[{m['tipo']}]"
-            cuerpo.append(f"- {m['cuando']} {m['de']}: {texto[:700]}")
+            de = m.get("de") or ""
+            de = "alguien" if _TELEFONO.match(de) else de
+            cuerpo.append(f"- {m['cuando']} {de}: {texto[:700]}" if autores and de else f"- {m['cuando']} {texto[:700]}")
         usado, quedan = 0, []
         for linea in reversed(cuerpo):  # de lo mas nuevo hacia atras, hasta llenar su parte
             if usado + len(linea) > por_grupo:
