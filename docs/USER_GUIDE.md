@@ -157,3 +157,7 @@ low, the assistant only acts when you ask, waits between pages and posts only wh
 3. Sign in to your bank inside Plaid's own window. Halo never sees your bank password.
 
 Keys and bank access are stored only on the PC (`plaid.json`), never in the repo or the phone. Halo only reads balances and transactions; it cannot move money. Ask things like "¿cuánto gasté este mes?", "¿cuál es mi saldo?", "¿qué suscripciones pago?".
+
+## Several files at once
+
+In the chat, tap the paperclip and pick up to 10 files at once (PDF, Word, Excel, text, photos; 10 MB each, 30 MB total). With no question, the assistant says what each file is, pulls out the useful details (dates, deadlines, amounts, case or account numbers, people), flags what doesn't match or is due soon, relates them to each other and to what it already knows about you, and lists what you need to do, most urgent first. Photos and scans among several files are first turned into text by a model that can see images. A single photo still goes straight to the model.

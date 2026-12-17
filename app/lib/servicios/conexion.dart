@@ -253,8 +253,7 @@ class Conexion extends ChangeNotifier {
       String origen = 'telefono',
       String? proveedor,
       bool voz = false,
-      Uint8List? archivo,
-      String? archivoNombre}) {
+      List<(String, Uint8List)>? archivos}) {
     final id = _nuevoId();
     final s = _abrir(id);
     if (voz) _conVoz.add(id);
@@ -266,8 +265,8 @@ class Conexion extends ChangeNotifier {
       if (voz) 'voz': true,
       if (proveedor != null && proveedor.isNotEmpty) 'proveedor': proveedor,
       if (foto != null) 'foto': base64Encode(foto),
-      if (archivo != null) 'archivo': base64Encode(archivo),
-      if (archivo != null) 'archivo_nombre': archivoNombre ?? 'archivo',
+      if (archivos != null && archivos.isNotEmpty)
+        'archivos': [for (final a in archivos) {'nombre': a.$1, 'datos': base64Encode(a.$2)}],
     };
     _sinRespuesta[id] = paquete;
     if (!_enviar(paquete) && estado == EstadoConexion.desconectado) {

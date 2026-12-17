@@ -140,7 +140,8 @@ def main(argv=None):
     app = crear_app(Estado(cfg))
     _sin_freno_de_energia()
     uvicorn.run(app, host="0.0.0.0", port=int(cfg["servidor"]["puerto"]), log_level="warning", log_config=None,
-                ws_ping_interval=20, ws_ping_timeout=20, timeout_keep_alive=30)
+                ws_ping_interval=20, ws_ping_timeout=20, timeout_keep_alive=30,
+                ws_max_size=64 * 1024 * 1024)  # varios archivos en un mensaje (hasta 30 MB, en base64)
 
 
 if __name__ == "__main__":

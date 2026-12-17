@@ -64,6 +64,14 @@ class OllamaFalso(BaseHTTPRequestHandler):
             texto = "El usuario pregunto por el clima y su perro."
         elif "pidio un archivo" in ultimo:
             texto = "Aqui tienes:\n\n# Carta de prueba\n\nEstimado **Carlos**, le escribo por el envío.\n\n- Punto uno\n"
+        elif "Primero di en una linea que es esta imagen" in ultimo:
+            texto = "Recibo de Publix del 15/12/2026. Total $45.10."
+        elif "Revisalos como lo haria su asistente personal" in ultimo:
+            marcas = [m for m in ("Acme", "Publix", "Contrato de renta", "No se pudo leer") if m in ultimo]
+            rel = ultimo.split("puede tener que ver con estos archivos:", 1)
+            if len(rel) > 1 and "Acme" in rel[1].split("Revisalos")[0]:
+                marcas.append("ya sabias de Acme")
+            texto = "Revise tus archivos: " + ", ".join(marcas) + "."
         elif "te adjunto el archivo" in ultimo:
             texto = "Es una factura de Acme por $120 que vence el 20 de diciembre." if "Factura" in ultimo else "?"
         elif cuerpo["messages"][-1].get("images"):
@@ -1050,6 +1058,41 @@ def test_documentos_leer_y_crear(entorno):
                                  "archivo": b64.b64encode(b"MZ").decode()}))
         assert recibir_hasta_fin(ws)[-1]["t"] == "error"
     assert any((cfg.carpeta / "adjuntos").glob("*factura.docx"))
+
+
+def test_varios_archivos_a_la_vez(entorno):
+    """Varios archivos juntos (Word, texto, una foto y uno que no se puede leer): se leen todos, la foto se pasa a
+    texto con un modelo que ve, se busca en la memoria lo que tiene que ver y el modelo los revisa juntos."""
+    import asyncio
+    import base64 as b64
+    import docx as _docx
+    from PIL import Image
+    cfg, est, c, _ = entorno
+    tok = cfg["servidor"]["token"]
+    asyncio.run(est.mem.agregar("El usuario le debe a Acme Logistics la factura 881", "chat"))
+    d = _docx.Document()
+    d.add_paragraph("Factura 881 de Acme Logistics: total $120, vence el 20 de diciembre.")
+    buf = io.BytesIO()
+    d.save(buf)
+    foto = io.BytesIO()
+    Image.new("RGB", (40, 30), "white").save(foto, "PNG")
+    archivos = [{"nombre": "factura.docx", "datos": b64.b64encode(buf.getvalue()).decode()},
+                {"nombre": "renta.txt", "datos": b64.b64encode("Contrato de renta: $1,800 al mes".encode()).decode()},
+                {"nombre": "recibo.png", "datos": b64.b64encode(foto.getvalue()).decode()},
+                {"nombre": "raro.exe", "datos": b64.b64encode(b"MZ").decode()}]
+    with c.websocket_connect(f"/ws?token={tok}") as ws:
+        json.loads(ws.receive_text())
+        ws.send_text(json.dumps({"t": "pregunta", "id": "v1", "texto": "", "archivos": archivos}))
+        ev = recibir_hasta_fin(ws)
+    assert ev[0]["t"] == "delta" and "4 archivos" in ev[0]["texto"]
+    fin = ev[-1]
+    assert fin["t"] == "fin", fin
+    for marca in ("Acme", "Publix", "Contrato de renta", "No se pudo leer", "ya sabias de Acme"):
+        assert marca in fin["texto"], fin["texto"]
+    guardados = sorted(p.name for p in (cfg.carpeta / "adjuntos").iterdir())
+    assert any(n.endswith("recibo.png") for n in guardados) and any(n.endswith("renta.txt") for n in guardados)
+    h = est.mem.recientes(60)[-1] if est.mem.recientes(60) else None
+    assert h is None or "4 archivos" in h["pregunta"]
 
 
 def test_asistente_proactivo_correo_y_adjuntos(entorno, monkeypatch):
