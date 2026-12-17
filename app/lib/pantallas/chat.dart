@@ -38,7 +38,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
   final _scroll = ScrollController();
   final List<Mensaje> _mensajes = [];
   Uint8List? _foto;
-  (String, Uint8List)? _archivo; // PDF, Word, Excel o texto para mandar
+  final List<(String, Uint8List)> _archivos = []; // PDF, Word, Excel, texto o fotos para mandar (hasta 10)
   String? _trabajo;
   bool _escuchando = false;
   bool _historialCargado = false;
@@ -120,24 +120,25 @@ class _ChatPantallaState extends State<ChatPantalla> {
   Future<void> _enviar([String? textoDirecto]) async {
     var texto = (textoDirecto ?? _texto.text).trim();
     final foto = _foto;
-    final archivo = _archivo;
-    if (texto.isEmpty && foto == null && archivo == null) return;
-    if (texto.isEmpty && archivo == null) texto = '¿Qué ves en esta foto?';
+    final archivos = List<(String, Uint8List)>.of(_archivos);
+    if (texto.isEmpty && foto == null && archivos.isEmpty) return;
+    if (texto.isEmpty && archivos.isEmpty) texto = '¿Qué ves en esta foto?';
+    final nombres = archivos.map((a) => a.$1).join(', ');
     _texto.clear();
     HapticFeedback.lightImpact();
     final respuesta = Mensaje(false, '', cargando: true);
     setState(() {
-      _mensajes.add(Mensaje(true, archivo == null ? texto : '📎 ${archivo.$1}${texto.isEmpty ? '' : '\n$texto'}',
+      _mensajes.add(Mensaje(true, archivos.isEmpty ? texto : '📎 $nombres${texto.isEmpty ? '' : '\n$texto'}',
           foto: foto));
       _mensajes.add(respuesta);
       _foto = null;
-      _archivo = null;
+      _archivos.clear();
     });
     _abajo();
     final hablar = widget.s.ajustes.hablarRespuestas;
     if (hablar) await widget.s.voz.callar();
     final (id, eventos) = _c.preguntar(texto,
-        foto: foto, proveedor: widget.s.ajustes.proveedor, archivo: archivo?.$2, archivoNombre: archivo?.$1);
+        foto: foto, proveedor: widget.s.ajustes.proveedor, archivos: archivos);
     _trabajo = id;
     await for (final ev in eventos) {
       if (!mounted) return;
@@ -217,28 +218,41 @@ class _ChatPantallaState extends State<ChatPantalla> {
     setState(() => _foto = bytes);
   }
 
+  static const _maxArchivos = 10, _maxUno = 10 * 1024 * 1024, _maxTotal = 30 * 1024 * 1024;
+
+  /// Uno o varios archivos a la vez. Una sola foto va como foto (el modelo la ve); varios archivos, fotos
+  /// incluidas, van juntos para que el asistente diga que es cada uno y como se relaciona con tu vida.
   Future<void> _adjuntar() async {
     final r = await FilePicker.platform.pickFiles(
         type: FileType.custom,
-        allowedExtensions: const ['pdf', 'docx', 'xlsx', 'txt', 'csv', 'md', 'jpg', 'jpeg', 'png'],
+        allowedExtensions: const ['pdf', 'docx', 'xlsx', 'txt', 'csv', 'md', 'jpg', 'jpeg', 'png', 'webp'],
+        allowMultiple: true,
         withData: true);
-    final f = (r == null || r.files.isEmpty) ? null : r.files.first;
-    if (f == null || f.bytes == null) return;
-    if (f.bytes!.length > 10 * 1024 * 1024) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('El archivo es muy grande (maximo 10 MB)')));
-      }
+    if (r == null || r.files.isEmpty) return;
+    final elegidos = r.files.where((f) => f.bytes != null).toList();
+    const fotos = ['jpg', 'jpeg', 'png', 'webp'];
+    if (elegidos.length == 1 && _archivos.isEmpty && fotos.contains((elegidos.first.extension ?? '').toLowerCase())) {
+      setState(() => _foto = elegidos.first.bytes);
       return;
     }
-    final ext = (f.extension ?? '').toLowerCase();
+    final fuera = <String>[];
+    var total = _archivos.fold<int>(0, (s, a) => s + a.$2.length);
     setState(() {
-      if (['jpg', 'jpeg', 'png'].contains(ext)) {
-        _foto = f.bytes;
-      } else {
-        _archivo = (f.name, f.bytes!);
+      for (final f in elegidos) {
+        final n = f.bytes!.length;
+        if (_archivos.length >= _maxArchivos || n > _maxUno || total + n > _maxTotal) {
+          fuera.add(f.name);
+          continue;
+        }
+        _archivos.add((f.name, f.bytes!));
+        total += n;
       }
     });
+    if (fuera.isNotEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('No agregue ${fuera.length} (maximo 10 archivos, 10 MB cada uno y 30 MB en total): '
+              '${fuera.join(', ')}')));
+    }
   }
 
   /// Texto de la respuesta con botones para abrir los PDF/Word que creo ("📄 nombre.pdf").
@@ -415,14 +429,18 @@ class _ChatPantallaState extends State<ChatPantalla> {
                 itemBuilder: (_, i) => _burbuja(_mensajes[i]),
               ),
       ),
-      if (_archivo != null)
+      if (_archivos.isNotEmpty)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(children: [
-            const Icon(Icons.attach_file, size: 20),
-            const SizedBox(width: 6),
-            Expanded(child: Text(_archivo!.$1, overflow: TextOverflow.ellipsis)),
-            IconButton(onPressed: () => setState(() => _archivo = null), icon: const Icon(Icons.close)),
+          child: Wrap(spacing: 6, runSpacing: 2, children: [
+            for (final a in _archivos)
+              InputChip(
+                avatar: const Icon(Icons.attach_file, size: 18),
+                label: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 160),
+                    child: Text(a.$1, overflow: TextOverflow.ellipsis)),
+                onDeleted: () => setState(() => _archivos.remove(a)),
+              ),
           ]),
         ),
       if (_foto != null)

@@ -46,6 +46,7 @@ INCOMPLETA = re.compile(r"(\b(y|o|pero|que|de|del|el|la|los|las|un|una|en|con|pa
 VERSION = "1.0.0"
 REDES_TAILSCALE = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
 MAX_AUDIO = 16000 * 2 * 120  # 2 minutos de PCM
+MAX_ARCHIVOS = 10  # archivos que se leen de una vez (la app manda hasta 10, 30 MB en total)
 
 
 def ip_permitida(ip: str, acceso: str) -> bool:
@@ -905,7 +906,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                     await enviar({"t": "pensando", "id": id_})
 
         async def atender(id_: str, pregunta: str, foto: bytes | None, origen: str, prov: str | None,
-                          voz: bool = False, archivo: tuple[str, bytes] | None = None):
+                          voz: bool = False, archivos: list[tuple[str, bytes]] | None = None):
             # con voz=True la PC tambien habla: cada frase se sintetiza (Kokoro) apenas se completa
             # y se manda como audio; al final llega "audio_fin".
             cola: asyncio.Queue | None = asyncio.Queue() if voz else None
@@ -936,13 +937,13 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
             frases = Frases()
             try:
                 adjunto = None
-                if archivo is not None:  # PDF, Word, Excel, texto: se guarda y se lee (en otro hilo)
-                    nombre_a, datos_a = archivo
-                    await asyncio.to_thread(guardar_adjunto, nombre_a, datos_a)
-                    texto_a, imagen_a = await asyncio.to_thread(documentos.leer, nombre_a, datos_a)
-                    if imagen_a and not texto_a.strip() and not foto:
-                        foto = imagen_a  # escaneado o foto: el modelo lo "ve"
-                    adjunto = {"nombre": nombre_a, "texto": texto_a}
+                if archivos:  # PDF, Word, Excel, texto, fotos (uno o varios): se guardan y se leen
+                    for nombre_a, datos_a in archivos:
+                        await asyncio.to_thread(guardar_adjunto, nombre_a, datos_a)
+                    if len(archivos) > 1:
+                        await enviar({"t": "delta", "id": id_, "texto": f"Leo tus {len(archivos)} archivos… "})
+                    adjunto, foto_a = await estado.asistente.preparar_archivos(archivos, origen)
+                    foto = foto or foto_a
                 async for ev in estado.asistente.responder(pregunta, foto, origen, prov, adjunto):
                     if ev.get("t") == "fin":
                         log.info("[respuesta] %s %s %s ms", ev.get("proveedor"), ev.get("auto") or "", ev.get("ms"))
@@ -1008,13 +1009,17 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                 if t == "pregunta":
                     log.info("[pregunta] %s %s: %s", ip, d.get("origen", "telefono"),
                              str(d.get("texto", ""))[:80].replace("\n", " "))
-                    archivo = None
-                    if d.get("archivo"):
-                        archivo = (Path(str(d.get("archivo_nombre") or "archivo")).name[:120],
-                                   base64.b64decode(d["archivo"]))
+                    archivos = []
+                    if d.get("archivo"):  # un solo archivo (apps viejas)
+                        archivos.append((Path(str(d.get("archivo_nombre") or "archivo")).name[:120],
+                                         base64.b64decode(d["archivo"])))
+                    for a in (d.get("archivos") or [])[:MAX_ARCHIVOS]:  # varios a la vez
+                        if isinstance(a, dict) and a.get("datos"):
+                            archivos.append((Path(str(a.get("nombre") or "archivo")).name[:120],
+                                             base64.b64decode(a["datos"])))
                     trabajos[id_] = asyncio.create_task(
                         atender(id_, d.get("texto", ""), foto, d.get("origen", "telefono"), d.get("proveedor"),
-                                bool(d.get("voz")) and estado.habla.disponible, archivo))
+                                bool(d.get("voz")) and estado.habla.disponible, archivos))
                     asyncio.create_task(latido(id_))
                 elif t == "audio_inicio":
                     estado.asistente.ocupado(d.get("origen", "halo"))  # empezaste a hablar: pausa el fondo
