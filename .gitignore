@@ -6,3 +6,4 @@ app/.dart_tool/
 app/.flutter-plugins*
 *.jks
 llave-firma/
+*.egg-info/

@@ -48,6 +48,54 @@ class ErrorProveedor(Exception):
     pass
 
 
+# Cupo por minuto que anuncian las APIs (Groq, OpenAI) en cada respuesta: tokens que quedan y cuando se
+# renueva. Si la siguiente pregunta no cabe, ni se envia: se espera unos segundos o se pasa a otro modelo,
+# en vez de gastar un viaje para recibir un 429.
+_CUPO: dict[str, tuple[int, float]] = {}  # url|modelo -> (tokens que quedan, momento en que se renueva)
+
+
+def _segundos_reinicio(t: str | None) -> float | None:
+    """'7.66s', '2m59.5s', '1h2m3s', '450ms' -> segundos."""
+    if not t:
+        return None
+    import re
+    partes = re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", t.strip().lower())
+    if not partes or "".join(n + u for n, u in partes) != t.strip().lower().replace(" ", ""):
+        return None
+    return sum(float(n) * {"ms": 0.001, "s": 1, "m": 60, "h": 3600}[u] for n, u in partes)
+
+
+def anotar_cupo(clave: str, cabeceras) -> None:
+    try:
+        quedan = int(float(cabeceras.get("x-ratelimit-remaining-tokens")))
+    except (TypeError, ValueError):
+        return
+    seg = _segundos_reinicio(cabeceras.get("x-ratelimit-reset-tokens"))
+    if seg is not None:
+        _CUPO[clave] = (quedan, time.monotonic() + seg)
+
+
+def espera_por_cupo(clave: str, necesarios: int) -> float:
+    """Segundos que hay que esperar para que quepan `necesarios` tokens (0 si caben ya o no se sabe)."""
+    quedan, hasta = _CUPO.get(clave, (None, 0.0))
+    falta = hasta - time.monotonic()
+    if quedan is None or falta <= 0:
+        return 0.0
+    return falta if quedan < necesarios else 0.0
+
+
+def _tokens_aprox(cuerpo: dict) -> int:
+    """Lo que el servicio cuenta contra el cupo: el texto enviado (~3.5 caracteres por token) mas la respuesta."""
+    sin_fotos = json.dumps(cuerpo.get("messages", []), ensure_ascii=False)
+    sin_fotos = __import__("re").sub(r"data:image/[^\"]+", "", sin_fotos)
+    return int(len(sin_fotos) / 3.5 + len(json.dumps(cuerpo.get("tools", []))) / 3.5) + int(cuerpo.get("max_tokens", 0))
+
+
+_GEMINI = "generativelanguage.googleapis.com"
+# Firma de razonamiento de reserva que Google documenta para cuando la original no llego
+_FIRMA_RESERVA = {"google": {"thought_signature": "skip_thought_signature_validator"}}
+
+
 async def responder(p: dict, mensajes: list[dict], foto: bytes | None, max_tokens: int,
                     temperatura: float, herramientas=None) -> AsyncIterator[str | dict]:
     """mensajes: [{"role": "system"|"user"|"assistant", "content": str}]
@@ -273,11 +321,20 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
             cuerpo["reasoning_effort"] = razonamiento  # Gemini: piensa poco = responde antes
         if esquemas and ronda < 3:
             cuerpo["tools"] = esquemas
+        clave = f"{url}|{p['modelo']}"
+        if (espera := espera_por_cupo(clave, _tokens_aprox(cuerpo))) > 0:
+            if ronda and espera <= 8:  # a mitad de usar herramientas: unos segundos y se sigue
+                await asyncio.sleep(espera)
+            else:  # mismo mensaje que el servicio: el asistente espera un poco o pasa al siguiente modelo
+                raise ErrorProveedor(f"{p.get('nombre', 'API')} 429: rate limit (cupo por minuto); "
+                                     f"try again in {espera:.1f}s")
         limpiar = _SinPensamiento()
         marcas = _SinMarcas()
         texto: list[str] = []
         llamadas: dict[int, dict] = {}
+        firma_suelta = None  # Gemini a veces manda la firma en el trozo de texto, no en la llamada
         async with _http.stream("POST", url, json=cuerpo, headers=headers, timeout=_NUBE) as r:
+            anotar_cupo(clave, r.headers)
             if r.status_code >= 400:
                 error = (await r.aread()).decode()[:300]
                 if razonamiento and r.status_code == 400 and "reasoning" in error.lower():
@@ -296,6 +353,8 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
                     continue
                 for ch in d.get("choices") or []:
                     delta = ch.get("delta") or {}
+                    if delta.get("extra_content"):
+                        firma_suelta = delta["extra_content"]
                     for tc in delta.get("tool_calls") or []:  # llegan por partes: se juntan por indice
                         c = llamadas.setdefault(tc.get("index", len(llamadas)),
                                                 {"id": "", "nombre": "", "args": ""})
@@ -317,6 +376,9 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
         lista = [llamadas[k] for k in sorted(llamadas)][:3]
         for i, c in enumerate(lista):
             c["id"] = c["id"] or f"llamada_{ronda}_{i}"
+        if _GEMINI in url and not lista[0].get("extra"):
+            # Gemini exige la firma en la primera llamada de cada paso; sin ella contesta 400
+            lista[0]["extra"] = firma_suelta or _FIRMA_RESERVA
         msgs.append({"role": "assistant", "content": "".join(texto) or None, "tool_calls": [
             {"id": c["id"], "type": "function", "function": {"name": c["nombre"], "arguments": c["args"] or "{}"},
              **({"extra_content": c["extra"]} if c.get("extra") else {})}
