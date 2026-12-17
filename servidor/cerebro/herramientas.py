@@ -25,7 +25,7 @@ from email.message import EmailMessage
 
 import httpx
 
-from .discord_bot import ErrorDiscord
+from .discord_web import ErrorDiscord
 from .google_cuenta import CuentaGoogle, ErrorGoogle
 
 log = logging.getLogger("cerebro")
@@ -118,20 +118,23 @@ GOOGLE = [
 ]
 
 DISCORD = [
-    _f("discord_canales", "Lista los servidores y canales de Discord donde esta el bot del usuario. El bot SOLO "
-       "puede leer esos servidores; si el usuario habla de otro servidor (una comunidad donde el no es admin), "
-       "dile claro que el bot no esta ahi.", {}, []),
-    _f("discord_buscar", "Busca en el historial de Discord (meses atras) mensajes que mencionen algo. Usala para "
-       "'¿se ha dicho algo de X?', '¿quien dijo Y?', '¿cuando...?'. Pasa varias palabras o sinonimos separados por "
-       "coma (en espanol e ingles si aplica).",
-       {"texto": {"type": "string", "description": "palabras o frases separadas por coma, p. ej. 'envio, shipping, llegan'"},
-        "servidor": {"type": "string", "description": "nombre del servidor (opcional)"},
-        "dias": {"type": "integer", "description": "cuantos dias atras (por defecto 180)"}}, ["texto"]),
-    _f("discord_leer", "Lee los ultimos mensajes de un canal de Discord (por nombre del canal o del servidor).",
+    _f("discord_servidores", "Lista los servidores de Discord del usuario (su cuenta, en Discord Web de su PC, solo "
+       "lectura), con sus menciones sin leer. Con 'servidor' lista los canales de ese servidor.",
+       {"servidor": {"type": "string", "description": "nombre del servidor para ver sus canales (opcional)"}}, []),
+    _f("discord_buscar", "Busca en Discord con el buscador de Discord (todo el historial), del mas nuevo al mas "
+       "viejo. Para 'lo ultimo que dijo X' pasa autor. Para '¿se ha dicho algo de X?' pasa texto con 1-3 palabras "
+       "clave en el idioma del servidor (casi siempre ingles). Se puede combinar autor y texto. Para investigar, "
+       "pide mas mensajes (cantidad hasta 100) o limita por dias. Pasa el servidor si se deduce de la pregunta "
+       "(p. ej. los lentes Halo son de Brilliant Labs): buscar en todos tarda mas.",
+       {"autor": {"type": "string", "description": "nombre de quien escribio, p. ej. vendedor (opcional)"},
+        "texto": {"type": "string", "description": "palabras a buscar (opcional si hay autor)"},
+        "servidor": {"type": "string", "description": "nombre del servidor (opcional; sin el, busca en todos)"},
+        "cantidad": {"type": "integer", "description": "cuantos mensajes traer, 25 a 100 (por defecto 25)"},
+        "dias": {"type": "integer", "description": "solo los de los ultimos N dias (opcional)"}}, []),
+    _f("discord_leer", "Lee los ultimos mensajes de un canal de Discord.",
        {"canal": {"type": "string", "description": "nombre del canal, p. ej. general"},
-        "cantidad": {"type": "integer", "description": "cuantos mensajes (por defecto 15)"}}, ["canal"]),
-    _f("discord_enviar", "Escribe un mensaje en un canal de Discord. Siempre pide confirmacion antes.",
-       {"canal": {"type": "string"}, "texto": {"type": "string"}}, ["canal", "texto"]),
+        "servidor": {"type": "string", "description": "nombre del servidor (recomendado)"},
+        "cantidad": {"type": "integer", "description": "cuantos mensajes (por defecto 20)"}}, ["canal"]),
 ]
 
 WHATSAPP = [
@@ -187,7 +190,7 @@ FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar":
           "tareas_ver": "Reviso tus tareas. ", "contactos_buscar": "Busco el contacto. ",
           "mensajes_leer": "Reviso tus mensajes. ", "navegar": "", "mensaje_enviar": "", "llamar": "",
           "gmail_enviar": "", "recordatorio_crear": "",
-          "discord_buscar": "Busco en Discord. ", "discord_leer": "Reviso Discord. ", "discord_canales": "",
+          "discord_buscar": "Busco en Discord. ", "discord_leer": "Reviso Discord. ", "discord_servidores": "",
           "whatsapp_chats": "Reviso tu WhatsApp. ", "whatsapp_leer": "Leo el chat. "}
 
 # preguntas que claramente necesitan tus cuentas (se atienden con un modelo que usa herramientas)
@@ -295,7 +298,8 @@ class Herramientas:
             fn = getattr(self, "_" + nombre, None)
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
-            plazo = {"gmail_adjuntos": 90, "discord_buscar": 50, "whatsapp_leer": 40}.get(nombre, 25)
+            plazo = {"gmail_adjuntos": 90, "discord_buscar": 50, "discord_leer": 40, "discord_servidores": 40,
+                     "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
         except ErrorGoogle as e:
             return f"No se pudo: {e}"
@@ -308,16 +312,20 @@ class Herramientas:
         except Exception as e:
             return f"Error en {nombre}: {e.__class__.__name__}: {e}"
 
-    # ------------------------------------------------------------------ Discord (bot oficial)
-    async def _discord_canales(self, **_) -> str:
-        return "Servidores y canales de Discord donde esta tu bot:\n" + await self.discord.resumen_canales()
+    # ------------------------------------------------------------------ Discord (tu cuenta, solo lectura)
+    async def _discord_servidores(self, servidor: str = "", **_) -> str:
+        if servidor:
+            return EXTERNO + await self.discord.resumen_canales(servidor)
+        return "Tus servidores de Discord:\n" + await self.discord.resumen()
 
-    async def _discord_leer(self, canal: str, cantidad: int = 15, **_) -> str:
-        return EXTERNO + await self.discord.leer(canal, cantidad)
+    async def _discord_leer(self, canal: str, servidor: str = "", cantidad: int = 20, **_) -> str:
+        return EXTERNO + await self.discord.leer(canal, servidor, max(1, min(int(cantidad or 20), 50)))
 
-    async def _discord_buscar(self, texto: str = "", servidor: str | None = None, dias: int = 180, **_) -> str:
-        texto = texto or palabras_clave(self.pregunta)
-        return EXTERNO + await self.discord.buscar(texto, servidor, int(dias or 365))
+    async def _discord_buscar(self, texto: str = "", autor: str = "", servidor: str = "", cantidad: int = 25,
+                              dias: int = 0, **_) -> str:
+        if not texto and not autor:
+            texto = palabras_clave(self.pregunta)
+        return EXTERNO + await self.discord.buscar(texto, autor, servidor, int(cantidad or 25), int(dias or 0))
 
     # ------------------------------------------------------------------ WhatsApp (navegador propio de la PC)
     async def _whatsapp_chats(self, sin_leer: bool = False, cantidad: int = 15, **_) -> str:
@@ -327,11 +335,6 @@ class Herramientas:
     async def _whatsapp_leer(self, chat: str, cantidad: int = 30, **_) -> str:
         from .whatsapp import formatear_mensajes
         return EXTERNO + formatear_mensajes(await self.whatsapp.leer(chat, max(1, min(int(cantidad or 30), 60))))
-
-    async def _discord_enviar(self, canal: str, texto: str, **_) -> str:
-        c = await self.discord.buscar_canal(canal)  # falla ya si el canal no existe
-        return self._pedir_confirmacion(f"Mando en Discord, en #{c['nombre']} ({c['servidor']}): \"{texto}\"",
-                                        lambda: self.discord.enviar(c, texto))
 
     # ------------------------------------------------------------------ internet
     async def _buscar_web(self, consulta: str, **_) -> str:

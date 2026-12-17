@@ -29,7 +29,7 @@ from .herramientas import Herramientas
 from .celular_agente import AgenteCelular
 from .proactivo import Proactivo
 from .telefono import Telefono
-from .discord_bot import Discord
+from .discord_web import DiscordWeb
 from .whatsapp import ErrorWhatsApp, WhatsApp
 from .config import Config
 from .embeddings import Embeddings
@@ -62,11 +62,11 @@ class Estado:
         self.mem = Memoria(cfg.carpeta, self.emb, int(cfg["memoria"].get("lado_foto", 1024)))
         self.google = CuentaGoogle(cfg.carpeta)
         self.telefono = Telefono()
-        self.discord = Discord(cfg)
+        self.whatsapp = WhatsApp(cfg)
+        self.discord = DiscordWeb(cfg, self.whatsapp)  # tu Discord, en otra pestana del mismo navegador oculto
         self.herramientas = Herramientas(cfg, self.google, self.telefono, self.discord)
         self.asistente = Asistente(cfg, self.mem, self.herramientas)
         self.proactivo = Proactivo(self)
-        self.whatsapp = WhatsApp(cfg)
         self.asistente.whatsapp = self.whatsapp
         self.herramientas.whatsapp = self.whatsapp  # el modelo tambien puede leer chats por su cuenta
         self.asistente.agente_celular = AgenteCelular(self)
@@ -122,6 +122,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         for intento in range(4):
             try:
                 await estado.whatsapp.iniciar()
+                if estado.discord.configurado:
+                    await estado.discord.iniciar()
                 return
             except Exception as e:
                 estado.whatsapp.ultimo_error = str(e)
@@ -157,11 +159,14 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(estado.proactivo.programar()),
                       asyncio.create_task(version_app.programar(cfg, estado.avisar)),
                       asyncio.create_task(Guardian(cfg).programar())]  # si Ollama se cae, lo levanta
-            if estado.whatsapp.conf["activo"]:  # tu WhatsApp vinculado: el navegador propio arranca solo
+            if estado.whatsapp.conf["activo"] or estado.discord.configurado:
+                # tu WhatsApp y/o tu Discord vinculados: el navegador propio arranca solo
                 tareas.append(asyncio.create_task(_whatsapp_arrancar()))
         yield
         for t in tareas:
             t.cancel()
+        with contextlib.suppress(Exception):
+            await estado.discord.apagar()
         with contextlib.suppress(Exception):
             await estado.whatsapp.apagar()
         await estado.asistente.terminar()
@@ -185,7 +190,9 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             request.url.path in ("/vincular", "/vincular/datos", "/google", "/google/cliente", "/google/conectar", "/google/callback",
                                  "/google/desconectar", "/whatsapp", "/whatsapp/qr.png", "/whatsapp/estado",
                                  "/whatsapp/iniciar", "/whatsapp/codigo", "/whatsapp/pantalla.jpg",
-                                 "/whatsapp/diagnostico", "/discord", "/discord/token", "/discord/estado")
+                                 "/whatsapp/diagnostico", "/discord", "/discord/iniciar", "/discord/estado",
+                                 "/discord/qr.png", "/discord/pantalla.jpg", "/discord/diagnostico",
+                                 "/discord/probar")
                              and ip in ("127.0.0.1", "::1", "testclient")) or (
             # enlaces de un solo uso (10 min) para bajar/subir la memoria desde el navegador del telefono
             request.url.path.startswith("/memoria/x/")) or (
@@ -356,53 +363,67 @@ async function ver(){try{const r=await fetch('/whatsapp/estado').then(r=>r.json(
 fetch('/whatsapp/iniciar',{method:'POST'}).then(()=>ver());
 </script></body></html>""")
 
-    # ------------------------------------------------------------------ Discord (bot oficial)
-    # Pagina solo para esta PC: aqui se pega el token del bot (lo pega el usuario; se guarda solo en la PC).
+    # ------------------------------------------------------------------ Discord (tu cuenta, en el navegador oculto)
     @app.get("/discord", response_class=HTMLResponse)
     async def discord_pagina():
-        return HTMLResponse("""<!doctype html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Halo - Discord</title>
+        return HTMLResponse("""<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Halo Stack - Discord</title>
 <style>body{font-family:system-ui,sans-serif;background:#111;color:#eee;max-width:640px;margin:40px auto;padding:0 16px}
-input{width:100%;padding:10px;font-size:15px;background:#222;color:#eee;border:1px solid #444;border-radius:8px}
-button{margin-top:10px;padding:10px 18px;font-size:15px;border:0;border-radius:8px;background:#5865f2;color:#fff;cursor:pointer}
-a{color:#8ea1ff}.ok{color:#7c7}.mal{color:#f77}</style></head><body>
-<h2>Discord para tu asistente</h2>
-<p>Pega aqui el token de tu bot (Discord Developer Portal &gt; tu aplicacion &gt; Bot &gt; Reset Token &gt; Copy).
-Se guarda solo en esta PC.</p>
-<input id="t" type="password" placeholder="Token del bot" autocomplete="off">
-<button onclick="guardar()">Guardar</button>
-<div id="e" style="margin-top:20px">Revisando...</div>
+img{background:#fff;padding:12px;border-radius:8px}.ok{color:#5f5}</style></head><body><h2>Discord para Halo Stack</h2>
+<p>Tu Discord se abre en el navegador oculto del asistente (el mismo de WhatsApp), solo para leer.</p>
+<p>En tu telefono: <b>Discord &gt; tu perfil &gt; Ajustes &gt; Escanear codigo QR</b> y escanea este codigo.</p>
+<div id="e">Abriendo Discord...</div><div id="q"></div>
 <script>
-async function guardar(){const t=document.getElementById('t').value.trim();if(!t)return;
- const r=await fetch('/discord/token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:t})}).then(r=>r.json());
- document.getElementById('t').value='';
- if(!r.ok){document.getElementById('e').innerHTML='<span class="mal">No se guardo: '+esc(r.error||'token no valido')+'</span>';return;}
- ver();}
-function esc(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
-async function ver(){const r=await fetch('/discord/estado').then(r=>r.json());const e=document.getElementById('e');
- if(!r.conectado){e.innerHTML='<span class="mal">Sin conectar</span>'+(r.error?' - '+esc(r.error):'');return;}
- e.innerHTML='<p class="ok">Conectado como bot <b>'+esc(r.bot)+'</b></p>'+
-  '<p>Servidores donde esta: '+(r.servidores.length?esc(r.servidores.join(', ')):'ninguno todavia')+'</p>'+
-  '<p><a href="'+r.invitar+'" target="_blank">Agregar el bot a un servidor</a></p>';}
-ver();
+async function ver(){try{const r=await fetch('/discord/estado').then(r=>r.json());const e=document.getElementById('e');
+ if(r.estado==='vinculado'){e.innerHTML='<b class=ok>Listo: tu Discord quedo vinculado al asistente.</b>';document.getElementById('q').innerHTML='';return;}
+ if(r.estado==='esperando_qr'){e.textContent='Escanea este codigo (se renueva solo):';document.getElementById('q').innerHTML='<img src="/discord/qr.png?'+Date.now()+'">';}
+ else{e.textContent='Cargando... '+(r.detalle||r.error||'');}}catch(x){}
+ setTimeout(ver,4000);}
+fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
 </script></body></html>""")
 
-    @app.post("/discord/token")
-    async def discord_token(datos: dict):
-        token = str(datos.get("token", "")).strip()
-        anterior = estado.discord.conf.get("token", "")
-        estado.discord.conf["token"] = token
-        estado.discord._yo = None
-        estado.discord._canales = None
-        estado.discord._servidores = None
-        estado.discord._invitar = None
-        e = await estado.discord.estado()
-        if not e.get("conectado"):
-            estado.discord.conf["token"] = anterior  # token malo: se queda el de antes
-            return {"ok": False, "error": e.get("error", "token no valido")}
+    @app.post("/discord/iniciar")
+    async def discord_iniciar():
+        try:
+            await estado.discord.iniciar()
+        except Exception as e:
+            estado.discord.ultimo_error = str(e)
+            return {"ok": False, "error": str(e)[:300]}
+        d = cfg.datos.setdefault("discord", {})
+        d.pop("token", None)  # el bot de antes ya no se usa
+        d["activo"] = True  # desde ahora arranca solo con la PC
         cfg.guardar()
-        log.info("[discord] conectado como bot %s", e.get("bot"))
         return {"ok": True}
+
+    @app.get("/discord/estado")
+    async def discord_estado():
+        return await estado.discord.estado()
+
+    @app.get("/discord/qr.png")
+    async def discord_qr():
+        img = await estado.discord.qr()
+        if not img:
+            raise HTTPException(404, "no hay codigo QR (ya vinculado o cargando)")
+        return Response(img, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.get("/discord/pantalla.jpg")
+    async def discord_pantalla():
+        return Response(await estado.discord.pantalla(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/discord/diagnostico")
+    async def discord_diagnostico():
+        return await estado.discord.diagnostico()
+
+    @app.get("/discord/probar")
+    async def discord_probar(autor: str = "", texto: str = "", servidor: str = "", canal: str = ""):
+        """Solo para probar desde esta PC lo mismo que usa el asistente."""
+        try:
+            if canal:
+                return {"texto": await estado.discord.leer(canal, servidor)}
+            if autor or texto:
+                return {"texto": await estado.discord.buscar(texto, autor, servidor)}
+            return {"texto": await estado.discord.resumen()}
+        except Exception as e:
+            return {"error": f"{e.__class__.__name__}: {e}"}
 
     # ------------------------------------------------------------------ herramientas para tu Claude Pro (MCP)
     def _solo_esta_pc(request: Request):
@@ -420,10 +441,6 @@ ver();
         nombre = str(datos.get("nombre", ""))
         log.info("[herramienta] claude_pro usa %s", nombre)
         return {"texto": await estado.herramientas.ejecutar(nombre, datos.get("args") or {})}
-
-    @app.get("/discord/estado")
-    async def discord_estado():
-        return await estado.discord.estado()
 
     @app.post("/whatsapp/iniciar")
     async def whatsapp_iniciar():

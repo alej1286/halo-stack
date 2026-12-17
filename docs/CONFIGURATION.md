@@ -77,7 +77,7 @@ Proactive alerts. All optional.
 | `hora_habitos` | `"03:30"` | When to learn habits (`GET /asistente/habitos` shows them, `POST` learns now) |
 | `consulta` | `in:inbox newer_than:2d -category:promotions -category:social -category:forums` | Gmail search used to find new mail |
 | `vigilar_whatsapp` | `true` | Alert about important unread WhatsApp chats (reads previews only) |
-| `vigilar_discord` | `true` | Alert about important new Discord messages in the bot's servers |
+| `vigilar_discord` | `true` | Alert about new Discord mentions of you |
 | `horas_tranquilas` | `"22:30-07:00"` | Quiet hours: only urgent alerts; the rest wait (empty string = no quiet hours) |
 | `max_avisos_hora` | `4` | At most this many alerts per hour; extra ones are delivered together later |
 
@@ -133,4 +133,4 @@ The browser profile (your linked session) is stored in `HaloStack\whatsapp`. To 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `token` | `""` | Token of your Discord bot. Set it from `http://127.0.0.1:8765/discord` on the PC (it is checked before saving and never sent to the app) |
+| `activo` | `false` | Your Discord account is linked in the hidden browser (set by `http://127.0.0.1:8765/discord` on the PC); the tab opens by itself when the PC starts |

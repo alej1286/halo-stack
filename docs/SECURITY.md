@@ -27,7 +27,7 @@
 | Google Gemini | When Gemini answers (automatic mode: email/Drive tasks, current events, hard questions, photos) | The question, the relevant memories and recent conversation, tool results. **On the free tier Google may use this data to improve its products** |
 | Groq | When Groq answers (automatic mode: normal questions, fallback) | Same as above |
 | Anthropic (Claude Pro / API) | When Claude answers (automatic mode: complex and heavy questions) | Same as above |
-| Discord | When you ask about Discord | Channel names and the messages the bot reads or sends; the bot token stays on the PC |
+| Discord | When you ask about Discord | Server and channel names and the messages the assistant reads; your Discord session stays in the PC's hidden browser |
 | Microsoft (Edge neural voices) | In calls, when a Microsoft voice is selected (the default) | The text the assistant speaks. Choose a Kokoro voice to keep it on the PC |
 | Search engine (DuckDuckGo / Brave) | Web searches | The search query |
 | Google APIs | When you use Gmail/Calendar/Drive/Tasks/Contacts tools | API calls on your behalf |

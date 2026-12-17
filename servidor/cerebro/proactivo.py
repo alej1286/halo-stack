@@ -349,7 +349,7 @@ class Proactivo:
         dc = getattr(self.e, "discord", None)
         if c.get("vigilar_discord") and dc is not None and dc.configurado:
             try:
-                nuevos += await dc.nuevos(self.datos.setdefault("dc_vistos", {}))
+                nuevos += await dc.nuevos(self.datos.setdefault("dc_menciones", {}))
             except Exception as ex:
                 log.info("[proactivo] discord: %s", str(ex)[:200])
         return nuevos
