@@ -1,4 +1,5 @@
 """WhatsApp en la PC: un navegador propio del asistente (oculto) con tu WhatsApp Web vinculado.
+(Discord Web usa este mismo navegador, en otra pestana: ver discord_web.py.)
 
 - Usa WhatsApp Web oficial en Chrome, con su propia sesion guardada en ~/HaloStack/whatsapp.
 - Lo maneja leyendo la pagina y haciendo clics como una persona; no toca el codigo interno de WhatsApp.
@@ -159,6 +160,12 @@ class WhatsApp:
             self.pagina = self._ctx.pages[0] if self._ctx.pages else await self._ctx.new_page()
             await self.pagina.goto(URL, wait_until="domcontentloaded", timeout=60000)
             log.info("[whatsapp] navegador listo")
+
+    async def contexto(self):
+        """El navegador oculto ya abierto (lo comparte Discord: es una pestana mas del mismo "Opera")."""
+        if self._ctx is None or self.pagina is None or self.pagina.is_closed():
+            await self.iniciar()
+        return self._ctx
 
     async def apagar(self):
         async with self._lock:

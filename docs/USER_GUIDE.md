@@ -98,7 +98,7 @@ time (about a minute) and afterwards only when it changes.
   talking, stays quiet from 22:30 to 07:00 (only urgent things get through; the rest appears in the morning
   summary), sends at most 4 alerts per hour (the rest come together later), never repeats an alert and
   joins several alerts into one. It also watches **WhatsApp** (only the previews of unread chats, so
-  nothing is marked as read) and **Discord** (new messages in the bot's servers) and only alerts when
+  nothing is marked as read) and **Discord** (new mentions of you in your servers) and only alerts when
   someone needs something from you, there is a deadline, a payment, an appointment or something you were
   waiting for.
 - **Alerts (proactive):** every 10 minutes the PC checks new mail (not promotions or social). Important mail — something you were expecting, a bill, a payment, a delivery, an appointment, a deadline — becomes an alert in the chat and in the phone notification; its attachments are saved to *Halo Temporal*. About 30 minutes before each calendar event you get a reminder (with the place). Every morning (07:30 by default) you get a summary of your calendar, tasks (overdue ones marked ⚠️) and unread mail, built only from real data, plus up to 3 suggestions for the day. Alerts arrive as their own phone notification with sound. Attachments in *Halo Temporal* older than 30 days go to the Drive trash (recoverable there for 30 days).
@@ -108,12 +108,22 @@ time (about a minute) and afterwards only when it changes.
 - **Contacts:** look up phone numbers and emails.
 
 
-## Discord (official bot)
+## Discord (your account, read only)
 
-The assistant reads and writes on Discord through your own **official bot**, which Discord allows and which does not put your personal account at risk. It only sees the servers you add it to; it cannot see your direct messages.
+The assistant reads **your own Discord account** through Discord Web, opened in a second tab of the same hidden
+browser it uses for WhatsApp (it shows up as "Opera"). It sees every server you are in, including communities
+where you are not an admin. It **only reads**: it never writes, reacts or marks anything.
 
-1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application (for example "Halo"), open **Bot**, turn on **Message Content Intent**, and press **Reset Token** > **Copy**.
-2. On the PC, open `http://127.0.0.1:8765/discord`, paste the token and press **Guardar**.
-3. On that page, press **Agregar el bot a un servidor** and choose your server.
+1. On the PC, open `http://127.0.0.1:8765/discord`.
+2. On your phone: **Discord > your profile > Settings > Scan QR Code**, and scan the code on that page.
 
-Then ask things like "¿Qué dicen en #general de Discord?" or "Escribe en el canal familia de Discord que llego a las 8". Writing always asks for your "sí" first.
+The session stays saved on the PC and the tab opens by itself when the PC starts.
+
+Ask things like "¿Qué fue lo último que escribió vendedor en Discord?", "¿Qué dicen en #general de Brilliant Labs?"
+or open questions such as "¿Vendedor prometió algo sobre los lentes que todavía no cumple?". For open questions the
+assistant investigates on its own: it searches that person's recent messages and the topic's keywords with
+Discord's own search, reads the recent conversation, and answers with dates, channels and short quotes, keeping
+what the messages say apart from its own conclusion.
+
+Discord's rules do not allow automating personal accounts, so there is a small risk for the account. To keep it
+low, the assistant browses like a person, slowly, and never sends anything.

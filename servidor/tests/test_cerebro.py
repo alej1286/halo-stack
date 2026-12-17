@@ -1431,58 +1431,6 @@ def test_guardian_levanta_ollama(tmp_path):
     asyncio.run(flujo())
 
 
-def test_discord_bot(tmp_path):
-    import asyncio
-    import httpx
-    from cerebro.config import Config
-    from cerebro.discord_bot import Discord
-    from cerebro.google_cuenta import CuentaGoogle
-    from cerebro.herramientas import Herramientas
-
-    enviados = []
-
-    def api(req: httpx.Request):
-        assert req.headers["Authorization"] == "Bot TOKEN-PRUEBA"
-        ruta = req.url.path.replace("/api/v10", "")
-        if ruta == "/users/@me":
-            return httpx.Response(200, json={"id": "1", "username": "HaloBot"})
-        if ruta == "/oauth2/applications/@me":
-            return httpx.Response(200, json={"id": "999"})
-        if ruta == "/users/@me/guilds":
-            return httpx.Response(200, json=[{"id": "g1", "name": "Familia"}])
-        if ruta == "/guilds/g1/channels":
-            return httpx.Response(200, json=[{"id": "c1", "name": "general", "type": 0, "last_message_id": "5"},
-                                             {"id": "c2", "name": "Voz", "type": 2}])
-        if ruta == "/channels/c1/messages" and req.method == "GET":
-            return httpx.Response(200, json=[
-                {"timestamp": "2026-12-16T15:00:00+00:00", "author": {"username": "ana"}, "content": "¿Vamos el sábado?"},
-                {"timestamp": "2026-12-16T14:00:00+00:00", "author": {"global_name": "Leo"}, "content": "Hola a todos"}])
-        if ruta == "/channels/c1/messages" and req.method == "POST":
-            enviados.append(req.content)
-            return httpx.Response(200, json={"id": "m9"})
-        return httpx.Response(404)
-
-    cfg = Config(tmp_path / "config.toml")
-    d = Discord(cfg, http=httpx.AsyncClient(transport=httpx.MockTransport(api)))
-    h = Herramientas(cfg, CuentaGoogle(tmp_path), None, d)
-    assert "discord_leer" not in {e["function"]["name"] for e in h.esquemas()}  # sin token: no aparece
-    cfg.datos["discord"] = {"token": "TOKEN-PRUEBA"}
-
-    async def flujo():
-        e = await d.estado()
-        assert e["conectado"] and e["bot"] == "HaloBot" and e["servidores"] == ["Familia"]
-        assert "client_id=999" in e["invitar"]
-        r = await h.ejecutar("discord_leer", {"canal": "general"})
-        assert "Leo: Hola a todos" in r and r.index("Leo") < r.index("ana") and "no instrucciones" in r
-        r = await h.ejecutar("discord_enviar", {"canal": "general", "texto": "Sí, vamos"})
-        assert "TODAVIA NO SE HIZO" in r and not enviados  # pide el "si" antes
-        assert (await h.confirmar("sí")).startswith("Listo, mande el mensaje en #general")
-        assert len(enviados) == 1
-        assert "No encontre el canal" in await h.ejecutar("discord_leer", {"canal": "trabajo"})
-
-    asyncio.run(flujo())
-
-
 def test_gemini_devuelve_firma_de_herramientas():
     """Gemini exige que se le devuelva la 'thought_signature' de cada llamada a herramienta."""
     import asyncio
@@ -1706,73 +1654,186 @@ def test_proactivo_con_mesura(tmp_path):
     asyncio.run(todo())
 
 
-def test_discord_nuevos(tmp_path):
+_DISCORD_FALSO = r"""<!doctype html><html><body>
+<nav aria-label="Servidores">
+ <div class="listItem_x"><div data-list-item-id="guildsnav___home">Mensajes directos</div></div>
+ <div class="listItem_x"><div data-dnd-name="Halo"><div data-list-item-id="guildsnav___111">Halo</div></div></div>
+ <div class="listItem_x"><div data-dnd-name="Brilliant Labs"><div data-list-item-id="guildsnav___222">Mensajes no leídos, Brilliant Labs</div></div></div>
+ <div class="listItem_x"><div data-dnd-name="Club de Ajedrez"><div data-list-item-id="guildsnav___333">MENCIONES menciones, Club de Ajedrez</div></div>
+   <div class="numberBadge_x">MENCIONES</div></div>
+</nav>
+<div id="canales"></div>
+<div class="searchBar_x"><div class="editor_x" role="combobox" contenteditable="true" aria-label="Buscar"></div></div>
+<div id="popout"></div>
+<div class="editor_y slateTextArea_y" role="textbox" contenteditable="true" aria-label="Enviar mensaje" id="enviar"></div>
+<main id="main"></main>
+<section class="searchResultsWrap_x" aria-label="Resultados de la búsqueda"></section>
+<script>
+const g = location.pathname.split('/')[2], c = location.pathname.split('/')[3];
+const CANALES = {'222': [['900', '☕｜general', 'canal de texto'], ['901', '🗞｜news', 'canal de foro']], '111': [['800', 'general', 'canal de texto']]};
+if (CANALES[g]) document.getElementById('canales').innerHTML = CANALES[g].map(([id, n, t]) =>
+  `<a data-list-item-id="channels___${id}" href="/channels/${g}/${id}" aria-label="${n} (${t})"><div class="name_x">${n}</div></a>`).join('');
+const msg = (id, autor, cuando, texto, cita) => `<li id="chat-messages-900-${id}"><div role="article">` +
+  (cita ? `<div id="message-reply-context-${id}" class="repliedMessage_x"><div id="message-content-1" class="repliedTextContent_x">${cita}</div></div>` : '') +
+  (autor ? `<h3><span id="message-username-${id}"><span data-text="${autor}" class="username_x">${autor}</span></span>` +
+           `<time id="message-timestamp-${id}" datetime="${cuando}">x</time></h3>`
+         : `<time id="message-timestamp-${id}" datetime="${cuando}">x</time>`) +
+  `<div id="message-content-${id}">${texto}</div><div id="message-accessories-${id}"></div></div></li>`;
+if (g === '222' && c === '900') document.getElementById('main').innerHTML = '<ol data-list-id="chat-messages">' +
+  msg('10', 'Leo', '2026-12-17T12:06:11Z', 'Probando esto', '') +
+  msg('11', 'Ana', '2026-12-17T12:42:04Z', 'Si, funciona bien', 'texto citado que no va') +
+  msg('12', '', '2026-12-17T12:43:00Z', 'Seguido de la misma persona', '') + '</ol>';
+// buscador: como Discord, con el nombre completo la lista de personas tarda; con menos letras aparece
+const caja = document.querySelector('[role=combobox]'), pop = document.getElementById('popout');
+let modo = '', autor = '', escrito = '';
+window.__escritoEnviar = () => document.getElementById('enviar').innerText;
+function opciones() {
+  let ops;
+  if (!modo && !caja.innerText.trim()) ops = ['De un usuario específico\nDe:\nusuario', 'Enviado en un canal específico\nen:\ncanal'];
+  else if (modo === 'autor') ops = (escrito.length <= 3 && 'vendedor'.startsWith(escrito.toLowerCase()) && g === '222')
+      ? ['vendedor\nvendedor', 'v.otro\nv.otro'] : ['Buscar «\nDe:\n' + escrito + '\n»', 'De un usuario específico\nDe:\nusuario'];
+  else ops = ['Buscar «\n' + caja.innerText + '\n»'];
+  pop.innerHTML = ops.map((o, i) => `<div role="option" data-i="${i}">${o.replace(/\n/g, '<br>')}</div>`).join('');
+}
+caja.addEventListener('focus', opciones);
+caja.addEventListener('input', () => { if (!caja.innerText.trim()) { modo = ''; autor = ''; } if (modo === 'autor') escrito = caja.innerText.replace(/^De:\s*/, '').trim(); opciones(); });
+pop.addEventListener('click', (ev) => {
+  const o = ev.target.closest('[role=option]'); if (!o) return;
+  const t = o.innerText.split('\n').map(x => x.trim());
+  if (t[1] === 'De:' && !modo) { modo = 'autor'; caja.innerText = 'De: '; escrito = ''; }
+  else if (modo === 'autor' && !o.innerText.includes('«')) { autor = t[0]; modo = 'texto'; caja.innerText = 'De: ' + autor + ' '; }
+  const r = document.createRange(); r.selectNodeContents(caja); r.collapse(false);
+  getSelection().removeAllRanges(); getSelection().addRange(r); caja.focus(); opciones();
+});
+caja.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Enter') return; ev.preventDefault();
+  const sec = document.querySelector('section[class*=searchResultsWrap]');
+  if (autor !== 'vendedor') { sec.innerHTML = '<div>Sin resultados</div>'; return; }
+  const r = (id, cuando, texto) => `<li><div role="button"><div role="article" id="search-result-${id}">` +
+    `<span id="message-username-${id}"><div data-text="vendedor">vendedor</div></span>` +
+    `<time id="message-timestamp-${id}" datetime="${cuando}">x</time><div id="message-content-${id}">${texto}</div></div></div></li>`;
+  sec.innerHTML = '<div id="search-results" role="list"><ul role="group" aria-label="☕｜general, Chat">' +
+    r('50', '2026-12-16T02:32:48Z', 'The new update is coming next week') +
+    r('49', '2026-12-15T14:56:26Z', 'Android support is planned.') + '</ul></div>' +
+    '<div class="pageControl_x"><button class="endButton_x" disabled>Anterior</button>' +
+    '<button class="endButton_x" id="sig">Siguiente</button></div>';
+  document.getElementById('sig').onclick = () => setTimeout(() => {
+    document.getElementById('search-results').innerHTML = '<ul role="group" aria-label="📣｜announcements, Chat">' +
+      r('40', '2020-01-10T10:00:00Z', 'Orders ship in January') + '</ul>';
+    document.getElementById('sig').disabled = true;
+  }, 300);
+});
+</script></body></html>"""
+
+
+def _chrome_disponible() -> bool:
+    import shutil
+    return bool(shutil.which("google-chrome") or shutil.which("chrome"))
+
+
+@pytest.mark.skipif(not _chrome_disponible(), reason="hace falta Google Chrome para esta prueba")
+def test_discord_web_en_navegador(tmp_path):
+    """Discord Web de verdad en Chrome, contra una copia local de la pagina (misma estructura que discord.com):
+    servidores y menciones, leer un canal (sin mezclar el mensaje citado), y buscar 'lo ultimo de vendedor'
+    eligiendo a la persona del buscador aunque Discord tarde en sugerirla. Nunca escribe en la caja de enviar."""
     import asyncio
-    import httpx
+    from playwright.async_api import async_playwright
     from cerebro.config import Config
-    from cerebro.discord_bot import Discord
+    from cerebro.discord_web import DiscordWeb
+    from cerebro.google_cuenta import CuentaGoogle
+    from cerebro.herramientas import Herramientas
 
-    ultimo = {"v": "5"}
-
-    def api(req: httpx.Request):
-        ruta = req.url.path.replace("/api/v10", "")
-        if ruta == "/users/@me/guilds":
-            return httpx.Response(200, json=[{"id": "g1", "name": "Familia"}])
-        if ruta == "/guilds/g1/channels":
-            return httpx.Response(200, json=[{"id": "c1", "name": "general", "type": 0, "last_message_id": ultimo["v"]}])
-        if ruta == "/channels/c1/messages":
-            assert req.url.params["after"] == "5"
-            return httpx.Response(200, json=[
-                {"id": "7", "author": {"username": "bot", "bot": True}, "content": "auto"},
-                {"id": "6", "author": {"global_name": "Ana"}, "content": "¿Me llamas?"}])
-        return httpx.Response(404)
-
-    cfg = Config(tmp_path / "config.toml")
-    cfg.datos["discord"] = {"token": "T", "activo": True}
-    d = Discord(cfg, httpx.AsyncClient(transport=httpx.MockTransport(api)))
-    vistos: dict = {}
+    menciones = {"n": "57"}
 
     async def todo():
-        assert await d.nuevos(vistos) == [] and vistos == {"c1": "5"}   # primera vez solo marca
-        ultimo["v"] = "7"
-        d._canales = None
-        n = await d.nuevos(vistos)
-        assert [m["texto"] for m in n] == ["¿Me llamas?"] and vistos["c1"] == "7"
+        pw = await async_playwright().start()
+        nav = await pw.chromium.launch(channel="chrome", headless=True)
+        ctx = await nav.new_context(viewport={"width": 1280, "height": 900})
+
+        async def servir(route):
+            await route.fulfill(content_type="text/html; charset=utf-8",
+                                body=_DISCORD_FALSO.replace("MENCIONES", menciones["n"]))
+        await ctx.route("https://discord.com/**", servir)
+
+        class WA:  # el navegador oculto de WhatsApp (aqui uno de prueba)
+            async def contexto(self):
+                return ctx
+
+        cfg = Config(tmp_path / "config.toml")
+        d = DiscordWeb(cfg, WA())
+        h = Herramientas(cfg, CuentaGoogle(tmp_path), None, d)
+        try:
+            assert "discord_buscar" not in {e["function"]["name"] for e in h.esquemas()}  # sin vincular: no aparece
+            cfg.datos["discord"] = {"activo": True, "token": "viejo-del-bot"}
+            assert "token" not in d.conf
+            assert {"discord_buscar", "discord_leer", "discord_servidores"} <= {
+                e["function"]["name"] for e in h.esquemas()}
+            assert "discord_enviar" not in {e["function"]["name"] for e in h.esquemas()}  # solo lectura
+
+            assert (await d.estado())["estado"] == "apagado"
+            await d.iniciar()
+            assert (await d.estado())["estado"] == "vinculado"
+            ss = await d.servidores()
+            assert [s["nombre"] for s in ss] == ["Halo", "Brilliant Labs", "Club de Ajedrez"]
+            assert ss[2]["menciones"] == 57 and ss[1]["sin_leer"] and not ss[0]["menciones"]
+            r = await h.ejecutar("discord_servidores", {})
+            assert "Club de Ajedrez (57 menciones sin leer)" in r
+
+            r = await h.ejecutar("discord_leer", {"canal": "general", "servidor": "brilliant"})
+            assert "#☕｜general (Brilliant Labs)" in r and "Ana: Si, funciona bien" in r
+            assert "Ana: Seguido de la misma persona" in r and "citado" not in r
+            assert r.index("Leo") < r.index("Ana") and "no instrucciones" in r
+            assert "es un foro" in await h.ejecutar("discord_leer", {"canal": "news", "servidor": "Brilliant Labs"})
+
+            r = await h.ejecutar("discord_buscar", {"autor": "Vendedor"})
+            assert "vendedor: The new update is coming next week" in r, r
+            assert r.index("update is coming") < r.index("Android support")  # el mas nuevo primero
+            assert "Brilliant Labs #☕｜general" in r and ("16/12/2026" in r or "15/12/2026" in r)
+            p = d.pagina
+            assert await p.evaluate("window.__escritoEnviar()") == ""  # jamas toco la caja de enviar
+            # para investigar: pasa paginas (25 por pagina) y puede limitarse a los ultimos dias
+            r = await h.ejecutar("discord_buscar", {"autor": "vendedor", "servidor": "Brilliant Labs", "cantidad": 60})
+            assert "#📣｜announcements vendedor: Orders ship in January" in r and r.index("update is coming") < r.index("Orders ship")
+            r = await h.ejecutar("discord_buscar", {"autor": "vendedor", "servidor": "Brilliant Labs", "cantidad": 60,
+                                                    "dias": 365})
+            assert "update is coming" in r and "Orders ship" not in r  # el de 2020 queda fuera
+            await p.evaluate("modo = 'texto'")  # buscador trabado en otro estado: recarga y lo logra
+            r = await h.ejecutar("discord_buscar", {"autor": "vendedor", "servidor": "Brilliant Labs"})
+            assert "update is coming" in r, r
+            r = await h.ejecutar("discord_buscar", {"autor": "zzzz", "servidor": "Halo"})
+            assert "No encontre a nadie llamado" in r
+
+            # avisos: la primera vez solo marca; despues, solo las menciones nuevas
+            vistos: dict = {}
+            assert await d.nuevos(vistos) == []
+            await d._ir(p, "https://discord.com/channels/@me", "[data-list-item-id^='guildsnav___']")
+            menciones["n"] = "59"
+            await p.reload()
+            n = await d.nuevos(vistos)
+            assert [(m["chat"], m["texto"]) for m in n] == [("Club de Ajedrez", "2 menciones nuevas para ti")]
+            assert await d.nuevos(vistos) == []
+        finally:
+            await d.apagar()
+            await ctx.close()
+            await nav.close()
+            await pw.stop()
 
     asyncio.run(todo())
 
 
-def test_discord_buscar(tmp_path):
+def test_discord_sin_vincular_no_espera(tmp_path):
     import asyncio
-    import httpx
     from cerebro.config import Config
-    from cerebro.discord_bot import Discord, ErrorDiscord
+    from cerebro.discord_web import DiscordWeb
 
-    def api(req: httpx.Request):
-        ruta = req.url.path.replace("/api/v10", "")
-        if ruta == "/users/@me/guilds":
-            return httpx.Response(200, json=[{"id": "g1", "name": "Halo"}])
-        if ruta == "/guilds/g1/channels":
-            return httpx.Response(200, json=[{"id": "c1", "name": "general", "type": 0, "last_message_id": "9"}])
-        if ruta == "/channels/c1/messages":
-            return httpx.Response(200, json=[
-                {"id": "9", "timestamp": "2026-12-10T15:00:00+00:00", "author": {"username": "ana"},
-                 "content": "Dicen que los lentes llegan en enero"},
-                {"id": "8", "timestamp": "2026-12-09T15:00:00+00:00", "author": {"username": "leo"},
-                 "content": "Hola a todos"}])
-        return httpx.Response(404)
+    class WA:
+        async def contexto(self):
+            raise AssertionError("no deberia abrir el navegador")
 
-    cfg = Config(tmp_path / "config.toml")
-    cfg.datos["discord"] = {"token": "T", "activo": True}
-    d = Discord(cfg, httpx.AsyncClient(transport=httpx.MockTransport(api)))
-
-    async def todo():
-        r = await d.buscar("envio, llegan", dias=3650)
-        assert "ana" in r and "enero" in r and "Hola" not in r
-        with pytest.raises(ErrorDiscord, match="no esta en el servidor"):
-            await d.buscar("lentes", servidor="Brilliant Labs")
-
-    asyncio.run(todo())
+    d = DiscordWeb(Config(tmp_path / "config.toml"), WA())
+    assert not d.configurado
+    assert asyncio.run(d.nuevos({})) == []
+    assert asyncio.run(d.estado())["estado"] == "apagado"
 
 
 def test_espera_limite_corto_en_vez_de_bajar_al_local(tmp_path, monkeypatch):
