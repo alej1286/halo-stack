@@ -120,6 +120,8 @@ def recibir_hasta_fin(ws):
     eventos = []
     while True:
         e = json.loads(ws.receive_text())
+        if e["t"] in ("recibido", "pensando"):  # "sigo aqui" para la app: no es parte de la respuesta
+            continue
         eventos.append(e)
         if e["t"] in ("fin", "error", "cancelado"):
             return eventos
@@ -1968,3 +1970,254 @@ def test_claude_de_respaldo_segun_modo(entorno):
     a.cuota.poner_modo("ahorro")
     orden = a._orden_con_cuota("google", "telefono")
     assert orden[0] == "gemini" and orden.index("claude_pro") == orden.index("local") - 1  # respaldo antes del local
+
+
+_DISCORD_API_FALSO = """<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>
+<nav aria-label="Servidores">
+<div data-list-item-id="guildsnav___111" data-dnd-name="Halo">Halo</div>
+<div data-list-item-id="guildsnav___222" data-dnd-name="Otro">Otro</div>
+</nav>
+<main><ol data-list-id="chat-messages"></ol>
+<form><div class="channelTextArea_x"><div role="textbox" contenteditable="true" id="enviar"></div></div></form></main>
+<script>
+fetch('/api/v9/users/@me', {headers: {Authorization: 'tok-de-prueba', 'X-Super-Properties': 'abc'}});
+const caja = document.getElementById('enviar');
+let n = 0;
+caja.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    const li = document.createElement('li'); n++;
+    li.id = 'chat-messages-1-9' + n;
+    li.innerHTML = '<div id="message-content-9' + n + '"></div>';
+    li.querySelector('div').innerText = caja.innerText;
+    document.querySelector('ol').appendChild(li);
+    window.__publicado = caja.innerText;
+    caja.innerText = '';
+  }
+});
+</script></body></html>"""
+
+
+def test_discord_busqueda_rapida_y_publicar(tmp_path):
+    """Via rapida: pide a Discord lo mismo que su pagina al buscar (con las cabeceras que la pagina ya manda),
+    pasa paginas de 25, filtra por canal y fecha. Publicar solo despues del 'si' del usuario, en #general de Halo."""
+    import asyncio
+    import json as _json
+    from urllib.parse import urlparse, parse_qs
+    from playwright.async_api import async_playwright
+    from cerebro.config import Config
+    from cerebro.discord_web import DiscordWeb
+    from cerebro.google_cuenta import CuentaGoogle
+    from cerebro.herramientas import Herramientas
+
+    pedidos = []
+    vendedor = {"id": "77", "username": "vendedor", "global_name": "Vendedor T"}
+    msgs = [{"id": str(1000 - i), "channel_id": "501" if i % 2 == 0 else "502", "author": vendedor,
+             "timestamp": f"2026-{12 - i // 10:02d}-01T10:00:00+00:00", "content": f"promesa {i}",
+             "attachments": []} for i in range(60)]
+
+    async def todo():
+        pw = await async_playwright().start()
+        nav = await pw.chromium.launch(channel="chrome", headless=True)
+        ctx = await nav.new_context(viewport={"width": 1280, "height": 900})
+
+        async def servir(route):
+            req = route.request
+            u = urlparse(req.url)
+            if "/api/v9/" not in u.path:
+                return await route.fulfill(content_type="text/html; charset=utf-8", body=_DISCORD_API_FALSO)
+            pedidos.append(req.url)
+            assert req.url.endswith("/users/@me") or req.headers.get("authorization") == "tok-de-prueba"
+            q = parse_qs(u.query)
+            if u.path.endswith("/guilds/111/channels"):
+                datos = [{"id": "501", "name": "general", "type": 0}, {"id": "502", "name": "updates", "type": 0},
+                         {"id": "503", "name": "ideas", "type": 15}]
+            elif u.path.endswith("/members/search"):
+                datos = [{"user": vendedor, "nick": None}] if q["query"][0].lower().startswith("bob") else []
+            elif u.path.endswith("/messages/search"):
+                lista = [m for m in msgs if m["author"]["id"] in q.get("author_id", [m["author"]["id"]])]
+                if "channel_id" in q:
+                    lista = [m for m in lista if m["channel_id"] == q["channel_id"][0]]
+                if "min_id" in q:
+                    lista = lista[:15]  # simulacion: solo los recientes
+                off = int(q.get("offset", ["0"])[0])
+                datos = {"total_results": len(lista), "messages": [[m] for m in lista[off:off + 25]]}
+            elif u.path.endswith("/messages"):
+                datos = []
+            else:
+                datos = {"id": "1"}
+            await route.fulfill(content_type="application/json", body=_json.dumps(datos))
+        await ctx.route("https://discord.com/**", servir)
+
+        class WA:
+            async def contexto(self):
+                return ctx
+
+        cfg = Config(tmp_path / "config.toml")
+        cfg.datos["discord"] = {"activo": True, "servidor_defecto": "Halo"}
+        d = DiscordWeb(cfg, WA())
+        h = Herramientas(cfg, CuentaGoogle(tmp_path), None, d)
+        try:
+            await d.iniciar()
+            await d.pagina.wait_for_timeout(500)
+            assert d._cab.get("authorization") == "tok-de-prueba"
+
+            r = await h.ejecutar("discord_buscar", {"autor": "Vendedor", "servidor": "Halo", "cantidad": 60})
+            assert "Vendedor T: promesa 0" in r and "promesa 59" in r and "#general" in r and "#updates" in r, r
+            assert r.index("promesa 0") < r.index("promesa 30")  # el mas nuevo primero
+            assert sum("messages/search" in x for x in pedidos) == 3  # 3 paginas de 25
+            r = await h.ejecutar("discord_buscar", {"autor": "vendedor", "servidor": "Halo", "canal": "general",
+                                                    "cantidad": 100})
+            assert "promesa 0" in r and "promesa 1:" not in r and "#updates" not in r
+            r = await h.ejecutar("discord_buscar", {"autor": "vendedor", "servidor": "Halo", "dias": 30})
+            assert any("min_id=" in x for x in pedidos) and "Hay 15 en total" not in r
+            r = await h.ejecutar("discord_buscar", {"autor": "zzzz", "servidor": "Halo"})
+            assert "No encontre a nadie llamado" in r
+
+            # publicar: primero pregunta, nada se escribe hasta el "si"
+            r = await h.ejecutar("discord_publicar", {"texto": "When will the Halo glasses actually ship?"})
+            assert "TODAVIA NO SE HIZO" in r and "#general de Halo" in r
+            assert await d.pagina.evaluate("window.__publicado || ''") == ""
+            assert await h.confirmar("no") == "Listo, no lo hago."
+            assert await d.pagina.evaluate("window.__publicado || ''") == ""
+            await h.ejecutar("discord_publicar", {"texto": "When will the Halo glasses actually ship?"})
+            r = await h.confirmar("sí")
+            assert r == "Listo, publicado en #general de Halo.", r
+            assert await d.pagina.evaluate("window.__publicado") == "When will the Halo glasses actually ship?"
+            assert "NOTA INTERNA" in await h.ejecutar("discord_publicar", {"texto": "x", "canal": "ideas"})  # foro
+        finally:
+            await d.apagar()
+            await ctx.close()
+            await nav.close()
+            await pw.stop()
+
+    asyncio.run(todo())
+
+
+def _ogg_de_prueba() -> bytes:
+    """Una nota de voz real (ogg/opus, 1 s de tono), como las de WhatsApp."""
+    import io
+    import av
+    import numpy as np
+    buf = io.BytesIO()
+    with av.open(buf, "w", format="ogg") as out:
+        st = out.add_stream("libopus", rate=48000)
+        st.codec_context.layout = "mono"
+        t = np.arange(48000) / 48000
+        x = (np.sin(2 * np.pi * 440 * t) * 8000).astype(np.int16).reshape(1, -1)
+        fr = av.AudioFrame.from_ndarray(x, format="s16", layout="mono")
+        fr.sample_rate = 48000
+        for pkt in st.encode(fr):
+            out.mux(pkt)
+        for pkt in st.encode(None):
+            out.mux(pkt)
+    return buf.getvalue()
+
+
+def test_whatsapp_grupos_no_leidos_con_audios(tmp_path):
+    """Grupos con mensajes sin leer: solo lo que hay despues de 'N unread messages', las notas de voz se
+    escuchan (en silencio) y se transcriben, y los chats que no son grupos no se abren."""
+    import asyncio
+    import base64
+    from playwright.async_api import async_playwright
+    from cerebro.config import Config
+    from cerebro.whatsapp import WhatsApp, JS_AUDIO, formatear_grupos, audio_a_pcm
+
+    ogg = _ogg_de_prueba()
+    assert 30000 < len(audio_a_pcm(ogg)) < 34000  # ~1 s a 16 kHz, 16 bits
+    pagina = """<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>
+<div id="side"><div contenteditable="true"></div></div>
+<div id="pane-side">
+ <div role="listitem"><span title="Padres del cole">Padres del cole</span><span title="Ana: mañana no hay clases">Ana: mañana no hay clases</span>
+   <span aria-label="3 unread messages">3</span></div>
+ <div role="listitem"><span title="Carlos">Carlos</span><span title="hola">hola</span><span aria-label="1 unread message">1</span></div>
+</div>
+<div id="main"></div>
+<script>
+const OGG = "OGGB64";
+const chats = {
+ "Padres del cole": `<header><span title="Padres del cole">Padres del cole</span><span title="Ana, Luis, You">x</span></header>
+  <div role="row"><div data-pre-plain-text="[9:00, 12/16/2026] Luis: "><span class="selectable-text">viejo, ya leido</span></div></div>
+  <div role="row"><span>3 unread messages</span></div>
+  <div role="row"><div data-pre-plain-text="[9:10, 12/16/2026] Ana: "><span class="selectable-text">mañana no hay clases</span></div></div>
+  <div role="row"><div data-pre-plain-text="[9:12, 12/16/2026] Luis: "><button aria-label="Play voice message" id="play">▶</button></div></div>
+  <div role="row"><div data-pre-plain-text="[9:15, 12/16/2026] Mike: "><span class="selectable-text">Is the trip still on?</span></div></div>`,
+ "Carlos": `<header><span title="Carlos">Carlos</span></header>`};
+window.__abiertos = [];
+document.querySelectorAll('#pane-side span[title]').forEach(s => s.addEventListener('click', () => {
+  const n = s.getAttribute('title'); if (!chats[n]) return;
+  window.__abiertos.push(n);
+  document.getElementById('main').innerHTML = chats[n];
+  const b = document.getElementById('play');
+  if (b) b.addEventListener('click', () => {
+    const bytes = Uint8Array.from(atob(OGG), c => c.charCodeAt(0));
+    const a = new Audio(URL.createObjectURL(new Blob([bytes], {type: 'audio/ogg; codecs=opus'})));
+    a.play().catch(() => {});
+    window.__mudo = a.muted;
+    b.setAttribute('aria-label', 'Pause voice message');
+  });
+}));
+</script></body></html>""".replace("OGGB64", base64.b64encode(ogg).decode())
+
+    async def todo():
+        pw = await async_playwright().start()
+        nav = await pw.chromium.launch(channel="chrome", headless=True)
+        ctx = await nav.new_context()
+        await ctx.add_init_script(JS_AUDIO)
+
+        async def servir(route):
+            await route.fulfill(content_type="text/html; charset=utf-8", body=pagina)
+        await ctx.route("https://web.whatsapp.com/**", servir)
+        cfg = Config(tmp_path / "config.toml")
+        wa = WhatsApp(cfg)
+        wa._ctx = ctx
+        wa.pagina = await ctx.new_page()
+        await wa.pagina.goto("https://web.whatsapp.com/")
+
+        async def vinculado():
+            return wa.pagina
+        wa._vinculado = vinculado
+        oidos = []
+
+        async def transcribir(pcm):
+            oidos.append(len(pcm))
+            return "llevo la comida el sabado"
+        try:
+            chats = await wa.chats(True, 10)
+            assert [c["grupo"] for c in chats] == [True, False]
+            grupos = await wa.grupos_no_leidos(transcribir)
+            assert await wa.pagina.evaluate("window.__abiertos") == ["Padres del cole"]  # Carlos no se abre
+            assert await wa.pagina.evaluate("window.__mudo") is True
+            texto = formatear_grupos(grupos)
+            assert "viejo, ya leido" not in texto
+            assert "Ana: mañana no hay clases" in texto and "Mike: Is the trip still on?" in texto
+            assert "Luis: [nota de voz] llevo la comida el sabado" in texto
+            assert oidos and 30000 < oidos[0] < 34000
+        finally:
+            await ctx.close()
+            await nav.close()
+            await pw.stop()
+
+    asyncio.run(todo())
+
+
+def test_pregunta_larga_no_parece_conexion_caida(entorno, monkeypatch):
+    """La app reenvia una pregunta si en 12 s no llega nada: el servidor avisa al instante que la recibio y
+    luego cada 10 s que sigue trabajando (una investigacion larga no se pierde ni se repite)."""
+    import asyncio as aio
+    cfg, est, c, _ = entorno
+
+    async def lento(*a, **k):
+        await aio.sleep(0.3)
+        yield {"t": "fin", "texto": "listo", "proveedor": "x", "ms": 1}
+    monkeypatch.setattr(est.asistente, "responder", lento)
+    with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
+        json.loads(ws.receive_text())
+        ws.send_text(json.dumps({"t": "pregunta", "id": "L1", "texto": "investiga algo largo"}))
+        tipos = []
+        while True:
+            e = json.loads(ws.receive_text())
+            tipos.append(e["t"])
+            if e["t"] == "fin":
+                break
+    assert tipos[0] == "recibido" and tipos[-1] == "fin"

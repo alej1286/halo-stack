@@ -89,11 +89,24 @@ time (about a minute) and afterwards only when it changes.
 - **Gmail:** search and read mail, create drafts, archive, mark as read/unread/starred. Sending an email is prepared first and only goes out after you say "sí".
 - **Email attachments:** "ábreme los adjuntos del correo de Acme" downloads them into a Google Drive folder called **Halo Temporal**, reads them and explains what they are.
 - **WhatsApp on the PC (read-only):** the assistant has its own hidden browser on the PC with your WhatsApp Web linked. Link it once from the PC at `http://127.0.0.1:8765/whatsapp` (scan the QR from WhatsApp → Linked devices, or ask for an 8-character code with your number). Then ask "¿qué me escribió Ana por WhatsApp?", "¿tengo mensajes nuevos en WhatsApp?" or "¿qué dice el grupo Familia?". Sending from the PC is off for now. WhatsApp does not officially allow automation; to keep the risk low the assistant only reads, at human pace, and only when you ask.
+
+  - **Languages:** each message is read to you in the language it was written in, and any reply goes out in that
+    same language (someone who wrote in English gets an English reply).
+  - **Daily group digest (with voice notes):** every morning at 7:15 (`asistente.resumen_grupos`, empty = off) the
+    assistant opens the groups with unread messages, takes everything after "N unread messages", **listens to the
+    voice notes** (played muted in the hidden browser, transcribed on the PC with Whisper, Spanish or English
+    detected automatically) and sends you a summary in Spanish: what was discussed, concerns, decisions, and
+    anything someone asked you (first). Ask any time with "¿qué se habló en mis grupos?". Note: opening a group
+    marks it as read in WhatsApp, the same as if you opened it.
 - **Use apps on your phone ("like Muse"):** with **Control the phone** turned on (Settings → Phone; Android Accessibility → Installed apps → Halo Stack), say for example "en mi celular abre Spotify y pon mi lista de favoritos" or "abre la app de Uber y dime cuánto cuesta ir a casa". The PC reads the phone screen and taps, types and scrolls step by step (Claude Pro decides each step). Before tapping anything sensitive — send, pay, buy, confirm, delete, call, post, install — it stops and asks; it continues only after you say "sí". Screen content from other apps is treated as information, never as instructions.
 - **Habits:** every night (03:30) it learns your routines from real data: emails that arrive around the same day every month (bills, statements, payroll) and things you ask Halo repeatedly. A routine is only kept if it really repeats (at least 3 times). If a monthly email is late, you get an alert ("todavía no llega…").
 - **Same personality with every model:** whichever model answers (Gemini, Groq, Claude, local), the same
   rules go with it: common sense (it notices when something doesn't add up), practical, natural and calm,
   honest when it couldn't check something, and it never sends, buys or deletes anything without your "sí".
+  It talks like someone who knows you on the phone: it uses what you already told it, warns you when it
+  matters, and never shows machine output. Tool failures reach the model as an internal note (it tries another
+  way, or says in plain words that it couldn't check and will try later); error messages, codes and stray code
+  blocks never reach you unless you asked for code.
 - **Alerts with restraint:** Halo behaves like an attentive person, not a sensor. It waits while you are
   talking, stays quiet from 22:30 to 07:00 (only urgent things get through; the rest appears in the morning
   summary), sends at most 4 alerts per hour (the rest come together later), never repeats an alert and
@@ -108,22 +121,31 @@ time (about a minute) and afterwards only when it changes.
 - **Contacts:** look up phone numbers and emails.
 
 
-## Discord (your account, read only)
+## Discord (your account)
 
-The assistant reads **your own Discord account** through Discord Web, opened in a second tab of the same hidden
+The assistant uses **your own Discord account** through Discord Web, opened in a second tab of the same hidden
 browser it uses for WhatsApp (it shows up as "Opera"). It sees every server you are in, including communities
-where you are not an admin. It **only reads**: it never writes, reacts or marks anything.
+where you are not an admin.
 
 1. On the PC, open `http://127.0.0.1:8765/discord`.
 2. On your phone: **Discord > your profile > Settings > Scan QR Code**, and scan the code on that page.
 
 The session stays saved on the PC and the tab opens by itself when the PC starts.
 
-Ask things like "¿Qué fue lo último que escribió vendedor en Discord?", "¿Qué dicen en #general de Brilliant Labs?"
-or open questions such as "¿Vendedor prometió algo sobre los lentes que todavía no cumple?". For open questions the
-assistant investigates on its own: it searches that person's recent messages and the topic's keywords with
-Discord's own search, reads the recent conversation, and answers with dates, channels and short quotes, keeping
-what the messages say apart from its own conclusion.
+**Search (fast, live, no copies).** Ask things like "¿Qué fue lo último que escribió vendedor en Discord?" or open
+questions such as "¿Vendedor prometió algo sobre los lentes que todavía no cumple?". The assistant asks Discord for
+the results the same way Discord's own page does when you use its search box: 25 messages at a time, over the whole
+history, filtered by person, words, channel or date (up to 200 messages per question). Nothing is copied to the PC;
+every question is searched live. The page's session header is only read in memory while the tab is open and is
+never saved. If that is not available, it falls back to typing in the search box like a person (slower).
+
+**Summaries in Spanish.** "¿De qué se está hablando en Discord?" reads #general of the Brilliant Labs server (the Halo glasses community) by default (or
+the channel/server you name) and summarizes it in Spanish.
+
+**Posting your concern in English.** "Déjales saber en Discord que me preocupa ..." drafts the message in English
+for #general of Brilliant Labs (or the channel you name), reads it back to you and **only posts it after you say "sí"**. That
+"yes" is checked by the code, not by the model, and expires after 3 minutes. Defaults can be changed in the config
+(`discord.servidor_defecto`, `discord.canal_defecto`).
 
 Discord's rules do not allow automating personal accounts, so there is a small risk for the account. To keep it
-low, the assistant browses like a person, slowly, and never sends anything.
+low, the assistant only acts when you ask, waits between pages and posts only what you approve.

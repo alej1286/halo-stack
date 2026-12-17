@@ -71,6 +71,7 @@ class Estado:
         self.herramientas.whatsapp = self.whatsapp  # el modelo tambien puede leer chats por su cuenta
         self.asistente.agente_celular = AgenteCelular(self)
         self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos())
+        self.herramientas.whisper = self.whisper  # para escuchar notas de voz de WhatsApp
         self.habla = habla or Habla(cfg["voz"], cfg.carpeta)
         self.inicio = time.time()
         self.clientes: set = set()  # telefono, web... (funcion para mandarle mensajes a cada uno)
@@ -843,6 +844,19 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
 
         estado.clientes.add(enviar)
 
+        async def latido(id_: str):
+            """La app da la conexion por muerta si en 12 s no llega nada de una pregunta (y la reenvia). Una
+            investigacion larga (Claude buscando en Discord) puede tardar mas sin decir nada: se avisa al
+            instante que llego y luego cada 10 s que se sigue trabajando. La app ignora estos avisos en pantalla."""
+            with contextlib.suppress(Exception):
+                await enviar({"t": "recibido", "id": id_})
+                while True:
+                    await asyncio.sleep(10)
+                    tarea = trabajos.get(id_)
+                    if tarea is None or tarea.done():
+                        return
+                    await enviar({"t": "pensando", "id": id_})
+
         async def atender(id_: str, pregunta: str, foto: bytes | None, origen: str, prov: str | None,
                           voz: bool = False, archivo: tuple[str, bytes] | None = None):
             # con voz=True la PC tambien habla: cada frase se sintetiza (Kokoro) apenas se completa
@@ -954,6 +968,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                     trabajos[id_] = asyncio.create_task(
                         atender(id_, d.get("texto", ""), foto, d.get("origen", "telefono"), d.get("proveedor"),
                                 bool(d.get("voz")) and estado.habla.disponible, archivo))
+                    asyncio.create_task(latido(id_))
                 elif t == "audio_inicio":
                     estado.asistente.ocupado(d.get("origen", "halo"))  # empezaste a hablar: pausa el fondo
                     audio = {"id": id_, "pcm": bytearray(), "foto": foto, "origen": d.get("origen", "halo"),
@@ -962,6 +977,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                     a, audio = audio, {}
                     trabajos[a["id"]] = asyncio.create_task(
                         atender_audio(a["id"], bytes(a["pcm"]), a["foto"], a["origen"], a["proveedor"], a["voz"]))
+                    asyncio.create_task(latido(a["id"]))
                 elif t == "decir":
                     async def decir(id_=id_, texto=str(d.get("texto", ""))[:500]):
                         try:

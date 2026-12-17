@@ -25,7 +25,7 @@ from email.message import EmailMessage
 
 import httpx
 
-from .discord_web import ErrorDiscord
+from .discord_web import ErrorDiscord, plano as plano_simple
 from .google_cuenta import CuentaGoogle, ErrorGoogle
 
 log = logging.getLogger("cerebro")
@@ -121,20 +121,30 @@ DISCORD = [
     _f("discord_servidores", "Lista los servidores de Discord del usuario (su cuenta, en Discord Web de su PC, solo "
        "lectura), con sus menciones sin leer. Con 'servidor' lista los canales de ese servidor.",
        {"servidor": {"type": "string", "description": "nombre del servidor para ver sus canales (opcional)"}}, []),
-    _f("discord_buscar", "Busca en Discord con el buscador de Discord (todo el historial), del mas nuevo al mas "
-       "viejo. Para 'lo ultimo que dijo X' pasa autor. Para '¿se ha dicho algo de X?' pasa texto con 1-3 palabras "
-       "clave en el idioma del servidor (casi siempre ingles). Se puede combinar autor y texto. Para investigar, "
-       "pide mas mensajes (cantidad hasta 100) o limita por dias. Pasa el servidor si se deduce de la pregunta "
-       "(p. ej. los lentes Halo son de Brilliant Labs): buscar en todos tarda mas.",
+    _f("discord_buscar", "Busca en vivo en todo el historial de Discord, del mas nuevo al mas viejo (rapido). Para "
+       "'lo que dijo X' pasa autor. Para '¿se ha dicho algo de X?' pasa texto con 1-3 palabras clave en el idioma "
+       "del servidor (casi siempre ingles). Se puede combinar autor, texto y canal. Para investigar, pide mas "
+       "mensajes (cantidad hasta 200) o limita por dias. Pasa el servidor si se deduce de la pregunta (p. ej. los "
+       "lentes Halo son de Brilliant Labs, servidor Brilliant Labs): buscar en todos tarda mas.",
        {"autor": {"type": "string", "description": "nombre de quien escribio, p. ej. vendedor (opcional)"},
         "texto": {"type": "string", "description": "palabras a buscar (opcional si hay autor)"},
         "servidor": {"type": "string", "description": "nombre del servidor (opcional; sin el, busca en todos)"},
-        "cantidad": {"type": "integer", "description": "cuantos mensajes traer, 25 a 100 (por defecto 25)"},
+        "canal": {"type": "string", "description": "solo en ese canal, p. ej. general (opcional)"},
+        "cantidad": {"type": "integer", "description": "cuantos mensajes traer, 25 a 200 (por defecto 25)"},
         "dias": {"type": "integer", "description": "solo los de los ultimos N dias (opcional)"}}, []),
-    _f("discord_leer", "Lee los ultimos mensajes de un canal de Discord.",
-       {"canal": {"type": "string", "description": "nombre del canal, p. ej. general"},
-        "servidor": {"type": "string", "description": "nombre del servidor (recomendado)"},
-        "cantidad": {"type": "integer", "description": "cuantos mensajes (por defecto 20)"}}, ["canal"]),
+    _f("discord_leer", "Lee los ultimos mensajes de un canal de Discord (por defecto #general de Brilliant Labs, la comunidad de los lentes Halo). Para "
+       "'¿de que se esta hablando?' trae 50 y resumele al usuario en espanol los temas, quien dijo que y lo "
+       "importante.",
+       {"canal": {"type": "string", "description": "nombre del canal (por defecto general)"},
+        "servidor": {"type": "string", "description": "nombre del servidor (por defecto Brilliant Labs)"},
+        "cantidad": {"type": "integer", "description": "cuantos mensajes (por defecto 20, hasta 50)"}}, []),
+    _f("discord_publicar", "Prepara PUBLICAR un mensaje del usuario en un canal de Discord (por defecto #general "
+       "de Brilliant Labs). No se publica hasta que el usuario confirme; la herramienta te dice que preguntarle. El texto va "
+       "en INGLES: traduce y redacta tu lo que el usuario quiere decir (su preocupacion, pregunta o queja), claro, "
+       "educado y directo, como lo escribiria el, sin inventar datos.",
+       {"texto": {"type": "string", "description": "el mensaje, ya en ingles"},
+        "canal": {"type": "string", "description": "canal (por defecto general)"},
+        "servidor": {"type": "string", "description": "servidor (por defecto Brilliant Labs)"}}, ["texto"]),
 ]
 
 WHATSAPP = [
@@ -145,6 +155,11 @@ WHATSAPP = [
     _f("whatsapp_leer", "Lee los ultimos mensajes de un chat o grupo de WhatsApp del usuario (solo lectura).",
        {"chat": {"type": "string", "description": "nombre del contacto o grupo"},
         "cantidad": {"type": "integer", "description": "cuantos mensajes (por defecto 30)"}}, ["chat"]),
+    _f("whatsapp_grupos", "Trae lo que el usuario NO ha leido en sus grupos de WhatsApp, con las notas de voz "
+       "escuchadas y escritas. Usalo para '¿que se hablo en mis grupos?'. Resumele en espanol grupo por grupo: "
+       "temas, inquietudes, acuerdos y si le pidieron algo a el (eso primero). Abrir los grupos los marca como "
+       "leidos.",
+       {"grupo": {"type": "string", "description": "solo ese grupo (opcional)"}}, []),
 ]
 
 TELEFONO = [
@@ -191,7 +206,9 @@ FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar":
           "mensajes_leer": "Reviso tus mensajes. ", "navegar": "", "mensaje_enviar": "", "llamar": "",
           "gmail_enviar": "", "recordatorio_crear": "",
           "discord_buscar": "Busco en Discord. ", "discord_leer": "Reviso Discord. ", "discord_servidores": "",
-          "whatsapp_chats": "Reviso tu WhatsApp. ", "whatsapp_leer": "Leo el chat. "}
+          "discord_publicar": "",
+          "whatsapp_chats": "Reviso tu WhatsApp. ", "whatsapp_leer": "Leo el chat. ",
+          "whatsapp_grupos": "Reviso tus grupos, dame un momento. "}
 
 # preguntas que claramente necesitan tus cuentas (se atienden con un modelo que usa herramientas)
 NECESITA_GOOGLE = re.compile(
@@ -240,6 +257,7 @@ class Herramientas:
         self.whatsapp = None  # lo pone el servidor (WhatsApp Web de la PC, solo lectura)
         self.pregunta = ""  # lo ultimo que pregunto el usuario (para completar lo que el modelo olvide)
         self.pendiente: dict | None = None  # accion que espera tu "si" (enviar, llamar)
+        self.whisper = None  # lo pone el servidor (para escuchar notas de voz de WhatsApp)
         self._http = httpx.AsyncClient(timeout=10, follow_redirects=True, headers=_UA)
 
     def esquemas(self) -> list[dict]:
@@ -285,11 +303,10 @@ class Herramientas:
             try:
                 return await asyncio.wait_for(p["hacer"](), p.get("plazo", 25))
             except asyncio.TimeoutError:
-                return "Tardo demasiado y no se pudo confirmar que se hizo."
-            except ErrorGoogle as e:
-                return f"No se pudo: {e}"
+                return "Se demoró más de la cuenta y no sé si se hizo. Déjame revisarlo y te digo."
             except Exception as e:
-                return f"No se pudo: {e}"
+                log.info("[confirmar] %s: %s", e.__class__.__name__, e)
+                return "No me salió esta vez. ¿Lo intento otra vez en un ratito?"
         return None  # otra cosa: se cancela lo pendiente (por seguridad) y se responde normal
 
     async def ejecutar(self, nombre: str, args: dict) -> str:
@@ -298,19 +315,17 @@ class Herramientas:
             fn = getattr(self, "_" + nombre, None)
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
-            plazo = {"gmail_adjuntos": 90, "discord_buscar": 50, "discord_leer": 40, "discord_servidores": 40,
+            plazo = {"gmail_adjuntos": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 240, "discord_leer": 40, "discord_servidores": 40,
                      "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
-        except ErrorGoogle as e:
-            return f"No se pudo: {e}"
-        except ErrorDiscord as e:
-            return f"No se pudo en Discord: {e}"
         except asyncio.TimeoutError:
-            return "Tardo demasiado; intenta de nuevo."
+            log.info("[herramientas] %s tardo demasiado", nombre)
+            return fallo(nombre, "tardo demasiado en responder")
         except TypeError as e:
-            return f"Faltan datos para {nombre}: {e}"
-        except Exception as e:
-            return f"Error en {nombre}: {e.__class__.__name__}: {e}"
+            return fallo(nombre, f"faltan datos: {e}")
+        except Exception as e:  # Google, Discord, WhatsApp o cualquier otro
+            log.info("[herramientas] %s: %s: %s", nombre, e.__class__.__name__, e)
+            return fallo(nombre, str(e))
 
     # ------------------------------------------------------------------ Discord (tu cuenta, solo lectura)
     async def _discord_servidores(self, servidor: str = "", **_) -> str:
@@ -318,14 +333,28 @@ class Herramientas:
             return EXTERNO + await self.discord.resumen_canales(servidor)
         return "Tus servidores de Discord:\n" + await self.discord.resumen()
 
-    async def _discord_leer(self, canal: str, servidor: str = "", cantidad: int = 20, **_) -> str:
+    async def _discord_leer(self, canal: str = "", servidor: str = "", cantidad: int = 20, **_) -> str:
+        canal = canal or self.discord.conf.get("canal_defecto") or "general"
+        if not servidor and plano_simple(canal) == "general":
+            servidor = self.discord.conf.get("servidor_defecto") or "Brilliant Labs"
         return EXTERNO + await self.discord.leer(canal, servidor, max(1, min(int(cantidad or 20), 50)))
 
     async def _discord_buscar(self, texto: str = "", autor: str = "", servidor: str = "", cantidad: int = 25,
-                              dias: int = 0, **_) -> str:
+                              dias: int = 0, canal: str = "", **_) -> str:
         if not texto and not autor:
             texto = palabras_clave(self.pregunta)
-        return EXTERNO + await self.discord.buscar(texto, autor, servidor, int(cantidad or 25), int(dias or 0))
+        return EXTERNO + await self.discord.buscar(texto, autor, servidor, int(cantidad or 25), int(dias or 0),
+                                                   canal)
+
+    async def _discord_publicar(self, texto: str, canal: str = "", servidor: str = "", **_) -> str:
+        c = await self.discord.destino(canal, servidor)
+        texto = texto.strip()
+
+        async def hacer():
+            return await self.discord.publicar(c, texto)
+        r = self._pedir_confirmacion(f"Publico en #{c['nombre']} de {c['servidor']} (Discord): \"{texto}\"", hacer)
+        self.pendiente["plazo"] = 45  # abrir el canal y escribir tarda unos segundos
+        return r
 
     # ------------------------------------------------------------------ WhatsApp (navegador propio de la PC)
     async def _whatsapp_chats(self, sin_leer: bool = False, cantidad: int = 15, **_) -> str:
@@ -335,6 +364,16 @@ class Herramientas:
     async def _whatsapp_leer(self, chat: str, cantidad: int = 30, **_) -> str:
         from .whatsapp import formatear_mensajes
         return EXTERNO + formatear_mensajes(await self.whatsapp.leer(chat, max(1, min(int(cantidad or 30), 60))))
+
+    async def _whatsapp_grupos(self, grupo: str = "", **_) -> str:
+        from .whatsapp import formatear_grupos
+        w = self.whisper
+        transcribir = (lambda pcm: w.transcribir(pcm, idioma=None)) if w is not None else None
+        if grupo:
+            d = await self.whatsapp.no_leidos(grupo, transcribir)
+            return EXTERNO + formatear_grupos([d] if d.get("mensajes") else [])
+        return EXTERNO + formatear_grupos(await self.whatsapp.grupos_no_leidos(transcribir, max_grupos=6,
+                                                                                 segundos=200))
 
     # ------------------------------------------------------------------ internet
     async def _buscar_web(self, consulta: str, **_) -> str:
@@ -748,7 +787,7 @@ class Herramientas:
             async def hacer():
                 r = await self.telefono.accion("whatsapp", chat=chat, texto=texto)
                 return (f"Listo, le respondí a {chat} por WhatsApp." if r.get("ok")
-                        else f"No se pudo: {r.get('detalle', 'error en el celular')}")
+                        else "No me salió desde el celular. ¿Lo intento otra vez?")
             return self._pedir_confirmacion(f"Le respondo a {chat} por WhatsApp: \"{texto}\"", hacer)
         c = await self._contacto(para)
         if isinstance(c, str):
@@ -758,7 +797,7 @@ class Herramientas:
         async def hacer():
             r = await self.telefono.accion(app, numero=numero, texto=texto)
             if not r.get("ok"):
-                return f"No se pudo: {r.get('detalle', 'error en el celular')}"
+                return "No me salió desde el celular. ¿Lo intento otra vez?"
             if r.get("abierto"):
                 return f"Te abrí WhatsApp con el mensaje para {nombre}; toca enviar."
             return f"Listo, mensaje enviado a {nombre} por {nombre_app}."
@@ -780,7 +819,7 @@ class Herramientas:
 
         async def hacer():
             r = await self.telefono.accion("llamar", numero=numero)
-            return f"Llamando a {nombre}." if r.get("ok") else f"No se pudo: {r.get('detalle', 'error en el celular')}"
+            return f"Llamando a {nombre}." if r.get("ok") else "No me salió desde el celular. ¿Lo intento otra vez?"
         return self._pedir_confirmacion(f"Llamo a {nombre} ({numero})", hacer)
 
     async def _navegar(self, destino: str, app: str = "", **_) -> str:
@@ -807,6 +846,14 @@ class Herramientas:
         if fallos:
             partes.append(f"No se pudo abrir {', '.join(fallos)}.")
         return " ".join(partes)
+
+
+def fallo(nombre: str, detalle: str) -> str:
+    """Lo que ve el modelo cuando una herramienta falla: el detalle es solo para el, nunca para el usuario."""
+    return (f"[NOTA INTERNA, no la repitas] La herramienta {nombre} no funciono ahora ({detalle[:200]}). Si hay "
+            "otra forma razonable de conseguirlo, intentala. Si no, dile al usuario en una frase normal, como una "
+            "persona, que no pudiste revisarlo ahora y que lo intentas en un rato (o pidele un dato que ayude). "
+            "Sin mensajes de error, nombres tecnicos ni codigos.")
 
 
 def _plano(t: str) -> str:
