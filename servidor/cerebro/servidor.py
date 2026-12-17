@@ -1120,8 +1120,9 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
             destino = base / "index.html"  # rutas internas de la app
         if not destino.is_file():
             return HTMLResponse("<p>La version web todavia no esta instalada. Corre el actualizador.</p>", 404)
-        cache = "no-cache" if destino.name in ("index.html", "flutter_bootstrap.js", "version.json") \
-            else "public, max-age=604800"
+        # Flutter no pone huella en los nombres (main.dart.js es igual en cada version): si el navegador lo guarda
+        # una semana, sigue con la app vieja. no-cache = siempre pregunta si cambio (si no, no lo vuelve a bajar).
+        cache = "no-cache"
         tipos = {".wasm": "application/wasm", ".js": "text/javascript", ".mjs": "text/javascript",
                  ".json": "application/json", ".html": "text/html; charset=utf-8", ".png": "image/png",
                  ".otf": "font/otf", ".ttf": "font/ttf"}  # Windows a veces no sabe el tipo de .wasm
