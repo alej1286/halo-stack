@@ -442,6 +442,42 @@ def nombres_sin_respaldo(texto: str, contexto: str) -> list[str]:
             raros.append(palabra)
     return raros
 
+
+# ---------------------------------------------------------------- varias cuentas Claude Pro: trabajo y personal
+HORARIO_TRABAJO = {"dias": [0, 1, 2, 3, 4], "desde": "08:00", "hasta": "17:00"}  # lunes a viernes
+RESERVA_PERSONAL = 50  # % de la semana: en horario de trabajo, Halo no pasa de aqui con tu cuenta personal
+
+
+def en_horario(horario: dict | None, ahora: datetime | None = None) -> bool:
+    h = horario or HORARIO_TRABAJO
+    ahora = ahora or datetime.now()
+    if ahora.weekday() not in (h.get("dias") or []):
+        return False
+    hm = ahora.strftime("%H:%M")
+    return str(h.get("desde") or "00:00") <= hm < str(h.get("hasta") or "24:00")
+
+
+def cuentas_claude_en_orden(listas: dict, todas: dict, plan_de, ahora: datetime | None = None) -> list[str]:
+    """Que cuentas Claude Pro se pueden usar ahora y en que orden.
+    - Trabajo: solo en su horario (fuera de el no se tocan).
+    - Personal: la mas cuidada. En horario de trabajo va al final y solo hasta RESERVA_PERSONAL % de la semana;
+      fuera del horario (noches y fines de semana) es la que se usa.
+    - Sin rol: como siempre."""
+    trabajo = [k for k, v in listas.items() if v.get("rol") == "trabajo"]
+    personales = [k for k, v in listas.items() if v.get("rol") == "personal"]
+    otras = [k for k in listas if k not in trabajo and k not in personales]
+    trabajo_ahora = [k for k in trabajo if en_horario(listas[k].get("horario"), ahora)]
+    hay_trabajo_hoy = any(en_horario(v.get("horario"), ahora) for v in todas.values()
+                          if v.get("tipo") == "claude_code" and v.get("rol") == "trabajo")
+    orden = trabajo_ahora + otras
+    for k in personales:
+        if hay_trabajo_hoy:
+            semana = ((plan_de(listas[k].get("cuenta") or "claude-pro") or {}).get("semana") or {}).get("porcentaje", 0)
+            if semana >= float(listas[k].get("reserva") or RESERVA_PERSONAL):
+                continue  # se guarda para ti
+        orden.append(k)
+    return orden
+
 class Asistente:
     def __init__(self, cfg, memoria: Memoria, herramientas=None):
         self.cfg = cfg
@@ -467,9 +503,13 @@ class Asistente:
         sin_claude = cuota is not None and not cuota.disponible()  # tope de Halo o limite del plan
         if cuota is not None:
             cuota.otras_cuentas = sum(1 for v in activos.values() if v["tipo"] == "claude_code") > 1
-        return {k: v for k, v in activos.items() if v["tipo"] == "ollama" or (
+        listos = {k: v for k, v in activos.items() if v["tipo"] == "ollama" or (
             not proveedores.en_pausa(k) and not (v["tipo"] == "claude_code" and (
                 sin_claude or (cuota is not None and not cuota.cuenta_disponible(v.get("cuenta") or "claude-pro")))))}
+        # cuentas de trabajo solo en su horario; la personal, la mas cuidada (ver cuentas_claude_en_orden)
+        claude = {k: v for k, v in listos.items() if v["tipo"] == "claude_code"}
+        orden = cuentas_claude_en_orden(claude, activos, cuota.plan if cuota is not None else (lambda c: None))
+        return {k: v for k, v in listos.items() if v["tipo"] != "claude_code"} | {k: listos[k] for k in orden}
 
     def _orden_con_cuota(self, tipo: str, origen: str) -> list[str]:
         """Los modelos para este tipo de pregunta, con tu Claude Pro donde lo pone el modo de cuota:
@@ -478,7 +518,7 @@ class Asistente:
         activos = self._activos_sin_pausa()
         # varias cuentas Claude Pro: donde la ruta dice "claude_pro" van todas, en orden (la 1, luego la 2...);
         # las que se quedaron sin cupo ya no estan en 'activos', asi salta sola a la siguiente
-        cuentas = [k for k, v in activos.items() if v["tipo"] == "claude_code"]
+        cuentas = [k for k, v in activos.items() if v["tipo"] == "claude_code"]  # ya en orden: trabajo, luego personal
         para_ruta = activos if "claude_pro" in activos or not cuentas else {**activos, "claude_pro": activos[cuentas[0]]}
         lista = selector.alternativas(tipo, para_ruta, origen, local)
         if "claude_pro" in lista or any(k in lista for k in cuentas):
@@ -490,7 +530,9 @@ class Asistente:
             return lista  # en llamada manda la rapidez (la ruta de llamada ya lo decide)
         resto = [k for k in lista if k not in claude]
         if origen == "fondo":
-            # el trabajo de fondo (archivero, grafo, memoria) va primero con los gratis: tu Claude queda para ti
+            # el trabajo de fondo (archivero, grafo, memoria) va primero con los gratis: tu Claude queda para ti;
+            # tu cuenta personal nunca se gasta en trabajo de fondo
+            claude = [k for k in claude if activos.get(k, {}).get("rol") != "personal"]
             locales = [i for i, k in enumerate(resto) if activos.get(k, {}).get("tipo") == "ollama"]
             pos = locales[0] if locales else len(resto)
             return resto[:pos] + claude + resto[pos:]

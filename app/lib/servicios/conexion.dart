@@ -359,6 +359,13 @@ class Conexion extends ChangeNotifier {
     return (_respuesta(r) as Map)['id'] as String;
   }
 
+  Future<dynamic> cambiar(String ruta, Map datos) async {
+    final r = await http
+        .patch(_http(ruta), headers: {..._cabeceras, 'Content-Type': 'application/json'}, body: jsonEncode(datos))
+        .timeout(const Duration(seconds: 20));
+    return _respuesta(r);
+  }
+
   Future<dynamic> borrar(String ruta) async {
     final r = await http.delete(_http(ruta), headers: _cabeceras).timeout(const Duration(seconds: 20));
     return _respuesta(r);

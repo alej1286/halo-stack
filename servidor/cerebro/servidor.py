@@ -23,6 +23,7 @@ import httpx
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from . import asistente as asistente_mod
 from . import documentos, mantenimiento, proveedores, version_app
 from .asistente import Asistente
 from .guardian import Guardian
@@ -313,9 +314,19 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 vistas.setdefault(firma, i + 1)
             out.append({"proveedor": k, "cuenta": cuenta, "numero": i + 1, "nombre": p.get("nombre", k),
                         "con_sesion": sesion, "misma_que": misma,
+                        "rol": p.get("rol") or "", "horario": p.get("horario") or asistente_mod.HORARIO_TRABAJO,
+                        "reserva": p.get("reserva") or asistente_mod.RESERVA_PERSONAL,
                         "plan": estado_cuota.plan(cuenta), "disponible": estado_cuota.cuenta_disponible(cuenta),
                         "conectar": f"conectar-{cuenta}.bat"})
-        return out
+        # se muestra con el mismo nombre que ves; "misma_que" pasa de numero a nombre
+        nombres = {c["numero"]: c["nombre"] for c in out}
+        en_uso = set(estado.asistente._activos_sin_pausa())
+        for c in out:
+            if c["misma_que"]:
+                c["misma_que"] = nombres.get(c["misma_que"], c["misma_que"])
+            c["en_uso_ahora"] = c["proveedor"] in en_uso
+        # tu cuenta personal siempre arriba
+        return sorted(out, key=lambda c: (c["rol"] != "personal", c["numero"]))
 
     def _bat_claude(cuenta: str) -> Path:
         """Conectar otra cuenta Claude Pro SIN cerrar la tuya: se crea un token de un ano (claude setup-token)
@@ -361,6 +372,35 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         proveedores.guardar_token_claude(cuenta, token)
         await proveedores.caliente_de(cuenta).soltar()  # el que estaba arrancado usaba la sesion vieja
         log.info("[claude] token guardado para %s", cuenta)
+        return {"ok": True, "cuentas": _cuentas_claude()}
+
+    @app.patch("/claude/cuentas/{proveedor}")
+    async def claude_cuentas_ajustar(proveedor: str, datos: dict = Body(...)):
+        """Personal o trabajo, el horario de trabajo y la reserva de tu cuenta personal."""
+        p = cfg.datos["proveedores"].get(proveedor)
+        if not p or p.get("tipo") != "claude_code":
+            raise HTTPException(404, "no existe")
+        if "rol" in datos:
+            rol = str(datos["rol"] or "")
+            if rol not in ("", "personal", "trabajo"):
+                raise HTTPException(400, "rol: personal o trabajo")
+            if rol == "personal":  # una sola personal
+                for k, otro in cfg.datos["proveedores"].items():
+                    if k != proveedor and otro.get("rol") == "personal":
+                        otro["rol"] = ""
+            p["rol"] = rol
+            if rol:
+                p["nombre"] = "Claude Pro (personal)" if rol == "personal" else "Claude Pro (trabajo)"
+        if "horario" in datos:
+            h = datos["horario"] or {}
+            ok = (isinstance(h.get("dias"), list) and all(isinstance(d, int) and 0 <= d <= 6 for d in h["dias"])
+                  and all(re.fullmatch(r"\d\d:\d\d", str(h.get(x, ""))) for x in ("desde", "hasta")))
+            if not ok:
+                raise HTTPException(400, "horario: dias 0-6, desde y hasta HH:MM")
+            p["horario"] = {"dias": sorted(set(h["dias"])), "desde": h["desde"], "hasta": h["hasta"]}
+        if "reserva" in datos:
+            p["reserva"] = max(0, min(100, int(datos["reserva"])))
+        cfg.guardar()
         return {"ok": True, "cuentas": _cuentas_claude()}
 
     @app.get("/claude/cuentas/comprobar")
