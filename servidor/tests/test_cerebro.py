@@ -1198,6 +1198,35 @@ def test_archivo_grande_por_http_y_lectura_completa_de_fondo(entorno, monkeypatc
     assert avisos and "FOIA" in avisos[0][0] and "audiencia del 5 de marzo" in avisos[0][1], avisos
 
 
+def test_ocr_corrige_numeros_de_recibo():
+    from cerebro.documentos import corregir_ocr
+    assert corregir_ocr("Receipt 10E0123456789 Case") == "Receipt IOE0123456789 Case"
+    assert corregir_ocr("ZM10123456789") == "ZMI0123456789"
+    assert corregir_ocr("MSC01234567O9") == "MSC0123456709"
+    assert corregir_ocr("tel 1305123456789") == "tel 1305123456789"  # solo digitos: no se toca
+
+
+def test_documentos_actualizan_sin_duplicar_ni_tocar_lo_del_usuario(entorno):
+    """Lo nuevo de un documento corrige o borra lo que se guardo de documentos, nunca lo que dijo el usuario."""
+    import asyncio
+    cfg, est, c, _ = entorno
+    a = est.asistente
+
+    async def flujo():
+        viejo = await est.mem.agregar("El I-485 del usuario esta pendiente", "archivo")
+        repetido = await est.mem.agregar("El usuario tiene un recibo de prueba duplicado", "archivo")
+        suyo = await est.mem.agregar("El usuario vive en Miami", "usuario")
+        filas = {r["id"]: dict(r) for r in est.mem.db.execute("SELECT id, texto, origen, fijo FROM recuerdos")}
+        n = await a._aplicar_cambios({"corrige": [{"id": viejo, "texto": "El I-485 del usuario fue cerrado el 15/07/2025"},
+                                                  {"id": suyo, "texto": "El usuario vive en Orlando"}],
+                                      "borrar": [repetido, suyo]}, filas)
+        assert n == 1
+        textos = {r["id"]: r["texto"] for r in est.mem.db.execute("SELECT id, texto FROM recuerdos")}
+        assert textos[viejo].endswith("cerrado el 15/07/2025") and repetido not in textos
+        assert textos[suyo] == "El usuario vive en Miami"
+    asyncio.run(flujo())
+
+
 def test_preguntas_de_sus_casos_revisan_correo():
     """'¿Que sabes de mi de inmigracion?' o '¿ya firme?' no se contestan de memoria con el modelo local: van al que
     revisa su correo (tambien lo que el envio)."""

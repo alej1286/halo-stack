@@ -273,15 +273,39 @@ Responde solo el JSON: {{"hechos": ["..."], "corrige": [{{"id": 0, "texto": "...
 """
 
 PROMPT_DOCUMENTOS = """Son documentos personales que el usuario le dio a su asistente ({nombres}).
-Extrae los datos duraderos que le sirvan despues: numeros de caso, recibo o expediente, fechas y plazos, estado de
-cada tramite, montos, direcciones, personas y su papel, decisiones, y lo que pide o exige cada documento.
-Una frase corta y completa por dato, en tercera persona ("El usuario ..."), diciendo de que documento sale.
-Solo lo que dice el texto: no inventes ni interpretes. De cuentas de banco o tarjetas, solo los ultimos 4 digitos.
-Maximo 30.
+Tu trabajo es dejar en su memoria SOLO lo que tiene valor para el despues, sin repetir ni contradecir lo que ya sabe.
+
+Lo que ya sabe (cada uno con su numero):
+{conocidos}
+
+Del texto, saca los datos duraderos y utiles: numeros de caso, recibo, A-number o expediente; fechas y plazos;
+estado y decisiones de cada tramite; montos; direcciones y desde cuando; personas y su papel; lo que el documento
+le exige o le pide hacer. Una frase corta y completa por dato, en tercera persona ("El usuario ..."), con el documento
+de donde sale.
+NO guardes: instrucciones genericas que traen todos los formularios (llevar identificacion, como cambiar la direccion,
+telefonos generales de USCIS), campos vacios o de plantilla, publicidad, ni datos sin valor para su vida.
+El texto puede venir de OCR: corrige errores obvios (I/1, O/0, espacios pegados) solo si el formato no deja dudas;
+si un numero o fecha no se lee seguro, no lo guardes.
+De cuentas de banco o tarjetas, solo los ultimos 4 digitos. No inventes ni interpretes. Maximo 20.
+
+Con lo que ya sabe:
+- "corrige": si el texto actualiza, completa o corrige uno de los que ya sabe (estado nuevo, fecha exacta, dato
+  mas completo), da su numero y la frase nueva completa (una sola frase con todo).
+- "borrar": numeros de los que ya sabe que quedan repetidos por otro, o que este documento demuestra falsos.
+- "hechos": solo los que son NUEVOS.
 <<<
 {texto}
 >>>
-Responde solo el JSON: {{"hechos": ["..."]}}"""
+Responde solo el JSON: {{"hechos": ["..."], "corrige": [{{"id": 0, "texto": "..."}}], "borrar": [0]}}"""
+
+PROMPT_DEPURAR = """Estos son datos que el asistente guardo de los documentos del usuario (cada uno con su numero).
+Depuralos para que solo quede informacion de valor, sin repetir ni contradecirse:
+- "borrar": los repetidos (otro dice lo mismo o mas), los de plantilla o campos vacios, las instrucciones genericas
+  de los formularios (llevar identificacion, como cambiar la direccion, telefonos generales) y lo que no le sirve.
+- "corrige": une en uno solo los que hablan de lo mismo (da el numero que se queda y la frase completa; borra los
+  demas) o corrige un error obvio de OCR. No inventes nada que no este en los datos.
+{datos}
+Responde solo el JSON: {{"borrar": [0], "corrige": [{{"id": 0, "texto": "..."}}]}}"""
 
 # palabras que indican que el usuario hablo de si mismo (filtro barato antes de gastar GPU)
 PERSONAL = re.compile(
@@ -758,6 +782,68 @@ class Asistente:
                 return texto
         return ""
 
+    async def _aplicar_cambios(self, d: dict, por_id: dict) -> int:
+        """Aplica 'corrige' y 'borrar' del modelo, solo sobre recuerdos que se le mostraron y nunca sobre lo que el
+        usuario dijo o fijo el mismo (eso solo lo cambia el)."""
+        n = 0
+        for c in (d.get("corrige") or [])[:20]:
+            try:
+                rid, nuevo = int(c.get("id")), " ".join(str(c.get("texto", "")).split())
+            except (TypeError, ValueError, AttributeError):
+                continue
+            previo = por_id.get(rid)
+            if previo and nuevo and nuevo != previo["texto"] and previo.get("origen") != "usuario" \
+                    and not previo.get("fijo"):
+                await self.mem.editar(rid, nuevo, origen=previo.get("origen") or "archivo")
+                log.info("[documentos] actualizado %s: %s -> %s", rid, previo["texto"][:50], nuevo[:50])
+                n += 1
+        for rid in (d.get("borrar") or [])[:40]:
+            with contextlib.suppress(TypeError, ValueError):
+                previo = por_id.get(int(rid))
+                if previo and previo.get("origen") in ("archivo", "auto") and not previo.get("fijo"):
+                    self.mem.borrar(int(rid))
+                    log.info("[documentos] borrado por repetido o sin valor %s: %s", rid, previo["texto"][:60])
+        return n
+
+    async def depurar_documentos(self, lote: int = 120) -> int:
+        """Una pasada de limpieza sobre lo guardado de documentos: quita repetidos, plantilla e instrucciones
+        genericas y une lo que habla de lo mismo. Devuelve cuantos quedan."""
+        filas = [dict(r) for r in self.mem.db.execute(
+            "SELECT id, texto, origen, fijo FROM recuerdos WHERE origen='archivo' ORDER BY id")]
+        for i in range(0, len(filas), lote):
+            grupo = filas[i:i + lote]
+            r = await self._completar_nube(PROMPT_DEPURAR.format(
+                datos="\n".join(f"[{f['id']}] {f['texto']}" for f in grupo)), 4000)
+            await self._aplicar_cambios(_leer_objeto(r), {f["id"]: f for f in grupo})
+        quedan = self.mem.db.execute("SELECT count(*) FROM recuerdos WHERE origen='archivo'").fetchone()[0]
+        log.info("[documentos] depurados: de %d quedan %d", len(filas), quedan)
+        return quedan
+
+    async def _verificar_ocr(self, imagen: bytes, texto_ocr: str) -> str:
+        """Un modelo que ve compara la imagen con lo que leyo el OCR y devuelve el texto corregido (las primeras
+        paginas, donde estan los numeros de caso y las fechas). Si no hay cuota, queda el OCR."""
+        mensajes = [{"role": "system", "content": "Transcribes documentos con exactitud total. No inventas nada."},
+                    {"role": "user", "content": "Este es el texto que un OCR leyo de la imagen. Compara con la "
+                     "imagen y devuelve SOLO el texto corregido de lo que se ve en la imagen (numeros, fechas, "
+                     "nombres y numeros de caso exactos; separa las palabras pegadas). Si algo no se lee, pon [?].\n"
+                     "<<<\n" + texto_ocr[:6000] + "\n>>>"}]
+        for nombre in self._orden_con_cuota("foto", "fondo")[:4]:
+            _, p = self.proveedor(nombre)
+            partes: list[str] = []
+            try:
+                async def leer():
+                    async for t in proveedores.responder(p, mensajes, imagen, 2500, 0.0):
+                        if isinstance(t, str):
+                            partes.append(t)
+                await asyncio.wait_for(leer(), 90)
+            except Exception as e:
+                log.info("[documentos] %s no pudo verificar el OCR: %s", nombre, str(e)[:100])
+                continue
+            texto = re.sub(r"<think>.*?</think>", "", "".join(partes), flags=re.S).strip()
+            if len(texto) > 40:
+                return texto
+        return ""
+
     async def archivar_pendientes(self, minimo_segundos: float = 120) -> int:
         """El archivero: cada archivo que le pasaste (guardado en 'adjuntos') se lee una vez de fondo, fotos y
         escaneos incluidos, y sus datos duraderos quedan en tu memoria. Asi sabe tus numeros de caso, fechas y
@@ -787,6 +873,25 @@ class Asistente:
                 if foto is not None and len(re.sub(r"\s", "", texto.replace(documentos.AVISO_OCR, ""))) < 40:
                     # foto sin texto que el OCR pudiera leer: un modelo que ve la describe
                     texto = (texto + "\n" + await self._ver_imagen(foto, "fondo")).strip()
+                elif documentos.AVISO_OCR in texto:
+                    # escaneos: un modelo que ve revisa el OCR de las primeras paginas de cada archivo (donde
+                    # estan los numeros de caso y las fechas), para no guardar un numero mal leido
+                    verificados = []
+                    for f, n in archivos:
+                        img = None
+                        with contextlib.suppress(Exception):
+                            if f.suffix.lower() == ".pdf":
+                                img = await asyncio.to_thread(documentos.pdf_a_imagen, f.read_bytes())
+                            elif f.suffix.lower() in documentos.EXT_IMAGEN:
+                                img = f.read_bytes()
+                        if img:
+                            ocr_n = texto.split(f": {n}\n", 1)[-1][:6000] if len(archivos) > 1 else texto[:6000]
+                            v = await self._verificar_ocr(img, ocr_n)
+                            if v:
+                                verificados.append(f"### {n} (primeras paginas, revisado contra la imagen; "
+                                                   f"esto manda sobre el OCR)\n{v}")
+                    if verificados:
+                        texto = "\n\n".join(verificados) + "\n\n" + texto
                 if len(texto.strip()) >= 30:
                     nuevos += await self._registrar_documentos(adjunto["nombre"], texto)
             except Exception as e:
@@ -794,6 +899,18 @@ class Asistente:
                 continue
             hechos_ya.update(f.name for f, _ in archivos)
             registro.write_text(json.dumps(sorted(hechos_ya)), encoding="utf-8")
+        # los originales no se guardan para siempre: lo importante ya quedo en tu memoria
+        dias = float(self.cfg["memoria"].get("dias_adjuntos", 3))
+        for f in carpeta.iterdir() if dias >= 0 else []:
+            with contextlib.suppress(OSError):
+                if f.is_file() and f.name in hechos_ya and ahora - f.stat().st_mtime > dias * 86400:
+                    f.unlink()
+                    log.info("[documentos] borrado el original ya archivado: %s", f.name)
+        if not self.mem.meta("documentos_depurados_v1") and \
+                self.mem.db.execute("SELECT count(*) FROM recuerdos WHERE origen='archivo'").fetchone()[0]:
+            with contextlib.suppress(Exception):
+                await self.depurar_documentos()
+                self.mem.meta("documentos_depurados_v1", "1")
         return nuevos
 
     async def programar_archivero(self, cada: float = 300):
@@ -815,11 +932,18 @@ class Asistente:
         for i, trozo in enumerate(trozos, 1):
             cual = nombres[:300] + (f" (parte {i} de {len(trozos)})" if len(trozos) > 1 else "")
             try:
-                r = await self._completar_nube(PROMPT_DOCUMENTOS.format(nombres=cual, texto=trozo))
+                # lo que ya sabe de esto (para actualizar en vez de duplicar o contradecir)
+                conocidos = await self.mem.buscar(f"{nombres[:200]} {trozo[:1500]}", k=25)
+                por_id = {r["id"]: r for r in conocidos}
+                r = await self._completar_nube(PROMPT_DOCUMENTOS.format(
+                    nombres=cual, texto=trozo,
+                    conocidos="\n".join(f"[{c['id']}] {c['texto']}" for c in conocidos) or "(nada)"))
             except Exception as e:
                 log.warning("[documentos] no pude registrar %s: %s", cual, e)
                 continue
-            for h in [str(h).strip() for h in (_leer_objeto(r).get("hechos") or []) if str(h).strip()][:30]:
+            d = _leer_objeto(r)
+            n += await self._aplicar_cambios(d, por_id)
+            for h in [str(h).strip() for h in (d.get("hechos") or []) if str(h).strip()][:20]:
                 guardados.append(h)
                 if await self.mem.agregar(h, "archivo", "hecho") is not None:
                     n += 1
