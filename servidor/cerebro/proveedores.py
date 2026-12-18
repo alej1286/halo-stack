@@ -536,6 +536,55 @@ def guardar_token_claude(cuenta: str, token: str):
         os.remove(os.path.join(carpeta, ".credentials.json"))  # la sesion anterior (podia ser otra cuenta)
 
 
+def _acceso_claude(cuenta: str) -> str:
+    """La llave con la que esa cuenta entra: su token, o la sesion guardada por el inicio de sesion."""
+    token = _token_claude(cuenta)
+    if token:
+        return token
+    try:
+        with open(os.path.join(carpeta_claude_pro(cuenta), ".credentials.json"), encoding="utf-8") as f:
+            return (json.load(f).get("claudeAiOauth") or {}).get("accessToken") or ""
+    except (OSError, ValueError):
+        return ""
+
+
+def _tapar_correo(correo: str) -> str:
+    usuario, _, dominio = (correo or "").partition("@")
+    return f"{usuario[:2]}***@{dominio}" if dominio else ""
+
+
+async def perfil_claude(cuenta: str) -> dict:
+    """Que cuenta es de verdad (correo tapado, organizacion) y su uso, preguntandole a Anthropic con la llave
+    de esa cuenta. Sirve para comprobar que dos cuentas no son la misma. Nada de esto se guarda."""
+    llave = _acceso_claude(cuenta)
+    if not llave:
+        return {"error": "sin sesion"}
+    h = {"Authorization": f"Bearer {llave}", "anthropic-beta": "oauth-2025-04-20"}
+    out: dict = {}
+    for nombre, url in (("perfil", "https://api.anthropic.com/api/oauth/profile"),
+                        ("uso", "https://api.anthropic.com/api/oauth/usage")):
+        try:
+            r = await _http.get(url, headers=h, timeout=15)
+            if r.status_code != 200:
+                out[nombre + "_error"] = f"HTTP {r.status_code}"
+                continue
+            d = r.json()
+        except Exception as e:
+            out[nombre + "_error"] = str(e)[:120]
+            continue
+        if nombre == "perfil":
+            cta, org = d.get("account") or {}, d.get("organization") or {}
+            correo = cta.get("email") or cta.get("email_address") or ""
+            out["correo"] = _tapar_correo(correo)
+            out["huella"] = __import__("hashlib").sha256((cta.get("uuid") or correo).encode()).hexdigest()[:12]
+            out["organizacion"] = org.get("name") or ""
+            out["tipo"] = org.get("organization_type") or org.get("type") or ""
+            out["plan"] = (cta.get("has_claude_pro") and "pro") or (cta.get("has_claude_max") and "max") or ""
+        else:
+            out["uso"] = {k: v for k, v in d.items() if isinstance(v, dict) and "utilization" in v}
+    return out
+
+
 def claude_pro_con_sesion(cuenta: str = "claude-pro") -> bool:
     carpeta = carpeta_claude_pro(cuenta)
     return os.path.exists(os.path.join(carpeta, ".credentials.json")) or bool(_token_claude(cuenta))

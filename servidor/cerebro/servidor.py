@@ -363,6 +363,15 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         log.info("[claude] token guardado para %s", cuenta)
         return {"ok": True, "cuentas": _cuentas_claude()}
 
+    @app.get("/claude/cuentas/comprobar")
+    async def claude_cuentas_comprobar():
+        """Pregunta a Anthropic que cuenta es cada una (correo tapado) y su uso real."""
+        out = []
+        for cu in _cuentas_claude():
+            out.append({"proveedor": cu["proveedor"], "numero": cu["numero"],
+                        **(await proveedores.perfil_claude(cu["cuenta"]) if cu["con_sesion"] else {"error": "sin sesion"})})
+        return {"cuentas": out}
+
     @app.get("/claude/cuentas")
     async def claude_cuentas():
         return {"cuentas": _cuentas_claude()}
