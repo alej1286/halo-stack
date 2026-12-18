@@ -1297,6 +1297,14 @@ def test_bitacora_y_grafo_sin_sueltas(entorno):
         assert "Rex" in nombres and "Lucia Gomez" in nombres and "rapido" not in nombres, (rep, nombres)
         assert "Lucia" not in nombres  # unida con Lucia Gomez
         assert rep["sueltas"] == 0 and not g.aisladas(100), g.aisladas(100)
+        # el nombre del usuario es el mismo nodo que "Tu"
+        await est.mem.agregar("El usuario se llama Pedro Ruiz y le dicen Pe", "usuario")
+        rid = await est.mem.agregar("Pedro Ruiz trabaja en Acme", "auto")
+        g.guardar(rid, {"entidades": [["Pedro Ruiz", "persona"], ["Acme", "organizacion"]],
+                        "relaciones": [["Pedro Ruiz", "trabaja_en", "Acme"]]})
+        assert g.unir_nombre_del_usuario() == 1
+        assert "Pedro Ruiz" not in {e["nombre"] for e in g.lista(100)}
+        assert any(r["de"] == "Tú" and r["a"] == "Acme" for r in g.detalle(g.id_usuario())["relaciones"])
         assert r1
     asyncio.run(flujo())
     h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}

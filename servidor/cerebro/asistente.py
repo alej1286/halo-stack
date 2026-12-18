@@ -1079,6 +1079,13 @@ class Asistente:
         (con la relacion que dicen sus recuerdos; si no, con quien aparecen o con el usuario)."""
         g = self.mem.grafo
         rep = {"enlazados": await self.enlazar_pendientes(), "unidas": 0, "borradas": 0, "conectadas": 0}
+        rep["unidas"] += await asyncio.to_thread(g.unir_nombre_del_usuario)
+        if not self.mem.meta("grafo_rehecho_v1"):
+            # una sola vez: lo que armo el modelo local se rehace con el mejor modelo (relaciones mas fiables)
+            with self.mem._lock:
+                self.mem.db.execute("UPDATE recuerdos SET enlazado=0")
+            self.mem.meta("grafo_rehecho_v1", "1")
+            rep["enlazados"] += await self.enlazar_pendientes(maximo=400)
         ents = await asyncio.to_thread(g.lista, 400)
         ultima = int(self.mem.meta("grafo_ordenado_hasta") or 0)
         mayor = max((e["id"] for e in ents), default=0)
@@ -1636,7 +1643,7 @@ class Asistente:
                 pend = await asyncio.to_thread(self.mem.grafo.pendientes, 1)
                 if not pend or fallos >= 3:
                     return
-                trabajo = self._enlazar(*pend[0])
+                trabajo = self._enlazar_mejor(*pend[0])
             self._aprendiendo = asyncio.create_task(trabajo)
             try:
                 ok = await self._aprendiendo
@@ -1647,6 +1654,15 @@ class Asistente:
                 if self._vigilante and self._vigilante.cancelling():
                     raise
                 # llego una pregunta: se reintenta despues
+
+    async def _enlazar_mejor(self, recuerdo: int, texto: str):
+        """Lo nuevo entra al grafo con el mejor modelo, en lote y reusando los nombres que ya existen; el modelo
+        local solo si los de la nube no estan (saca entidades de menos calidad)."""
+        hechos = 0
+        with contextlib.suppress(Exception):
+            hechos = await self.enlazar_pendientes(maximo=48)
+        if not hechos:
+            await self._enlazar(recuerdo, texto)
 
     async def _enlazar(self, recuerdo: int, texto: str):
         try:
