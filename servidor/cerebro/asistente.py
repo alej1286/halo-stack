@@ -281,6 +281,8 @@ Entidades: personas, lugares, organizaciones, mascotas, documentos/tramites (I-4
 NO son entidades: adjetivos, palabras sueltas o genericas (rapido, gratis, persona, comida, correo, documento 09).
 "El usuario" es "Usuario". Usa SIEMPRE el nombre ya conocido si la entidad ya existe (no crees duplicados):
 {conocidas}
+Lo que ya no es actual va en pasado: vivio_en (direccion anterior), trabajo_en, fue_abogada_de, tuvo_carro; vive_en,
+trabaja_en, abogada_de, tiene_carro solo para lo de ahora. Si el recuerdo dice "desde ... hasta ...", es pasado.
 Cada entidad debe quedar unida con al menos una relacion, a otra entidad o al Usuario. Relaciones cortas en espanol
 con guion bajo, de quien hacia quien: esposa_de, hijo_de, padre_de, madre_de, abogada_de, paralegal_de, trabaja_en,
 vive_en, nacio_en, tramite_de, presento, recibio, caso_de, emitido_por, pago_a, es_parte_de, relacionado_con.
@@ -303,6 +305,26 @@ relacion correcta a otra entidad conocida o al "Usuario". Entidades conocidas: {
 {sueltas}
 Responde solo el JSON: {{"relaciones": [["de", "rel", "a", numero_de_recuerdo]], "borrar": [numero_de_entidad]}}
 ("borrar" solo si no tiene ningun valor)."""
+
+PROMPT_ACTUAL = """En la memoria del usuario hay relaciones que solo pueden tener un valor ACTUAL (una direccion, un
+empleo, una abogada) pero tienen varios. Con lo que dicen sus recuerdos y lo que el usuario dijo, decide cual es el
+actual en cada grupo (el resto pasa a ser historia, no se borra). Si no se puede saber, no lo pongas.
+Lo que el usuario dijo (manda sobre todo lo demas):
+{del_usuario}
+Grupos:
+{grupos}
+Responde solo el JSON: {{"actual": {{"<numero de grupo>": <numero del destino actual>}}}}"""
+
+PROMPT_LAGUNAS = """Eres el asistente personal del usuario y revisas su memoria buscando LAGUNAS: datos importantes
+de su vida que faltan, estan incompletos, se contradicen o estan viejos, y que muy probablemente esten en su correo,
+Drive, calendario, WhatsApp, Discord, sus documentos guardados o sus cuentas de banco (que tu puedes revisar).
+Prioriza lo que le sirve de verdad: sus tramites (fechas de audiencias, citas, estados, recibos), plazos y pagos,
+direcciones y fechas que le piden en formularios, contactos clave, compromisos pendientes.
+No repitas preguntas que ya se buscaron: {ya}
+Su memoria:
+{memoria}
+Escribe hasta {n} preguntas concretas, como si el mismo te las hiciera, para buscarlas tu en sus cuentas.
+Responde solo el JSON: {{"preguntas": ["..."]}}"""
 
 PROMPT_FUENTES = """Son datos reales que el asistente acaba de consultar para el usuario ({nombres}): sus correos, chats,
 agenda o archivos. Pregunto: {pregunta}
@@ -681,10 +703,13 @@ class Asistente:
         if adjunto and (adjunto.get("grande") or adjunto.get("incompleto")) and not adjunto.get("seguimiento"):
             asyncio.create_task(self.archivar_pendientes(minimo_segundos=0))  # leerlo completo ya, no en 5 minutos
 
-        self.mem.guardar_intercambio(guardada, respuesta, origen, nombre, ruta_foto, ms)
+        if origen != "investigacion":  # lo que busca solo no ensucia tu historial (te llega como aviso)
+            self.mem.guardar_intercambio(guardada, respuesta, origen, nombre, ruta_foto, ms)
         yield {"t": "fin", "texto": respuesta, "proveedor": nombre, "auto": tipo, "ms": ms, "ms_primer": primer,
                "ms_contexto": ms_contexto, "ms_busqueda": getattr(self, "ms_busqueda", 0), "archivos": archivos}
 
+        if origen == "investigacion":
+            return
         self._ultima = time.monotonic()
         # se aprende mientras conversas (tambien en llamadas), en las pausas: nunca frena una respuesta.
         # Al colgar, ademas se guarda el resumen de toda la llamada.
@@ -1126,6 +1151,7 @@ class Asistente:
             for e in await asyncio.to_thread(g.aisladas, 500):  # lo que quede: por con quien aparece
                 if await asyncio.to_thread(g.conectar_por_menciones, e["id"]):
                     rep["conectadas"] += 1
+        rep["al_pasado"] = await self._resolver_actuales()
         rep["borradas"] += await asyncio.to_thread(g.limpiar_huerfanas)
         self.mem.meta("grafo_ordenado_hasta", str(mayor))
         await asyncio.to_thread(g.recargar)
@@ -1133,6 +1159,79 @@ class Asistente:
         rep["sueltas"] = quedan
         log.info("[grafo] ordenado: %s", rep)
         return rep
+
+    async def _resolver_actuales(self) -> int:
+        """Dos direcciones 'actuales' (o dos empleos, dos abogadas): con lo que dijo el usuario y los recuerdos,
+        queda una como actual y las demas pasan a historia (vivio_en, trabajo_en...)."""
+        g = self.mem.grafo
+        grupos = await asyncio.to_thread(g.conflictos)
+        if not grupos:
+            return 0
+        del_usuario = [dict(r) for r in self.mem.db.execute(
+            "SELECT texto FROM recuerdos WHERE origen='usuario' OR fijo=1 ORDER BY id DESC LIMIT 60")]
+        texto = "\n".join(
+            f"Grupo {i}: {gr['quien']} -{gr['tipo']}-> " + "; ".join(
+                f"[{d['id']}] {d['nombre']} (dice: {(d.get('fuentes') or '')[:400]})" for d in gr["destinos"])
+            for i, gr in enumerate(grupos[:25]))
+        d = _leer_objeto(await self._completar_nube(PROMPT_ACTUAL.format(
+            del_usuario="\n".join(f"- {r['texto']}" for r in del_usuario) or "(nada)", grupos=texto), 1500))
+        n = 0
+        for k, actual in (d.get("actual") or {}).items():
+            with contextlib.suppress(Exception):
+                gr = grupos[int(k)]
+                actual = int(actual)
+                if actual not in {x["id"] for x in gr["destinos"]}:
+                    continue
+                for x in gr["destinos"]:
+                    if x["id"] != actual:
+                        n += await asyncio.to_thread(g.pasar_a_pasado, gr["origen"], gr["tipo"], x["id"])
+        return n
+
+    async def investigar_lagunas(self, n: int = 4) -> dict:
+        """Lo que falta o no cuadra en su memoria lo busca el mismo en sus cuentas, como si el usuario le
+        preguntara; lo que encuentra se aprende (por las herramientas que usa) y lo que no, se le pregunta a el."""
+        filas = [dict(r) for r in self.mem.db.execute(
+            "SELECT texto FROM recuerdos ORDER BY (origen='usuario' OR fijo=1) DESC, usado DESC LIMIT 220")]
+        try:
+            ya = json.loads(self.mem.meta("lagunas_buscadas") or "[]")
+        except ValueError:
+            ya = []
+        d = _leer_objeto(await self._completar_nube(PROMPT_LAGUNAS.format(
+            ya="; ".join(ya[-40:]) or "(ninguna)", n=n,
+            memoria="\n".join(f"- {f['texto'][:300]}" for f in filas)), 1200))
+        preguntas = [str(p).strip() for p in (d.get("preguntas") or []) if str(p).strip()][:n]
+        encontradas, sin_respuesta = [], []
+        for p in preguntas:
+            consulta = (p + " (Buscalo tu en sus correos, Drive, calendario, WhatsApp, documentos y cuentas. Si no "
+                        "lo encuentras en ningun lado, responde solo: NO ENCONTRADO.)")
+            texto = ""
+            with contextlib.suppress(Exception):
+                async def correr():
+                    nonlocal texto
+                    async for ev in self.responder(consulta, None, "investigacion"):
+                        if ev.get("t") == "fin":
+                            texto = ev.get("texto") or ""
+                await asyncio.wait_for(correr(), 240)
+            if texto and "NO ENCONTRADO" not in texto.upper():
+                encontradas.append((p, texto))
+                # lo que concluyo tambien se aprende (ademas de lo que vio en sus cuentas)
+                await self._aprender_de_fuentes(p, [("investigacion", f"Pregunta: {p}\nLo que encontro: {texto}")])
+            else:
+                sin_respuesta.append(p)
+        self.mem.meta("lagunas_buscadas", json.dumps((ya + preguntas)[-120:], ensure_ascii=False))
+        avisar = getattr(self, "avisar", None)
+        if avisar is not None and (encontradas or sin_respuesta):
+            partes = []
+            if encontradas:
+                partes.append("Busqué por mi cuenta y encontré:\n" + "\n".join(
+                    f"- {p} {t.strip().splitlines()[0][:300]}" for p, t in encontradas))
+            if sin_respuesta:
+                partes.append("No lo encontré en tus cuentas; si me lo dices, lo guardo:\n" + "\n".join(
+                    f"- {p}" for p in sin_respuesta))
+            with contextlib.suppress(Exception):
+                await avisar("\n\n".join(partes), titulo="🧩 Completé tu memoria", clave=f"lagunas:{time.time():.0f}")
+        log.info("[memoria] lagunas: %d encontradas, %d sin respuesta", len(encontradas), len(sin_respuesta))
+        return {"encontradas": len(encontradas), "sin_respuesta": sin_respuesta}
 
     async def programar_optimizacion(self, cada: float = 3600):
         """Cada hora el grafo (solo si hay algo nuevo); cada 4 horas la memoria completa de lo nuevo."""
@@ -1146,6 +1245,9 @@ class Asistente:
                 if vuelta % 4 == 0:
                     await self.optimizar_memoria()
                 await self.ordenar_grafo()
+                if time.time() - float(self.mem.meta("lagunas_cuando") or 0) > 86400:  # una vez al dia
+                    self.mem.meta("lagunas_cuando", str(time.time()))
+                    await self.investigar_lagunas()
             except Exception as e:
                 log.warning("[memoria] optimizar: %s", e)
             vuelta += 1

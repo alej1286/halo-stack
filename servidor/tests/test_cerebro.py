@@ -84,6 +84,14 @@ class OllamaFalso(BaseHTTPRequestHandler):
             import re as _re
             m = _re.search(r"\] Tampa \(lugar\): \(recuerdo (\d+)\)", ultimo)
             texto = json.dumps({"relaciones": [["Lucia Gomez", "vive_en", "Tampa", int(m.group(1))]] if m else []})
+        elif "revisas su memoria buscando LAGUNAS" in ultimo:
+            texto = json.dumps({"preguntas": ["¿Cuando es mi proxima audiencia?", "¿Cual es mi numero de licencia?"]})
+        elif "Buscalo tu en sus correos" in ultimo:
+            texto = "Tu proxima audiencia es el 3 de marzo." if "audiencia" in ultimo else "NO ENCONTRADO"
+        elif "solo pueden tener un valor ACTUAL" in ultimo:
+            import re as _re
+            m = _re.search(r"Grupo (\d+): .*?\[(\d+)\] Calle Nueva", ultimo)
+            texto = json.dumps({"actual": {m.group(1): int(m.group(2))}} if m else {})
         elif "Son datos reales que el asistente acaba de consultar" in ultimo:
             texto = json.dumps({"hechos": ["El 18/12/2026 Laura (paralegal) confirmo por correo la cita del 5 de enero"]
                                 if "5 de enero" in ultimo else []})
@@ -336,11 +344,16 @@ def test_grafo_exportar_importar(entorno, tmp_path):
     assert len(g["nodos"]) == 5 and g["grupos"]
     assert all(0 <= n["x"] <= 1 and 0 <= n["y"] <= 1 for n in g["nodos"])
     (m.fotos / "f1.webp").write_bytes(b"RIFFfoto")
+    import gzip
+    (cfg.carpeta / "biblioteca").mkdir(exist_ok=True)
+    (cfg.carpeta / "biblioteca" / "FOIA.txt.gz").write_bytes(gzip.compress(b"# FOIA.pdf\n--- Pagina 1 ---\nHola"))
     r = c.get("/memoria/exportar", headers=h)
     assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
     paquete = r.content
     import zipfile
-    assert {"manifest.json", "memoria.db", "fotos/f1.webp"} <= set(zipfile.ZipFile(io.BytesIO(paquete)).namelist())
+    assert {"manifest.json", "memoria.db", "fotos/f1.webp", "biblioteca/FOIA.txt.gz"} <= set(
+        zipfile.ZipFile(io.BytesIO(paquete)).namelist())  # base (con grafo y bitacora) + documentos + fotos
+    (cfg.carpeta / "biblioteca" / "FOIA.txt.gz").unlink()
     # borrar todo y combinar desde el paquete
     for x in m.listar():
         m.borrar(x["id"])
@@ -348,6 +361,7 @@ def test_grafo_exportar_importar(entorno, tmp_path):
     asyncio.run(m.agregar("Recuerdo nuevo que no estaba", origen="usuario"))
     rep = c.post("/memoria/importar?modo=combinar", content=paquete, headers=h).json()
     assert rep["recuerdos_nuevos"] == 5 and rep["fotos_nuevas"] == 1 and rep["recuerdos"] == 6, rep
+    assert rep["documentos_nuevos"] == 1 and (cfg.carpeta / "biblioteca" / "FOIA.txt.gz").exists()
     assert m.buscar  # el indice sigue funcionando
     assert asyncio.run(m.buscar("perro Max"))[0]["texto"].startswith(("Mi perro", "Max"))
     # reemplazar: queda exactamente lo importado y se guarda copia de lo anterior
@@ -1309,6 +1323,35 @@ def test_bitacora_y_grafo_sin_sueltas(entorno):
     asyncio.run(flujo())
     h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
     assert c.get("/memoria/bitacora?desde=0", headers=h).json()["creados"] >= 3
+
+
+def test_lagunas_y_direccion_actual(entorno):
+    """Lo que falta lo busca solo (como si el usuario preguntara) y avisa lo que encontro y lo que no; con dos
+    'vive_en', queda la actual y la otra pasa a historia (vivio_en)."""
+    import asyncio
+    cfg, est, c, _ = entorno
+    a, g = est.asistente, est.mem.grafo
+    avisos = []
+
+    async def avisar(texto, **k):
+        avisos.append(texto)
+    a.avisar = avisar
+
+    async def flujo():
+        r = await a.investigar_lagunas()
+        assert r["encontradas"] == 1 and r["sin_respuesta"] == ["¿Cual es mi numero de licencia?"], r
+        assert "3 de marzo" in avisos[0] and "licencia" in avisos[0]
+        await est.mem.agregar("El usuario vive desde 2026 en Calle Nueva 5", "usuario")
+        r1 = await est.mem.agregar("El usuario vive en Calle Vieja 1", "auto")
+        r2 = await est.mem.agregar("El usuario se mudo a Calle Nueva 5", "auto")
+        g.guardar(r1, {"entidades": [["Usuario", "persona"], ["Calle Vieja 1", "lugar"]],
+                       "relaciones": [["Usuario", "vive_en", "Calle Vieja 1"]]})
+        g.guardar(r2, {"entidades": [["Usuario", "persona"], ["Calle Nueva 5", "lugar"]],
+                       "relaciones": [["Usuario", "vive_en", "Calle Nueva 5"]]})
+        assert await a._resolver_actuales() == 1
+        rels = {(x["tipo"], x["a"]) for x in g.detalle(g.id_usuario())["relaciones"]}
+        assert ("vive_en", "Calle Nueva 5") in rels and ("vivio_en", "Calle Vieja 1") in rels, rels
+    asyncio.run(flujo())
 
 
 def test_preguntas_de_sus_casos_revisan_correo():
