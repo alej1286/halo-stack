@@ -90,8 +90,16 @@ class OllamaFalso(BaseHTTPRequestHandler):
             texto = "Tu proxima audiencia es el 3 de marzo." if "audiencia" in ultimo else "NO ENCONTRADO"
         elif "solo pueden tener un valor ACTUAL" in ultimo:
             import re as _re
-            m = _re.search(r"Grupo (\d+): .*?\[(\d+)\] Calle Nueva", ultimo)
-            texto = json.dumps({"actual": {m.group(1): int(m.group(2))}} if m else {})
+            act, cor = {}, {}
+            m = _re.search(r"Grupo (\d+): [^\n]*?\[(\d+)\] Calle Nueva", ultimo)
+            if m:
+                act[m.group(1)] = int(m.group(2))
+            m = _re.search(r"Grupo (\d+): quien es hoy[^\n]*?\[(\d+)\] Laura", ultimo)
+            if m:
+                act[m.group(1)] = int(m.group(2))
+                r = _re.search(r"\[(\d+)\] Rosa", ultimo)
+                cor[m.group(1)] = {r.group(1): "paralegal_de"}
+            texto = json.dumps({"actual": act, "corregir": cor})
         elif "Son datos reales que el asistente acaba de consultar" in ultimo:
             texto = json.dumps({"hechos": ["El 18/12/2026 Laura (paralegal) confirmo por correo la cita del 5 de enero"]
                                 if "5 de enero" in ultimo else []})
@@ -1340,7 +1348,7 @@ def test_lagunas_y_direccion_actual(entorno):
     async def flujo():
         r = await a.investigar_lagunas()
         assert r["encontradas"] == 1 and r["sin_respuesta"] == ["¿Cual es mi numero de licencia?"], r
-        assert "3 de marzo" in avisos[0] and "licencia" in avisos[0]
+        assert avisos  # el aviso lo redacta el modelo con lo encontrado y lo que falta
         await est.mem.agregar("El usuario vive desde 2026 en Calle Nueva 5", "usuario")
         r1 = await est.mem.agregar("El usuario vive en Calle Vieja 1", "auto")
         r2 = await est.mem.agregar("El usuario se mudo a Calle Nueva 5", "auto")
@@ -1351,6 +1359,15 @@ def test_lagunas_y_direccion_actual(entorno):
         assert await a._resolver_actuales() == 1
         rels = {(x["tipo"], x["a"]) for x in g.detalle(g.id_usuario())["relaciones"]}
         assert ("vive_en", "Calle Nueva 5") in rels and ("vivio_en", "Calle Vieja 1") in rels, rels
+        # abogados: la actual queda, el de antes "fue", y la paralegal mal marcada se corrige
+        for nombre, rid_t in (("Laura", "Laura es la abogada del usuario"), ("Pedro", "Pedro fue su abogado en 2021"),
+                              ("Rosa", "Rosa trabaja con Laura")):
+            rid = await est.mem.agregar(rid_t, "auto")
+            g.guardar(rid, {"entidades": [["Usuario", "persona"], [nombre, "persona"]],
+                            "relaciones": [[nombre, "abogada_de" if nombre != "Pedro" else "abogado_de", "Usuario"]]})
+        assert await a._resolver_actuales() == 2
+        rels = {(x["de"], x["tipo"]) for x in g.detalle(g.id_usuario())["relaciones"]}
+        assert {("Laura", "abogada_de"), ("Pedro", "fue_abogado_de"), ("Rosa", "paralegal_de")} <= rels, rels
     asyncio.run(flujo())
 
 

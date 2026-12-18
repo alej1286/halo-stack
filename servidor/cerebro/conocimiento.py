@@ -292,12 +292,28 @@ class Conocimiento:
               "esposa_de": "fue_esposa_de", "esposo_de": "fue_esposo_de", "tiene_carro": "tuvo_carro",
               "estudia_en": "estudio_en"}
 
+    # "X abogada_de Tu": varias personas apuntan al mismo (su abogado actual es uno solo; los demas fueron)
+    HACIA = {"abogada_de": "abogado", "abogado_de": "abogado", "esposa_de": "pareja", "esposo_de": "pareja"}
+
     def conflictos(self) -> list[dict]:
         """La misma persona con dos 'vive_en' (o dos empleos, dos abogadas...): solo uno puede ser el actual."""
         with self.mem._lock:
             db = self.mem.db
             marcas = ",".join("?" * len(self.UNICAS))
             grupos = []
+            hacia = ",".join("?" * len(self.HACIA))
+            for f in db.execute(
+                    f"SELECT destino FROM relaciones WHERE tipo IN ({hacia}) GROUP BY destino "
+                    f"HAVING count(DISTINCT origen) > 1", list(self.HACIA)):
+                quien = db.execute("SELECT nombre FROM entidades WHERE id=?", (f["destino"],)).fetchone()
+                destinos = [dict(d) for d in db.execute(
+                    f"SELECT DISTINCT r.origen AS id, e.nombre, r.tipo, (SELECT group_concat(substr(x.texto,1,220), "
+                    f"' | ') FROM recuerdos x WHERE x.id IN (SELECT recuerdo FROM relaciones r2 WHERE "
+                    f"r2.origen=r.origen AND r2.destino=r.destino AND r2.tipo=r.tipo)) AS fuentes FROM relaciones r "
+                    f"JOIN entidades e ON e.id=r.origen WHERE r.destino=? AND r.tipo IN ({hacia})",
+                    (f["destino"], *self.HACIA))]
+                grupos.append({"destino": f["destino"], "quien": quien[0] if quien else "?", "tipo": "abogado/pareja",
+                               "hacia": True, "destinos": destinos})
             for f in db.execute(
                     f"SELECT origen, tipo FROM relaciones WHERE tipo IN ({marcas}) GROUP BY origen, tipo "
                     f"HAVING count(DISTINCT destino) > 1", list(self.UNICAS)):
@@ -310,6 +326,24 @@ class Conocimiento:
                 grupos.append({"origen": f["origen"], "quien": quien[0] if quien else "?", "tipo": f["tipo"],
                                "destinos": destinos})
         return grupos
+
+    def retipar(self, origen: int, tipo: str, destino: int, nuevo: str) -> int:
+        """Corrige el tipo de una relacion ('Laura abogada_de Tu' -> 'paralegal_de')."""
+        nuevo = _tipo_relacion(nuevo)
+        if not nuevo or nuevo == tipo:
+            return 0
+        with self.mem._lock:
+            db = self.mem.db
+            n = db.execute("UPDATE OR IGNORE relaciones SET tipo=? WHERE origen=? AND tipo=? AND destino=?",
+                           (nuevo, origen, tipo, destino)).rowcount
+            db.execute("DELETE FROM relaciones WHERE origen=? AND tipo=? AND destino=?", (origen, tipo, destino))
+        return n
+
+    def pasar_a_pasado_hacia(self, origen: int, tipo: str, destino: int) -> int:
+        """'Soto abogado_de Tu' (un abogado anterior) -> 'fue_abogado_de'."""
+        pasados = {"abogada_de": "fue_abogada_de", "abogado_de": "fue_abogado_de", "esposa_de": "fue_esposa_de",
+                   "esposo_de": "fue_esposo_de"}
+        return self.retipar(origen, tipo, destino, pasados[tipo]) if tipo in pasados else 0
 
     def pasar_a_pasado(self, origen: int, tipo: str, destino: int) -> int:
         """'vive_en' viejo -> 'vivio_en' (se conserva la historia, pero ya no es lo actual)."""
