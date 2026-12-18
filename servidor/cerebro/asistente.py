@@ -309,11 +309,14 @@ Responde solo el JSON: {{"relaciones": [["de", "rel", "a", numero_de_recuerdo]],
 PROMPT_ACTUAL = """En la memoria del usuario hay relaciones que solo pueden tener un valor ACTUAL (una direccion, un
 empleo, una abogada) pero tienen varios. Con lo que dicen sus recuerdos y lo que el usuario dijo, decide cual es el
 actual en cada grupo (el resto pasa a ser historia, no se borra). Si no se puede saber, no lo pongas.
+Si una relacion esta mal puesta (ej. alguien marcado como abogada que es paralegal, o un abogado de un documento viejo),
+corrigela en "corregir" con su numero y la relacion correcta (paralegal_de, fue_abogado_de, ...).
 Lo que el usuario dijo (manda sobre todo lo demas):
 {del_usuario}
 Grupos:
 {grupos}
-Responde solo el JSON: {{"actual": {{"<numero de grupo>": <numero del destino actual>}}}}"""
+Responde solo el JSON: {{"actual": {{"<numero de grupo>": <numero actual>}},
+"corregir": {{"<numero de grupo>": {{"<numero>": "relacion_correcta"}}}}}}"""
 
 PROMPT_LAGUNAS = """Eres el asistente personal del usuario y revisas su memoria buscando LAGUNAS: datos importantes
 de su vida que faltan, estan incompletos, se contradicen o estan viejos, y que muy probablemente esten en su correo,
@@ -1170,12 +1173,25 @@ class Asistente:
         del_usuario = [dict(r) for r in self.mem.db.execute(
             "SELECT texto FROM recuerdos WHERE origen='usuario' OR fijo=1 ORDER BY id DESC LIMIT 60")]
         texto = "\n".join(
-            f"Grupo {i}: {gr['quien']} -{gr['tipo']}-> " + "; ".join(
-                f"[{d['id']}] {d['nombre']} (dice: {(d.get('fuentes') or '')[:400]})" for d in gr["destinos"])
+            (f"Grupo {i}: quien es hoy el {gr['tipo']} de {gr['quien']}: " if gr.get("hacia") else
+             f"Grupo {i}: {gr['quien']} -{gr['tipo']}-> ") + "; ".join(
+                f"[{d['id']}] {d['nombre']}{(' (' + d['tipo'] + ')') if gr.get('hacia') else ''} "
+                f"(dice: {(d.get('fuentes') or '')[:400]})" for d in gr["destinos"])
             for i, gr in enumerate(grupos[:25]))
         d = _leer_objeto(await self._completar_nube(PROMPT_ACTUAL.format(
             del_usuario="\n".join(f"- {r['texto']}" for r in del_usuario) or "(nada)", grupos=texto), 1500))
         n = 0
+        corregidos: set = set()
+        for k, cambios in (d.get("corregir") or {}).items():
+            with contextlib.suppress(Exception):
+                gr = grupos[int(k)]
+                for xid, nuevo in cambios.items():
+                    x = next(x for x in gr["destinos"] if x["id"] == int(xid))
+                    if gr.get("hacia"):
+                        n += await asyncio.to_thread(g.retipar, x["id"], x["tipo"], gr["destino"], str(nuevo))
+                    else:
+                        n += await asyncio.to_thread(g.retipar, gr["origen"], gr["tipo"], x["id"], str(nuevo))
+                    corregidos.add((int(k), x["id"]))
         for k, actual in (d.get("actual") or {}).items():
             with contextlib.suppress(Exception):
                 gr = grupos[int(k)]
@@ -1183,7 +1199,11 @@ class Asistente:
                 if actual not in {x["id"] for x in gr["destinos"]}:
                     continue
                 for x in gr["destinos"]:
-                    if x["id"] != actual:
+                    if x["id"] == actual or (int(k), x["id"]) in corregidos:
+                        continue
+                    if gr.get("hacia"):
+                        n += await asyncio.to_thread(g.pasar_a_pasado_hacia, x["id"], x["tipo"], gr["destino"])
+                    else:
                         n += await asyncio.to_thread(g.pasar_a_pasado, gr["origen"], gr["tipo"], x["id"])
         return n
 
@@ -1221,15 +1241,18 @@ class Asistente:
         self.mem.meta("lagunas_buscadas", json.dumps((ya + preguntas)[-120:], ensure_ascii=False))
         avisar = getattr(self, "avisar", None)
         if avisar is not None and (encontradas or sin_respuesta):
-            partes = []
-            if encontradas:
-                partes.append("Busqué por mi cuenta y encontré:\n" + "\n".join(
-                    f"- {p} {t.strip().splitlines()[0][:300]}" for p, t in encontradas))
-            if sin_respuesta:
-                partes.append("No lo encontré en tus cuentas; si me lo dices, lo guardo:\n" + "\n".join(
-                    f"- {p}" for p in sin_respuesta))
+            mensaje = await self._completar_nube(
+                "Eres su asistente personal. Revisaste por tu cuenta lo que faltaba en su memoria. Escribele en "
+                "espanol, de tu y breve: por cada punto, en UNA frase, el dato concreto que encontraste (fechas, "
+                "estados, montos, quien) y si le toca hacer algo; sin 'reviso tu correo' ni relleno. Al final, en "
+                "una frase, lo que no encontraste y pidele que te lo diga si lo sabe.\n\nEncontrado:\n" +
+                "\n".join(f"- {p}\n  {t[:1200]}" for p, t in encontradas) +
+                "\n\nNo encontrado:\n" + ("\n".join(f"- {p}" for p in sin_respuesta) or "(nada)"), 900)
+            if not mensaje.strip():
+                mensaje = "\n".join([f"- {p}" for p, _ in encontradas] + [f"- (no lo encontre) {p}"
+                                                                          for p in sin_respuesta])
             with contextlib.suppress(Exception):
-                await avisar("\n\n".join(partes), titulo="🧩 Completé tu memoria", clave=f"lagunas:{time.time():.0f}")
+                await avisar(mensaje.strip(), titulo="🧩 Completé tu memoria", clave=f"lagunas:{time.time():.0f}")
         log.info("[memoria] lagunas: %d encontradas, %d sin respuesta", len(encontradas), len(sin_respuesta))
         return {"encontradas": len(encontradas), "sin_respuesta": sin_respuesta}
 
