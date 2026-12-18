@@ -76,6 +76,27 @@ def _motor_ocr():
     return _OCR or None
 
 
+# numeros de recibo de USCIS y de asilo: 3 letras + 10 digitos (IOE, MSC, EAC, ZMI...). El OCR a veces lee
+# I como 1, O como 0, S como 5: en las 3 primeras posiciones solo puede haber letras.
+_A_LETRA = str.maketrans({"0": "O", "1": "I", "5": "S", "8": "B", "2": "Z", "6": "G", "4": "A", "7": "T"})
+_A_DIGITO = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "S": "5", "B": "8", "Z": "2"})
+_RECIBO = re.compile(r"\b([A-Z0-9]{3})([0-9OIlSBZ]{10})\b")
+
+
+def corregir_ocr(texto: str) -> str:
+    """Arregla errores tipicos del OCR en datos que tienen formato fijo (numeros de recibo de inmigracion)."""
+    def recibo(m):
+        pre, num = m.group(1), m.group(2)
+        if not any(ch.isalpha() for ch in pre) and not any(ch.isalpha() for ch in num):
+            return m.group(0)  # 13 digitos: no es un recibo (telefono, cuenta...)
+        pre2 = pre.translate(_A_LETRA)
+        num2 = num.translate(_A_DIGITO)
+        if pre2.isalpha() and num2.isdigit() and sum(ch.isalpha() for ch in pre) >= 1:
+            return pre2 + num2
+        return m.group(0)
+    return _RECIBO.sub(recibo, texto)
+
+
 def ocr(imagen) -> str:
     """Texto de una imagen (PIL o bytes) con OCR local. Lineas en orden de lectura (arriba-abajo, izq-der)."""
     motor = _motor_ocr()
@@ -110,7 +131,7 @@ def ocr(imagen) -> str:
             renglones[-1][1].append(c)
         else:
             renglones.append([centro, [c]])
-    return "\n".join("  ".join(c[3] for c in sorted(r[1], key=lambda c: c[2])) for r in renglones)
+    return corregir_ocr("\n".join("  ".join(c[3] for c in sorted(r[1], key=lambda c: c[2])) for r in renglones))
 
 
 def leer(nombre: str, datos: bytes, completo: bool = False) -> tuple[str, bytes | None]:
@@ -159,7 +180,7 @@ def _leer_pdf(datos: bytes, completo: bool = False) -> tuple[str, bytes | None]:
             import pypdfium2 as pdfium
             doc = pdfium.PdfDocument(datos)
             for i in vacias[:max_ocr]:
-                t = ocr(doc[i].render(scale=2.2).to_pil())
+                t = ocr(doc[i].render(scale=3.0).to_pil())  # mas resolucion = menos errores
                 if t.strip():
                     paginas[i] = f"--- Pagina {i + 1} (OCR) ---\n{t}"
                     hubo_ocr = True
