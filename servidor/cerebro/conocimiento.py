@@ -268,6 +268,24 @@ class Conocimiento:
         self.recargar()
         return ok
 
+    def unir_nombre_del_usuario(self) -> int:
+        """Si el usuario dijo su nombre ("El usuario se llama Juan ..."), la entidad con ese nombre es el mismo
+        usuario: se une a su nodo (asi no quedan dos 'yo' en el grafo)."""
+        with self.mem._lock:
+            filas = [f[0] for f in self.mem.db.execute(
+                "SELECT texto FROM recuerdos WHERE (origen='usuario' OR fijo=1) AND texto LIKE '%se llama%'")]
+        nombres = set()
+        for t in filas:
+            m = re.search(r"\b[Ee]l usuario se llama ([^,.;]+?)(?:\s+y\s|,|\.|;|$)", t)
+            if m:
+                nombres.add(normalizar(m.group(1)))
+        if not nombres:
+            return 0
+        with self.mem._lock:
+            otras = [f[0] for f in self.mem.db.execute("SELECT id, clave FROM entidades WHERE clave != ?", (USUARIO,))
+                     if f[1] in nombres]
+        return self.unir(self.id_usuario(), otras) if otras else 0
+
     def aisladas(self, maximo: int = 60) -> list[dict]:
         """Entidades sin ninguna relacion, con los recuerdos que las mencionan (para conectarlas)."""
         with self.mem._lock:
