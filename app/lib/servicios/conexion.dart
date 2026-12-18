@@ -253,7 +253,8 @@ class Conexion extends ChangeNotifier {
       String origen = 'telefono',
       String? proveedor,
       bool voz = false,
-      List<(String, Uint8List)>? archivos}) {
+      List<(String, Uint8List)>? archivos,
+      List<String>? subidos}) {
     final id = _nuevoId();
     final s = _abrir(id);
     if (voz) _conVoz.add(id);
@@ -267,6 +268,7 @@ class Conexion extends ChangeNotifier {
       if (foto != null) 'foto': base64Encode(foto),
       if (archivos != null && archivos.isNotEmpty)
         'archivos': [for (final a in archivos) {'nombre': a.$1, 'datos': base64Encode(a.$2)}],
+      if (subidos != null && subidos.isNotEmpty) 'subidos': subidos,
     };
     _sinRespuesta[id] = paquete;
     if (!_enviar(paquete) && estado == EstadoConexion.desconectado) {
@@ -344,6 +346,17 @@ class Conexion extends ChangeNotifier {
     final r = await http.post(_http(ruta), headers: _cabeceras, body: jsonEncode(datos))
         .timeout(espera ?? const Duration(seconds: 20));
     return _respuesta(r);
+  }
+
+  /// Sube un archivo (hasta 150 MB) a la PC por HTTP; devuelve su id para mandarlo en la pregunta.
+  /// Asi un PDF grande (un FOIA de cientos de paginas) no viaja en base64 por el WebSocket.
+  Future<String> subirArchivo(String nombre, Uint8List datos) async {
+    final r = await http
+        .post(_http('/adjuntos/subir', {'nombre': nombre}),
+            headers: {'Authorization': 'Bearer ${ajustes.token}', 'Content-Type': 'application/octet-stream'},
+            body: datos)
+        .timeout(const Duration(minutes: 15));
+    return (_respuesta(r) as Map)['id'] as String;
   }
 
   Future<dynamic> borrar(String ruta) async {

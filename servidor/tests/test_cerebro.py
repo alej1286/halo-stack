@@ -66,11 +66,22 @@ class OllamaFalso(BaseHTTPRequestHandler):
             texto = "Aqui tienes:\n\n# Carta de prueba\n\nEstimado **Carlos**, le escribo por el envío.\n\n- Punto uno\n"
         elif "Son documentos personales que el usuario le dio" in ultimo:
             hechos = []
+            if "Hearing" in ultimo:
+                hechos.append("Segun el FOIA, el usuario tuvo una audiencia el 5 de marzo")
+            if "Record of Proceedings" in ultimo:
+                hechos.append("El FOIA del usuario es el Record of Proceedings de su caso")
+            if "Notice to Appear" in ultimo:
+                hechos.append("El FOIA del usuario incluye su Notice to Appear")
             if "Factura 881" in ultimo:
                 hechos.append("El usuario tiene la factura 881 de Acme Logistics por $120 que vence el 20 de diciembre")
             if "Contrato de renta" in ultimo:
                 hechos.append("El usuario paga $1,800 al mes de renta segun su contrato")
             texto = json.dumps({"hechos": hechos})
+        elif "Terminaste de leer completo un documento grande" in ultimo:
+            texto = "Tu FOIA tiene 3 paginas: " + ("aparece la audiencia del 5 de marzo. " if "5 de marzo" in ultimo else "")
+        elif "Es un documento grande: ahora solo leiste el principio" in ultimo:
+            texto = "Lei el principio" + (" (pagina 1: Record of Proceedings)" if "Record of Proceedings" in ultimo else "") + \
+                    ("; la pagina 3 tambien" if "Hearing" in ultimo else "") + ". El resto lo leo de fondo."
         elif "Primero di en una linea que es esta imagen" in ultimo:
             texto = "Recibo de Publix del 15/12/2026. Total $45.10."
         elif "Revisalos como lo haria su asistente personal" in ultimo:
@@ -1136,6 +1147,55 @@ def test_pdf_escaneado_y_fotos_se_leen_con_ocr():
     pagina(["Florida Driver License", "Expires 12/25/2030"]).save(foto, "JPEG")
     texto, imagen = documentos.leer("licencia.jpg", foto.getvalue())
     assert "Driver License" in texto and "12/25/2030" in texto and imagen is not None
+
+
+def test_archivo_grande_por_http_y_lectura_completa_de_fondo(entorno, monkeypatch):
+    """Un PDF escaneado grande (un FOIA) se sube por HTTP, se contesta con el principio y se avisa que el resto se lee
+    de fondo; el archivero lo lee entero, por partes, guarda lo importante y avisa al terminar."""
+    import asyncio
+    from PIL import Image, ImageDraw, ImageFont
+    from cerebro import documentos
+    cfg, est, c, _ = entorno
+    tok = cfg["servidor"]["token"]
+    monkeypatch.setattr(documentos, "MAX_PAGINAS_OCR", 1)  # al contestar solo la primera pagina
+
+    def pagina(linea):
+        img = Image.new("RGB", (1650, 1000), "white")
+        try:
+            f = ImageFont.truetype("DejaVuSans.ttf", 44)
+        except OSError:
+            f = ImageFont.load_default(size=44)
+        ImageDraw.Draw(img).text((90, 200), linea, fill="black", font=f)
+        return img
+    buf = io.BytesIO()
+    pagina("Record of Proceedings").save(buf, "PDF", save_all=True, resolution=150,
+                                         append_images=[pagina("Notice to Appear"), pagina("Hearing March 5")])
+    assert c.post("/adjuntos/subir?nombre=FOIA.pdf", content=buf.getvalue()).status_code == 401  # sin token
+    r = c.post("/adjuntos/subir?nombre=../FOIA.pdf", content=buf.getvalue(),
+               headers={"Authorization": f"Bearer {tok}"}).json()
+    assert r["id"].endswith("_FOIA.pdf") and (cfg.carpeta / "adjuntos" / r["id"]).is_file()
+    with c.websocket_connect(f"/ws?token={tok}") as ws:
+        json.loads(ws.receive_text())
+        ws.send_text(json.dumps({"t": "pregunta", "id": "g1", "texto": "analiza mi FOIA",
+                                 "subidos": [r["id"], "../config.toml"]}))
+        ev = recibir_hasta_fin(ws)
+    fin = ev[-1]
+    assert fin["t"] == "fin" and "Lei el principio (pagina 1: Record of Proceedings)" in fin["texto"], fin
+    assert "pagina 3" not in fin["texto"]
+    avisos = []
+
+    async def avisar(texto, **k):
+        avisos.append((k.get("titulo"), texto))
+    est.asistente.avisar = avisar
+    real = est.asistente._registrar_documentos
+
+    async def por_partes(nombres, texto, parte=24000):  # partes chicas: como un documento de cientos de paginas
+        return await real(nombres, texto, parte=60)
+    monkeypatch.setattr(est.asistente, "_registrar_documentos", por_partes)
+    assert asyncio.run(est.asistente.archivar_pendientes(minimo_segundos=0)) == 3
+    textos = [r["texto"] for r in est.mem.db.execute("SELECT texto FROM recuerdos WHERE origen='archivo'")]
+    assert any("5 de marzo" in t for t in textos) and any("Notice to Appear" in t for t in textos), textos
+    assert avisos and "FOIA" in avisos[0][0] and "audiencia del 5 de marzo" in avisos[0][1], avisos
 
 
 def test_preguntas_de_sus_casos_revisan_correo():

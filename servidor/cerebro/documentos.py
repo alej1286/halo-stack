@@ -15,7 +15,10 @@ import unicodedata
 from pathlib import Path
 
 MAX_TEXTO = 60_000  # caracteres de un adjunto que se le pasan al modelo
-MAX_PAGINAS_OCR = 20  # paginas escaneadas que se leen con OCR por documento
+MAX_PAGINAS_OCR = 20  # paginas escaneadas que se leen con OCR al contestar (rapido)
+MAX_PAGINAS_COMPLETO = 800  # al archivar de fondo se lee el documento entero (un FOIA de cientos de paginas)
+MAX_TEXTO_COMPLETO = 4_000_000
+SIGUE = "(... el documento sigue"
 AVISO_OCR = "(Texto leido con OCR de una imagen: puede confundir O/0, I/1/l o acentos; usalo con sentido comun.)"
 EXT_IMAGEN = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic"}
 EXT_TEXTO = {".txt", ".md", ".csv", ".json", ".xml", ".html", ".htm", ".log", ".tsv"}
@@ -61,8 +64,13 @@ def _motor_ocr():
     global _OCR
     if _OCR is None:
         try:
+            import sys
             from rapidocr_onnxruntime import RapidOCR
-            _OCR = RapidOCR()
+            try:  # en la PC con tarjeta NVIDIA, en la GPU (mucho mas rapido con cientos de paginas)
+                _OCR = RapidOCR(det_use_cuda=True, cls_use_cuda=True, rec_use_cuda=True) \
+                    if sys.platform == "win32" else RapidOCR()
+            except Exception:
+                _OCR = RapidOCR()
         except Exception:  # sin OCR instalado: se usa solo el modelo que ve
             _OCR = False
     return _OCR or None
@@ -105,15 +113,15 @@ def ocr(imagen) -> str:
     return "\n".join("  ".join(c[3] for c in sorted(r[1], key=lambda c: c[2])) for r in renglones)
 
 
-def leer(nombre: str, datos: bytes) -> tuple[str, bytes | None]:
+def leer(nombre: str, datos: bytes, completo: bool = False) -> tuple[str, bytes | None]:
     """Devuelve (texto, imagen). Fotos y PDF escaneados se leen con OCR; la imagen (primeras paginas) tambien
-    se devuelve para que un modelo que ve pueda mirarla."""
+    se devuelve para que un modelo que ve pueda mirarla. completo=True lee el documento entero (de fondo)."""
     ext = Path(nombre).suffix.lower()
     if ext in EXT_IMAGEN:
         texto = ocr(datos)
         return (f"{AVISO_OCR}\n{texto}" if texto.strip() else ""), datos
     if ext == ".pdf":
-        return _leer_pdf(datos)
+        return _leer_pdf(datos, completo)
     if ext == ".docx":
         return _leer_docx(datos), None
     if ext in (".xlsx", ".xlsm"):
@@ -127,17 +135,19 @@ def leer(nombre: str, datos: bytes) -> tuple[str, bytes | None]:
     raise ValueError(f"No se leer archivos {ext or 'sin extension'} (si: PDF, Word, Excel, texto o fotos).")
 
 
-def _leer_pdf(datos: bytes) -> tuple[str, bytes | None]:
+def _leer_pdf(datos: bytes, completo: bool = False) -> tuple[str, bytes | None]:
     from pypdf import PdfReader
     lector = PdfReader(io.BytesIO(datos))
+    max_texto = MAX_TEXTO_COMPLETO if completo else MAX_TEXTO
+    max_ocr = MAX_PAGINAS_COMPLETO if completo else MAX_PAGINAS_OCR
     paginas = []
     for i, pag in enumerate(lector.pages):
         try:
             paginas.append(f"--- Pagina {i + 1} ---\n{(pag.extract_text() or '').strip()}")
         except Exception:
             paginas.append(f"--- Pagina {i + 1} --- (no se pudo leer)")
-        if sum(len(p) for p in paginas) > MAX_TEXTO:
-            paginas.append("(... el documento sigue; se leyo solo el principio)")
+        if sum(len(p) for p in paginas) > max_texto:
+            paginas.append(f"{SIGUE}; se leyo solo el principio)")
             break
     # paginas escaneadas (casi sin texto): se leen con OCR en esta PC, todas (hasta MAX_PAGINAS_OCR)
     vacias = [i for i, p in enumerate(paginas[:len(lector.pages)])
@@ -148,13 +158,14 @@ def _leer_pdf(datos: bytes) -> tuple[str, bytes | None]:
         try:
             import pypdfium2 as pdfium
             doc = pdfium.PdfDocument(datos)
-            for i in vacias[:MAX_PAGINAS_OCR]:
+            for i in vacias[:max_ocr]:
                 t = ocr(doc[i].render(scale=2.2).to_pil())
                 if t.strip():
                     paginas[i] = f"--- Pagina {i + 1} (OCR) ---\n{t}"
                     hubo_ocr = True
-            if len(vacias) > MAX_PAGINAS_OCR:
-                paginas.append(f"(Se leyeron con OCR las primeras {MAX_PAGINAS_OCR} paginas escaneadas.)")
+            if len(vacias) > max_ocr:
+                paginas.append(f"{SIGUE}: se leyeron con OCR las primeras {max_ocr} paginas escaneadas de "
+                               f"{len(lector.pages)})")
         except Exception:
             pass
         if hubo_ocr:
@@ -162,7 +173,7 @@ def _leer_pdf(datos: bytes) -> tuple[str, bytes | None]:
         imagen = pdf_a_imagen(datos)  # ademas, para que un modelo que ve lo mire
     texto = "\n\n".join(paginas)
     util = len(re.sub(r"--- Pagina \d+[^\n]*---|\s", "", texto.replace(AVISO_OCR, "")))
-    return (texto[:MAX_TEXTO] if util else ""), imagen
+    return (texto[:max_texto] if util else ""), imagen
 
 
 def pdf_a_imagen(datos: bytes, paginas: int = 2) -> bytes | None:

@@ -673,15 +673,15 @@ class Asistente:
                 return texto
         return ""
 
-    async def preparar_archivos(self, archivos: list[tuple[str, bytes]], origen: str = "telefono"
-                                ) -> tuple[dict, bytes | None]:
+    async def preparar_archivos(self, archivos: list[tuple[str, bytes]], origen: str = "telefono",
+                                completo: bool = False) -> tuple[dict, bytes | None]:
         """Lee uno o varios archivos (PDF, Word, Excel, texto, fotos) y busca en la memoria lo que tiene que ver
         con cada uno, para que el modelo diga que es cada cosa, lo util, lo que no cuadra y como se relaciona con
         tu vida. Devuelve (adjunto, foto). Con un solo archivo escaneado o una foto, la imagen va directo al modelo."""
         leidos = []
         for nombre, datos in archivos:
             try:
-                texto, imagen = await asyncio.to_thread(documentos.leer, nombre, datos)
+                texto, imagen = await asyncio.to_thread(documentos.leer, nombre, datos, completo)
             except Exception as e:  # un archivo raro no frena a los demas (si es el unico, se dice el error)
                 if len(archivos) == 1:
                     raise
@@ -705,12 +705,16 @@ class Asistente:
             for d, v in zip(sin_texto, vistos):
                 d["texto"] = v or d["texto"] or "(imagen sin texto que se pudiera leer)"
         # cada archivo con su parte del espacio (asi uno largo no tapa a los demas)
-        cupo = max(4000, documentos.MAX_TEXTO // max(1, len(leidos)))
+        cupo = documentos.MAX_TEXTO_COMPLETO if completo else max(4000, documentos.MAX_TEXTO // max(1, len(leidos)))
         partes = []
+        incompleto = False
         for i, d in enumerate(leidos, 1):
             t = d["texto"]
+            if documentos.SIGUE in t or len(t) >= documentos.MAX_TEXTO:
+                incompleto = True
             if len(t) > cupo:
-                t = t[:cupo] + "\n(... sigue; se leyo solo el principio)"
+                t = t[:cupo] + f"\n{documentos.SIGUE}; se leyo solo el principio)"
+                incompleto = True
             partes.append(f"### Archivo {i}: {d['nombre']}\n{t}" if len(leidos) > 1 else t)
         # lo que ya sabes del usuario que tiene que ver con cada archivo (personas, casos, cuentas, fechas)
         relacion: list[str] = []
@@ -728,7 +732,8 @@ class Asistente:
                         relacion.append(h)
         nombres = ", ".join(d["nombre"] for d in leidos)
         adjunto = {"nombre": nombres if len(leidos) == 1 else f"{len(leidos)} archivos: {nombres}",
-                   "texto": "\n\n".join(partes), "varios": len(leidos) > 1, "relacion": relacion[:15]}
+                   "texto": "\n\n".join(partes), "varios": len(leidos) > 1, "relacion": relacion[:15],
+                   "incompleto": incompleto and not completo}
         log.info("[archivos] %d leidos (%d caracteres, %d recuerdos relacionados)", len(leidos),
                  len(adjunto["texto"]), len(adjunto["relacion"]))
         return adjunto, foto
@@ -768,7 +773,7 @@ class Asistente:
         tandas: dict[str, list] = {}
         ahora = time.time()
         for f in sorted(carpeta.iterdir()):
-            if (not f.is_file() or f.name in hechos_ya or f.name.endswith(".md")
+            if (not f.is_file() or f.name in hechos_ya or f.name.endswith((".md", ".subiendo"))
                     or ahora - f.stat().st_mtime < minimo_segundos):  # lo recien subido: primero se contesta
                 continue
             m = re.match(r"(\d{4}-\d{2}-\d{2}_\d{6})_(.+)$", f.name)
@@ -776,7 +781,8 @@ class Asistente:
         nuevos = 0
         for _, archivos in tandas.items():
             try:
-                adjunto, foto = await self.preparar_archivos([(n, f.read_bytes()) for f, n in archivos], "fondo")
+                adjunto, foto = await self.preparar_archivos([(n, f.read_bytes()) for f, n in archivos], "fondo",
+                                                             completo=True)
                 texto = adjunto.get("texto") or ""
                 if foto is not None and len(re.sub(r"\s", "", texto.replace(documentos.AVISO_OCR, ""))) < 40:
                     # foto sin texto que el OCR pudiera leer: un modelo que ve la describe
@@ -800,21 +806,40 @@ class Asistente:
                 log.warning("[documentos] archivero: %s", e)
             await asyncio.sleep(cada)
 
-    async def _registrar_documentos(self, nombres: str, texto: str) -> int:
+    async def _registrar_documentos(self, nombres: str, texto: str, parte: int = 24000) -> int:
         """Guarda en la memoria los datos duraderos de los documentos que le pasaste (no la interpretacion del
-        asistente): asi despues sabe tus numeros de caso, fechas y estados sin que se los vuelvas a dar."""
-        try:
-            r = await self._completar_nube(PROMPT_DOCUMENTOS.format(nombres=nombres[:300], texto=texto[:30000]))
-            hechos = [str(h).strip() for h in (_leer_objeto(r).get("hechos") or []) if str(h).strip()][:30]
-            n = 0
-            for h in hechos:
+        asistente): asi despues sabe tus numeros de caso, fechas y estados sin que se los vuelvas a dar.
+        Un documento grande (un FOIA de cientos de paginas) se lee por partes y al final te avisa lo importante."""
+        trozos = _partir(texto, parte)
+        n, guardados = 0, []
+        for i, trozo in enumerate(trozos, 1):
+            cual = nombres[:300] + (f" (parte {i} de {len(trozos)})" if len(trozos) > 1 else "")
+            try:
+                r = await self._completar_nube(PROMPT_DOCUMENTOS.format(nombres=cual, texto=trozo))
+            except Exception as e:
+                log.warning("[documentos] no pude registrar %s: %s", cual, e)
+                continue
+            for h in [str(h).strip() for h in (_leer_objeto(r).get("hechos") or []) if str(h).strip()][:30]:
+                guardados.append(h)
                 if await self.mem.agregar(h, "archivo", "hecho") is not None:
                     n += 1
-            log.info("[documentos] %d datos nuevos guardados de: %s", n, nombres[:120])
-            return n
-        except Exception as e:
-            log.warning("[documentos] no pude registrar: %s", e)
-            return 0
+            if len(trozos) > 1:
+                log.info("[documentos] %s: %d datos hasta ahora", cual, n)
+        log.info("[documentos] %d datos nuevos guardados de: %s", n, nombres[:120])
+        avisar = getattr(self, "avisar", None)
+        if len(trozos) >= 3 and guardados and avisar is not None:
+            # documento grande: lo que encontro, como aviso (lo importante y lo que no cuadra)
+            with contextlib.suppress(Exception):
+                resumen = await self._completar_nube(
+                    "Terminaste de leer completo un documento grande del usuario (" + nombres[:200] + "). Estos son "
+                    "los datos que sacaste:\n" + "\n".join(f"- {h}" for h in guardados[:300]) +
+                    "\n\nEscribele en espanol, en 4 a 8 frases cortas, como su asistente: que es el documento, lo "
+                    "mas importante que encontraste (fechas, estados, decisiones), lo que no cuadra o le conviene "
+                    "revisar con su abogada, y que todo quedo guardado. Solo con estos datos; no inventes.", 900)
+                if resumen.strip():
+                    await avisar(resumen.strip(), titulo=f"📄 Termine de leer {nombres[:60]}", urgente=True,
+                                 clave=f"documento:{nombres[:120]}")
+        return n
 
     async def _adjuntos_de_correo(self, pregunta: str) -> tuple[dict, bytes | None]:
         """Busca el correo (el mas reciente con adjuntos, o de quien digas), baja sus adjuntos a Drive
@@ -1036,6 +1061,10 @@ class Asistente:
                              + "\n".join(f"- {r}" for r in a["relacion"]))
             contexto += ("\nExplica que es y lo importante (fechas, montos, plazos, lo que hay que hacer). "
                          "Relacionalo con lo que sabes del usuario si viene al caso. Aqui SI puedes usar listas.")
+        if doc.get("adjunto") and doc["adjunto"].get("incompleto"):
+            contexto += ("\nEs un documento grande: ahora solo leiste el principio. Dilo en una frase y dile que "
+                         "el resto lo estas leyendo completo de fondo, que lo importante queda guardado y que le "
+                         "avisas cuando termines. Responde con lo que si leiste.")
         if doc.get("formato"):
             nombre_f = "PDF" if doc["formato"] == "pdf" else "Word"
             contexto += (f"\nEl usuario pidio un archivo {nombre_f}. Escribe el contenido COMPLETO del documento en "
@@ -1210,6 +1239,21 @@ def _leer_objeto(texto: str) -> dict:
         return d if isinstance(d, dict) else {}
     except json.JSONDecodeError:
         return {}
+
+
+def _partir(texto: str, tam: int) -> list[str]:
+    """Parte un texto largo en trozos de ~tam caracteres, cortando en saltos de pagina o de linea."""
+    if len(texto) <= tam:
+        return [texto]
+    trozos, i = [], 0
+    while i < len(texto):
+        fin = min(len(texto), i + tam)
+        if fin < len(texto):
+            corte = max(texto.rfind("--- Pagina", i + tam // 2, fin), texto.rfind("\n", i + tam // 2, fin))
+            fin = corte if corte > i else fin
+        trozos.append(texto[i:fin])
+        i = fin
+    return trozos
 
 
 def leer_lista(texto: str) -> list[str]:
