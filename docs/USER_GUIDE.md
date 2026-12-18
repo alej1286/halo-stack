@@ -171,3 +171,8 @@ Large files (up to 150 MB each, for example a FOIA with hundreds of scanned page
 - Settings > Voice > "Leerme en voz alta lo que llega": **Avisos** reads Halo's alerts (important emails, morning summary, group summary); **Avisos y mensajes** also reads new WhatsApp and SMS messages from people (groups come in the group summary). It works with the phone locked, because the app keeps its background service running while this is on. "Solo con audífonos o Bluetooth" keeps it private.
 - Every answer in the chat has a speaker button to hear it.
 - Say or type "léeme el último correo de …" or "léeme los mensajes de …": you get the real text, read out in full, not a summary.
+
+## Memory log and graph
+
+- Every memory created, updated or deleted is logged (by database triggers, so nothing escapes) with when, from where and why. Memory > history icon shows the log; when you open the app it tells you how many were created, updated and deleted since last time.
+- Every few hours (and once a day over everything) the assistant removes duplicates, merges what talks about the same thing, dates old facts and drops what has no value. The graph is rebuilt in batches with the best model: duplicate entities are merged, junk words removed, and loose entities are connected to the right person, place or case (or at least to whoever they appear with).

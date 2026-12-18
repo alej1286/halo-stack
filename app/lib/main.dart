@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'pantallas/ajustes_pantalla.dart';
+import 'pantallas/bitacora_pantalla.dart';
 import 'pantallas/chat.dart';
 import 'pantallas/llamada_pantalla.dart';
 import 'pantallas/memoria_pantalla.dart';
@@ -159,7 +160,10 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   /// Al volver a la app (o despertar el celular) se comprueba al instante que la PC sigue al otro lado.
   @override
   void didChangeAppLifecycleState(AppLifecycleState estado) {
-    if (estado == AppLifecycleState.resumed) unawaited(widget.s.conexion.comprobar());
+    if (estado == AppLifecycleState.resumed) {
+      unawaited(widget.s.conexion.comprobar());
+      if (widget.s.conexion.estado == EstadoConexion.conectado) unawaited(_cambiosDeMemoria());
+    }
   }
 
   @override
@@ -178,6 +182,30 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   }
 
   /// Las actualizaciones de la app se descargan de tu propia PC (por Tailscale).
+  /// Al abrir la app (o reconectar): cuantos recuerdos se crearon, actualizaron y borraron desde la ultima vez.
+  Future<void> _cambiosDeMemoria() async {
+    try {
+      final desde = widget.s.ajustes.bitacoraVista;
+      final r = Map<String, dynamic>.from(
+          await widget.s.conexion.get('/memoria/bitacora', {'desde': '$desde', 'limite': '1'}) as Map);
+      final hasta = (r['hasta'] as num).toDouble();
+      final c = r['creados'] as int? ?? 0, a = r['actualizados'] as int? ?? 0, b = r['borrados'] as int? ?? 0;
+      await widget.s.ajustes.setBitacoraVista(hasta);
+      if (desde == 0 || c + a + b == 0 || !mounted) return; // la primera vez solo marca desde cuando
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        duration: const Duration(seconds: 10),
+        content: Text('Tu memoria desde la ultima vez: $c nuevos, $a actualizados, $b borrados'),
+        action: SnackBarAction(
+          label: 'Ver',
+          onPressed: () => Navigator.push(context,
+              MaterialPageRoute(builder: (_) => BitacoraPantalla(widget.s, desde: desde))),
+        ),
+      ));
+    } catch (_) {
+      // PC vieja sin bitacora: nada que mostrar
+    }
+  }
+
   Future<void> _revisarVersion() async {
     if (widget.s.conexion.estado == EstadoConexion.conectado && widget.s.ajustes.llamadasPendientes.isNotEmpty) {
       unawaited(LlamadaPantalla.guardarPendientes(widget.s));
@@ -187,6 +215,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
     } else if (!_anunciado) {
       _anunciado = true;
       unawaited(anunciarTelefono());
+      unawaited(_cambiosDeMemoria());
     }
     if (kIsWeb || _revisado || widget.s.conexion.estado != EstadoConexion.conectado) return;
     _revisado = true;

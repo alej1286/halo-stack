@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../main.dart';
 import '../servicios/conexion.dart';
+import 'bitacora_pantalla.dart';
 import 'espacio_pantalla.dart';
 import 'mapas_pantalla.dart';
 
@@ -179,6 +180,11 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
                     ),
                   ),
                 ),
+              ),
+              IconButton(
+                tooltip: 'Registro: que se creo, actualizo o borro',
+                icon: const Icon(Icons.history),
+                onPressed: () => _abrir(BitacoraPantalla(widget.s)),
               ),
               IconButton(
                 tooltip: 'Grafo: quien es quien y como se relaciona',

@@ -10,6 +10,8 @@ import re
 import time
 import unicodedata
 from pathlib import Path
+
+from .conocimiento import normalizar as g_normal
 from datetime import datetime, timedelta
 from typing import AsyncIterator
 
@@ -273,6 +275,32 @@ Devuelve JSON:
 de casa o de plan), da el numero y el texto nuevo completo. Si no, [].
 Responde solo el JSON: {{"hechos": ["..."], "corrige": [{{"id": 0, "texto": "..."}}]}}
 """
+
+PROMPT_ENLAZAR_LOTE = """Arma el grafo de la vida del usuario con estos recuerdos (cada uno con su numero).
+Entidades: personas, lugares, organizaciones, mascotas, documentos/tramites (I-485, NTA, FOIA), eventos.
+NO son entidades: adjetivos, palabras sueltas o genericas (rapido, gratis, persona, comida, correo, documento 09).
+"El usuario" es "Usuario". Usa SIEMPRE el nombre ya conocido si la entidad ya existe (no crees duplicados):
+{conocidas}
+Cada entidad debe quedar unida con al menos una relacion, a otra entidad o al Usuario. Relaciones cortas en espanol
+con guion bajo, de quien hacia quien: esposa_de, hijo_de, padre_de, madre_de, abogada_de, paralegal_de, trabaja_en,
+vive_en, nacio_en, tramite_de, presento, recibio, caso_de, emitido_por, pago_a, es_parte_de, relacionado_con.
+Recuerdos:
+{recuerdos}
+Responde solo el JSON: {{"recuerdos": {{"<numero>": {{"entidades": [["nombre","tipo"]], "relaciones": [["de","rel","a"]]}}}}}}"""
+
+PROMPT_ORDENAR_GRAFO = """Estas son las entidades del grafo de la memoria del usuario (numero, nombre, tipo, conexiones).
+Ordenalo:
+- "unir": grupos que son la MISMA cosa o persona con otro nombre (ej. "Ana" y "Ana Gomez Gomez",
+  "esposa_del_usuario" y "Ana"): [numero_que_queda, [numeros_que_se_unen]]. Queda el nombre mas completo.
+- "borrar": las que no son entidades de valor (adjetivos, palabras genericas, campos vacios, cosas sin sentido).
+{entidades}
+Responde solo el JSON: {{"unir": [[0, [0]]], "borrar": [0]}}"""
+
+PROMPT_CONECTAR = """Estas entidades del grafo del usuario quedaron sueltas. Con lo que dicen sus recuerdos, unelas con la
+relacion correcta a otra entidad conocida o al "Usuario". Entidades conocidas: {conocidas}
+{sueltas}
+Responde solo el JSON: {{"relaciones": [["de", "rel", "a", numero_de_recuerdo]], "borrar": [numero_de_entidad]}}
+("borrar" solo si no tiene ningun valor)."""
 
 PROMPT_FUENTES = """Son datos reales que el asistente acaba de consultar para el usuario ({nombres}): sus correos, chats,
 agenda o archivos. Pregunto: {pregunta}
@@ -923,14 +951,15 @@ class Asistente:
             previo = por_id.get(rid)
             if previo and nuevo and nuevo != previo["texto"] and previo.get("origen") != "usuario" \
                     and not previo.get("fijo"):
-                await self.mem.editar(rid, nuevo, origen=previo.get("origen") or "archivo")
+                await self.mem.editar(rid, nuevo, origen=previo.get("origen") or "archivo",
+                                      motivo="actualizado con informacion nueva o unido con otro igual")
                 log.info("[documentos] actualizado %s: %s -> %s", rid, previo["texto"][:50], nuevo[:50])
                 n += 1
         for rid in (d.get("borrar") or [])[:40]:
             with contextlib.suppress(TypeError, ValueError):
                 previo = por_id.get(int(rid))
                 if previo and previo.get("origen") in ("archivo", "auto", "fuente") and not previo.get("fijo"):
-                    self.mem.borrar(int(rid))
+                    self.mem.borrar(int(rid), motivo="repetido, sin valor o desmentido por algo mas nuevo")
                     log.info("[documentos] borrado por repetido o sin valor %s: %s", rid, previo["texto"][:60])
         return n
 
@@ -956,7 +985,7 @@ class Asistente:
         (une repetidos, actualiza lo viejo, quita lo que quedo falso o sin valor); una vez por semana, todo."""
         total = self.mem.db.execute("SELECT count(*) FROM recuerdos").fetchone()[0]
         ultimo = int(self.mem.meta("optimizado_id") or 0)
-        semanal = time.time() - float(self.mem.meta("optimizado_todo") or 0) > 7 * 86400
+        semanal = time.time() - float(self.mem.meta("optimizado_todo") or 0) > 86400  # todo, una vez al dia
         cols = "SELECT id, texto, origen, fijo FROM recuerdos"
         if semanal:
             filas = [dict(r) for r in self.mem.db.execute(f"{cols} ORDER BY id")]
@@ -974,6 +1003,8 @@ class Asistente:
             if len(g) > 1:
                 with contextlib.suppress(Exception):
                     await self._depurar_grupo(g)
+        with self.mem._lock:  # la bitacora guarda 6 meses
+            self.mem.db.execute("DELETE FROM bitacora WHERE ts < ?", (time.time() - 180 * 86400,))
         maximo = self.mem.db.execute("SELECT max(id) FROM recuerdos").fetchone()[0] or 0
         self.mem.meta("optimizado_id", str(maximo))
         if semanal:
@@ -1015,12 +1046,87 @@ class Asistente:
             log.info("[memoria] %d datos nuevos o actualizados de %s", n, ", ".join(sorted({x for x, _ in nuevas})))
         return n
 
+    async def enlazar_pendientes(self, lote: int = 12, maximo: int = 200) -> int:
+        """Pasa al grafo los recuerdos que faltan, de a varios por consulta (mejor modelo y mas rapido que de a uno),
+        reusando los nombres que ya existen."""
+        g = self.mem.grafo
+        hechos = 0
+        for _ in range(max(1, maximo // lote)):
+            antes = hechos
+            pend = await asyncio.to_thread(g.pendientes, lote)
+            if not pend:
+                break
+            conocidas = ", ".join(e["nombre"] for e in g.lista(120))
+            r = await self._completar_nube(PROMPT_ENLAZAR_LOTE.format(
+                conocidas=conocidas or "(ninguna)",
+                recuerdos="\n".join(f"[{i}] {t[:500]}" for i, t in pend)), 4000)
+            datos = (_leer_objeto(r).get("recuerdos") or {})
+            for i, _ in pend:
+                d = datos.get(str(i)) or datos.get(i)
+                if not isinstance(d, dict) or not d.get("entidades"):
+                    continue  # sin datos para este: queda para la proxima (o para el modelo local)
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(g.guardar, i, d)
+                    hechos += 1
+            if hechos == antes:
+                break  # el modelo no dio nada util: se sigue en la proxima pasada
+        return hechos
+
+    async def ordenar_grafo(self) -> dict:
+        """Que el grafo quede util y todo unido: une duplicados, quita entidades sin valor y conecta las sueltas
+        (con la relacion que dicen sus recuerdos; si no, con quien aparecen o con el usuario)."""
+        g = self.mem.grafo
+        rep = {"enlazados": await self.enlazar_pendientes(), "unidas": 0, "borradas": 0, "conectadas": 0}
+        ents = await asyncio.to_thread(g.lista, 400)
+        if len(ents) > 1:
+            r = await self._completar_nube(PROMPT_ORDENAR_GRAFO.format(entidades="\n".join(
+                f"[{e['id']}] {e['nombre']} ({e['tipo']}, {e['grado']} conexiones)" for e in ents)), 3000)
+            d = _leer_objeto(r)
+            validos = {e["id"] for e in ents}
+            for grupo in d.get("unir") or []:
+                with contextlib.suppress(Exception):
+                    queda, otras = int(grupo[0]), [int(x) for x in grupo[1] if int(x) in validos]
+                    if queda in validos:
+                        rep["unidas"] += await asyncio.to_thread(g.unir, queda, otras)
+            for e in d.get("borrar") or []:
+                with contextlib.suppress(Exception):
+                    if int(e) in validos and await asyncio.to_thread(g.borrar_entidad, int(e)):
+                        rep["borradas"] += 1
+        sueltas = await asyncio.to_thread(g.aisladas, 60)
+        if sueltas:
+            conocidas = ", ".join(e["nombre"] for e in g.lista(80))
+            texto = "\n".join(f"[{e['id']}] {e['nombre']} ({e['tipo']}): " + " | ".join(
+                f"(recuerdo {x['id']}) {x['texto'][:250]}" for x in e["recuerdos"]) for e in sueltas)
+            d = _leer_objeto(await self._completar_nube(PROMPT_CONECTAR.format(
+                conocidas=conocidas, sueltas=texto), 3000))
+            por_nombre = {g_normal(e["nombre"]): e["id"] for e in await asyncio.to_thread(g.lista, 2000)}
+            por_nombre.setdefault("usuario", g.id_usuario())
+            for rel in d.get("relaciones") or []:
+                with contextlib.suppress(Exception):
+                    a, b = por_nombre.get(g_normal(str(rel[0]))), por_nombre.get(g_normal(str(rel[2])))
+                    if await asyncio.to_thread(g.conectar, a, str(rel[1]), b, int(rel[3])):
+                        rep["conectadas"] += 1
+            for e in d.get("borrar") or []:
+                with contextlib.suppress(Exception):
+                    if await asyncio.to_thread(g.borrar_entidad, int(e)):
+                        rep["borradas"] += 1
+            for e in await asyncio.to_thread(g.aisladas, 500):  # lo que quede: por con quien aparece
+                if await asyncio.to_thread(g.conectar_por_menciones, e["id"]):
+                    rep["conectadas"] += 1
+        rep["borradas"] += await asyncio.to_thread(g.limpiar_huerfanas)
+        await asyncio.to_thread(g.recargar)
+        quedan = len(await asyncio.to_thread(g.aisladas, 5000))
+        rep["sueltas"] = quedan
+        log.info("[grafo] ordenado: %s", rep)
+        return rep
+
     async def programar_optimizacion(self, cada: float = 4 * 3600):
-        await asyncio.sleep(900)
+        await asyncio.sleep(300)
         while True:
             try:
                 if time.monotonic() - self._ultima > 600:  # cuando no lo estas usando
                     await self.optimizar_memoria()
+                    await self.ordenar_grafo()
             except Exception as e:
                 log.warning("[memoria] optimizar: %s", e)
             await asyncio.sleep(cada)

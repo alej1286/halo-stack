@@ -60,6 +60,27 @@ CREATE TABLE IF NOT EXISTS conversaciones (
 );
 CREATE INDEX IF NOT EXISTS conversaciones_ts ON conversaciones(ts);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+-- bitacora de la memoria: cada recuerdo creado, actualizado o borrado (lo escriben triggers: no se escapa nada)
+CREATE TABLE IF NOT EXISTS bitacora (
+    id INTEGER PRIMARY KEY,
+    ts REAL NOT NULL,
+    accion TEXT NOT NULL,                   -- creado | actualizado | borrado
+    recuerdo INTEGER NOT NULL,
+    antes TEXT,
+    despues TEXT,
+    origen TEXT,
+    motivo TEXT
+);
+CREATE INDEX IF NOT EXISTS bitacora_ts ON bitacora(ts);
+CREATE TRIGGER IF NOT EXISTS b_ai AFTER INSERT ON recuerdos BEGIN
+    INSERT INTO bitacora (ts, accion, recuerdo, despues, origen)
+    VALUES ((julianday('now') - 2440587.5) * 86400.0, 'creado', new.id, new.texto, new.origen); END;
+CREATE TRIGGER IF NOT EXISTS b_au AFTER UPDATE OF texto ON recuerdos WHEN old.texto <> new.texto BEGIN
+    INSERT INTO bitacora (ts, accion, recuerdo, antes, despues, origen)
+    VALUES ((julianday('now') - 2440587.5) * 86400.0, 'actualizado', new.id, old.texto, new.texto, new.origen); END;
+CREATE TRIGGER IF NOT EXISTS b_ad AFTER DELETE ON recuerdos BEGIN
+    INSERT INTO bitacora (ts, accion, recuerdo, antes, origen)
+    VALUES ((julianday('now') - 2440587.5) * 86400.0, 'borrado', old.id, old.texto, old.origen); END;
 -- conversaciones viejas: un registro por dia, texto completo comprimido (zlib)
 CREATE TABLE IF NOT EXISTS archivo (
     id INTEGER PRIMARY KEY,
@@ -301,17 +322,34 @@ class Memoria:
             self.borrar(c["id"])
         return [c["texto"] for c in fuertes]
 
-    def borrar(self, id_: int) -> bool:
+    def borrar(self, id_: int, motivo: str = "") -> bool:
         with self._lock:
             cur = self.db.execute("DELETE FROM recuerdos WHERE id=?", (id_,))
             self._indice_quitar(id_)
+            if cur.rowcount and motivo:
+                self._motivo(id_, "borrado", motivo)
             return cur.rowcount > 0
+
+    def _motivo(self, id_: int, accion: str, motivo: str):
+        self.db.execute("UPDATE bitacora SET motivo=? WHERE id=(SELECT max(id) FROM bitacora WHERE recuerdo=? "
+                        "AND accion=?)", (motivo[:200], id_, accion))
+
+    def bitacora(self, desde: float = 0, limite: int = 300) -> dict:
+        """Lo que cambio en la memoria desde 'desde': cuantos creados, actualizados y borrados, y el detalle."""
+        with self._lock:
+            filas = [dict(f) for f in self.db.execute(
+                "SELECT id, ts, accion, recuerdo, antes, despues, origen, motivo FROM bitacora WHERE ts > ? "
+                "ORDER BY id DESC LIMIT ?", (float(desde), int(limite)))]
+            cuenta = {a: n for a, n in self.db.execute(
+                "SELECT accion, count(*) FROM bitacora WHERE ts > ? GROUP BY accion", (float(desde),))}
+        return {"creados": cuenta.get("creado", 0), "actualizados": cuenta.get("actualizado", 0),
+                "borrados": cuenta.get("borrado", 0), "cambios": filas, "hasta": time.time()}
 
     def fijar(self, id_: int, fijo: bool) -> bool:
         with self._lock:
             return self.db.execute("UPDATE recuerdos SET fijo=? WHERE id=?", (int(fijo), id_)).rowcount > 0
 
-    async def editar(self, id_: int, texto: str, origen: str = "usuario") -> bool:
+    async def editar(self, id_: int, texto: str, origen: str = "usuario", motivo: str = "") -> bool:
         texto = " ".join(texto.split()).strip()
         if not texto:
             return False
@@ -325,6 +363,8 @@ class Memoria:
                 self._indice_quitar(id_)
                 if vec8:
                     self._indice_agregar(id_, vec8)
+                if motivo:
+                    self._motivo(id_, "actualizado", motivo)
             return ok
 
     def fijos(self, maximo: int = 20) -> list[str]:
