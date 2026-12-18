@@ -249,6 +249,8 @@ class Proactivo:
         self.datos.setdefault("entregas", []).append(time.time())
         self._guardar()
         self.e.mem.guardar_intercambio(titulo, texto, "aviso", "aviso", None, 0)
+        with contextlib.suppress(Exception):  # lo que te aviso tambien queda en tu memoria
+            asyncio.create_task(self.e.asistente._aprender_de_fuentes(titulo, [(f"aviso: {titulo}", texto)]))
         with contextlib.suppress(Exception):
             await self.e.avisar("chat", origen="aviso")
             await self.e.avisar("aviso", titulo=titulo, texto=texto)

@@ -274,6 +274,25 @@ de casa o de plan), da el numero y el texto nuevo completo. Si no, [].
 Responde solo el JSON: {{"hechos": ["..."], "corrige": [{{"id": 0, "texto": "..."}}]}}
 """
 
+PROMPT_FUENTES = """Son datos reales que el asistente acaba de consultar para el usuario ({nombres}): sus correos, chats,
+agenda o archivos. Pregunto: {pregunta}
+Tu trabajo es dejar en su memoria SOLO lo duradero y util de ahi (personas y su papel, citas y fechas, plazos,
+decisiones, estados de sus tramites, pedidos que le hicieron, acuerdos), sin repetir ni contradecir lo que ya sabe.
+No guardes publicidad, boletines, noticias, ni el estado del momento que cambia solo (no leidos, saldos).
+
+Lo que ya sabe (cada uno con su numero):
+{conocidos}
+
+Una frase corta y completa por dato, en tercera persona, con la fecha si la hay y de donde sale (correo de X, WhatsApp
+de Y). Maximo 12.
+- "corrige": si los datos actualizan o corrigen algo que ya sabe, su numero y la frase nueva completa.
+- "borrar": numeros de los que ya sabe que quedan repetidos o que estos datos demuestran falsos.
+- "hechos": solo los NUEVOS.
+<<<
+{texto}
+>>>
+Responde solo el JSON: {{"hechos": ["..."], "corrige": [{{"id": 0, "texto": "..."}}], "borrar": [0]}}"""
+
 PROMPT_DOCUMENTOS = """Son documentos personales que el usuario le dio a su asistente ({nombres}).
 Tu trabajo es dejar en su memoria SOLO lo que tiene valor para el despues, sin repetir ni contradecir lo que ya sabe.
 
@@ -303,12 +322,15 @@ Con lo que ya sabe:
 >>>
 Responde solo el JSON: {{"hechos": ["..."], "corrige": [{{"id": 0, "texto": "..."}}], "borrar": [0]}}"""
 
-PROMPT_DEPURAR = """Estos son datos que el asistente guardo de los documentos del usuario (cada uno con su numero).
-Depuralos para que solo quede informacion de valor, sin repetir ni contradecirse:
+PROMPT_DEPURAR = """Estos son datos que el asistente guardo sobre la vida del usuario (cada uno con su numero; los
+marcados [del usuario] los dijo el y no se tocan, pero sirven para comparar).
+Depuralos para que solo quede informacion de valor, actual y coherente:
 - "borrar": los repetidos (otro dice lo mismo o mas), los de plantilla o campos vacios, las instrucciones genericas
-  de los formularios (llevar identificacion, como cambiar la direccion, telefonos generales) y lo que no le sirve.
+  de los formularios (llevar identificacion, como cambiar la direccion, telefonos generales), lo que no le sirve, y
+  los que otro dato mas reciente o mas fiable demuestra falsos.
 - "corrige": une en uno solo los que hablan de lo mismo (da el numero que se queda y la frase completa; borra los
-  demas) o corrige un error obvio de OCR. No inventes nada que no este en los datos.
+  demas), pon de cuando es un dato si eso evita confundir lo viejo con lo actual ("En 2021 ...", "hasta 2025 ..."),
+  o corrige un error obvio de OCR. No inventes nada que no este en los datos.
 {datos}
 Responde solo el JSON: {{"borrar": [0], "corrige": [{{"id": 0, "texto": "..."}}]}}"""
 
@@ -474,6 +496,8 @@ class Asistente:
             if seleccion:
                 adjunto = {"nombre": "tus documentos guardados", "origen": "biblioteca", "texto": seleccion}
         self._doc = {"adjunto": adjunto, "formato": formato, "pregunta": pregunta}
+        if self.herramientas is not None:
+            self.herramientas.registro = []  # lo que consulte para contestar (correos, chats, agenda)
         ruta_foto = await asyncio.to_thread(self.mem.guardar_foto, foto) if foto else None
 
         # "si" / "no" a algo que quedo pendiente (enviar un mensaje, llamar...): lo resuelve el codigo, al instante
@@ -618,6 +642,12 @@ class Asistente:
                 respuesta += f"\n\nNo me salió el {tipo_doc} esta vez; si quieres lo intento de nuevo."
         ms = int((time.perf_counter() - t0) * 1000)
         guardada = f"📎 {adjunto['nombre']}\n{pregunta}" if adjunto else pregunta
+        # lo que salio de sus correos, chats y agenda al contestar queda aprendido para la proxima
+        fuentes = list(getattr(self.herramientas, "registro", None) or [])
+        if adjunto and adjunto.get("origen") in ("whatsapp", "correo") and adjunto.get("texto"):
+            fuentes.append((adjunto["nombre"], adjunto["texto"][:12000]))
+        if fuentes:
+            asyncio.create_task(self._aprender_de_fuentes(pregunta, fuentes))
         if adjunto and (adjunto.get("grande") or adjunto.get("incompleto")) and not adjunto.get("seguimiento"):
             asyncio.create_task(self.archivar_pendientes(minimo_segundos=0))  # leerlo completo ya, no en 5 minutos
 
@@ -899,7 +929,7 @@ class Asistente:
         for rid in (d.get("borrar") or [])[:40]:
             with contextlib.suppress(TypeError, ValueError):
                 previo = por_id.get(int(rid))
-                if previo and previo.get("origen") in ("archivo", "auto") and not previo.get("fijo"):
+                if previo and previo.get("origen") in ("archivo", "auto", "fuente") and not previo.get("fijo"):
                     self.mem.borrar(int(rid))
                     log.info("[documentos] borrado por repetido o sin valor %s: %s", rid, previo["texto"][:60])
         return n
@@ -910,13 +940,90 @@ class Asistente:
         filas = [dict(r) for r in self.mem.db.execute(
             "SELECT id, texto, origen, fijo FROM recuerdos WHERE origen='archivo' ORDER BY id")]
         for i in range(0, len(filas), lote):
-            grupo = filas[i:i + lote]
-            r = await self._completar_nube(PROMPT_DEPURAR.format(
-                datos="\n".join(f"[{f['id']}] {f['texto']}" for f in grupo)), 4000)
-            await self._aplicar_cambios(_leer_objeto(r), {f["id"]: f for f in grupo})
+            await self._depurar_grupo(filas[i:i + lote])
         quedan = self.mem.db.execute("SELECT count(*) FROM recuerdos WHERE origen='archivo'").fetchone()[0]
         log.info("[documentos] depurados: de %d quedan %d", len(filas), quedan)
         return quedan
+
+    async def _depurar_grupo(self, grupo: list[dict]):
+        datos = "\n".join(f"[{f['id']}]{' [del usuario]' if f.get('origen') == 'usuario' or f.get('fijo') else ''} "
+                          f"{f['texto']}" for f in grupo)
+        r = await self._completar_nube(PROMPT_DEPURAR.format(datos=datos), 4000)
+        await self._aplicar_cambios(_leer_objeto(r), {f["id"]: f for f in grupo})
+
+    async def optimizar_memoria(self) -> dict:
+        """La memoria se mantiene sola: lo nuevo desde la ultima vez se compara con lo que ya habia del mismo tema
+        (une repetidos, actualiza lo viejo, quita lo que quedo falso o sin valor); una vez por semana, todo."""
+        total = self.mem.db.execute("SELECT count(*) FROM recuerdos").fetchone()[0]
+        ultimo = int(self.mem.meta("optimizado_id") or 0)
+        semanal = time.time() - float(self.mem.meta("optimizado_todo") or 0) > 7 * 86400
+        cols = "SELECT id, texto, origen, fijo FROM recuerdos"
+        if semanal:
+            filas = [dict(r) for r in self.mem.db.execute(f"{cols} ORDER BY id")]
+            grupos = [filas[i:i + 120] for i in range(0, len(filas), 120)]
+        else:
+            nuevos = [dict(r) for r in self.mem.db.execute(f"{cols} WHERE id > ? ORDER BY id", (ultimo,))]
+            grupos = []
+            for i in range(0, len(nuevos), 30):
+                grupo = {f["id"]: f for f in nuevos[i:i + 30]}
+                for f in nuevos[i:i + 30]:  # lo que ya habia del mismo tema
+                    for r in await self.mem.buscar(f["texto"], k=4):
+                        grupo.setdefault(r["id"], dict(r))
+                grupos.append(list(grupo.values())[:150])
+        for g in grupos:
+            if len(g) > 1:
+                with contextlib.suppress(Exception):
+                    await self._depurar_grupo(g)
+        maximo = self.mem.db.execute("SELECT max(id) FROM recuerdos").fetchone()[0] or 0
+        self.mem.meta("optimizado_id", str(maximo))
+        if semanal:
+            self.mem.meta("optimizado_todo", str(time.time()))
+        quedan = self.mem.db.execute("SELECT count(*) FROM recuerdos").fetchone()[0]
+        log.info("[memoria] optimizada (%s): de %d quedan %d", "todo" if semanal else "lo nuevo", total, quedan)
+        return {"antes": total, "despues": quedan}
+
+    async def _aprender_de_fuentes(self, pregunta: str, fuentes: list[tuple[str, str]]):
+        """Lo que salio de sus correos, chats, agenda o avisos mientras contestaba: lo duradero queda en su memoria
+        (sin repetir ni contradecir: compara con lo que ya sabe)."""
+        import hashlib
+        vistos = getattr(self, "_fuentes_vistas", None)
+        if vistos is None:
+            vistos = self._fuentes_vistas = set()
+        nuevas = []
+        for nombre, texto in fuentes:
+            h = hashlib.sha1(texto.encode("utf-8", "replace")).hexdigest()
+            if h not in vistos and len(texto.strip()) > 60:
+                vistos.add(h)
+                nuevas.append((nombre, texto))
+        if not nuevas:
+            return 0
+        texto = "\n\n".join(f"## {n}\n{t}" for n, t in nuevas)[:24000]
+        try:
+            conocidos = await self.mem.buscar(f"{pregunta} {texto[:1500]}", k=20)
+            r = await self._completar_nube(PROMPT_FUENTES.format(
+                nombres=", ".join(sorted({n for n, _ in nuevas})), pregunta=pregunta[:300], texto=texto,
+                conocidos="\n".join(f"[{c['id']}] {c['texto']}" for c in conocidos) or "(nada)"), 1500)
+        except Exception as e:
+            log.info("[memoria] no pude aprender de las fuentes: %s", e)
+            return 0
+        d = _leer_objeto(r)
+        n = await self._aplicar_cambios(d, {c["id"]: c for c in conocidos})
+        for h in [str(x).strip() for x in (d.get("hechos") or []) if str(x).strip()][:12]:
+            if await self.mem.agregar(h, "fuente", "hecho") is not None:
+                n += 1
+        if n:
+            log.info("[memoria] %d datos nuevos o actualizados de %s", n, ", ".join(sorted({x for x, _ in nuevas})))
+        return n
+
+    async def programar_optimizacion(self, cada: float = 4 * 3600):
+        await asyncio.sleep(900)
+        while True:
+            try:
+                if time.monotonic() - self._ultima > 600:  # cuando no lo estas usando
+                    await self.optimizar_memoria()
+            except Exception as e:
+                log.warning("[memoria] optimizar: %s", e)
+            await asyncio.sleep(cada)
 
     async def _verificar_ocr(self, imagen: bytes, texto_ocr: str) -> str:
         """Un modelo que ve compara la imagen con lo que leyo el OCR y devuelve el texto corregido (las primeras

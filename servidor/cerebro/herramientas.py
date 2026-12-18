@@ -360,8 +360,21 @@ class Herramientas:
                 return "No me salió esta vez. ¿Lo intento otra vez en un ratito?"
         return None  # otra cosa: se cancela lo pendiente (por seguridad) y se responde normal
 
+    # lo que estas herramientas devuelven son datos reales de su vida (correos, chats, agenda, archivos): despues de
+    # contestar, lo duradero de ahi se guarda en su memoria (asistente._aprender_de_fuentes)
+    FUENTES = {"gmail_leer", "gmail_buscar", "gmail_adjuntos", "whatsapp_leer", "whatsapp_grupos", "whatsapp_chats",
+               "discord_leer", "discord_buscar", "drive_leer", "calendario_ver", "tareas_ver"}
+
     async def ejecutar(self, nombre: str, args: dict) -> str:
         args = args if isinstance(args, dict) else {}
+        resultado = await self._ejecutar(nombre, args)
+        if nombre in self.FUENTES and not resultado.startswith(("La herramienta", "No pude", "Error")):
+            registro = getattr(self, "registro", None)
+            if registro is not None and len(registro) < 20:
+                registro.append((nombre, resultado[:8000]))
+        return resultado
+
+    async def _ejecutar(self, nombre: str, args: dict) -> str:
         try:
             fn = getattr(self, "_" + nombre, None)
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
