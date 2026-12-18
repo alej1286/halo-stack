@@ -293,6 +293,8 @@ Ordenalo:
 - "unir": grupos que son la MISMA cosa o persona con otro nombre (ej. "Ana" y "Ana Gomez Gomez",
   "esposa_del_usuario" y "Ana"): [numero_que_queda, [numeros_que_se_unen]]. Queda el nombre mas completo.
 - "borrar": las que no son entidades de valor (adjetivos, palabras genericas, campos vacios, cosas sin sentido).
+La marcada (EL USUARIO) es el usuario: si otra es el mismo usuario con su nombre completo, unela a ella (queda la
+del usuario).
 {entidades}
 Responde solo el JSON: {{"unir": [[0, [0]]], "borrar": [0]}}"""
 
@@ -1078,9 +1080,13 @@ class Asistente:
         g = self.mem.grafo
         rep = {"enlazados": await self.enlazar_pendientes(), "unidas": 0, "borradas": 0, "conectadas": 0}
         ents = await asyncio.to_thread(g.lista, 400)
-        if len(ents) > 1:
+        ultima = int(self.mem.meta("grafo_ordenado_hasta") or 0)
+        mayor = max((e["id"] for e in ents), default=0)
+        if len(ents) > 1 and mayor > ultima:  # hay entidades nuevas desde la ultima vez
+            yo = g.id_usuario()
             r = await self._completar_nube(PROMPT_ORDENAR_GRAFO.format(entidades="\n".join(
-                f"[{e['id']}] {e['nombre']} ({e['tipo']}, {e['grado']} conexiones)" for e in ents)), 3000)
+                f"[{e['id']}] {e['nombre']}{' (EL USUARIO)' if e['id'] == yo else ''} ({e['tipo']}, "
+                f"{e['grado']} conexiones)" for e in ents)), 3000)
             d = _leer_objeto(r)
             validos = {e["id"] for e in ents}
             for grupo in d.get("unir") or []:
@@ -1114,23 +1120,28 @@ class Asistente:
                 if await asyncio.to_thread(g.conectar_por_menciones, e["id"]):
                     rep["conectadas"] += 1
         rep["borradas"] += await asyncio.to_thread(g.limpiar_huerfanas)
+        self.mem.meta("grafo_ordenado_hasta", str(mayor))
         await asyncio.to_thread(g.recargar)
         quedan = len(await asyncio.to_thread(g.aisladas, 5000))
         rep["sueltas"] = quedan
         log.info("[grafo] ordenado: %s", rep)
         return rep
 
-    async def programar_optimizacion(self, cada: float = 4 * 3600):
+    async def programar_optimizacion(self, cada: float = 3600):
+        """Cada hora el grafo (solo si hay algo nuevo); cada 4 horas la memoria completa de lo nuevo."""
         await asyncio.sleep(300)
+        vuelta = 0
         while True:
             if time.monotonic() - self._ultima < 300:  # lo estas usando: se intenta en 5 minutos
                 await asyncio.sleep(300)
                 continue
             try:
-                await self.optimizar_memoria()
+                if vuelta % 4 == 0:
+                    await self.optimizar_memoria()
                 await self.ordenar_grafo()
             except Exception as e:
                 log.warning("[memoria] optimizar: %s", e)
+            vuelta += 1
             await asyncio.sleep(cada)
 
     async def _verificar_ocr(self, imagen: bytes, texto_ocr: str) -> str:
