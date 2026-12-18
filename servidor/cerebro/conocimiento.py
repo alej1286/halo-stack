@@ -328,7 +328,7 @@ class Conocimiento:
         return grupos
 
     def retipar(self, origen: int, tipo: str, destino: int, nuevo: str) -> int:
-        """Corrige el tipo de una relacion ('Laura abogada_de Tu' -> 'paralegal_de')."""
+        """Corrige el tipo de una relacion ('Rosa abogada_de Tu' -> 'paralegal_de')."""
         nuevo = _tipo_relacion(nuevo)
         if not nuevo or nuevo == tipo:
             return 0
@@ -340,7 +340,7 @@ class Conocimiento:
         return n
 
     def pasar_a_pasado_hacia(self, origen: int, tipo: str, destino: int) -> int:
-        """'Soto abogado_de Tu' (un abogado anterior) -> 'fue_abogado_de'."""
+        """'Pedro abogado_de Tu' (un abogado anterior) -> 'fue_abogado_de'."""
         pasados = {"abogada_de": "fue_abogada_de", "abogado_de": "fue_abogado_de", "esposa_de": "fue_esposa_de",
                    "esposo_de": "fue_esposo_de"}
         return self.retipar(origen, tipo, destino, pasados[tipo]) if tipo in pasados else 0
