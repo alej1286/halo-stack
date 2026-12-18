@@ -292,7 +292,7 @@ Responde solo el JSON: {{"recuerdos": {{"<numero>": {{"entidades": [["nombre","t
 
 PROMPT_ORDENAR_GRAFO = """Estas son las entidades del grafo de la memoria del usuario (numero, nombre, tipo, conexiones).
 Ordenalo:
-- "unir": grupos que son la MISMA cosa o persona con otro nombre (ej. "Ana" y "Ana Gomez Gomez",
+- "unir": grupos que son la MISMA cosa o persona con otro nombre (ej. "Ana" y "Ana Perez Gomez",
   "esposa_del_usuario" y "Ana"): [numero_que_queda, [numeros_que_se_unen]]. Queda el nombre mas completo.
 - "borrar": las que no son entidades de valor (adjetivos, palabras genericas, campos vacios, cosas sin sentido).
 La marcada (EL USUARIO) es el usuario: si otra es el mismo usuario con su nombre completo, unela a ella (queda la

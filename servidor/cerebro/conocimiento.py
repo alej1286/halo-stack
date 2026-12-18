@@ -236,7 +236,7 @@ class Conocimiento:
                 "FROM entidades e ORDER BY grado DESC, menciones DESC LIMIT ?", (int(maximo),))]
 
     def unir(self, queda: int, otras: list[int]) -> int:
-        """Une entidades que son la misma (Ana = Ana Gomez Gomez): todo pasa a 'queda'."""
+        """Une entidades que son la misma (Ana = Ana Perez Gomez): todo pasa a 'queda'."""
         n = 0
         with self.mem._lock:
             db = self.mem.db
