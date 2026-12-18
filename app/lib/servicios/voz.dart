@@ -240,8 +240,15 @@ class Voz {
     } finally {
       _hablando = false;
       _actual = null;
-      estadoLectura.value = _pausado && _cola.isNotEmpty ? 'pausado' : 'quieto';
-      if (!_pausado) estadoLectura.value = 'quieto';
+      if (_pausado) {
+        estadoLectura.value = 'pausado';
+      } else {
+        // entre frase y frase de una respuesta que va llegando la cola queda vacia un momento:
+        // los botones no desaparecen hasta que de verdad termino
+        Future.delayed(const Duration(milliseconds: 1500), () {
+          if (!_hablando && _cola.isEmpty && !_pausado) estadoLectura.value = 'quieto';
+        });
+      }
     }
   }
 

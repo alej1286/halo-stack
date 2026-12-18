@@ -34,6 +34,7 @@ class ChatPantalla extends StatefulWidget {
 }
 
 class _ChatPantallaState extends State<ChatPantalla> {
+  Object? _leyendo; // el mensaje que se esta leyendo en voz alta (sus botones pasan a pausar/parar)
   final _texto = TextEditingController();
   final _scroll = ScrollController();
   final List<Mensaje> _mensajes = [];
@@ -427,42 +428,41 @@ class _ChatPantallaState extends State<ChatPantalla> {
           if (!m.usuario && !m.cargando && m.texto.trim().isNotEmpty)
             Align(
               alignment: Alignment.centerRight,
-              child: IconButton(
-                visualDensity: VisualDensity.compact,
-                tooltip: 'Escuchar',
-                icon: const Icon(Icons.volume_up_outlined, size: 20),
-                onPressed: () => widget.s.voz.hablar(m.texto),
+              child: ValueListenableBuilder<String>(
+                valueListenable: widget.s.voz.estadoLectura,
+                builder: (context, estado, _) {
+                  final voz = widget.s.voz;
+                  if (!identical(_leyendo, m) || estado == 'quieto') {
+                    return IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Escuchar',
+                      icon: const Icon(Icons.volume_up_outlined, size: 20),
+                      onPressed: () {
+                        _leyendo = m;
+                        voz.hablar(m.texto);
+                      },
+                    );
+                  }
+                  final pausado = estado == 'pausado';
+                  return Row(mainAxisSize: MainAxisSize.min, children: [
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: pausado ? 'Seguir' : 'Pausar',
+                      icon: Icon(pausado ? Icons.play_arrow : Icons.pause, size: 20),
+                      onPressed: () => pausado ? voz.seguir() : voz.pausar(),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Parar',
+                      icon: const Icon(Icons.stop, size: 20),
+                      onPressed: () => voz.callar(),
+                    ),
+                  ]);
+                },
               ),
             ),
         ]),
       ),
-    );
-  }
-
-  /// Mientras te lee algo en voz alta (una respuesta, un correo, un mensaje): pausar, seguir o parar.
-  Widget _barraLectura() {
-    final voz = widget.s.voz;
-    return ValueListenableBuilder<String>(
-      valueListenable: voz.estadoLectura,
-      builder: (context, estado, _) {
-        if (estado == 'quieto') return const SizedBox.shrink();
-        final pausado = estado == 'pausado';
-        return Material(
-          color: Theme.of(context).colorScheme.surfaceContainerHigh,
-          child: Row(children: [
-            const SizedBox(width: 12),
-            Icon(pausado ? Icons.pause_circle_outline : Icons.graphic_eq, size: 18),
-            const SizedBox(width: 8),
-            Expanded(child: Text(pausado ? 'Lectura en pausa' : 'Leyendo en voz alta')),
-            IconButton(
-              tooltip: pausado ? 'Seguir' : 'Pausar',
-              icon: Icon(pausado ? Icons.play_arrow : Icons.pause),
-              onPressed: () => pausado ? voz.seguir() : voz.pausar(),
-            ),
-            IconButton(tooltip: 'Parar', icon: const Icon(Icons.stop), onPressed: () => voz.callar()),
-          ]),
-        );
-      },
     );
   }
 
@@ -471,7 +471,6 @@ class _ChatPantallaState extends State<ChatPantalla> {
     final conectado = _c.estado == EstadoConexion.conectado;
     return Column(children: [
       _estadoBarra(),
-      _barraLectura(),
       Expanded(
         child: _mensajes.isEmpty
             ? Center(

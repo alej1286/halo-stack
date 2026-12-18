@@ -4,6 +4,7 @@ import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import 'pantallas/barra_lectura.dart';
 import 'pantallas/ajustes_pantalla.dart';
 import 'pantallas/bitacora_pantalla.dart';
 import 'pantallas/chat.dart';
@@ -284,6 +285,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
                       child: const Text('Actualizar')),
               ],
             ),
+          BarraLectura(widget.s.voz), // pausar o parar lo que te esta leyendo, en cualquier pantalla
           Expanded(child: IndexedStack(index: _pestana, children: paginas)),
         ]),
       ),

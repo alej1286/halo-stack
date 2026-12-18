@@ -913,7 +913,8 @@ def test_selector_automatico():
              for k in ("rapido", "local", "gemini", "gemini_pro", "claude_pro")}
     casos = [  # un solo modelo local (el 9B "local"): nunca se alterna entre dos (cambiar tarda 5-8 s)
         ("Hola, ¿cómo estás?", "charla", "local"),
-        ("¿Cómo se llama mi esposa?", "personal", "local"),
+        ("¿Cómo se llama mi esposa?", "personal", "claude_pro"),
+        ("Ok, quería saber cuál es el nombre de mi hijo y dónde vivimos actualmente.", "personal", "claude_pro"),
         ("¿Tengo correos nuevos de mi jefe?", "google", "claude_pro"),
         ("¿Cuál es el precio del bitcoin hoy?", "actual", "gemini"),
         ("Explícame cómo funciona un seguro HMO", "complejo", "claude_pro"),
@@ -922,8 +923,8 @@ def test_selector_automatico():
     ]
     for q, tipo, prov in casos:
         assert elegir(q, todos, google_conectada=True) == (prov, tipo), q
-    # en llamada lo rapido primero (nunca el Pro)
-    assert elegir("Escribe un script en Python que ordene archivos", todos, "llamada")[0] == "gemini"
+    # en llamada lo rapido primero: Claude Pro (ya arrancado) contesta en 1-2 s
+    assert elegir("Escribe un script en Python que ordene archivos", todos, "llamada")[0] == "claude_pro"
     from cerebro.selector import alternativas
     con_groq = {**todos, "groq": {"tipo": "openai"}, "gemini_rapido": {"tipo": "openai"}}
     assert elegir("¿Quién escribió Cien años de soledad y en qué año ganó el Nobel?", con_groq)[0] == "groq"
@@ -3064,6 +3065,16 @@ def test_varias_cuentas_claude_pro(entorno, monkeypatch):
     assert orden.index("claude_pro") < orden.index("claude_pro_2"), orden
     fondo = est.asistente._orden_con_cuota("complejo", "fondo")
     assert fondo.index("gemini") < fondo.index("claude_pro"), fondo  # tu Claude queda para ti
+    # otra cuenta sin cerrar la principal: token de un ano (claude setup-token)
+    assert c.post("/claude/cuentas/claude_pro_2/token", headers=h, json={"token": "hola"}).status_code == 400
+    tok = "sk-ant-oat01-" + "a" * 40
+    assert c.post("/claude/cuentas/claude_pro_2/token", headers=h, json={"token": tok}).json()["ok"]
+    from cerebro.proveedores import claude_pro_con_sesion, entorno_claude_pro
+    assert claude_pro_con_sesion("claude-pro-2") and not claude_pro_con_sesion("claude-pro")
+    assert entorno_claude_pro("claude-pro-2")["CLAUDE_CODE_OAUTH_TOKEN"] == tok
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in entorno_claude_pro("claude-pro")
+    assert tok not in json.dumps(c.get("/claude/cuentas", headers=h).json())  # nunca se devuelve
+    assert c.post("/claude/cuentas/claude_pro/token", headers=h, json={"token": tok}).status_code == 400
     assert c.delete("/claude/cuentas/claude_pro_2", headers=h).json()["ok"]
     assert "claude_pro_2" not in cfg.datos["proveedores"]
     assert c.delete("/claude/cuentas/claude_pro", headers=h).status_code == 400
