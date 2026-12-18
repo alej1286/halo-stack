@@ -642,7 +642,8 @@ class Asistente:
             orden = self._orden_con_cuota(tipo, origen)
             if orden:
                 proveedor = orden[0]
-        self._tipo_actual = tipo
+        # el tipo tambien cuando eliges el modelo a mano (el local elegido a mano tampoco debe inventar)
+        self._tipo_actual = tipo or selector.tipo_de_pregunta(pregunta, origen, bool(foto))
         nombre, p = self.proveedor(proveedor)
         if p.get("tipo") == "claude_code":
             # lo dificil con Sonnet, lo demas con Haiku; en ahorro o cerca del tope, Haiku (gasta menos)
