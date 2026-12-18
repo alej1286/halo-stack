@@ -184,3 +184,20 @@ Large files (up to 150 MB each, for example a FOIA with hundreds of scanned page
 ## Google Keep
 
 Google does not let apps read Keep notes of a personal account. Export them once with Google Takeout (takeout.google.com, select only Keep) and attach the .zip in the Halo chat: every note is read, its useful details go to memory and its text to the document library. Repeat when you add important notes.
+
+## Several Claude Pro accounts
+
+You can add a second (or third, or more) Claude Pro account. Halo uses account 1 first. When it reaches its plan limit, Halo moves on to account 2 automatically, and so on. The free models are used only after all of them.
+
+- **Add an account:** Settings > Your Claude Pro > **Add another Claude Pro account**. A window opens on the PC. Choose "Claude account with subscription", sign in with the other account in the browser, and type `/exit` when it says "Login successful". Each account keeps its own session in its own folder (`HaloStack\claude-pro-2`, and so on).
+- **Usage:** each account shows its own 5-hour and weekly bars.
+- **Remove an account:** use the trash icon. Account 1 can't be removed.
+- **Background work** (reading documents, ordering memory, filling gaps) uses the free models first. This saves your Claude Pro limits for your own questions.
+
+## WhatsApp groups: checked facts
+
+Group chats often mention news, rules, deadlines or prices. Halo picks out only those facts and ignores gossip, opinions and private plans. It checks each one on the internet, preferring official sources. Each fact is then marked **Confirmed**, **False**, **Partly true** or **I can't confirm this**, with the exact source link so you can check it yourself. A link that didn't appear in the search results is never accepted.
+
+## Disconnected WhatsApp or Discord
+
+If WhatsApp or Discord gets logged out of the assistant, you get an alert. To link it again, open `http://127.0.0.1:8765/whatsapp` (or `/discord`) on the PC and scan the code.

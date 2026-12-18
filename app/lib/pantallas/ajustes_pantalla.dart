@@ -47,7 +47,88 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
 
   // ------------------------------------------------------------------ cuota de tu Claude Pro
   Map<String, dynamic>? _cuota;
+  List<Map> _cuentas = [];
   bool _leyendoCuota = false;
+
+  // varias cuentas Claude Pro: la 1 primero; si se acaba su limite salta sola a la 2, y asi
+  Future<void> _agregarCuenta() async {
+    try {
+      await _c.post('/claude/cuentas', {});
+      await _leerCuota();
+      final nueva = _cuentas.isNotEmpty ? _cuentas.last : null;
+      if (nueva != null) await _conectarCuenta(nueva);
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  Future<void> _conectarCuenta(Map cuenta) async {
+    try {
+      final r = await _c.post('/claude/cuentas/${cuenta['proveedor']}/conectar', {});
+      _aviso((r as Map)['ok'] == true
+          ? 'En la PC se abrio una ventana: elige "Claude account with subscription", entra con esa cuenta Pro '
+              'en el navegador y cuando diga "Login successful" escribe /exit.'
+          : '${r['error']}');
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  Future<void> _quitarCuenta(Map cuenta) async {
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+              title: Text('¿Quitar ${cuenta['nombre']}?'),
+              content: const Text('Halo deja de usarla. La sesion guardada en la PC no se borra.'),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('No')),
+                TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Quitar')),
+              ],
+            ));
+    if (ok != true) return;
+    try {
+      await _c.borrar('/claude/cuentas/${cuenta['proveedor']}');
+      await _leerCuota();
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  List<Widget> _listaCuentas(Map q) {
+    if (_cuentas.length <= 1) {
+      return [
+        ..._barrasPlan(q['plan']),
+        const SizedBox(height: 6),
+        TextButton.icon(
+            onPressed: _agregarCuenta, icon: const Icon(Icons.add), label: const Text('Agregar otra cuenta Claude Pro')),
+      ];
+    }
+    final out = <Widget>[];
+    for (final cu in _cuentas) {
+      final sesion = cu['con_sesion'] == true;
+      out.add(const Divider());
+      out.add(Row(children: [
+        Expanded(
+            child: Text('${cu['numero']}. ${cu['nombre']}'
+                '${!sesion ? ' · falta iniciar sesion' : cu['disponible'] == false ? ' · sin cupo ahora' : ''}',
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13))),
+        if (!sesion || cu['proveedor'] != 'claude_pro')
+          IconButton(
+              tooltip: 'Iniciar sesion en la PC', icon: const Icon(Icons.login, size: 20),
+              onPressed: () => _conectarCuenta(cu)),
+        if (cu['proveedor'] != 'claude_pro')
+          IconButton(
+              tooltip: 'Quitar', icon: const Icon(Icons.delete_outline, size: 20), onPressed: () => _quitarCuenta(cu)),
+      ]));
+      out.addAll(_barrasPlan(cu['plan'], pie: false));
+    }
+    out.add(const SizedBox(height: 6));
+    out.add(const Text('Se usa la 1 primero; cuando se acaba su limite, sigue la 2, y asi. '
+        'Cada barra incluye lo que esa cuenta usa en Halo, la app de Claude y Claude Code.',
+        style: TextStyle(fontSize: 11, color: Colors.white54)));
+    out.add(TextButton.icon(onPressed: _agregarCuenta, icon: const Icon(Icons.add), label: const Text('Agregar cuenta')));
+    return out;
+  }
 
   Future<void> _leerCuota() async {
     if (_leyendoCuota) return;
@@ -55,6 +136,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     try {
       final r = await _c.get('/claude/cuota');
       if (mounted) setState(() => _cuota = (r as Map).cast<String, dynamic>());
+      final cs = await _c.get('/claude/cuentas');
+      if (mounted) setState(() => _cuentas = ((cs as Map)['cuentas'] as List? ?? []).cast<Map>());
     } catch (_) {
     } finally {
       _leyendoCuota = false;
@@ -106,14 +189,14 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
           const SizedBox(height: 4),
           Text(hasta != null ? 'Tu plan llego al limite: Halo sigue con los demas modelos hasta que se renueve.' : uso,
               style: TextStyle(fontSize: 12, color: hasta != null ? Colors.orangeAccent : null)),
-          ..._barrasPlan(q['plan']),
+          ..._listaCuentas(q),
         ]),
       ),
     );
   }
 
   /// El % real de tu plan (lo informa Claude Code en cada respuesta): ventana de 5 horas y semana.
-  List<Widget> _barrasPlan(dynamic plan) {
+  List<Widget> _barrasPlan(dynamic plan, {bool pie = true}) {
     if (plan is! Map) {
       return const [
         SizedBox(height: 6),
@@ -152,9 +235,10 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       const SizedBox(height: 4),
       barra('Tu plan, ventana de 5 horas', plan['cinco_horas'], false),
       barra('Tu plan, semana', plan['semana'], true),
-      const SizedBox(height: 4),
-      const Text('Incluye todo lo que usas: Halo, la app de Claude y Claude Code.',
-          style: TextStyle(fontSize: 11, color: Colors.white54)),
+      if (pie) const SizedBox(height: 4),
+      if (pie)
+        const Text('Incluye todo lo que usas: Halo, la app de Claude y Claude Code.',
+            style: TextStyle(fontSize: 11, color: Colors.white54)),
     ];
   }
 

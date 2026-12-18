@@ -540,6 +540,8 @@ class GruposDelDia:
         self.wa = wa
         self.ruta = ruta
         self._fondo: asyncio.Task | None = None
+        self.verificar = None  # async fn(texto) -> lista: comprueba en internet los datos de lo nuevo (proactivo)
+        self._verificando: set = set()
 
     def _hoy(self) -> dict:
         import json
@@ -564,12 +566,23 @@ class GruposDelDia:
         d.update(resumen=(texto or "").strip(), hora=datetime.now().strftime("%H:%M"), nuevos=[])
         self._guardar(d)
 
+    def guardar_verificados(self, verificados: list[dict]):
+        d = self._hoy()
+        d["verificados"] = (d.get("verificados") or []) + verificados
+        self._guardar(d)
+
     def _agregar(self, grupos: list[dict]):
         from datetime import datetime
         if not grupos:
             return
         d = self._hoy()
-        d["nuevos"].append({"hora": datetime.now().strftime("%H:%M"), "texto": formatear_grupos(grupos, 8000)})
+        nuevo = formatear_grupos(grupos, 8000)
+        d["nuevos"].append({"hora": datetime.now().strftime("%H:%M"), "texto": nuevo})
+        if self.verificar is not None:  # lo de hechos que se dijo se comprueba en internet de fondo
+            with contextlib.suppress(RuntimeError):
+                t = asyncio.get_running_loop().create_task(self.verificar(nuevo))
+                self._verificando.add(t)
+                t.add_done_callback(self._verificando.discard)
         while len(d["nuevos"]) > 1 and sum(len(n["texto"]) for n in d["nuevos"]) > self.MAX_NUEVOS:
             d["nuevos"].pop(0)
         self._guardar(d)
@@ -578,6 +591,9 @@ class GruposDelDia:
         partes = []
         if d.get("resumen"):
             partes.append(f"Resumen de esta manana ({d['hora']}), ya hecho:\n{d['resumen']}")
+        if d.get("verificados") and "Comprobado en internet" not in d.get("resumen", ""):
+            from .proactivo import formatear_verificados
+            partes.append(formatear_verificados(d["verificados"]))
         for n in d.get("nuevos", []):
             partes.append(f"Lo que se leyo despues, a las {n['hora']}:\n{n['texto']}")
         if pendientes:
@@ -639,6 +655,8 @@ RESUMEN_HABLADO = (
     "que, sin nombres de grupos salvo que haga falta para entender, sin numeros de telefono, sin citas textuales "
     "y sin sugerirle 'acciones posibles'. Hablale de tu, directo a el ('te pidieron...', no 'le pidieron' ni "
     "'el usuario'). Si alguien le pidio algo directamente a el, dilo primero en una frase. "
+    "Un dato de hechos (noticia, ley, tramite, fecha oficial, precio) que no este comprobado en internet dilo como "
+    "'se comento en un grupo, sin confirmar'; si esta comprobado, di si es cierto o falso y de que fuente. "
     "Ignora saludos, cadenas, mensajes motivacionales, memes, stickers y publicidad. Si no hubo nada valioso, "
     "dilo en una frase. Para leer quien dijo que, el entra al chat.")
 

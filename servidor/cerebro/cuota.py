@@ -81,7 +81,7 @@ class Cuota:
         self.datos["usos"].append(self.reloj())
         self._guardar()
 
-    def limite_del_plan(self, error: str) -> bool:
+    def limite_del_plan(self, error: str, cuenta: str = "claude-pro") -> bool:
         """Claude dijo que se acabo el limite del plan: no se usa hasta que se renueve (o 1 hora)."""
         if not _LIMITE_PLAN.search(error or ""):
             return False
@@ -96,9 +96,26 @@ class Cuota:
             if hasta <= ahora:
                 hasta += timedelta(days=1)
             espera = min(max(300, (hasta - ahora).total_seconds()), SEMANA)
-        self.datos["pausa_hasta"] = self.reloj() + espera
+        if cuenta == "claude-pro" and not self.otras_cuentas:
+            self.datos["pausa_hasta"] = self.reloj() + espera
+        self.datos.setdefault("pausas", {})[cuenta] = self.reloj() + espera  # solo esa cuenta: las otras siguen
         self._guardar()
         return True
+
+    # varias cuentas Claude Pro: se usa la primera que tenga cupo; si una se acaba, salta a la siguiente
+    otras_cuentas = False  # lo pone el asistente si hay mas de una
+
+    def cuenta_disponible(self, cuenta: str) -> bool:
+        if self.reloj() < float((self.datos.get("pausas") or {}).get(cuenta, 0)):
+            return False
+        p = self.plan(cuenta) or {}
+        if (p.get("cinco_horas") or {}).get("porcentaje", 0) >= 98 or (p.get("semana") or {}).get("porcentaje", 0) >= 99:
+            return False
+        return True
+
+    def planes(self) -> dict:
+        nombres = set((self.datos.get("planes") or {})) | {"claude-pro"}
+        return {c: self.plan(c) for c in sorted(nombres)}
 
     # ------------------------------------------------------------------ decisiones
     def disponible(self) -> bool:
@@ -131,7 +148,7 @@ class Cuota:
         return sugerido
 
     # ------------------------------------------------------------------ lo que dice tu plan (Claude Code)
-    def anotar_plan(self, info: dict):
+    def anotar_plan(self, info: dict, cuenta: str = "claude-pro"):
         """rate_limit_event de Claude Code: % usado de tu plan (ventana de 5 horas y semana) y cuando se renueva.
         Es el mismo limite que ves en claude.ai (lo comparten Halo, la app de Claude y Claude Code)."""
         def seg(t):
@@ -152,14 +169,20 @@ class Cuota:
             import logging
             logging.getLogger("cerebro").info("[cuota] Claude Code informa del plan: %s", json.dumps(info)[:400])
             self.datos["plan_visto"] = True
+        planes = self.datos.setdefault("planes", {})
         if ventanas:
-            self.datos["plan"] = {**(self.datos.get("plan") or {}), **ventanas, "visto": self.reloj()}
+            planes[cuenta] = {**(planes.get(cuenta) or {}), **ventanas, "visto": self.reloj()}
+            if cuenta == "claude-pro":
+                self.datos["plan"] = planes[cuenta]
         if info.get("status") == "rejected" and info.get("resetsAt"):  # el plan dice que se acabo
-            self.datos["pausa_hasta"] = max(float(self.datos.get("pausa_hasta", 0)), seg(info["resetsAt"]))
+            pausas = self.datos.setdefault("pausas", {})
+            pausas[cuenta] = max(float(pausas.get(cuenta, 0)), seg(info["resetsAt"]))
+            if cuenta == "claude-pro" and not self.otras_cuentas:
+                self.datos["pausa_hasta"] = max(float(self.datos.get("pausa_hasta", 0)), seg(info["resetsAt"]))
         self._guardar()
 
-    def plan(self) -> dict | None:
-        p = self.datos.get("plan")
+    def plan(self, cuenta: str = "claude-pro") -> dict | None:
+        p = (self.datos.get("planes") or {}).get(cuenta) or (self.datos.get("plan") if cuenta == "claude-pro" else None)
         if not p:
             return None
         ahora = self.reloj()
@@ -203,4 +226,5 @@ class Cuota:
         return {"modo": self.modo, "modos": list(MODOS), "usados_5h": en5, "tope_5h": tope5,
                 "usados_semana": en_semana, "tope_semana": tope_semana,
                 "limite_del_plan_hasta": int(pausa) if pausa > self.reloj() else None,
-                "hora_pico": hora_pico(), "disponible": self.disponible(), "plan": self.plan()}
+                "hora_pico": hora_pico(), "disponible": self.disponible(), "plan": self.plan(),
+                "cuentas": {c: {"plan": p, "disponible": self.cuenta_disponible(c)} for c, p in self.planes().items()}}

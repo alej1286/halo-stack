@@ -10,6 +10,7 @@ import hmac
 import secrets
 import ipaddress
 import json
+import os
 import logging
 import re
 from datetime import datetime
@@ -75,6 +76,7 @@ class Estado:
         self.asistente.avisar = self.proactivo.avisar  # "termine de leer tu documento grande" llega como aviso
         self.asistente.whatsapp = self.whatsapp
         self.herramientas.whatsapp = self.whatsapp  # el modelo tambien puede leer chats por su cuenta
+        self.whatsapp.dia.verificar = self.proactivo.verificar_grupos  # datos de tus grupos: comprobados en internet
         self.finanzas = Finanzas(cfg)  # tus bancos por Plaid (solo lectura; llaves y accesos solo en esta PC)
         self.herramientas.finanzas = self.finanzas
         self.asistente.agente_celular = AgenteCelular(self)
@@ -287,6 +289,80 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             return {"modelos": await proveedores.modelos(p)}
         except Exception as e:
             raise HTTPException(502, f"no pude listar modelos: {e}")
+
+    # ------------------------------------------------------------------ varias cuentas Claude Pro
+    def _cuentas_claude() -> list[dict]:
+        provs = cfg.datos["proveedores"]
+        estado_cuota = estado.asistente.cuota
+        out = []
+        for i, (k, p) in enumerate((k, p) for k, p in provs.items() if p.get("tipo") == "claude_code"):
+            cuenta = p.get("cuenta") or "claude-pro"
+            out.append({"proveedor": k, "cuenta": cuenta, "numero": i + 1, "nombre": p.get("nombre", k),
+                        "con_sesion": proveedores.claude_pro_con_sesion(cuenta),
+                        "plan": estado_cuota.plan(cuenta), "disponible": estado_cuota.cuenta_disponible(cuenta),
+                        "conectar": f"conectar-{cuenta}.bat"})
+        return out
+
+    def _bat_claude(cuenta: str) -> Path:
+        """El mismo inicio de sesion de siempre, pero en la carpeta de esa cuenta (cada cuenta, su sesion)."""
+        ruta = cfg.carpeta / f"conectar-{cuenta}.bat"
+        ruta.write_text(
+            "@echo off\r\nrem Inicia sesion con OTRA cuenta Claude Pro solo para Halo Stack.\r\n"
+            + "".join(f"set {v}=\r\n" for v in proveedores._VARS_AJENAS if v != "CLAUDE_CONFIG_DIR")
+            + f"set CLAUDE_CONFIG_DIR=%USERPROFILE%\\HaloStack\\{cuenta}\r\n"
+            "if not exist \"%CLAUDE_CONFIG_DIR%\" mkdir \"%CLAUDE_CONFIG_DIR%\"\r\ncd /d \"%CLAUDE_CONFIG_DIR%\"\r\n"
+            "echo.\r\necho  ==== Halo Stack: conectar otra cuenta Claude Pro ====\r\n"
+            "echo  1. Elige \"Claude account with subscription\" (Pro/Max).\r\n"
+            "echo  2. En el navegador entra con la OTRA cuenta que tiene Claude Pro (no la misma de antes).\r\n"
+            "echo  3. Cuando diga \"Login successful\", escribe /exit y cierra esta ventana.\r\necho.\r\nclaude\r\n",
+            encoding="utf-8")
+        return ruta
+
+    @app.get("/claude/cuentas")
+    async def claude_cuentas():
+        return {"cuentas": _cuentas_claude()}
+
+    @app.post("/claude/cuentas")
+    async def claude_cuentas_agregar():
+        provs = cfg.datos["proveedores"]
+        n = 2
+        while f"claude_pro_{n}" in provs:
+            n += 1
+        cuenta = f"claude-pro-{n}"
+        base = provs.get("claude_pro") or {"tipo": "claude_code", "modelo": "haiku", "usa_herramientas": True}
+        provs[f"claude_pro_{n}"] = {**base, "cuenta": cuenta, "nombre": f"Claude Pro (cuenta {n})"}
+        proveedores.carpeta_claude_pro(cuenta)
+        _bat_claude(cuenta)
+        cfg.guardar()
+        log.info("[claude] cuenta %d agregada: falta iniciar sesion (%s)", n, f"conectar-{cuenta}.bat")
+        return {"ok": True, "cuentas": _cuentas_claude()}
+
+    @app.post("/claude/cuentas/{proveedor}/conectar")
+    async def claude_cuentas_conectar(proveedor: str):
+        """Abre en la PC la ventana para iniciar sesion con esa cuenta (el navegador se abre ahi)."""
+        p = cfg.datos["proveedores"].get(proveedor)
+        if not p or p.get("tipo") != "claude_code":
+            raise HTTPException(404, "no existe")
+        cuenta = p.get("cuenta") or "claude-pro"
+        ruta = _bat_claude(cuenta) if cuenta != "claude-pro" else cfg.carpeta / "conectar-claude-pro.bat"
+        if not ruta.exists():
+            raise HTTPException(404, "falta el archivo para conectar")
+        try:
+            os.startfile(str(ruta))  # type: ignore[attr-defined]  (solo Windows)
+        except Exception as e:
+            return {"ok": False, "error": f"Abrelo a mano en la PC: {ruta} ({e})"}
+        return {"ok": True}
+
+    @app.delete("/claude/cuentas/{proveedor}")
+    async def claude_cuentas_quitar(proveedor: str):
+        if proveedor == "claude_pro":
+            raise HTTPException(400, "la cuenta principal no se quita")
+        p = cfg.datos["proveedores"].get(proveedor)
+        if not p or p.get("tipo") != "claude_code":
+            raise HTTPException(404, "no existe")
+        del cfg.datos["proveedores"][proveedor]
+        cfg.guardar()
+        return {"ok": True, "cuentas": _cuentas_claude()}
 
     @app.post("/probar/{nombre}")
     async def probar(nombre: str):

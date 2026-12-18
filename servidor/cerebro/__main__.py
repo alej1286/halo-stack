@@ -82,6 +82,23 @@ def _sin_freno_de_energia():
         logging.getLogger("cerebro").warning("no pude quitar el freno de energia: %s", ex)
 
 
+def _pedido_de_publicar(cfg):
+    """Publicar sin tocar la pantalla: si aparece ~/HaloStack/publicar.pedido se lanza la tarea de Windows
+    "Halo Stack Publicar" (corre aparte, asi sigue aunque se reinicie el cerebro y con la pantalla bloqueada)."""
+    import subprocess
+
+    pedido = cfg.carpeta / "publicar.pedido"
+    if not pedido.exists():
+        return
+    try:
+        pedido.unlink()
+        r = subprocess.run(["schtasks", "/Run", "/TN", "Halo Stack Publicar"], capture_output=True, text=True,
+                           timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        print(f"[vigilante] publicar pedido: {(r.stdout or r.stderr).strip()[:200]}")
+    except Exception as e:
+        print(f"[vigilante] publicar pedido fallo: {e}")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="cerebro")
     p.add_argument("cmd", nargs="?", default="servir", choices=["servir", "vigilar", "vincular", "mantener", "estado"])
@@ -119,6 +136,7 @@ def main(argv=None):
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             while proc.poll() is None:
                 time.sleep(5)
+                _pedido_de_publicar(cfg)
                 if huella() != vista:
                     time.sleep(3)  # dejar terminar de copiar
                     print("[vigilante] codigo nuevo: reiniciando el servidor")

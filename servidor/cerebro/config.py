@@ -291,7 +291,7 @@ class Config:
             if p["tipo"] == "claude_code":
                 from .proveedores import claude_pro_con_sesion
 
-                if not shutil.which("claude") or not claude_pro_con_sesion():
+                if not shutil.which("claude") or not claude_pro_con_sesion(p.get("cuenta") or "claude-pro"):
                     continue
             out[nombre] = p
         return out

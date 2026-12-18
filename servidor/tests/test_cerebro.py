@@ -457,6 +457,17 @@ def claude_falso(tmp_path, monkeypatch):
 def test_claude_code_streaming(entorno, claude_falso, monkeypatch):
     cfg, est, c, _ = entorno
     import os
+    from cerebro import proveedores
+
+    def sin_caliente():
+        """El Claude Code que otra prueba dejo arrancado (con otros ajustes) no debe contestar aqui."""
+        for cal in proveedores._CALIENTES.values():
+            if cal._proc is not None and cal._proc.returncode is None:
+                with __import__("contextlib").suppress(Exception):
+                    os.kill(cal._proc.pid, 9)
+            cal._proc, cal._firma, cal._lock, cal._bucle = None, None, None, None
+    sin_caliente()
+    proveedores.caliente._sin_extras = False
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.z.ai/api/anthropic")
     h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
     assert c.post("/probar/claude_pro", headers=h).status_code == 400  # sin sesion Pro todavia
@@ -472,8 +483,10 @@ def test_claude_code_streaming(entorno, claude_falso, monkeypatch):
     llamadas = [json.loads(x) for x in open(claude_falso / "llamadas")]
     assert all("--system-prompt" in a and "--tools" in a and "haiku" in a for a in llamadas), llamadas
     # Claude Code viejo que no conoce --tools: reintenta sin ese ajuste
-    from cerebro import proveedores
     monkeypatch.setenv("FAKE_VIEJO", "1")
+    import time as _t
+    _t.sleep(2)  # que termine de arrancar el que se prepara de fondo
+    sin_caliente()  # el que quedo esperando se arranco antes de FAKE_VIEJO
     proveedores.caliente._sin_extras = False
     r = c.post("/probar/claude_pro", headers=h).json()
     assert r["ok"] and r["respuesta"] == "Canberra es la capital.", r
@@ -3011,3 +3024,94 @@ def test_pregunta_larga_no_parece_conexion_caida(entorno, monkeypatch):
             if e["t"] == "fin":
                 break
     assert tipos[0] == "recibido" and tipos[-1] == "fin"
+
+
+def test_varias_cuentas_claude_pro(entorno, monkeypatch):
+    """Varias cuentas Claude Pro: se agregan y quitan, cada una con su uso; si una se acaba salta a la otra;
+    el trabajo de fondo va primero con los gratis."""
+    cfg, est, c, _ = entorno
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    r = c.post("/claude/cuentas", headers=h).json()
+    assert r["ok"] and any(x["proveedor"] == "claude_pro_2" and x["cuenta"] == "claude-pro-2" for x in r["cuentas"])
+    assert (cfg.carpeta / "conectar-claude-pro-2.bat").exists()
+    assert "HaloStack\\claude-pro-2" in (cfg.carpeta / "conectar-claude-pro-2.bat").read_text()
+    assert cfg.datos["proveedores"]["claude_pro_2"]["cuenta"] == "claude-pro-2"
+    # uso por cuenta
+    cu = est.asistente.cuota
+    cu.anotar_plan({"unifiedWindows": {"five_hour": {"utilization": 0.4, "resetsAt": 9e9}}}, "claude-pro")
+    cu.anotar_plan({"status": "rejected", "resetsAt": 9e9,
+                    "unifiedWindows": {"five_hour": {"utilization": 1.0, "resetsAt": 9e9}}}, "claude-pro-2")
+    assert cu.plan("claude-pro")["cinco_horas"]["porcentaje"] == 40.0
+    assert cu.plan("claude-pro-2")["cinco_horas"]["porcentaje"] == 100.0
+    assert cu.cuenta_disponible("claude-pro") and not cu.cuenta_disponible("claude-pro-2")
+    assert set(cu.estado()["cuentas"]) >= {"claude-pro", "claude-pro-2"}
+    # orden: con las dos activas, la que se acabo queda fuera y sigue la otra
+    falsos = {"claude_pro": {"tipo": "claude_code", "cuenta": "claude-pro"},
+              "claude_pro_2": {"tipo": "claude_code", "cuenta": "claude-pro-2"},
+              "gemini": {"tipo": "openai", "url": "https://gemini"}, "local": {"tipo": "ollama"}}
+    monkeypatch.setattr(est.asistente.cfg, "proveedores_activos", lambda: falsos)
+    orden = est.asistente._orden_con_cuota("complejo", "telefono")
+    assert "claude_pro" in orden and "claude_pro_2" not in orden, orden
+    # al reves: se acaba la 1 y sigue la 2
+    cu.datos["pausas"] = {"claude-pro": 9e9}
+    cu.datos.setdefault("planes", {}).pop("claude-pro-2", None)
+    orden = est.asistente._orden_con_cuota("complejo", "telefono")
+    assert "claude_pro_2" in orden and "claude_pro" not in orden, orden
+    cu.datos["pausas"] = {}
+    orden = est.asistente._orden_con_cuota("complejo", "telefono")
+    assert orden.index("claude_pro") < orden.index("claude_pro_2"), orden
+    fondo = est.asistente._orden_con_cuota("complejo", "fondo")
+    assert fondo.index("gemini") < fondo.index("claude_pro"), fondo  # tu Claude queda para ti
+    assert c.delete("/claude/cuentas/claude_pro_2", headers=h).json()["ok"]
+    assert "claude_pro_2" not in cfg.datos["proveedores"]
+    assert c.delete("/claude/cuentas/claude_pro", headers=h).status_code == 400
+
+
+def test_grupos_se_verifican_en_internet(entorno, monkeypatch):
+    """Lo de hechos que se dijo en un grupo se comprueba en internet con fuente; una URL inventada no vale."""
+    cfg, est, c, _ = entorno
+    p = est.proactivo
+
+    async def nube(prompt, max_tokens=0, espera=0):
+        if "saca SOLO los datos" in prompt:
+            return json.dumps({"datos": [{"afirmacion": "El USCIS subio la tarifa del N-400", "busqueda": "tarifa N-400"},
+                                         {"afirmacion": "El metro es gratis en diciembre", "busqueda": "metro gratis"}]})
+        if "N-400" in prompt:
+            return json.dumps({"veredicto": "confirmado", "explicacion": "La pagina oficial muestra la tarifa.",
+                               "fuente": "https://www.uscis.gov/n-400"})
+        return json.dumps({"veredicto": "confirmado", "explicacion": "x", "fuente": "https://inventada.example/a"})
+
+    async def web(consulta, **_):
+        if "N-400" in consulta:
+            return "Resultados:\n1. N-400\n   tarifa\n   https://www.uscis.gov/n-400"
+        return "Resultados:\n1. Otra cosa\n   nada\n   https://noticias.example/b"
+    monkeypatch.setattr(est.asistente, "_completar_nube", nube)
+    monkeypatch.setattr(est.herramientas, "_buscar_web", web)
+    v = asyncio.run(p.verificar_grupos("Grupo: alguien dijo cosas"))
+    assert v[0]["veredicto"] == "confirmado" and v[0]["fuente"] == "https://www.uscis.gov/n-400"
+    assert v[1]["veredicto"] == "sin confirmar" and v[1]["fuente"] == ""  # la URL no salio en la busqueda
+    from cerebro.proactivo import formatear_verificados
+    t = formatear_verificados(v)
+    assert "uscis.gov" in t and "No puedo confirmar esto" in t
+    assert "Comprobado en internet" in est.whatsapp.dia._componer(est.whatsapp.dia._hoy(), [])
+
+
+def test_aviso_si_whatsapp_se_desconecta(entorno, monkeypatch):
+    cfg, est, c, _ = entorno
+    p = est.proactivo
+    avisos = []
+
+    async def avisar(texto, titulo="", urgente=False, clave=None):
+        avisos.append(titulo)
+        return True
+
+    async def estado():
+        return {"estado": "esperando_qr", "activo": True}
+    monkeypatch.setattr(p, "avisar", avisar)
+    cfg.datos.setdefault("whatsapp", {})["activo"] = True
+    monkeypatch.setattr(est.whatsapp, "estado", estado)
+    asyncio.run(p.revisar_sesiones())
+    assert not avisos  # una sola vez puede ser que este cargando
+    asyncio.run(p.revisar_sesiones())
+    assert avisos == ["⚠️ WhatsApp desconectado"]
+
