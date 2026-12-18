@@ -46,7 +46,8 @@ INCOMPLETA = re.compile(r"(\b(y|o|pero|que|de|del|el|la|los|las|un|una|en|con|pa
 VERSION = "1.0.0"
 REDES_TAILSCALE = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
 MAX_AUDIO = 16000 * 2 * 120  # 2 minutos de PCM
-MAX_ARCHIVOS = 10  # archivos que se leen de una vez (la app manda hasta 10, 30 MB en total)
+MAX_ARCHIVOS = 10  # archivos que se leen de una vez
+MAX_SUBIDA = 160 * 1024 * 1024  # un archivo subido por HTTP (un FOIA de cientos de paginas escaneadas)
 
 
 def ip_permitida(ip: str, acceso: str) -> bool:
@@ -71,6 +72,7 @@ class Estado:
         self.herramientas = Herramientas(cfg, self.google, self.telefono, self.discord)
         self.asistente = Asistente(cfg, self.mem, self.herramientas)
         self.proactivo = Proactivo(self)
+        self.asistente.avisar = self.proactivo.avisar  # "termine de leer tu documento grande" llega como aviso
         self.asistente.whatsapp = self.whatsapp
         self.herramientas.whatsapp = self.whatsapp  # el modelo tambien puede leer chats por su cuenta
         self.finanzas = Finanzas(cfg)  # tus bancos por Plaid (solo lectura; llaves y accesos solo en esta PC)
@@ -588,6 +590,31 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         ruta.write_bytes(datos)
         return ruta
 
+    @app.post("/adjuntos/subir")
+    async def adjuntos_subir(request: Request, nombre: str = "archivo"):
+        """La app sube cada archivo aqui (cuerpo crudo, por partes, sin base64) y luego pregunta con su id."""
+        nombre = Path(nombre).name[:120] or "archivo"
+        carpeta = cfg.carpeta / "adjuntos"
+        carpeta.mkdir(parents=True, exist_ok=True)
+        ruta = carpeta / (f"{time.strftime('%Y-%m-%d_%H%M%S')}_{documentos.nombre_seguro(Path(nombre).stem)}"
+                          f"{Path(nombre).suffix.lower()[:8]}")
+        tmp = ruta.with_name(ruta.name + ".subiendo")
+        total = 0
+        try:
+            with open(tmp, "wb") as f:
+                async for trozo in request.stream():
+                    total += len(trozo)
+                    if total > MAX_SUBIDA:
+                        raise HTTPException(413, "El archivo pasa de 160 MB.")
+                    f.write(trozo)
+            if not total:
+                raise HTTPException(400, "archivo vacio")
+            tmp.replace(ruta)
+        finally:
+            tmp.unlink(missing_ok=True)
+        log.info("[archivos] subido %s (%.1f MB)", ruta.name, total / 1048576)
+        return {"id": ruta.name, "bytes": total}
+
     @app.get("/memoria/estadisticas")
     async def memoria_estadisticas():
         e = estado.mem.estadisticas()
@@ -907,7 +934,8 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                     await enviar({"t": "pensando", "id": id_})
 
         async def atender(id_: str, pregunta: str, foto: bytes | None, origen: str, prov: str | None,
-                          voz: bool = False, archivos: list[tuple[str, bytes]] | None = None):
+                          voz: bool = False, archivos: list[tuple[str, bytes]] | None = None,
+                          subidos: list[tuple[str, bytes]] | None = None):
             # con voz=True la PC tambien habla: cada frase se sintetiza (Kokoro) apenas se completa
             # y se manda como audio; al final llega "audio_fin".
             cola: asyncio.Queue | None = asyncio.Queue() if voz else None
@@ -938,12 +966,15 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
             frases = Frases()
             try:
                 adjunto = None
-                if archivos:  # PDF, Word, Excel, texto, fotos (uno o varios): se guardan y se leen
-                    for nombre_a, datos_a in archivos:
+                if archivos or subidos:  # PDF, Word, Excel, texto, fotos (uno o varios): se guardan y se leen
+                    for nombre_a, datos_a in archivos or []:
                         await asyncio.to_thread(guardar_adjunto, nombre_a, datos_a)
-                    if len(archivos) > 1:
-                        await enviar({"t": "delta", "id": id_, "texto": f"Leo tus {len(archivos)} archivos… "})
-                    adjunto, foto_a = await estado.asistente.preparar_archivos(archivos, origen)
+                    todos = (archivos or []) + (subidos or [])  # los subidos por HTTP ya estan guardados
+                    peso = sum(len(d) for _, d in todos)
+                    if len(todos) > 1 or peso > 5 * 1048576:
+                        cuantos = f"tus {len(todos)} archivos" if len(todos) > 1 else "el archivo"
+                        await enviar({"t": "delta", "id": id_, "texto": f"Leo {cuantos}… "})
+                    adjunto, foto_a = await estado.asistente.preparar_archivos(todos, origen)
                     foto = foto or foto_a
                 async for ev in estado.asistente.responder(pregunta, foto, origen, prov, adjunto):
                     if ev.get("t") == "fin":
@@ -1014,13 +1045,20 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                     if d.get("archivo"):  # un solo archivo (apps viejas)
                         archivos.append((Path(str(d.get("archivo_nombre") or "archivo")).name[:120],
                                          base64.b64decode(d["archivo"])))
-                    for a in (d.get("archivos") or [])[:MAX_ARCHIVOS]:  # varios a la vez
+                    subidos = []
+                    carpeta_adj = (cfg.carpeta / "adjuntos").resolve()
+                    for ida in (d.get("subidos") or [])[:MAX_ARCHIVOS]:  # ya subidos por /adjuntos/subir
+                        ruta_a = (carpeta_adj / Path(str(ida)).name).resolve()
+                        if ruta_a.parent == carpeta_adj and ruta_a.is_file():
+                            original = re.sub(r"^\d{4}-\d{2}-\d{2}_\d{6}_", "", ruta_a.name)
+                            subidos.append((original, await asyncio.to_thread(ruta_a.read_bytes)))
+                    for a in (d.get("archivos") or [])[:MAX_ARCHIVOS]:  # varios a la vez (apps viejas)
                         if isinstance(a, dict) and a.get("datos"):
                             archivos.append((Path(str(a.get("nombre") or "archivo")).name[:120],
                                              base64.b64decode(a["datos"])))
                     trabajos[id_] = asyncio.create_task(
                         atender(id_, d.get("texto", ""), foto, d.get("origen", "telefono"), d.get("proveedor"),
-                                bool(d.get("voz")) and estado.habla.disponible, archivos))
+                                bool(d.get("voz")) and estado.habla.disponible, archivos, subidos))
                     asyncio.create_task(latido(id_))
                 elif t == "audio_inicio":
                     estado.asistente.ocupado(d.get("origen", "halo"))  # empezaste a hablar: pausa el fondo

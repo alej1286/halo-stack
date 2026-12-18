@@ -137,8 +137,30 @@ class _ChatPantallaState extends State<ChatPantalla> {
     _abajo();
     final hablar = widget.s.ajustes.hablarRespuestas;
     if (hablar) await widget.s.voz.callar();
+    // los archivos van primero a la PC por HTTP (aguanta PDF grandes); la pregunta solo lleva sus ids
+    final subidos = <String>[];
+    if (archivos.isNotEmpty) {
+      final mb = archivos.fold<int>(0, (s, a) => s + a.$2.length) / (1024 * 1024);
+      setState(() => respuesta.texto = 'Subiendo ${archivos.length == 1 ? 'el archivo' : '${archivos.length} archivos'}'
+          '${mb >= 5 ? ' (${mb.toStringAsFixed(0)} MB)' : ''}… ');
+      try {
+        for (final a in archivos) {
+          subidos.add(await _c.subirArchivo(a.$1, a.$2));
+        }
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          respuesta.texto = 'No pude subir los archivos a tu PC: $e';
+          respuesta.error = true;
+          respuesta.cargando = false;
+        });
+        return;
+      }
+      if (!mounted) return;
+      setState(() => respuesta.texto = '');
+    }
     final (id, eventos) = _c.preguntar(texto,
-        foto: foto, proveedor: widget.s.ajustes.proveedor, archivos: archivos);
+        foto: foto, proveedor: widget.s.ajustes.proveedor, subidos: subidos);
     _trabajo = id;
     await for (final ev in eventos) {
       if (!mounted) return;
@@ -218,7 +240,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
     setState(() => _foto = bytes);
   }
 
-  static const _maxArchivos = 10, _maxUno = 10 * 1024 * 1024, _maxTotal = 30 * 1024 * 1024;
+  static const _maxArchivos = 10, _maxUno = 150 * 1024 * 1024, _maxTotal = 300 * 1024 * 1024;
 
   /// Uno o varios archivos a la vez. Una sola foto va como foto (el modelo la ve); varios archivos, fotos
   /// incluidas, van juntos para que el asistente diga que es cada uno y como se relaciona con tu vida.
@@ -250,7 +272,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
     });
     if (fuera.isNotEmpty && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('No agregue ${fuera.length} (maximo 10 archivos, 10 MB cada uno y 30 MB en total): '
+          content: Text('No agregue ${fuera.length} (maximo 10 archivos, 150 MB cada uno y 300 MB en total): '
               '${fuera.join(', ')}')));
     }
   }
