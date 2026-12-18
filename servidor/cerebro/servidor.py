@@ -309,23 +309,50 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         return out
 
     def _bat_claude(cuenta: str) -> Path:
-        """El mismo inicio de sesion de siempre, pero en la carpeta de esa cuenta (cada cuenta, su sesion)."""
+        """Conectar otra cuenta Claude Pro SIN cerrar la tuya: se crea un token de un ano (claude setup-token)
+        abriendo el enlace en el navegador donde ya esta esa otra cuenta (otra PC, el telefono o incognito).
+        El token se guarda solo en esta PC, en la carpeta de esa cuenta."""
         ruta = cfg.carpeta / f"conectar-{cuenta}.bat"
+        guardar = ("powershell -NoProfile -Command \"$s=Read-Host 'Pega aqui el token (no se ve al pegar) y Enter' "
+                   "-AsSecureString; $t=[Runtime.InteropServices.Marshal]::PtrToStringAuto("
+                   "[Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)).Trim(); "
+                   "if($t -match '^sk-ant-oat'){Set-Content -NoNewline -Encoding ascii -Path "
+                   "(Join-Path $env:CLAUDE_CONFIG_DIR 'oauth_token.txt') -Value $t; "
+                   "'Listo: token guardado solo en esta PC. Ya puedes cerrar esta ventana.'} "
+                   "else {'Eso no parece el token (empieza con sk-ant-oat). Vuelve a abrir este archivo.'}\"\r\n")
         ruta.write_text(
-            "@echo off\r\nrem Inicia sesion con OTRA cuenta Claude Pro solo para Halo Stack.\r\n"
+            "@echo off\r\nrem Conecta OTRA cuenta Claude Pro a Halo Stack sin cerrar la tuya.\r\n"
             + "".join(f"set {v}=\r\n" for v in proveedores._VARS_AJENAS if v != "CLAUDE_CONFIG_DIR")
             + f"set CLAUDE_CONFIG_DIR=%USERPROFILE%\\HaloStack\\{cuenta}\r\n"
             "if not exist \"%CLAUDE_CONFIG_DIR%\" mkdir \"%CLAUDE_CONFIG_DIR%\"\r\ncd /d \"%CLAUDE_CONFIG_DIR%\"\r\n"
-            # se empieza de cero: si antes entro con la cuenta equivocada, aqui se corrige
-            "if exist \"%CLAUDE_CONFIG_DIR%\\.credentials.json\" del /q \"%CLAUDE_CONFIG_DIR%\\.credentials.json\"\r\n"
-            "echo.\r\necho  ==== Halo Stack: conectar otra cuenta Claude Pro ====\r\n"
-            "echo  1. Elige \"Claude account with subscription\" (Pro/Max).\r\n"
-            "echo  2. OJO: el navegador entra solo con la cuenta que ya tienes abierta en claude.ai.\r\n"
-            "echo     Copia el enlace largo que aparece aqui abajo y abrelo en una ventana de INCOGNITO\r\n"
-            "echo     (Ctrl+Shift+N en Chrome o Edge). Ahi entra con la OTRA cuenta que tiene Claude Pro.\r\n"
-            "echo  3. Si te pide un codigo, pegalo aqui. Cuando diga \"Login successful\", escribe /exit.\r\necho.\r\nclaude\r\n",
+            "echo.\r\necho  ==== Halo Stack: conectar otra cuenta Claude Pro (sin cerrar la tuya) ====\r\n"
+            "echo  1. Abajo aparece un enlace largo. Si se abre el navegador de esta PC con tu cuenta de siempre,\r\n"
+            "echo     cierralo: NO apruebes ahi.\r\n"
+            "echo  2. Copia el enlace y abrelo donde ya tienes abierta la OTRA cuenta (tu otra PC, el telefono,\r\n"
+            "echo     o una ventana de incognito). Aprueba ahi.\r\n"
+            "echo  3. Te da un codigo: pegalo en esta ventana. Luego aparece el token (sk-ant-oat...): copialo.\r\n"
+            "echo  4. Despues pegalo abajo cuando lo pida. No se guarda en ningun otro lado.\r\necho.\r\n"
+            "call claude setup-token\r\necho.\r\n" + guardar + "pause\r\n",
             encoding="utf-8")
         return ruta
+
+    @app.post("/claude/cuentas/{proveedor}/token")
+    async def claude_cuentas_token(proveedor: str, datos: dict = Body(...)):
+        """El token de un ano de otra cuenta (claude setup-token, hecho en cualquier equipo). Queda solo en
+        esta PC; nunca se escribe en los registros ni se devuelve."""
+        p = cfg.datos["proveedores"].get(proveedor)
+        if not p or p.get("tipo") != "claude_code":
+            raise HTTPException(404, "no existe")
+        cuenta = p.get("cuenta") or "claude-pro"
+        if cuenta == "claude-pro":
+            raise HTTPException(400, "la cuenta principal usa su propia sesion")
+        token = str(datos.get("token") or "").strip()
+        if not re.fullmatch(r"sk-ant-oat\d+-[A-Za-z0-9_\-]{20,}", token):
+            raise HTTPException(400, "Eso no parece el token: empieza con sk-ant-oat y es largo.")
+        proveedores.guardar_token_claude(cuenta, token)
+        await proveedores.caliente_de(cuenta).soltar()  # el que estaba arrancado usaba la sesion vieja
+        log.info("[claude] token guardado para %s", cuenta)
+        return {"ok": True, "cuentas": _cuentas_claude()}
 
     @app.get("/claude/cuentas")
     async def claude_cuentas():

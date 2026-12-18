@@ -28,6 +28,13 @@ def _plano(t: str) -> str:
 SALUDO = re.compile(r"^(hola|oye|hey|buenas( tardes| noches)?|buenos dias|buen dia)\b\s*")
 CHARLA = re.compile(r"^(hola|buenas|buenos|gracias|ok|okay|vale|perfecto|genial|chao|adios|que tal|como estas|"
                     r"como andas|como te va|como vas|que haces|jaja|bien|muy bien|si|no|claro|dale|listo)\b")
+# lo que de verdad pide internet aunque hable de ti ("precio de mi seguro" no; "busca..." si)
+INTERNET_FUERTE = re.compile(r"\b(busca|buscame|en internet|noticia|noticias|precio|precios|clima|pronostico|"
+                             r"temperatura|va a llover|dolar|euro|bitcoin|cotiza|cotizacion|quien gano|resultado|"
+                             r"marcador|elecciones?)\b")
+# preguntas sobre su propia vida: su familia, donde vive, su nombre ("¿donde vivimos actualmente?")
+SOBRE_SU_VIDA = re.compile(r"\b(mi|mis|me llamo|como me llamo|mi nombre|vivo|vivimos|nuestra|nuestro|nuestros|"
+                           r"nuestras)\b")
 PERSONAL = re.compile(r"\b(mi|mis|me|yo|conmigo|recuerdas|te dije|te conte|sabes de mi|mio|mia|mi esposa|mi hijo|"
                       r"mi familia|mi casa|mi trabajo|mis jefes)\b")
 COMPLEJO = re.compile(r"\b(explica|explicame|por que|porque|como funciona|compara|comparame|diferencia|analiza|"
@@ -45,7 +52,8 @@ PESADO = re.compile(r"\b(codigo|programa|script|ecuacion|demuestra|analiza|anali
 # Uno solo local porque la GPU (8 GB) no tiene lugar para dos y cambiar tarda 5-8 s.
 RUTAS = {
     "charla": ["LOCAL", "gemini_rapido", "groq"],
-    "personal": ["LOCAL", "claude_pro", "gemini"],          # tus datos: primero en tu PC
+    # tus datos: Claude Pro (usa tu memoria sin inventar); el local pequeno confundia nombres
+    "personal": ["claude_pro", "LOCAL", "gemini"],
     "corto": ["LOCAL", "groq", "gemini_rapido"],
     "normal": ["groq", "gemini_rapido", "gemini", "claude_pro", "LOCAL"],
     "actual": ["gemini", "groq", "gemini_rapido", "claude_pro", "LOCAL"],   # con la busqueda web hecha antes
@@ -65,8 +73,8 @@ RUTAS_LLAMADA = {
     # Gemini se tarda: en llamada manda la rapidez
     "corto": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
     "normal": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
-    "actual": ["groq", "gemini_rapido", "gemini", "LOCAL"],
-    "complejo": ["groq", "gemini", "claude_pro", "LOCAL"],
+    "actual": ["claude_pro", "groq", "gemini_rapido", "gemini", "LOCAL"],
+    "complejo": ["claude_pro", "groq", "gemini", "LOCAL"],
 }
 # Claude Pro: modelo segun la dificultad (Haiku rapido; Sonnet para lo pesado)
 MODELO_CLAUDE = {"complejo": "sonnet", "pesado": "sonnet", "google": "sonnet", "resumen": "sonnet"}
@@ -116,6 +124,8 @@ def tipo_de_pregunta(pregunta: str, origen: str = "telefono", foto: bool = False
         return "google"  # tu dinero: un modelo que use bien las herramientas (si Plaid no esta, lo dira)
     if (google_conectada and NECESITA_GOOGLE.search(pregunta)) or (telefono and NECESITA_TELEFONO.search(pregunta)):
         return "google"  # tus cuentas o tu celular: un modelo que use bien las herramientas
+    if SOBRE_SU_VIDA.search(sin_saludo) and not INTERNET_FUERTE.search(sin_saludo) and palabras <= 25:
+        return "personal"  # "¿como se llama mi hijo y donde vivimos actualmente?": su memoria, no internet
     if NECESITA_INTERNET.search(pregunta):
         return "actual"
     if COMPLEJO.search(sin_saludo) or palabras > 25:

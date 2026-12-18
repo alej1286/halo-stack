@@ -446,7 +446,7 @@ async def _anthropic(p, mensajes, foto, max_tokens, temperatura):
 _VARS_AJENAS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
                 "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL", "API_TIMEOUT_MS", "CLAUDE_CODE_USE_BEDROCK",
-                "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CONFIG_DIR")
+                "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")
 
 
 def carpeta_claude_pro(cuenta: str = "claude-pro") -> str:
@@ -463,6 +463,11 @@ def carpeta_claude_pro(cuenta: str = "claude-pro") -> str:
 def entorno_claude_pro(cuenta: str = "claude-pro") -> dict:
     env = {k: v for k, v in os.environ.items() if k not in _VARS_AJENAS}
     env["CLAUDE_CONFIG_DIR"] = carpeta_claude_pro(cuenta)
+    token = _token_claude(cuenta)
+    if token:
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token  # otra cuenta conectada con token (sin cerrar la tuya)
+    else:
+        env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
     # Respuestas al grano: sin "pensar" antes de hablar y sin trafico extra al arrancar.
     # Solo afecta al Claude Code que usa Halo Stack, no al tuyo.
     env.update({"MAX_THINKING_TOKENS": "0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
@@ -480,12 +485,32 @@ def identidad_claude(cuenta: str = "claude-pro") -> str:
             a = json.load(f).get("oauthAccount") or {}
     except (OSError, ValueError):
         return ""
+    if _token_claude(cuenta):
+        return ""  # conectada con token: no se sabe la cuenta hasta usarla
     clave = a.get("accountUuid") or a.get("emailAddress") or ""
     return hashlib.sha256(clave.encode()).hexdigest()[:16] if clave else ""
 
 
+def _token_claude(cuenta: str) -> str:
+    try:
+        with open(os.path.join(carpeta_claude_pro(cuenta), "oauth_token.txt"), encoding="ascii") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def guardar_token_claude(cuenta: str, token: str):
+    """Token de un ano (claude setup-token) de otra cuenta: manda sobre cualquier sesion vieja de esa carpeta."""
+    carpeta = carpeta_claude_pro(cuenta)
+    with open(os.path.join(carpeta, "oauth_token.txt"), "w", encoding="ascii") as f:
+        f.write(token.strip())
+    with __import__("contextlib").suppress(OSError):
+        os.remove(os.path.join(carpeta, ".credentials.json"))  # la sesion anterior (podia ser otra cuenta)
+
+
 def claude_pro_con_sesion(cuenta: str = "claude-pro") -> bool:
-    return os.path.exists(os.path.join(carpeta_claude_pro(cuenta), ".credentials.json"))
+    carpeta = carpeta_claude_pro(cuenta)
+    return os.path.exists(os.path.join(carpeta, ".credentials.json")) or bool(_token_claude(cuenta))
 
 
 def _prompt_claude(mensajes) -> str:

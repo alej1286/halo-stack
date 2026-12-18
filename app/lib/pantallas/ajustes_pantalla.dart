@@ -66,8 +66,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     try {
       final r = await _c.post('/claude/cuentas/${cuenta['proveedor']}/conectar', {});
       _aviso((r as Map)['ok'] == true
-          ? 'En la PC se abrio una ventana. Copia el enlace que muestra y abrelo en una ventana de incognito '
-              '(Ctrl+Shift+N) para entrar con la OTRA cuenta. Esta pantalla se actualiza sola.'
+          ? 'En la PC se abrio una ventana con un enlace. Abrelo donde ya tienes la OTRA cuenta (otra PC, el '
+              'telefono o incognito), aprueba, y sigue los pasos de la ventana. Esta pantalla se actualiza sola.'
           : '${r['error']}');
       if (r['ok'] == true) unawaited(_esperarSesion(cuenta['proveedor'].toString()));
     } catch (e) {
@@ -88,6 +88,41 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
             : '${c['nombre']} conectada.');
         return;
       }
+    }
+  }
+
+  /// Otra cuenta sin cerrar la tuya: en cualquier equipo donde esa cuenta tenga Claude Code se corre
+  /// "claude setup-token" y el token que da se pega aqui. Va directo a tu PC y se queda solo alli.
+  Future<void> _pegarToken(Map cuenta) async {
+    final campo = TextEditingController();
+    final token = await showDialog<String>(
+        context: context,
+        builder: (c) => AlertDialog(
+              title: Text('Token de ${cuenta['nombre']}'),
+              content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('En el equipo donde esta abierta esa cuenta, abre una terminal y escribe:\n'
+                    'claude setup-token\nAprueba en el navegador y copia el token que empieza con sk-ant-oat. '
+                    'Pegalo aqui: se guarda solo en tu PC.', style: TextStyle(fontSize: 13)),
+                const SizedBox(height: 8),
+                TextField(
+                    controller: campo, obscureText: true, autocorrect: false, enableSuggestions: false,
+                    decoration: const InputDecoration(labelText: 'Token (sk-ant-oat...)')),
+              ]),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancelar')),
+                FilledButton(onPressed: () => Navigator.pop(c, campo.text.trim()), child: const Text('Guardar')),
+              ],
+            ));
+    campo.dispose();
+    if (token == null || token.isEmpty) return;
+    try {
+      await _c.post('/claude/cuentas/${cuenta['proveedor']}/token', {'token': token});
+      _aviso('Token guardado. Probando la cuenta...');
+      final r = await _c.post('/probar/${cuenta['proveedor']}', {}, espera: const Duration(seconds: 90));
+      _aviso((r as Map)['ok'] == true ? '${cuenta['nombre']} funciona.' : 'No funciono: ${r['error'] ?? r}');
+      await _leerCuota();
+    } catch (e) {
+      _aviso('$e');
     }
   }
 
@@ -133,6 +168,10 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
           IconButton(
               tooltip: 'Iniciar sesion en la PC', icon: const Icon(Icons.login, size: 20),
               onPressed: () => _conectarCuenta(cu)),
+        if (cu['proveedor'] != 'claude_pro')
+          IconButton(
+              tooltip: 'Pegar token (sin cerrar tu cuenta)', icon: const Icon(Icons.key, size: 20),
+              onPressed: () => _pegarToken(cu)),
         if (cu['proveedor'] != 'claude_pro')
           IconButton(
               tooltip: 'Quitar', icon: const Icon(Icons.delete_outline, size: 20), onPressed: () => _quitarCuenta(cu)),
