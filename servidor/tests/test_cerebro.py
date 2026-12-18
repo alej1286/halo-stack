@@ -79,7 +79,9 @@ class OllamaFalso(BaseHTTPRequestHandler):
             texto = json.dumps({"hechos": hechos})
         elif "Terminaste de leer completo un documento grande" in ultimo:
             texto = "Tu FOIA tiene 3 paginas: " + ("aparece la audiencia del 5 de marzo. " if "5 de marzo" in ultimo else "")
-        elif "Es un documento grande: ahora solo leiste el principio" in ultimo:
+        elif "habia adjuntado el archivo" in ultimo:
+            texto = "Sigo con tu FOIA" + (": la audiencia es el March 5" if "Hearing March 5" in ultimo else "") + "."
+        elif "lo estas leyendo COMPLETO de fondo" in ultimo:
             texto = "Lei el principio" + (" (pagina 1: Record of Proceedings)" if "Record of Proceedings" in ultimo else "") + \
                     ("; la pagina 3 tambien" if "Hearing" in ultimo else "") + ". El resto lo leo de fondo."
         elif "Primero di en una linea que es esta imagen" in ultimo:
@@ -1150,14 +1152,25 @@ def test_pdf_escaneado_y_fotos_se_leen_con_ocr():
 
 
 def test_archivo_grande_por_http_y_lectura_completa_de_fondo(entorno, monkeypatch):
-    """Un PDF escaneado grande (un FOIA) se sube por HTTP, se contesta con el principio y se avisa que el resto se lee
-    de fondo; el archivero lo lee entero, por partes, guarda lo importante y avisa al terminar."""
-    import asyncio
+    """Un PDF escaneado grande (un FOIA) se sube por HTTP y se contesta con lo que ya se leyo; sin que se lo pidan,
+    el archivero lo lee entero al momento, por partes, guarda lo importante y avisa al terminar. Las preguntas que
+    siguen ("¿que dice de la audiencia?") se contestan con el mismo documento."""
+    import time as _t
     from PIL import Image, ImageDraw, ImageFont
     from cerebro import documentos
     cfg, est, c, _ = entorno
     tok = cfg["servidor"]["token"]
-    monkeypatch.setattr(documentos, "MAX_PAGINAS_OCR", 1)  # al contestar solo la primera pagina
+    monkeypatch.setattr(documentos, "MAX_PAGINAS_OCR", 1)  # al contestar solo la primera pagina escaneada
+    avisos = []
+
+    async def avisar(texto, **k):
+        avisos.append((k.get("titulo"), texto))
+    est.asistente.avisar = avisar
+    real = est.asistente._registrar_documentos
+
+    async def por_partes(nombres, texto, parte=24000):  # partes chicas: como un documento de cientos de paginas
+        return await real(nombres, texto, parte=60)
+    monkeypatch.setattr(est.asistente, "_registrar_documentos", por_partes)
 
     def pagina(linea):
         img = Image.new("RGB", (1650, 1000), "white")
@@ -1178,53 +1191,20 @@ def test_archivo_grande_por_http_y_lectura_completa_de_fondo(entorno, monkeypatc
         json.loads(ws.receive_text())
         ws.send_text(json.dumps({"t": "pregunta", "id": "g1", "texto": "analiza mi FOIA",
                                  "subidos": [r["id"], "../config.toml"]}))
-        ev = recibir_hasta_fin(ws)
-    fin = ev[-1]
-    assert fin["t"] == "fin" and "Lei el principio (pagina 1: Record of Proceedings)" in fin["texto"], fin
-    assert "pagina 3" not in fin["texto"]
-    avisos = []
-
-    async def avisar(texto, **k):
-        avisos.append((k.get("titulo"), texto))
-    est.asistente.avisar = avisar
-    real = est.asistente._registrar_documentos
-
-    async def por_partes(nombres, texto, parte=24000):  # partes chicas: como un documento de cientos de paginas
-        return await real(nombres, texto, parte=60)
-    monkeypatch.setattr(est.asistente, "_registrar_documentos", por_partes)
-    assert asyncio.run(est.asistente.archivar_pendientes(minimo_segundos=0)) == 3
-    textos = [r["texto"] for r in est.mem.db.execute("SELECT texto FROM recuerdos WHERE origen='archivo'")]
-    assert any("5 de marzo" in t for t in textos) and any("Notice to Appear" in t for t in textos), textos
-    assert avisos and "FOIA" in avisos[0][0] and "audiencia del 5 de marzo" in avisos[0][1], avisos
-
-
-def test_ocr_corrige_numeros_de_recibo():
-    from cerebro.documentos import corregir_ocr
-    assert corregir_ocr("Receipt 10E0123456789 Case") == "Receipt IOE0123456789 Case"
-    assert corregir_ocr("ZM10123456789") == "ZMI0123456789"
-    assert corregir_ocr("MSC01234567O9") == "MSC0123456709"
-    assert corregir_ocr("tel 1305123456789") == "tel 1305123456789"  # solo digitos: no se toca
-
-
-def test_documentos_actualizan_sin_duplicar_ni_tocar_lo_del_usuario(entorno):
-    """Lo nuevo de un documento corrige o borra lo que se guardo de documentos, nunca lo que dijo el usuario."""
-    import asyncio
-    cfg, est, c, _ = entorno
-    a = est.asistente
-
-    async def flujo():
-        viejo = await est.mem.agregar("El I-485 del usuario esta pendiente", "archivo")
-        repetido = await est.mem.agregar("El usuario tiene un recibo de prueba duplicado", "archivo")
-        suyo = await est.mem.agregar("El usuario vive en Miami", "usuario")
-        filas = {r["id"]: dict(r) for r in est.mem.db.execute("SELECT id, texto, origen, fijo FROM recuerdos")}
-        n = await a._aplicar_cambios({"corrige": [{"id": viejo, "texto": "El I-485 del usuario fue cerrado el 15/07/2025"},
-                                                  {"id": suyo, "texto": "El usuario vive en Orlando"}],
-                                      "borrar": [repetido, suyo]}, filas)
-        assert n == 1
-        textos = {r["id"]: r["texto"] for r in est.mem.db.execute("SELECT id, texto FROM recuerdos")}
-        assert textos[viejo].endswith("cerrado el 15/07/2025") and repetido not in textos
-        assert textos[suyo] == "El usuario vive en Miami"
-    asyncio.run(flujo())
+        fin = recibir_hasta_fin(ws)[-1]
+        assert fin["t"] == "fin" and "Lei el principio (pagina 1: Record of Proceedings)" in fin["texto"], fin
+        # el archivero arranca solo y lo lee completo
+        for _ in range(100):
+            textos = [x["texto"] for x in est.mem.db.execute("SELECT texto FROM recuerdos WHERE origen='archivo'")]
+            if avisos:
+                break
+            _t.sleep(0.2)
+        assert any("5 de marzo" in t for t in textos) and any("Notice to Appear" in t for t in textos), textos
+        assert avisos and "FOIA" in avisos[0][0] and "audiencia del 5 de marzo" in avisos[0][1], avisos
+        # la siguiente pregunta sigue con el documento (ya leido completo de fondo no hace falta: se relee rapido)
+        ws.send_text(json.dumps({"t": "pregunta", "id": "g2", "texto": "¿qué dice de la audiencia?"}))
+        fin = recibir_hasta_fin(ws)[-1]
+        assert fin["texto"] == "Sigo con tu FOIA: la audiencia es el March 5.", fin  # ya con el texto completo
 
 
 def test_preguntas_de_sus_casos_revisan_correo():

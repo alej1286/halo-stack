@@ -83,6 +83,41 @@ _A_DIGITO = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "S": "5", "B"
 _RECIBO = re.compile(r"\b([A-Z0-9]{3})([0-9OIlSBZ]{10})\b")
 
 
+_PALABRAS_CLAVE = re.compile(
+    r"\b(order|ordered|decision|decided|granted|denied|dismiss\w*|terminat\w*|hearing|judge|removal|relief|"
+    r"asylum|parole|notice|appear|bond|custody|charge\w*|deadline|due|must|shall|approved|closed|reopen\w*|"
+    r"audiencia|juez|orden|decisi[oó]n|plazo|deportaci[oó]n|asilo|aprobad\w*|negad\w*|cerrad\w*)\b", re.I)
+_VACIAS = {"que", "como", "para", "este", "esta", "esto", "todo", "toda", "sobre", "documento", "archivo", "quiero",
+           "dime", "revisa", "revisalo", "completo", "informacion", "valiosa", "relacionado", "conmigo", "obten",
+           "chequea", "puedes", "tiene", "tengo", "with", "from", "that", "this", "the", "and"}
+
+
+def seleccionar(texto: str, pregunta: str, maximo: int = 55_000) -> tuple[str, int, int]:
+    """De un documento enorme (un FOIA de cientos de paginas) elige las paginas que mas importan para la pregunta
+    (y las que tienen decisiones, fechas, ordenes) sin pasarse de 'maximo'. Devuelve (texto, elegidas, total)."""
+    if len(texto) <= maximo:
+        return texto, 0, 0
+    paginas = re.split(r"(?=--- Pagina \d+)", texto)
+    paginas = [p for p in paginas if p.strip()]
+    claves = {w for w in re.findall(r"[a-záéíóúñ0-9-]{4,}", pregunta.lower()) if w not in _VACIAS}
+
+    def puntaje(i: int, p: str) -> float:
+        bajo = p.lower()
+        s = sum(bajo.count(k) * 3 for k in claves) + len(_PALABRAS_CLAVE.findall(p))
+        s += len(re.findall(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b", p)) * 0.5  # fechas
+        return s + (1000 if i < 2 else 0)  # las primeras: que es el documento
+    orden = sorted(range(len(paginas)), key=lambda i: -puntaje(i, paginas[i]))
+    elegidas, total = set(), 0
+    for i in orden:
+        tam = min(len(paginas[i]), 6000)
+        if total + tam > maximo:
+            continue
+        elegidas.add(i)
+        total += tam
+    salida = "\n".join(paginas[i][:6000] for i in sorted(elegidas))
+    return salida, len(elegidas), len(paginas)
+
+
 def corregir_ocr(texto: str) -> str:
     """Arregla errores tipicos del OCR en datos que tienen formato fijo (numeros de recibo de inmigracion)."""
     def recibo(m):
@@ -134,7 +169,8 @@ def ocr(imagen) -> str:
     return corregir_ocr("\n".join("  ".join(c[3] for c in sorted(r[1], key=lambda c: c[2])) for r in renglones))
 
 
-def leer(nombre: str, datos: bytes, completo: bool = False) -> tuple[str, bytes | None]:
+def leer(nombre: str, datos: bytes, completo: bool = False, paginas_ocr: int | None = None
+         ) -> tuple[str, bytes | None]:
     """Devuelve (texto, imagen). Fotos y PDF escaneados se leen con OCR; la imagen (primeras paginas) tambien
     se devuelve para que un modelo que ve pueda mirarla. completo=True lee el documento entero (de fondo)."""
     ext = Path(nombre).suffix.lower()
@@ -142,7 +178,7 @@ def leer(nombre: str, datos: bytes, completo: bool = False) -> tuple[str, bytes 
         texto = ocr(datos)
         return (f"{AVISO_OCR}\n{texto}" if texto.strip() else ""), datos
     if ext == ".pdf":
-        return _leer_pdf(datos, completo)
+        return _leer_pdf(datos, completo, paginas_ocr)
     if ext == ".docx":
         return _leer_docx(datos), None
     if ext in (".xlsx", ".xlsm"):
@@ -156,11 +192,11 @@ def leer(nombre: str, datos: bytes, completo: bool = False) -> tuple[str, bytes 
     raise ValueError(f"No se leer archivos {ext or 'sin extension'} (si: PDF, Word, Excel, texto o fotos).")
 
 
-def _leer_pdf(datos: bytes, completo: bool = False) -> tuple[str, bytes | None]:
+def _leer_pdf(datos: bytes, completo: bool = False, paginas_ocr: int | None = None) -> tuple[str, bytes | None]:
     from pypdf import PdfReader
     lector = PdfReader(io.BytesIO(datos))
     max_texto = MAX_TEXTO_COMPLETO if completo else MAX_TEXTO
-    max_ocr = MAX_PAGINAS_COMPLETO if completo else MAX_PAGINAS_OCR
+    max_ocr = paginas_ocr if paginas_ocr is not None else (MAX_PAGINAS_COMPLETO if completo else MAX_PAGINAS_OCR)
     paginas = []
     for i, pag in enumerate(lector.pages):
         try:
