@@ -3170,3 +3170,11 @@ def test_local_no_inventa_nombres_y_groq_se_recorta(entorno, monkeypatch):
 
 async def _juntar(gen):
     return [t async for t in gen]
+
+
+def test_preguntas_de_su_vida_no_van_a_internet(entorno):
+    cfg, est, c, _ = entorno
+    a = est.asistente
+    assert not a._verificar_en_internet("Ok, quería saber cuál es el nombre de mi hijo y dónde vivimos actualmente.")
+    assert a._verificar_en_internet("¿Cuál es el precio del dólar hoy?")
+    assert a._verificar_en_internet("Busca en internet el precio de mi seguro de carro")
