@@ -11,6 +11,7 @@ import 'pantallas/memoria_pantalla.dart';
 import 'servicios/actualizador.dart';
 import 'servicios/ajustes.dart';
 import 'servicios/conexion.dart';
+import 'servicios/lector.dart';
 import 'servicios/halo.dart';
 import 'servicios/segundo_plano.dart';
 import 'servicios/telefono.dart';
@@ -23,8 +24,12 @@ class Servicios {
   final Voz voz;
   final Halo halo;
   final actualizador = Actualizador();
-  final telefono = TelefonoNativo();
-  Servicios(this.ajustes, this.conexion, this.voz, this.halo);
+  final TelefonoNativo telefono;
+  // te lee avisos y mensajes en voz alta si lo activaste (aunque el telefono este bloqueado)
+  late final Lector lector;
+  Servicios(this.ajustes, this.conexion, this.voz, this.halo) : telefono = TelefonoNativo() {
+    lector = Lector(ajustes, voz, conexion, telefono);
+  }
 }
 
 Future<void> main() async {
@@ -102,6 +107,8 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     if (!kIsWeb) _enlaces = AppLinks().uriLinkStream.listen(_abrirEnlace);
     widget.s.halo.addListener(_haloCambio);
+    widget.s.ajustes.addListener(_haloCambio);
+    _haloCambio();
     widget.s.conexion.addListener(_revisarVersion);
     _avisos = widget.s.conexion.avisos.listen(_aviso);
     widget.s.actualizador.addListener(_refrescar);
@@ -163,6 +170,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
     _acciones?.cancel();
     _notificaciones?.cancel();
     _enlaces?.cancel();
+    widget.s.ajustes.removeListener(_haloCambio);
     widget.s.actualizador.removeListener(_refrescar);
     widget.s.halo.removeListener(_haloCambio);
     widget.s.conexion.removeListener(_revisarVersion);
@@ -209,10 +217,12 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   }
 
   void _haloCambio() {
-    // con los lentes conectados, mantener todo vivo en segundo plano
-    if (widget.s.halo.conectado && widget.s.ajustes.segundoPlano) {
+    // con los lentes conectados, o si te lee en voz alta, mantener todo vivo en segundo plano
+    // (asi llegan y se leen los avisos con el telefono bloqueado)
+    final leer = widget.s.ajustes.leerEnVoz != 'no';
+    if ((widget.s.halo.conectado && widget.s.ajustes.segundoPlano) || leer) {
       SegundoPlano.iniciar();
-    } else if (!widget.s.halo.conectado) {
+    } else {
       SegundoPlano.detener();
     }
   }

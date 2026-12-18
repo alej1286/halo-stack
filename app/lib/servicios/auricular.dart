@@ -7,6 +7,15 @@ class Auricular {
   static void Function(bool cerca)? alCambiar;
   static bool _escuchando = false;
 
+  /// Audifonos de cable, USB o Bluetooth conectados (para leer en voz alta sin que nadie mas oiga).
+  static Future<bool> audifonos() async {
+    try {
+      return await _canal.invokeMethod<bool>('audifonos') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<void> llamada(bool si) async {
     if (!_escuchando) {
       _escuchando = true;

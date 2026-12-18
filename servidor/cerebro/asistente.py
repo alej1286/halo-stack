@@ -17,7 +17,7 @@ from . import calculo, documentos, proveedores, selector
 from .config import CARACTER
 from .cuota import Cuota
 from .celular_agente import PIDE_CELULAR
-from .herramientas import PIDE_SU_DIA, PREGUNTA_POR_ALGUIEN, SOBRE_SUS_DOCUMENTOS
+from .herramientas import PIDE_LEER, PIDE_SU_DIA, PREGUNTA_POR_ALGUIEN, SOBRE_SUS_DOCUMENTOS
 from .herramientas import FRASES, NECESITA_EXPEDIENTE, NECESITA_FINANZAS, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
 from .memoria import _clave, Memoria
 
@@ -1249,6 +1249,8 @@ class Asistente:
         """Leer o escribir un documento necesita respuestas largas; el resto, cortas y rapidas."""
         doc = getattr(self, "_doc", None) or {}
         base = int(self.cfg["modelo"]["max_tokens"])
+        if PIDE_LEER.search(doc.get("pregunta") or ""):
+            return max(base, 3000)  # leer un correo o mensajes completos
         if (doc.get("adjunto") or {}).get("varios"):
             return max(base, 6000)  # varios archivos: que es cada uno, lo util, lo que no cuadra, que hacer
         return max(base, 4000) if (doc.get("adjunto") or doc.get("formato")) else base
@@ -1449,6 +1451,12 @@ class Asistente:
                              + "\n".join(f"- {r}" for r in a["relacion"]))
             contexto += ("\nExplica que es y lo importante (fechas, montos, plazos, lo que hay que hacer). "
                          "Relacionalo con lo que sabes del usuario si viene al caso. Aqui SI puedes usar listas.")
+        if PIDE_LEER.search(pregunta):
+            contexto += ("\nTe pidio que se lo LEAS para oirlo: busca el texto real (correo, mensaje, documento) y "
+                         "dale el texto tal cual, sin resumir: de quien es y cuando, y el mensaje completo. Quita solo "
+                         "firmas, avisos legales, el correo anterior citado y enlaces largos (di 'un enlace'). Si son "
+                         "varios, uno por uno, del mas nuevo al mas viejo, maximo 5. Sin listas ni simbolos: se va a "
+                         "escuchar. Aqui no importa ser breve.")
         if PIDE_SU_DIA.search(pregunta):
             contexto += ("\nPregunta por SU dia, no por noticias: revisa su calendario de hoy y manana, sus tareas, "
                          "los correos importantes sin leer, lo que le pidieron en WhatsApp y lo pendiente de sus casos "

@@ -556,6 +556,30 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
             onChanged: a.setHablar,
           ),
           ListTile(
+            title: const Text('Leerme en voz alta lo que llega'),
+            subtitle: const Text('Aunque el telefono este bloqueado. Los avisos de Halo traen tus correos '
+                'importantes y el resumen de tus grupos.'),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'no', label: Text('No')),
+                ButtonSegment(value: 'avisos', label: Text('Avisos')),
+                ButtonSegment(value: 'todo', label: Text('Avisos y mensajes')),
+              ],
+              selected: {a.leerEnVoz},
+              onSelectionChanged: (v) => a.setLeerEnVoz(v.first),
+            ),
+          ),
+          if (a.leerEnVoz != 'no')
+            SwitchListTile(
+              title: const Text('Solo con audifonos o Bluetooth'),
+              subtitle: const Text('Para que nadie mas lo oiga'),
+              value: a.leerSoloAudifonos,
+              onChanged: a.setLeerSoloAudifonos,
+            ),
+          ListTile(
             title: const Text('Velocidad de la voz'),
             subtitle: Slider(value: a.velocidadVoz, min: 0.3, max: 0.9, onChanged: a.setVelocidadVoz),
           ),

@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 class SegundoPlano {
+  static bool get enLlamada => false;
   static void preparar() {}
   static Future<void> iniciar() async {}
   static Future<void> detener() async {}
