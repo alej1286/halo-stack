@@ -3075,6 +3075,14 @@ def test_varias_cuentas_claude_pro(entorno, monkeypatch):
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in entorno_claude_pro("claude-pro")
     assert tok not in json.dumps(c.get("/claude/cuentas", headers=h).json())  # nunca se devuelve
     assert c.post("/claude/cuentas/claude_pro/token", headers=h, json={"token": tok}).status_code == 400
+    # el token resulto ser de la misma cuenta: el limite se renueva a la misma hora exacta que el de la 1
+    import pathlib
+    (pathlib.Path(proveedores.carpeta_claude_pro("claude-pro")) / ".credentials.json").write_text("{}")
+    for cu in ("claude-pro", "claude-pro-2"):
+        est.asistente.cuota.anotar_plan({"unifiedWindows": {"five_hour": {"utilization": 0.08, "resetsAt": 9e9},
+                                                            "seven_day": {"utilization": 0.76, "resetsAt": 9.5e9}}}, cu)
+    dos = [x for x in c.get("/claude/cuentas", headers=h).json()["cuentas"] if x["proveedor"] == "claude_pro_2"][0]
+    assert dos["misma_que"] == 1
     assert c.delete("/claude/cuentas/claude_pro_2", headers=h).json()["ok"]
     assert "claude_pro_2" not in cfg.datos["proveedores"]
     assert c.delete("/claude/cuentas/claude_pro", headers=h).status_code == 400
