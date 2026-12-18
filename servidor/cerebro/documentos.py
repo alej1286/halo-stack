@@ -183,13 +183,56 @@ def leer(nombre: str, datos: bytes, completo: bool = False, paginas_ocr: int | N
         return _leer_docx(datos), None
     if ext in (".xlsx", ".xlsm"):
         return _leer_xlsx(datos), None
+    if ext == ".zip":
+        return _leer_zip(datos), None
     if ext in EXT_TEXTO or not ext:
         for cod in ("utf-8", "utf-16", "latin-1"):
             try:
                 return datos.decode(cod)[:MAX_TEXTO], None
             except UnicodeDecodeError:
                 continue
-    raise ValueError(f"No se leer archivos {ext or 'sin extension'} (si: PDF, Word, Excel, texto o fotos).")
+    raise ValueError(f"No se leer archivos {ext or 'sin extension'} (si: PDF, Word, Excel, texto, fotos o .zip de Google Keep).")
+
+
+def _leer_zip(datos: bytes) -> str:
+    """Un .zip: si es una exportacion de Google (Takeout) con Keep, cada nota es una pagina (titulo, fecha,
+    etiquetas, texto y listas); si no, los archivos de texto que traiga."""
+    import json
+    import zipfile
+    from datetime import datetime
+    try:
+        z = zipfile.ZipFile(io.BytesIO(datos))
+    except zipfile.BadZipFile:
+        raise ValueError("el .zip esta danado")
+    notas, otros = [], []
+    for info in z.infolist()[:5000]:
+        n = info.filename
+        if info.file_size > 20 * 1024 * 1024 or info.is_dir():
+            continue
+        if "/Keep/" in f"/{n}" and n.endswith(".json"):
+            try:
+                d = json.loads(z.read(n).decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if d.get("isTrashed"):
+                continue
+            cuando = d.get("userEditedTimestampUsec") or d.get("createdTimestampUsec") or 0
+            fecha = datetime.fromtimestamp(int(cuando) / 1e6).strftime("%d/%m/%Y") if cuando else ""
+            lista = "\n".join(("[x] " if i.get("isChecked") else "[ ] ") + str(i.get("text", ""))
+                              for i in d.get("listContent") or [])
+            etiquetas = ", ".join(x.get("name", "") for x in d.get("labels") or [])
+            texto = "\n".join(x for x in (d.get("textContent", ""), lista) if x).strip()
+            if texto or d.get("title"):
+                notas.append((cuando, f"Nota de Google Keep: {d.get('title') or '(sin titulo)'}"
+                                      f"{' — ' + fecha if fecha else ''}{' — etiquetas: ' + etiquetas if etiquetas else ''}"
+                                      f"{' — archivada' if d.get('isArchived') else ''}\n{texto}"))
+        elif Path(n).suffix.lower() in EXT_TEXTO and not n.endswith(".json") and "/Keep/" not in f"/{n}":
+            otros.append(f"Archivo {n}:\n" + z.read(n).decode("utf-8", "replace")[:20000])
+    notas.sort(key=lambda x: -int(x[0] or 0))  # las mas nuevas primero
+    paginas = [x for _, x in notas] + otros
+    if not paginas:
+        raise ValueError("el .zip no trae notas de Keep ni archivos de texto que pueda leer")
+    return "\n\n".join(f"--- Pagina {i} ---\n{p}" for i, p in enumerate(paginas, 1))[:MAX_TEXTO_COMPLETO]
 
 
 def _leer_pdf(datos: bytes, completo: bool = False, paginas_ocr: int | None = None) -> tuple[str, bytes | None]:

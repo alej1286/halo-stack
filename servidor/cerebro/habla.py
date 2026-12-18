@@ -82,6 +82,17 @@ class Frases:
                         corte = 40 + cs[-1].end()
                     elif corte is None and len(self.buf) > 160:
                         corte = self.buf.rfind(" ", 0, 140) + 1 or None
+            if corte and not self.primera and corte < 120:
+                # despues de la primera, se juntan frases cortas (hasta ~280 letras): cada corte reinicia la
+                # entonacion, y muchas frases sueltas suenan a maquina leyendo
+                finales = [x.end() for x in re.finditer(r"(?<!\d)[.!?…:;](\s)|\n", self.buf)]
+                largo = [f for f in finales if 120 <= f <= 280]
+                if largo:
+                    corte = largo[0]
+                elif len(self.buf) < 280:
+                    break  # espera mas texto (lo anterior sigue sonando); al final sale con resto()
+                else:
+                    corte = max([f for f in finales if f <= 280] or [corte])
             if not corte:
                 break
             salida.append(self.buf[:corte])

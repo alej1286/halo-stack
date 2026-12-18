@@ -341,6 +341,9 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
         if esquemas and ronda < 3:
             cuerpo["tools"] = esquemas
         clave = f"{url}|{p['modelo']}"
+        tope = int(p.get("max_pedido") or (7500 if "groq.com" in url else 0))
+        if tope and _tokens_aprox(cuerpo) > tope:  # Groq gratis no acepta pedidos tan grandes: ni se envia
+            raise ErrorProveedor(f"{p.get('nombre', 'API')} 413: el pedido es muy grande para este modelo")
         if (espera := espera_por_cupo(clave, _tokens_aprox(cuerpo))) > 0:
             if ronda and espera <= 8:  # a mitad de usar herramientas: unos segundos y se sigue
                 await asyncio.sleep(espera)

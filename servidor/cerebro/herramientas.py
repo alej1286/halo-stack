@@ -10,6 +10,7 @@ Reglas de seguridad (no dependen del modelo):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import base64
 import ipaddress
@@ -19,6 +20,7 @@ import re
 import socket
 import time
 import unicodedata
+from pathlib import Path
 import urllib.parse
 from datetime import datetime, timedelta
 from email.message import EmailMessage
@@ -76,7 +78,8 @@ GOOGLE = [
        ["titulo", "inicio", "confirmado"]),
     _f("drive_buscar", "Busca archivos en el Google Drive del usuario por nombre o contenido.",
        {"consulta": {"type": "string"}}, ["consulta"]),
-    _f("drive_leer", "Lee el texto de un archivo de Drive por su id (documentos, hojas, textos).",
+    _f("drive_leer", "Lee el texto de un archivo de Drive por su id: documentos, hojas, textos, PDF (tambien "
+       "escaneados, con OCR), fotos de documentos, Word y Excel.",
        {"id": {"type": "string"}}, ["id"]),
     _f("drive_crear_documento", "Crea un Google Doc nuevo en el Drive del usuario con un titulo y un texto. "
        "Devuelve el enlace.",
@@ -382,7 +385,7 @@ class Herramientas:
             fn = getattr(self, "_" + nombre, None)
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
-            plazo = {"gmail_adjuntos": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
+            plazo = {"gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
                      "finanzas_saldos": 45, "finanzas_movimientos": 45, "finanzas_resumen": 45,
                      "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
@@ -744,7 +747,7 @@ class Herramientas:
                          f"{f.get('modifiedTime', '')[:10]})" for f in fs)
 
     async def _drive_leer(self, id: str, **_) -> str:
-        meta = (await self.google.api("GET", f"{self.DRIVE}/{id}", params={"fields": "name,mimeType"})).json()
+        meta = (await self.google.api("GET", f"{self.DRIVE}/{id}", params={"fields": "name,mimeType,size"})).json()
         tipo = meta.get("mimeType", "")
         exportar = {"application/vnd.google-apps.document": "text/plain",
                     "application/vnd.google-apps.spreadsheet": "text/csv",
@@ -754,8 +757,29 @@ class Herramientas:
         elif tipo.startswith("text/") or tipo in ("application/json", "text/csv"):
             r = await self.google.api("GET", f"{self.DRIVE}/{id}", params={"alt": "media"})
         else:
-            return f"\"{meta.get('name')}\" es un archivo {tipo}; por ahora solo leo documentos, hojas y textos."
-        return EXTERNO + f"{meta.get('name')}:\n{r.text[:3000]}"
+            # PDF (tambien escaneados), fotos, Word, Excel: se bajan y se leen en la PC (OCR incluido); ademas
+            # quedan para el archivero, que guarda lo importante en tu memoria y su texto en la biblioteca
+            nombre = meta.get("name") or "archivo"
+            if int(meta.get("size") or 0) > 60 * 1024 * 1024:
+                return f"\"{nombre}\" pesa mas de 60 MB; pidele al usuario que lo suba desde la app."
+            datos = (await self.google.api("GET", f"{self.DRIVE}/{id}", params={"alt": "media"})).content
+            from . import documentos
+            try:
+                texto, _ = await asyncio.to_thread(documentos.leer, nombre, datos, True, documentos.MAX_PAGINAS_OCR)
+            except ValueError as e:
+                return f"\"{nombre}\": {e}"
+            with contextlib.suppress(OSError):
+                carpeta = self.cfg.carpeta / "adjuntos"
+                carpeta.mkdir(exist_ok=True)
+                seguro = documentos.nombre_seguro(Path(nombre).stem)
+                if not any(f.name.endswith(f"_{seguro}{Path(nombre).suffix.lower()}") for f in carpeta.iterdir()):
+                    (carpeta / f"{time.strftime('%Y-%m-%d_%H%M%S')}_{seguro}{Path(nombre).suffix.lower()}"
+                     ).write_bytes(datos)
+            if not texto.strip():
+                return f"\"{nombre}\" no tiene texto legible."
+            sigue = "\n(... sigue: el documento completo lo lee el archivero de fondo)" if len(texto) > 20000 else ""
+            return EXTERNO + f"{nombre}:\n{texto[:20000]}{sigue}"
+        return EXTERNO + f"{meta.get('name')}:\n{r.text[:15000]}"
 
 
     # ------------------------------------------------------------------ Drive: crear y editar

@@ -20,7 +20,7 @@ from .config import CARACTER
 from .cuota import Cuota
 from .celular_agente import PIDE_CELULAR
 from .herramientas import PIDE_LEER, PIDE_SU_DIA, PREGUNTA_POR_ALGUIEN, SOBRE_SUS_DOCUMENTOS
-from .herramientas import FRASES, NECESITA_EXPEDIENTE, NECESITA_FINANZAS, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
+from .herramientas import NECESITA_EXPEDIENTE, NECESITA_FINANZAS, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
 from .memoria import _clave, Memoria
 
 PIDE_ADJUNTOS = re.compile(r"\badjunt(o|os|a|as)\b.*\b(correo|mail|email|e-mail|gmail|mensaje)|"
@@ -275,6 +275,8 @@ Devuelve JSON:
 de casa o de plan), da el numero y el texto nuevo completo. Si no, [].
 Responde solo el JSON: {{"hechos": ["..."], "corrige": [{{"id": 0, "texto": "..."}}]}}
 """
+
+ESPERA_LLAMADA = "Dame un segundo. "
 
 PROMPT_ENLAZAR_LOTE = """Arma el grafo de la vida del usuario con estos recuerdos (cada uno con su numero).
 Entidades: personas, lugares, organizaciones, mascotas, documentos/tramites (I-485, NTA, FOIA), eventos.
@@ -632,13 +634,16 @@ class Asistente:
                 and not (self._con_telefono() and NECESITA_TELEFONO.search(pregunta))
                 and self.cfg.datos.get("herramientas", {}).get("internet", True)):
             yield {"t": "herramienta", "nombre": "buscar_web"}
-            yield {"t": "delta", "texto": FRASES["buscar_web"]}
+            if origen == "llamada":
+                yield {"t": "delta", "texto": ESPERA_LLAMADA}
             web = await self.herramientas.ejecutar("buscar_web", {"consulta": pregunta})
         mensajes = await self._contexto(pregunta, origen, herramientas=usa_herr, web=web, cuenta=cuenta)
         ms_contexto = int((time.perf_counter() - t0) * 1000)
-        partes: list[str] = [FRASES["buscar_web"]] if web is not None else []
+        partes: list[str] = []
         primer = None
-        dicho: set[str] = {FRASES["buscar_web"]} if web is not None else set()
+        # en una llamada, una sola frase corta mientras busca (no "reviso tu correo" en cada respuesta);
+        # en el chat la app ya muestra que esta buscando. La frase no queda en la respuesta guardada.
+        dicho = web is not None and origen == "llamada"
         pide_codigo = bool(formato) or bool(PIDE_CODIGO.search(pregunta))
         sin_codigo = SinCodigo()
         sin_relleno = SinRelleno() if not formato else None
@@ -652,11 +657,9 @@ class Asistente:
                     partes.append(resto)
                     yield {"t": "delta", "texto": resto}
                 yield {"t": "herramienta", "nombre": trozo["nombre"]}
-                frase = FRASES.get(trozo["nombre"], "")
-                if frase and frase not in dicho and not "".join(partes).strip():
-                    dicho.add(frase)  # asi no hay silencio mientras busca
-                    partes.append(frase)
-                    yield {"t": "delta", "texto": frase}
+                if origen == "llamada" and not dicho and not "".join(partes).strip():
+                    dicho = True  # asi no hay silencio mientras busca
+                    yield {"t": "delta", "texto": ESPERA_LLAMADA}
                 continue
             if primer is None:
                 primer = int((time.perf_counter() - t0) * 1000)
@@ -1256,6 +1259,24 @@ class Asistente:
         log.info("[memoria] lagunas: %d encontradas, %d sin respuesta", len(encontradas), len(sin_respuesta))
         return {"encontradas": len(encontradas), "sin_respuesta": sin_respuesta}
 
+    def respaldo_diario(self, guardar: int = 7):
+        """Una copia completa de la memoria por dia (base con grafo y bitacora + documentos + fotos) en
+        'respaldos'; se guardan las ultimas 7. Si algo sale mal, se puede importar la de ayer."""
+        carpeta = self.cfg.carpeta / "respaldos"
+        carpeta.mkdir(exist_ok=True)
+        hoy = carpeta / f"auto-{datetime.now():%Y%m%d}.zip"
+        if hoy.exists():
+            return
+        try:
+            self.mem.exportar(hoy, fotos=True)
+            log.info("[memoria] respaldo diario: %s (%.1f MB)", hoy.name, hoy.stat().st_size / 1048576)
+        except Exception as e:
+            log.warning("[memoria] respaldo diario fallo: %s", e)
+            hoy.unlink(missing_ok=True)
+            return
+        for viejo in sorted(carpeta.glob("auto-*.zip"))[:-guardar]:
+            viejo.unlink(missing_ok=True)
+
     async def programar_optimizacion(self, cada: float = 3600):
         """Cada hora el grafo (solo si hay algo nuevo); cada 4 horas la memoria completa de lo nuevo."""
         await asyncio.sleep(300)
@@ -1268,6 +1289,7 @@ class Asistente:
                 if vuelta % 4 == 0:
                     await self.optimizar_memoria()
                 await self.ordenar_grafo()
+                await asyncio.to_thread(self.respaldo_diario)
                 if time.time() - float(self.mem.meta("lagunas_cuando") or 0) > 86400:  # una vez al dia
                     self.mem.meta("lagunas_cuando", str(time.time()))
                     await self.investigar_lagunas()
