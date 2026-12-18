@@ -302,6 +302,15 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             misma = vistas.get(ident) if ident else None  # entro con la misma cuenta que otra: no suma cupo
             if ident and misma is None:
                 vistas[ident] = i + 1
+            # conectada con token no se sabe que cuenta es: dos cuentas distintas no comparten la hora exacta
+            # en que se renueva su limite (5 horas y semana)
+            pl0 = (estado_cuota.plan(cuenta) or {}) if sesion else {}
+            r5, r7 = (pl0.get("cinco_horas") or {}).get("renueva"), (pl0.get("semana") or {}).get("renueva")
+            if r5 and r7:
+                firma = f"renueva|{r5}|{r7}"
+                if misma is None and firma in vistas and vistas[firma] != i + 1:
+                    misma = vistas[firma]
+                vistas.setdefault(firma, i + 1)
             out.append({"proveedor": k, "cuenta": cuenta, "numero": i + 1, "nombre": p.get("nombre", k),
                         "con_sesion": sesion, "misma_que": misma,
                         "plan": estado_cuota.plan(cuenta), "disponible": estado_cuota.cuenta_disponible(cuenta),
