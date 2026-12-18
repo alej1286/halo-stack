@@ -1123,10 +1123,12 @@ class Asistente:
     async def programar_optimizacion(self, cada: float = 4 * 3600):
         await asyncio.sleep(300)
         while True:
+            if time.monotonic() - self._ultima < 300:  # lo estas usando: se intenta en 5 minutos
+                await asyncio.sleep(300)
+                continue
             try:
-                if time.monotonic() - self._ultima > 600:  # cuando no lo estas usando
-                    await self.optimizar_memoria()
-                    await self.ordenar_grafo()
+                await self.optimizar_memoria()
+                await self.ordenar_grafo()
             except Exception as e:
                 log.warning("[memoria] optimizar: %s", e)
             await asyncio.sleep(cada)
