@@ -64,6 +64,13 @@ class OllamaFalso(BaseHTTPRequestHandler):
             texto = "El usuario pregunto por el clima y su perro."
         elif "pidio un archivo" in ultimo:
             texto = "Aqui tienes:\n\n# Carta de prueba\n\nEstimado **Carlos**, le escribo por el envío.\n\n- Punto uno\n"
+        elif "Son datos reales que el asistente acaba de consultar" in ultimo:
+            texto = json.dumps({"hechos": ["El 18/12/2026 Laura (paralegal) confirmo por correo la cita del 5 de enero"]
+                                if "5 de enero" in ultimo else []})
+        elif "Depuralos para que solo quede" in ultimo:
+            import re as _re
+            ids = [int(x) for x in _re.findall(r"\[(\d+)\][^\n]*repetido", ultimo)]
+            texto = json.dumps({"borrar": ids})
         elif "Son documentos personales que el usuario le dio" in ultimo:
             hechos = []
             if "Hearing" in ultimo:
@@ -1216,6 +1223,28 @@ def test_archivo_grande_por_http_y_lectura_completa_de_fondo(entorno, monkeypatc
     assert list((cfg.carpeta / "biblioteca").glob("*.txt.gz"))  # solo texto comprimido, no el PDF
 
 
+def test_aprende_de_lo_que_consulta_y_se_optimiza_sola(entorno):
+    """Lo que sale de sus correos al contestar queda en la memoria (una vez), y la optimizacion quita lo repetido
+    sin tocar nunca lo que dijo el usuario."""
+    import asyncio
+    cfg, est, c, _ = entorno
+    a = est.asistente
+
+    async def flujo():
+        correo = "De: Laura <laura@ejemplo.com>\nAsunto: Cita\nConfirmado: su cita es el 5 de enero a las 9 am."
+        assert await a._aprender_de_fuentes("¿me confirmo Laura?", [("gmail_leer", correo)]) == 1
+        assert await a._aprender_de_fuentes("¿me confirmo Laura?", [("gmail_leer", correo)]) == 0  # ya visto
+        textos = [r["texto"] for r in est.mem.db.execute("SELECT texto FROM recuerdos WHERE origen='fuente'")]
+        assert any("5 de enero" in t for t in textos), textos
+        rep = await est.mem.agregar("Dato repetido sobre el perro del usuario", "auto")
+        suyo = await est.mem.agregar("El usuario dijo un dato repetido que es suyo", "usuario")
+        est.mem.meta("optimizado_todo", "0")
+        await a.optimizar_memoria()
+        ids = {r["id"] for r in est.mem.db.execute("SELECT id FROM recuerdos")}
+        assert rep not in ids and suyo in ids
+    asyncio.run(flujo())
+
+
 def test_preguntas_de_sus_casos_revisan_correo():
     """'¿Que sabes de mi de inmigracion?' o '¿ya firme?' no se contestan de memoria con el modelo local: van al que
     revisa su correo (tambien lo que el envio)."""
@@ -1390,7 +1419,8 @@ def test_whatsapp_lee_desde_la_pc(entorno):
         ev2 = recibir_hasta_fin(ws)
     assert wa.pedidos[0] == "Carlos" and ev[-1]["t"] == "fin"
     assert any(e.get("nombre") == "whatsapp" for e in ev2 if e["t"] == "herramienta")
-    ultimo = PEDIDOS[-1]["messages"][-1]["content"]
+    ultimo = next(p["messages"][-1]["content"] for p in reversed(PEDIDOS)  # (despues aprende de fondo)
+                  if "Son datos reales" not in p["messages"][-1]["content"])
     assert "Factura lista" in ultimo and "leer el WhatsApp" in ultimo
 
 
