@@ -14,7 +14,9 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from .herramientas import NECESITA_EXPEDIENTE, NECESITA_FINANZAS, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
+from .herramientas import (NECESITA_EXPEDIENTE, NECESITA_FINANZAS, NECESITA_GOOGLE, PIDE_SU_DIA,
+                           PREGUNTA_POR_ALGUIEN)
+from .herramientas import NECESITA_INTERNET, NECESITA_TELEFONO
 
 
 def _plano(t: str) -> str:
@@ -100,6 +102,8 @@ def tipo_de_pregunta(pregunta: str, origen: str = "telefono", foto: bool = False
         return "pesado" if origen != "llamada" else "complejo"
     if re.search(r"\bdiscord\b", p):
         return "google"  # Discord: datos del bot, se leen con herramientas (no hace falta buscar en internet)
+    if google_conectada and (PIDE_SU_DIA.search(pregunta) or PREGUNTA_POR_ALGUIEN.search(pregunta)):
+        return "google"  # su dia o "¿ya me respondio X?": se revisa su correo, agenda y pendientes
     if google_conectada and NECESITA_EXPEDIENTE.search(pregunta):
         return "google"  # sus casos y pendientes: memoria + revisar su correo (incluido lo que el envio)
     if NECESITA_FINANZAS.search(pregunta):

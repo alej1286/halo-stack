@@ -241,6 +241,23 @@ NECESITA_EXPEDIENTE = re.compile(
     r"mi expediente|mi situaci[oó]n|inmigraci[oó]n|mi abogad[oa]|la abogada|la paralegal|qu[eé] me (falta|toca)|"
     r"qu[eé] tengo pendiente|est[aá] pendiente|ya (lo )?(envi[eé]|mand[eé]|firm[eé]))\b", re.I)
 
+# "¿hay algo que deba saber hoy?", "ponme al dia": es sobre SU dia (agenda, correos, pendientes), no noticias
+PIDE_SU_DIA = re.compile(
+    r"\b(algo que (deba|debo|tenga que|tengo que) saber|qu[eé] (hay|tengo) (para )?hoy|qu[eé] hay de nuevo|"
+    r"novedades|qu[eé] me perd[ií]|ponme al d[ií]a|p[oó]nme al tanto|c[oó]mo (va|viene) mi d[ií]a|"
+    r"resumen de (hoy|mi d[ií]a)|algo importante|algo urgente|qu[eé] hay pendiente)\b", re.I)
+
+# alguien le respondio / escribio / mando algo: se revisa su correo y chats (no se contesta de memoria)
+PREGUNTA_POR_ALGUIEN = re.compile(
+    r"\b(me |te |le |ya )?(respondi[oó]|contest[oó]|escribi[oó]|mand[oó]|envi[oó]|confirm[oó]|llam[oó]|"
+    r"respondieron|contestaron|escribieron|mandaron|enviaron|confirmaron|llamaron)\b", re.I)
+
+# lo que dicen sus documentos guardados (FOIA, formularios, avisos, actas, contratos)
+SOBRE_SUS_DOCUMENTOS = re.compile(
+    r"\b(foia|expediente|record|documentos?|formularios?|i-?\d{3}[a-z]?|n-?400|eoir|uscis|aviso|notice|recibo|"
+    r"carta|contrato|acta|certificado|pasaporte|licencia|parole|asilo|audiencia|corte|juez|deportaci[oó]n|"
+    r"remoci[oó]n|nta|a-?number|n[uú]mero a)\b", re.I)
+
 NECESITA_GOOGLE = re.compile(
     r"\b(correo|correos|e-?mail|gmail|bandeja|borrador|calendario|agenda|ag[eé]ndame|agendar|cita|citas|"
     r"reuni[oó]n|evento|drive|documento|documentos|archivo|archivos|carpeta|hoja de c[aá]lculo|hoja|sheets?|"

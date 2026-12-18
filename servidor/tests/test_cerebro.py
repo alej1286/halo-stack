@@ -79,6 +79,9 @@ class OllamaFalso(BaseHTTPRequestHandler):
             texto = json.dumps({"hechos": hechos})
         elif "Terminaste de leer completo un documento grande" in ultimo:
             texto = "Tu FOIA tiene 3 paginas: " + ("aparece la audiencia del 5 de marzo. " if "5 de marzo" in ultimo else "")
+        elif "Paginas de los documentos que el usuario te dio antes" in ultimo:
+            texto = "Segun tus documentos" + (": audiencia March 5 [FOIA.pdf]" if "[FOIA.pdf]" in ultimo and
+                                              "Hearing March 5" in ultimo else "") + "."
         elif "habia adjuntado el archivo" in ultimo:
             texto = "Sigo con tu FOIA" + (": la audiencia es el March 5" if "Hearing March 5" in ultimo else "") + "."
         elif "lo estas leyendo COMPLETO de fondo" in ultimo:
@@ -1205,6 +1208,12 @@ def test_archivo_grande_por_http_y_lectura_completa_de_fondo(entorno, monkeypatc
         ws.send_text(json.dumps({"t": "pregunta", "id": "g2", "texto": "¿qué dice de la audiencia?"}))
         fin = recibir_hasta_fin(ws)[-1]
         assert fin["texto"] == "Sigo con tu FOIA: la audiencia es el March 5.", fin  # ya con el texto completo
+        # dias despues (sin el documento en la mesa): la biblioteca tiene su texto y encuentra la pagina
+        est.asistente._doc_activo = None
+        ws.send_text(json.dumps({"t": "pregunta", "id": "g3", "texto": "¿Qué dice el FOIA de mi audiencia?"}))
+        fin = recibir_hasta_fin(ws)[-1]
+        assert fin["texto"] == "Segun tus documentos: audiencia March 5 [FOIA.pdf].", fin
+    assert list((cfg.carpeta / "biblioteca").glob("*.txt.gz"))  # solo texto comprimido, no el PDF
 
 
 def test_preguntas_de_sus_casos_revisan_correo():
@@ -1215,6 +1224,8 @@ def test_preguntas_de_sus_casos_revisan_correo():
               "¿cómo va mi caso?"):
         assert tipo_de_pregunta(q, "llamada", False, True) == "google", q
     assert tipo_de_pregunta("¿Cómo estás?", "llamada", False, True) != "google"
+    for q in ("¿Ya me respondió Laura?", "¿Hay algo que deba saber hoy?", "ponme al día", "¿me escribió Ana?"):
+        assert tipo_de_pregunta(q, "llamada", False, True) == "google", q
 
 
 def test_asistente_proactivo_correo_y_adjuntos(entorno, monkeypatch):
