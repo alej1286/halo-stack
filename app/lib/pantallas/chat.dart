@@ -135,7 +135,10 @@ class _ChatPantallaState extends State<ChatPantalla> {
       _archivos.clear();
     });
     _abajo();
-    final hablar = widget.s.ajustes.hablarRespuestas;
+    // "leeme el correo de...", "lee en voz alta...": esta respuesta se escucha aunque no lo tengas activado
+    final hablar = widget.s.ajustes.hablarRespuestas ||
+        RegExp(r'^\s*(l[eé]e(me|lo|la|los|las)\b|lee en voz alta|d[ií]melo en voz)', caseSensitive: false)
+            .hasMatch(texto);
     if (hablar) await widget.s.voz.callar();
     // los archivos van primero a la PC por HTTP (aguanta PDF grandes); la pregunta solo lleva sus ids
     final subidos = <String>[];
@@ -420,6 +423,16 @@ class _ChatPantallaState extends State<ChatPantalla> {
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(m.detalle!, style: Theme.of(context).textTheme.labelSmall),
+            ),
+          if (!m.usuario && !m.cargando && m.texto.trim().isNotEmpty)
+            Align(
+              alignment: Alignment.centerRight,
+              child: IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Escuchar',
+                icon: const Icon(Icons.volume_up_outlined, size: 20),
+                onPressed: () => widget.s.voz.hablar(m.texto),
+              ),
             ),
         ]),
       ),

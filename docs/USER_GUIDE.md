@@ -165,3 +165,9 @@ In the chat, tap the paperclip and pick up to 10 files at once (PDF, Word, Excel
 Scanned PDFs and photos are read with OCR on the PC (RapidOCR, no internet or quota), every page up to 20 per file. Every file you upload is also read once in the background and its lasting details (case and receipt numbers, dates, statuses, people, addresses) are saved to memory, so the assistant knows them later without you sending them again.
 
 Large files (up to 150 MB each, for example a FOIA with hundreds of scanned pages) are uploaded to the PC over HTTP before the question is sent. The assistant answers right away from the first pages and says the rest is being read in the background; the file cabinet then reads the whole document (up to 800 pages), saves what matters in parts, and sends you an alert with the key findings when it finishes.
+
+## Hearing your messages
+
+- Settings > Voice > "Leerme en voz alta lo que llega": **Avisos** reads Halo's alerts (important emails, morning summary, group summary); **Avisos y mensajes** also reads new WhatsApp and SMS messages from people (groups come in the group summary). It works with the phone locked, because the app keeps its background service running while this is on. "Solo con audífonos o Bluetooth" keeps it private.
+- Every answer in the chat has a speaker button to hear it.
+- Say or type "léeme el último correo de …" or "léeme los mensajes de …": you get the real text, read out in full, not a summary.

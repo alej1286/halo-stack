@@ -247,6 +247,9 @@ PIDE_SU_DIA = re.compile(
     r"novedades|qu[eé] me perd[ií]|ponme al d[ií]a|p[oó]nme al tanto|c[oó]mo (va|viene) mi d[ií]a|"
     r"resumen de (hoy|mi d[ií]a)|algo importante|algo urgente|qu[eé] hay pendiente)\b", re.I)
 
+# "leeme el correo de Laura", "leeme los mensajes de Ana": el texto tal cual, para oirlo (no un resumen)
+PIDE_LEER = re.compile(r"^\W*(l[eé]e(me|lo|la|los|las)\b|lee en voz alta|lee(me)? (el|los|la|las|mis|lo) )", re.I)
+
 # alguien le respondio / escribio / mando algo: se revisa su correo y chats (no se contesta de memoria)
 PREGUNTA_POR_ALGUIEN = re.compile(
     r"\b(me |te |le |ya )?(respondi[oó]|contest[oó]|escribi[oó]|mand[oó]|envi[oó]|confirm[oó]|llam[oó]|"

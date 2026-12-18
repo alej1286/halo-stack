@@ -637,7 +637,8 @@ RESUMEN_HABLADO = (
     "noticias y datos valiosos que se dijeron desde la ultima vez que entro, juntados por tema (no chat por chat "
     "ni persona por persona). En prosa corrida, sin listas, vinetas, negritas ni titulos; sin decir quien dijo "
     "que, sin nombres de grupos salvo que haga falta para entender, sin numeros de telefono, sin citas textuales "
-    "y sin sugerirle 'acciones posibles'. Si alguien le pidio algo directamente a el, dilo primero en una frase. "
+    "y sin sugerirle 'acciones posibles'. Hablale de tu, directo a el ('te pidieron...', no 'le pidieron' ni "
+    "'el usuario'). Si alguien le pidio algo directamente a el, dilo primero en una frase. "
     "Ignora saludos, cadenas, mensajes motivacionales, memes, stickers y publicidad. Si no hubo nada valioso, "
     "dilo en una frase. Para leer quien dijo que, el entra al chat.")
 

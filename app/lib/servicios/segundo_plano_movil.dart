@@ -45,6 +45,7 @@ class SegundoPlano {
   }
 
   static bool _enLlamada = false;
+  static bool get enLlamada => _enLlamada;
 
   /// Durante una llamada: microfono y audio protegidos aunque la pantalla se apague o abras otra app.
   static Future<void> iniciarLlamada() async {

@@ -75,6 +75,20 @@ class Ajustes extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Leer en voz alta (aunque el telefono este bloqueado): 'no', 'avisos' (de Halo) o 'todo' (avisos y mensajes).
+  String get leerEnVoz => _p.getString('leer_en_voz') ?? 'no';
+  bool get leerSoloAudifonos => _p.getBool('leer_solo_audifonos') ?? false;
+
+  Future<void> setLeerEnVoz(String v) async {
+    await _p.setString('leer_en_voz', v);
+    notifyListeners();
+  }
+
+  Future<void> setLeerSoloAudifonos(bool v) async {
+    await _p.setBool('leer_solo_audifonos', v);
+    notifyListeners();
+  }
+
   Future<void> setSegundoPlano(bool v) async {
     await _p.setBool('segundo_plano', v);
     notifyListeners();

@@ -1245,6 +1245,15 @@ def test_aprende_de_lo_que_consulta_y_se_optimiza_sola(entorno):
     asyncio.run(flujo())
 
 
+def test_leeme_da_el_texto_completo():
+    from cerebro.herramientas import PIDE_LEER
+    from cerebro.selector import tipo_de_pregunta
+    for q in ("Léeme el último correo de Laura", "leeme los mensajes de Ana", "Lee en voz alta el aviso"):
+        assert PIDE_LEER.search(q), q
+    assert not PIDE_LEER.search("¿Qué leíste ayer?")
+    assert tipo_de_pregunta("Léeme el último correo de Laura", "llamada", False, True) == "google"
+
+
 def test_preguntas_de_sus_casos_revisan_correo():
     """'¿Que sabes de mi de inmigracion?' o '¿ya firme?' no se contestan de memoria con el modelo local: van al que
     revisa su correo (tambien lo que el envio)."""
