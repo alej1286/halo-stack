@@ -331,6 +331,13 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         val a = am()
         try {
             if (a.mode != AudioManager.MODE_IN_COMMUNICATION) a.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (cerca) {
+                // el volumen del auricular (llamadas) suele estar bajo o en 0: se sube para que se oiga
+                val max = a.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
+                if (a.getStreamVolume(AudioManager.STREAM_VOICE_CALL) < max * 7 / 10) {
+                    a.setStreamVolume(AudioManager.STREAM_VOICE_CALL, max * 8 / 10, 0)
+                }
+            }
             if (Build.VERSION.SDK_INT >= 31) {
                 val tipo = if (cerca) AudioDeviceInfo.TYPE_BUILTIN_EARPIECE else AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                 val actual = a.communicationDevice

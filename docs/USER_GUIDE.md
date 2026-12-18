@@ -180,3 +180,7 @@ Large files (up to 150 MB each, for example a FOIA with hundreds of scanned page
 - The knowledge graph (people, places, cases and how they relate), the memory log and all memories live in the same database file (`memoria.db`). Export (Memory > storage icon) gives one .zip with that database, the text of your documents and your photos; import can merge it or replace everything (a copy of the current memory is saved first).
 - Relations that can only have one current value (address, job, lawyer, car) keep the history: the old ones become "vivio_en", "trabajo_en", "fue_abogada_de"…, decided with what you said first.
 - Once a day the assistant looks for gaps in your memory (missing dates, case statuses, contradictions), searches for them itself in your mail, Drive, calendar, WhatsApp and documents as if you had asked, saves what it finds and sends you an alert with what it found and what it could not find, so you can tell it.
+
+## Google Keep
+
+Google does not let apps read Keep notes of a personal account. Export them once with Google Takeout (takeout.google.com, select only Keep) and attach the .zip in the Halo chat: every note is read, its useful details go to memory and its text to the document library. Repeat when you add important notes.

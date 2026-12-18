@@ -58,6 +58,10 @@ RUTAS = {
 }
 # en una llamada importa la rapidez: Groq y Flash van primero
 RUTAS_LLAMADA = {
+    # en llamada, lo personal y lo corto no los contesta el modelo local (contestaba de memoria, sin revisar
+    # nada, y a veces inventaba): un modelo de la nube que use la memoria y, si hace falta, tus cuentas
+    "personal": ["claude_pro", "gemini_rapido", "groq", "LOCAL"],
+    "corto": ["groq", "gemini_rapido", "LOCAL"],
     "normal": ["groq", "gemini_rapido", "LOCAL"],
     "actual": ["groq", "gemini_rapido", "gemini", "LOCAL"],
     "complejo": ["groq", "gemini", "claude_pro", "LOCAL"],

@@ -127,6 +127,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     // la llamada sigue con la pantalla apagada o en otra app (Waze...): Android no corta el microfono ni el audio
     unawaited(SegundoPlano.iniciarLlamada());
     Auricular.alCambiar = (cerca) {
+      unawaited(_rep.rutaOreja(cerca));
       if (mounted) setState(() => _enOreja = cerca);
     };
     WidgetsBinding.instance.addPostFrameCallback((_) async {

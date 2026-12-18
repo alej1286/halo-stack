@@ -31,6 +31,23 @@ class Reproductor {
     _fin = _p.onPlayerComplete.listen((_) => _termino());
   }
 
+  /// Junto a la oreja la voz va al auricular y lejos al altavoz. El reproductor tiene que pedir lo mismo que
+  /// el modo llamada: si pide altavoz en cada frase, pelea con el auricular y se oye a ratos o nada.
+  Future<void> rutaOreja(bool cerca) async {
+    try {
+      await _p.setAudioContext(AudioContext(
+        android: AudioContextAndroid(
+          isSpeakerphoneOn: !cerca,
+          stayAwake: true,
+          contentType: AndroidContentType.speech,
+          usageType: AndroidUsageType.voiceCommunication,
+          audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+          audioMode: AndroidAudioMode.inCommunication,
+        ),
+      ));
+    } catch (_) {}
+  }
+
   void _termino() {
     _seguro?.cancel();
     if (!_sonando) return;

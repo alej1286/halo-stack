@@ -250,7 +250,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
   Future<void> _adjuntar() async {
     final r = await FilePicker.platform.pickFiles(
         type: FileType.custom,
-        allowedExtensions: const ['pdf', 'docx', 'xlsx', 'txt', 'csv', 'md', 'jpg', 'jpeg', 'png', 'webp'],
+        allowedExtensions: const ['pdf', 'docx', 'xlsx', 'txt', 'csv', 'md', 'jpg', 'jpeg', 'png', 'webp', 'zip'],
         allowMultiple: true,
         withData: true);
     if (r == null || r.files.isEmpty) return;

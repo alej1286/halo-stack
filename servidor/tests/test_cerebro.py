@@ -615,10 +615,9 @@ def test_herramientas_buscar_web_en_la_respuesta(entorno, monkeypatch):
     # informacion actual: se busca antes de responder y los datos van en el contexto
     ev = preguntar("¿a cuánto está el bitcoin hoy?")
     assert vistos == [("buscar_web", {"consulta": "¿a cuánto está el bitcoin hoy?"})]
-    assert ev[0]["t"] == "herramienta" and ev[1]["texto"] == "Déjame buscarlo. "
+    assert ev[0]["t"] == "herramienta" and "Déjame buscarlo" not in ev[-1]["texto"]  # sin relleno en el chat
     assert "97.000" in PEDIDOS[0]["messages"][-1]["content"]
     assert "No puedo confirmar esto" in PEDIDOS[0]["messages"][0]["content"]  # reglas de verdad siempre
-    assert ev[-1]["texto"].startswith("Déjame buscarlo.")
     # otras preguntas: el modelo decide si usa la herramienta
     vistos.clear()
     est.cfg["modelo"]["buscar_siempre"] = False  # el modelo decide solo
@@ -626,7 +625,7 @@ def test_herramientas_buscar_web_en_la_respuesta(entorno, monkeypatch):
     assert vistos == [("buscar_web", {"consulta": "precio bitcoin hoy"})]
     assert any(e["t"] == "herramienta" and e["nombre"] == "buscar_web" for e in ev)
     fin = ev[-1]["texto"]
-    assert fin.startswith("Déjame buscarlo.") and "97.000" in fin, fin
+    assert "97.000" in fin and "Déjame buscarlo" not in fin, fin
     assert "buscar_web" in [t["function"]["name"] for t in PEDIDOS[0]["tools"]]
     assert "Tienes herramientas" in PEDIDOS[0]["messages"][0]["content"]
     assert PEDIDOS[-1]["messages"][-1]["role"] == "tool"
@@ -719,9 +718,9 @@ def test_voz_de_la_pc_frase_por_frase(entorno):
         partes += f.agregar(trozo)
     partes += f.resto()
     assert partes[0] == "Hola Carlos, claro que sí,"
-    assert partes[1] == "mañana tienes la reunión con Roberto a las diez."
+    # despues de la primera, las frases cortas se juntan (la entonacion no se reinicia en cada punto)
+    assert partes[1:] == ["mañana tienes la reunión con Roberto a las diez. ¿Algo más? Listo"]
     assert Frases().agregar("Ronda los 47.") == []  # "47.300" puede llegar partido: no se corta
-    assert partes[2:] == ["¿Algo más?", "Listo"]
 
     cfg, est, c, _ = entorno
 
@@ -1369,6 +1368,25 @@ def test_lagunas_y_direccion_actual(entorno):
         rels = {(x["de"], x["tipo"]) for x in g.detalle(g.id_usuario())["relaciones"]}
         assert {("Laura", "abogada_de"), ("Pedro", "fue_abogado_de"), ("Rosa", "paralegal_de")} <= rels, rels
     asyncio.run(flujo())
+
+
+def test_google_keep_desde_takeout():
+    """El .zip de Google Takeout con Keep: cada nota es una pagina (titulo, fecha, etiquetas, texto y listas)."""
+    import zipfile
+    from cerebro import documentos
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("Takeout/Keep/Ciudadania.json", json.dumps({
+            "title": "Ciudadania", "textContent": "1era tarjeta: marzo 2022", "userEditedTimestampUsec": 1766000000000000,
+            "labels": [{"name": "tramites"}]}))
+        z.writestr("Takeout/Keep/Compras.json", json.dumps({
+            "title": "Compras", "listContent": [{"text": "leche", "isChecked": True}, {"text": "pan"}]}))
+        z.writestr("Takeout/Keep/Vieja.json", json.dumps({"title": "Borrada", "textContent": "x", "isTrashed": True}))
+        z.writestr("Takeout/Keep/Ciudadania.html", "<p>igual</p>")
+    texto, img = documentos.leer("takeout.zip", buf.getvalue())
+    assert img is None and "Nota de Google Keep: Ciudadania" in texto and "etiquetas: tramites" in texto
+    assert "[x] leche" in texto and "[ ] pan" in texto and "Borrada" not in texto
+    assert texto.index("Ciudadania") < texto.index("Compras")  # la mas nueva primero
 
 
 def test_preguntas_de_sus_casos_revisan_correo():
