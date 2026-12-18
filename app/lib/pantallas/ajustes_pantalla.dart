@@ -75,6 +75,105 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     }
   }
 
+  static const _dias = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+
+  String _textoRol(Map cu) {
+    final h = (cu['horario'] as Map?) ?? {};
+    final dias = ((h['dias'] as List?) ?? []).map((d) => _dias[d as int]).join('');
+    final horario = '$dias ${h['desde']}-${h['hasta']}';
+    final ahora = cu['en_uso_ahora'] == true ? 'en uso ahora' : 'no se usa ahora';
+    switch (cu['rol']) {
+      case 'personal':
+        return 'Personal · se cuida: en horario de trabajo ($horario) va de ultima y solo hasta '
+            '${cu['reserva']}% de la semana · $ahora';
+      case 'trabajo':
+        return 'Trabajo · solo $horario · $ahora';
+      default:
+        return 'Sin marcar: toca el boton de ajustes y elige personal o trabajo · $ahora';
+    }
+  }
+
+  Future<void> _ajustarCuenta(Map cu, String que) async {
+    Map<String, dynamic>? cambios;
+    if (que == 'personal' || que == 'trabajo') {
+      cambios = {'rol': que};
+    } else if (que == 'horario') {
+      final h = Map<String, dynamic>.from((cu['horario'] as Map?) ?? {});
+      final dias = Set<int>.from(((h['dias'] as List?) ?? [0, 1, 2, 3, 4]).cast<int>());
+      TimeOfDay hora(String? t, int def) {
+        final p = (t ?? '').split(':');
+        return p.length == 2 ? TimeOfDay(hour: int.parse(p[0]), minute: int.parse(p[1])) : TimeOfDay(hour: def, minute: 0);
+      }
+      var desde = hora(h['desde'], 8), hasta = hora(h['hasta'], 17);
+      String fmt(TimeOfDay t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+      final ok = await showDialog<bool>(
+          context: context,
+          builder: (c) => StatefulBuilder(
+              builder: (c, set) => AlertDialog(
+                    title: const Text('Horario de trabajo'),
+                    content: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Wrap(spacing: 4, children: [
+                        for (var i = 0; i < 7; i++)
+                          FilterChip(
+                              label: Text(_dias[i]),
+                              selected: dias.contains(i),
+                              onSelected: (s) => set(() => s ? dias.add(i) : dias.remove(i))),
+                      ]),
+                      const SizedBox(height: 8),
+                      Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                        TextButton(
+                            onPressed: () async {
+                              final t = await showTimePicker(context: c, initialTime: desde);
+                              if (t != null) set(() => desde = t);
+                            },
+                            child: Text('Desde ${fmt(desde)}')),
+                        TextButton(
+                            onPressed: () async {
+                              final t = await showTimePicker(context: c, initialTime: hasta);
+                              if (t != null) set(() => hasta = t);
+                            },
+                            child: Text('Hasta ${fmt(hasta)}')),
+                      ]),
+                    ]),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+                      FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Guardar')),
+                    ],
+                  )));
+      if (ok == true) {
+        cambios = {
+          'horario': {'dias': (dias.toList()..sort()), 'desde': fmt(desde), 'hasta': fmt(hasta)}
+        };
+      }
+    } else if (que == 'reserva') {
+      var valor = ((cu['reserva'] as num?) ?? 50).toDouble();
+      final ok = await showDialog<bool>(
+          context: context,
+          builder: (c) => StatefulBuilder(
+              builder: (c, set) => AlertDialog(
+                    title: const Text('Reserva de tu cuenta personal'),
+                    content: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Text('En horario de trabajo, Halo deja de usar tu cuenta personal cuando lleva '
+                          '${valor.round()}% de la semana. El resto queda para ti.'),
+                      Slider(value: valor, min: 0, max: 100, divisions: 20, label: '${valor.round()}%',
+                          onChanged: (v) => set(() => valor = v)),
+                    ]),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+                      FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Guardar')),
+                    ],
+                  )));
+      if (ok == true) cambios = {'reserva': valor.round()};
+    }
+    if (cambios == null) return;
+    try {
+      await _c.cambiar('/claude/cuentas/${cu['proveedor']}', cambios);
+      await _leerCuota();
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
   /// Mientras inicias sesion en la PC, revisa cada 5 s (hasta 5 min) para mostrarla conectada al momento.
   Future<void> _esperarSesion(String proveedor) async {
     for (var i = 0; i < 60 && mounted; i++) {
@@ -83,8 +182,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       final c = _cuentas.where((x) => x['proveedor'] == proveedor).firstOrNull;
       if (c != null && c['con_sesion'] == true) {
         _aviso(c['misma_que'] != null
-            ? 'Ojo: entraste con la misma cuenta que la ${c['misma_que']}. Toca el boton de iniciar sesion otra vez '
-                'y usa una ventana de incognito con la otra cuenta.'
+            ? 'Ojo: es la misma cuenta que "${c['misma_que']}". Genera el token desde un navegador donde este '
+                'abierta la otra cuenta (incognito).'
             : '${c['nombre']} conectada.');
         return;
       }
@@ -161,9 +260,23 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       out.add(const Divider());
       out.add(Row(children: [
         Expanded(
-            child: Text('${cu['numero']}. ${cu['nombre']}'
-                '${!sesion ? ' · falta iniciar sesion' : cu['misma_que'] != null ? ' · es la misma cuenta que la ${cu['misma_que']}' : cu['disponible'] == false ? ' · sin cupo ahora' : ' · conectada'}',
-                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13))),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('${cu['nombre']}'
+              '${!sesion ? ' · falta iniciar sesion' : cu['misma_que'] != null ? ' · es la misma cuenta que "${cu['misma_que']}"' : cu['disponible'] == false ? ' · sin cupo ahora' : ' · conectada'}',
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+          Text(_textoRol(cu), style: const TextStyle(fontSize: 11, color: Colors.white60)),
+        ])),
+        PopupMenuButton<String>(
+          tooltip: 'Personal o trabajo',
+          icon: const Icon(Icons.tune, size: 20),
+          onSelected: (v) => _ajustarCuenta(cu, v),
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: 'personal', child: Text('Es mi cuenta personal (la mas cuidada)')),
+            PopupMenuItem(value: 'trabajo', child: Text('Es de mi trabajo (solo en horario)')),
+            PopupMenuItem(value: 'horario', child: Text('Horario de trabajo...')),
+            PopupMenuItem(value: 'reserva', child: Text('Reserva de la personal...')),
+          ],
+        ),
         if (!sesion || cu['proveedor'] != 'claude_pro')
           IconButton(
               tooltip: 'Iniciar sesion en la PC', icon: const Icon(Icons.login, size: 20),
@@ -179,8 +292,9 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       out.addAll(_barrasPlan(cu['plan'], pie: false));
     }
     out.add(const SizedBox(height: 6));
-    out.add(const Text('Se usa la 1 primero; cuando se acaba su limite, sigue la 2, y asi. '
-        'Cada barra incluye lo que esa cuenta usa en Halo, la app de Claude y Claude Code.',
+    out.add(const Text('En horario de trabajo se usan primero las de trabajo y la personal queda de ultima. '
+        'Fuera de ese horario (noches y fines de semana) solo se usa la personal. El trabajo de fondo nunca '
+        'gasta la personal. Cada barra incluye lo que esa cuenta usa en Halo, la app de Claude y Claude Code.',
         style: TextStyle(fontSize: 11, color: Colors.white54)));
     out.add(TextButton.icon(onPressed: _agregarCuenta, icon: const Icon(Icons.add), label: const Text('Agregar cuenta')));
     return out;

@@ -3082,7 +3082,7 @@ def test_varias_cuentas_claude_pro(entorno, monkeypatch):
         est.asistente.cuota.anotar_plan({"unifiedWindows": {"five_hour": {"utilization": 0.08, "resetsAt": 9e9},
                                                             "seven_day": {"utilization": 0.76, "resetsAt": 9.5e9}}}, cu)
     dos = [x for x in c.get("/claude/cuentas", headers=h).json()["cuentas"] if x["proveedor"] == "claude_pro_2"][0]
-    assert dos["misma_que"] == 1
+    assert dos["misma_que"] == "Claude (tu suscripcion Pro)"
     assert c.delete("/claude/cuentas/claude_pro_2", headers=h).json()["ok"]
     assert "claude_pro_2" not in cfg.datos["proveedores"]
     assert c.delete("/claude/cuentas/claude_pro", headers=h).status_code == 400
@@ -3186,3 +3186,19 @@ def test_preguntas_de_su_vida_no_van_a_internet(entorno):
     assert not a._verificar_en_internet("Ok, quería saber cuál es el nombre de mi hijo y dónde vivimos actualmente.")
     assert a._verificar_en_internet("¿Cuál es el precio del dólar hoy?")
     assert a._verificar_en_internet("Busca en internet el precio de mi seguro de carro")
+
+
+def test_cuenta_personal_se_cuida_y_trabajo_solo_en_horario():
+    from datetime import datetime
+    from cerebro.asistente import cuentas_claude_en_orden
+    cuentas = {"claude_pro": {"tipo": "claude_code", "cuenta": "claude-pro", "rol": "trabajo"},
+               "claude_pro_2": {"tipo": "claude_code", "cuenta": "claude-pro-2", "rol": "personal"}}
+    planes = {"claude-pro-2": {"semana": {"porcentaje": 30}}}
+    martes_10am, sabado, martes_noche = datetime(2026, 12, 22, 10), datetime(2026, 12, 19, 11), datetime(2026, 12, 22, 21)
+    plan = planes.get
+    assert cuentas_claude_en_orden(cuentas, cuentas, plan, martes_10am) == ["claude_pro", "claude_pro_2"]
+    assert cuentas_claude_en_orden(cuentas, cuentas, plan, sabado) == ["claude_pro_2"]  # el trabajo no se toca
+    assert cuentas_claude_en_orden(cuentas, cuentas, plan, martes_noche) == ["claude_pro_2"]
+    planes["claude-pro-2"]["semana"]["porcentaje"] = 60  # paso la reserva: en horario de trabajo se guarda
+    assert cuentas_claude_en_orden(cuentas, cuentas, plan, martes_10am) == ["claude_pro"]
+    assert cuentas_claude_en_orden(cuentas, cuentas, plan, sabado) == ["claude_pro_2"]  # el fin de semana es tuya
