@@ -3128,3 +3128,45 @@ def test_aviso_si_whatsapp_se_desconecta(entorno, monkeypatch):
     asyncio.run(p.revisar_sesiones())
     assert avisos == ["⚠️ WhatsApp desconectado"]
 
+
+
+def test_local_no_inventa_nombres_y_groq_se_recorta(entorno, monkeypatch):
+    """El modelo local de respaldo no dice nombres que no estan en su contexto ("Hola Rodrigo"), y a Groq se le
+    recorta lo menos importante en vez de perderlo por "pedido muy grande"."""
+    import asyncio as aio
+    from cerebro import proveedores
+    from cerebro.asistente import NO_LO_TENGO
+    cfg, est, c, _ = entorno
+    a = est.asistente
+    vistos = []
+
+    async def falso(prov, mensajes, *args, **kw):
+        vistos.append(mensajes)
+        yield "Hola Rodrigo. Tu hijo se llama Mateo."
+    monkeypatch.setattr(proveedores, "responder", falso)
+    a._tipo_actual = "personal"
+    a._alternativas = []
+    msgs = [{"role": "system", "content": "El hijo del usuario se llama Mateo."},
+            {"role": "user", "content": "¿Como se llama mi hijo?"}]
+    out = aio.run(_juntar(a._con_respaldo("local", cfg.proveedores_activos()["local"], msgs, None, False)))
+    assert "".join(t for t in out if isinstance(t, str)) == NO_LO_TENGO
+    assert "REGLA ESTRICTA" in vistos[0][-2]["content"]
+
+    async def bien(prov, mensajes, *args, **kw):
+        yield "Tu hijo se llama Mateo."
+    monkeypatch.setattr(proveedores, "responder", bien)
+    out = aio.run(_juntar(a._con_respaldo("local", cfg.proveedores_activos()["local"], msgs, None, False)))
+    assert "".join(t for t in out if isinstance(t, str)) == "Tu hijo se llama Mateo."
+    # Groq: un pedido grande se recorta (la pregunta intacta)
+    cuerpo = {"messages": [{"role": "system", "content": "reglas " + "recuerdo largo " * 4000},
+                           {"role": "user", "content": "vieja"}, {"role": "assistant", "content": "r"},
+                           {"role": "user", "content": "otra"}, {"role": "assistant", "content": "r"},
+                           {"role": "user", "content": "¿Como se llama mi hijo?"}], "max_tokens": 700}
+    proveedores._recortar(cuerpo, 7500)
+    assert proveedores._tokens_aprox(cuerpo) <= 7500
+    assert cuerpo["messages"][-1]["content"] == "¿Como se llama mi hijo?"
+    assert cuerpo["messages"][0]["content"].startswith("reglas")
+
+
+async def _juntar(gen):
+    return [t async for t in gen]

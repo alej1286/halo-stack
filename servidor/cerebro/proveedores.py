@@ -100,6 +100,30 @@ def espera_por_cupo(clave: str, necesarios: int) -> float:
     return falta if quedan < necesarios else 0.0
 
 
+def _recortar(cuerpo: dict, tope: int):
+    """Deja el pedido dentro del tope: primero la charla mas vieja, luego lo ultimo del contexto largo (recuerdos
+    y documentos menos relevantes van al final) y, si no alcanza, sin herramientas. La pregunta nunca se toca."""
+    msgs = [dict(m) for m in cuerpo["messages"]]
+    cuerpo["messages"] = msgs
+    for _ in range(60):
+        if _tokens_aprox(cuerpo) <= tope:
+            return
+        charla = [i for i, m in enumerate(msgs[:-1]) if m.get("role") in ("user", "assistant")]
+        if len(charla) > 2:
+            del msgs[charla[0]]
+            continue
+        largos = [i for i, m in enumerate(msgs[:-1]) if isinstance(m.get("content"), str) and len(m["content"]) > 1500]
+        if largos:
+            i = max(largos, key=lambda k: len(msgs[k]["content"]))
+            texto = msgs[i]["content"]
+            msgs[i]["content"] = texto[:int(len(texto) * 0.8)] + "\n(...)"
+            continue
+        if cuerpo.get("tools"):
+            cuerpo.pop("tools")
+            continue
+        return
+
+
 def _tokens_aprox(cuerpo: dict) -> int:
     """Lo que el servicio cuenta contra el cupo: el texto enviado (~3.5 caracteres por token) mas la respuesta."""
     sin_fotos = json.dumps(cuerpo.get("messages", []), ensure_ascii=False)
@@ -343,7 +367,11 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
             cuerpo["tools"] = esquemas
         clave = f"{url}|{p['modelo']}"
         tope = int(p.get("max_pedido") or (7500 if "groq.com" in url else 0))
-        if tope and _tokens_aprox(cuerpo) > tope:  # Groq gratis no acepta pedidos tan grandes: ni se envia
+        if tope and _tokens_aprox(cuerpo) > tope and ronda == 0:
+            # Groq gratis no acepta pedidos tan grandes: se recorta lo menos importante en vez de perder el modelo
+            _recortar(cuerpo, tope)
+            msgs = cuerpo["messages"]
+        if tope and _tokens_aprox(cuerpo) > tope:  # aun asi no cabe: ni se envia
             raise ErrorProveedor(f"{p.get('nombre', 'API')} 413: el pedido es muy grande para este modelo")
         if (espera := espera_por_cupo(clave, _tokens_aprox(cuerpo))) > 0:
             if ronda and espera <= 8:  # a mitad de usar herramientas: unos segundos y se sigue

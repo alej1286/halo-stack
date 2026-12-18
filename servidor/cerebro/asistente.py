@@ -415,6 +415,33 @@ def plano(t: str) -> str:
 log = logging.getLogger("cerebro")
 
 
+
+# El modelo local (9B) como respaldo en preguntas de datos: solo lo escrito, corto, y revisado antes de decirlo
+LOCAL_ESTRICTO = {"personal", "google", "actual", "resumen", "complejo", "pesado", "normal"}
+NO_LO_TENGO = "No lo tengo claro ahora mismo; déjame revisarlo bien y te confirmo."
+REGLA_LOCAL = ("REGLA ESTRICTA PARA ESTA RESPUESTA: responde SOLO con datos que aparezcan escritos arriba "
+               "(su memoria, sus documentos, sus correos o los resultados de internet). No supongas ni completes "
+               "nombres, fechas, lugares ni cifras. Si el dato no esta escrito arriba, di exactamente: \""
+               + NO_LO_TENGO + "\" Maximo 3 frases, directo a lo que pregunto. Hablale de tu, sin saludarlo "
+               "por un nombre.")
+
+
+def nombres_sin_respaldo(texto: str, contexto: str) -> list[str]:
+    """Palabras con mayuscula a mitad de frase (nombres de personas, lugares, empresas) que no aparecen en ningun
+    lado del contexto: senal de que el modelo las invento."""
+    def norm(t):
+        return plano(t).lower()
+    ctx = norm(contexto)
+    raros = []
+    for m in re.finditer(r"(?<![.!?¿¡:\n]\s)(?<!^)\b([A-ZÁÉÍÓÚÑ][a-záéíóúñü]{2,})\b", texto):
+        antes = texto[:m.start()].rstrip()
+        if not antes or antes[-1] in ".!?¿¡:\n\"(":
+            continue  # empieza una frase: no es senal de nombre
+        palabra = m.group(1)
+        if not re.search(rf"\b{re.escape(norm(palabra))}\b", ctx):
+            raros.append(palabra)
+    return raros
+
 class Asistente:
     def __init__(self, cfg, memoria: Memoria, herramientas=None):
         self.cfg = cfg
@@ -615,6 +642,7 @@ class Asistente:
             orden = self._orden_con_cuota(tipo, origen)
             if orden:
                 proveedor = orden[0]
+        self._tipo_actual = tipo
         nombre, p = self.proveedor(proveedor)
         if p.get("tipo") == "claude_code":
             # lo dificil con Sonnet, lo demas con Haiku; en ahorro o cerca del tope, Haiku (gasta menos)
@@ -1568,6 +1596,13 @@ class Asistente:
                 if prov["tipo"] in ("openai", "anthropic") and not prov.get("_espera") and (
                         en_llamada or not lento):  # el que piensa a fondo tarda adrede (fuera de llamada)
                     prov = {**prov, "_espera": espera}
+                if prov["tipo"] == "ollama" and getattr(self, "_tipo_actual", None) in LOCAL_ESTRICTO:
+                    # el modelo local con datos tuyos o de hechos: solo lo que esta escrito, y se revisa antes de
+                    # decirlo (un 9B confundia nombres: "Hola" con un nombre equivocado)
+                    async for trozo in self._local_estricto(prov, mensajes, foto, herr):
+                        dijo = dijo or isinstance(trozo, str)
+                        yield trozo
+                    return
                 async for trozo in proveedores.responder(prov, mensajes, foto, self._tokens(),
                                                          float(m["temperatura"]), herramientas=herr):
                     dijo = dijo or isinstance(trozo, str)
@@ -1604,6 +1639,27 @@ class Asistente:
             actual = siguientes.pop(0)
             prov = activos[actual]
             yield {"t": "respaldo", "nombre": actual}
+
+    async def _local_estricto(self, prov, mensajes, foto, herr):
+        """El modelo local contesta solo con lo escrito en su contexto; la respuesta se revisa entera antes de
+        decirla: si nombra a alguien o algo que no aparece en ningun lado, se cambia por "no lo tengo claro"."""
+        msgs = [dict(x) for x in mensajes]
+        msgs.insert(len(msgs) - 1, {"role": "system", "content": REGLA_LOCAL})
+        partes = []
+        async for trozo in proveedores.responder(prov, msgs, foto, min(self._tokens(), 300), 0.1,
+                                                 herramientas=herr):
+            if isinstance(trozo, str):
+                partes.append(trozo)
+            else:
+                yield trozo  # avisos de herramientas: pasan al momento
+        texto = "".join(partes).strip()
+        contexto = " ".join(str(x.get("content") or "") for x in mensajes)
+        raros = nombres_sin_respaldo(texto, contexto)
+        if raros:
+            log.warning("[asistente] local nombro algo que no esta en su contexto (%s): no se dice",
+                        ", ".join(raros[:5]))
+            texto = NO_LO_TENGO
+        yield texto or NO_LO_TENGO
 
     def _verificar_en_internet(self, pregunta: str) -> bool:
         """Hechos del mundo se verifican en internet antes de responder (precision antes que rapidez).
