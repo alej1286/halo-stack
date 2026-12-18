@@ -75,6 +75,10 @@ class Ajustes extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Hasta cuando ya te mostro los cambios de la memoria (segundos, reloj de la PC).
+  double get bitacoraVista => _p.getDouble('bitacora_vista') ?? 0;
+  Future<void> setBitacoraVista(double v) => _p.setDouble('bitacora_vista', v);
+
   /// Leer en voz alta (aunque el telefono este bloqueado): 'no', 'avisos' (de Halo) o 'todo' (avisos y mensajes).
   String get leerEnVoz => _p.getString('leer_en_voz') ?? 'no';
   bool get leerSoloAudifonos => _p.getBool('leer_solo_audifonos') ?? false;

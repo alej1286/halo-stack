@@ -64,6 +64,26 @@ class OllamaFalso(BaseHTTPRequestHandler):
             texto = "El usuario pregunto por el clima y su perro."
         elif "pidio un archivo" in ultimo:
             texto = "Aqui tienes:\n\n# Carta de prueba\n\nEstimado **Carlos**, le escribo por el envío.\n\n- Punto uno\n"
+        elif "Arma el grafo de la vida del usuario" in ultimo:
+            import re as _re
+            rec = {}
+            for i, t in _re.findall(r"\[(\d+)\] ([^\n]*)", ultimo.split("Recuerdos:", 1)[1]):
+                if "Rex" in t:
+                    rec[i] = {"entidades": [["Usuario", "persona"], ["Rex", "mascota"], ["rapido", "tema"]],
+                              "relaciones": [["Usuario", "tiene_mascota", "Rex"]]}
+                if "Lucia" in t:
+                    rec[i] = {"entidades": [["Lucia Gomez", "persona"], ["Lucia", "persona"], ["Tampa", "lugar"]],
+                              "relaciones": [["Lucia Gomez", "hermana_de", "Usuario"]]}
+            texto = json.dumps({"recuerdos": rec})
+        elif "Ordenalo:" in ultimo:
+            import re as _re
+            ids = {n: int(i) for i, n in _re.findall(r"\[(\d+)\] ([^(]+?) \(", ultimo)}
+            texto = json.dumps({"unir": [[ids["Lucia Gomez"], [ids["Lucia"]]]] if "Lucia" in ids else [],
+                                "borrar": [ids["rapido"]] if "rapido" in ids else []})
+        elif "quedaron sueltas" in ultimo:
+            import re as _re
+            m = _re.search(r"\] Tampa \(lugar\): \(recuerdo (\d+)\)", ultimo)
+            texto = json.dumps({"relaciones": [["Lucia Gomez", "vive_en", "Tampa", int(m.group(1))]] if m else []})
         elif "Son datos reales que el asistente acaba de consultar" in ultimo:
             texto = json.dumps({"hechos": ["El 18/12/2026 Laura (paralegal) confirmo por correo la cita del 5 de enero"]
                                 if "5 de enero" in ultimo else []})
@@ -1252,6 +1272,35 @@ def test_leeme_da_el_texto_completo():
         assert PIDE_LEER.search(q), q
     assert not PIDE_LEER.search("¿Qué leíste ayer?")
     assert tipo_de_pregunta("Léeme el último correo de Laura", "llamada", False, True) == "google"
+
+
+def test_bitacora_y_grafo_sin_sueltas(entorno):
+    """Cada cambio de la memoria queda en la bitacora; el grafo se arma en lote, une duplicados, quita lo que no es
+    una entidad de valor y no deja entidades sueltas."""
+    import asyncio
+    import time as _t
+    cfg, est, c, _ = entorno
+    a, g = est.asistente, est.mem.grafo
+
+    async def flujo():
+        t0 = _t.time() - 1
+        r1 = await est.mem.agregar("El usuario tiene un perro llamado Rex que corre rapido", "usuario")
+        r2 = await est.mem.agregar("La hermana del usuario, Lucia, vive en Tampa", "auto")
+        await est.mem.editar(r2, "La hermana del usuario, Lucia Gomez, vive en Tampa", origen="auto", motivo="prueba")
+        r3 = await est.mem.agregar("Dato que se va a borrar", "auto")
+        est.mem.borrar(r3, motivo="sin valor")
+        b = est.mem.bitacora(t0)
+        assert (b["creados"], b["actualizados"], b["borrados"]) == (3, 1, 1), b
+        assert any(x["motivo"] == "sin valor" and x["accion"] == "borrado" for x in b["cambios"])
+        rep = await a.ordenar_grafo()
+        nombres = {e["nombre"] for e in g.lista(100)}
+        assert "Rex" in nombres and "Lucia Gomez" in nombres and "rapido" not in nombres, (rep, nombres)
+        assert "Lucia" not in nombres  # unida con Lucia Gomez
+        assert rep["sueltas"] == 0 and not g.aisladas(100), g.aisladas(100)
+        assert r1
+    asyncio.run(flujo())
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    assert c.get("/memoria/bitacora?desde=0", headers=h).json()["creados"] >= 3
 
 
 def test_preguntas_de_sus_casos_revisan_correo():

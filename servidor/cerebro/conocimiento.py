@@ -225,6 +225,88 @@ class Conocimiento:
         salida = await completar(PROMPT_ENLAZAR.format(texto=texto[:600]), 300, formato="json")
         return self.guardar(recuerdo, leer_json(salida))
 
+    # ------------------------------------------------------------ mantenimiento del grafo
+    def lista(self, maximo: int = 400) -> list[dict]:
+        """Entidades con su grado (relaciones) y menciones, las mas conectadas primero."""
+        with self.mem._lock:
+            return [dict(f) for f in self.mem.db.execute(
+                "SELECT e.id, e.nombre, e.tipo, "
+                "(SELECT count(*) FROM relaciones r WHERE r.origen=e.id OR r.destino=e.id) AS grado, "
+                "(SELECT count(*) FROM menciones m WHERE m.entidad=e.id) AS menciones "
+                "FROM entidades e ORDER BY grado DESC, menciones DESC LIMIT ?", (int(maximo),))]
+
+    def unir(self, queda: int, otras: list[int]) -> int:
+        """Une entidades que son la misma (Ana = Ana Gomez Gomez): todo pasa a 'queda'."""
+        n = 0
+        with self.mem._lock:
+            db = self.mem.db
+            if not db.execute("SELECT 1 FROM entidades WHERE id=?", (queda,)).fetchone():
+                return 0
+            for o in otras:
+                if o == queda or o == self.id_usuario():
+                    continue
+                db.execute("UPDATE OR IGNORE relaciones SET origen=? WHERE origen=?", (queda, o))
+                db.execute("UPDATE OR IGNORE relaciones SET destino=? WHERE destino=?", (queda, o))
+                db.execute("DELETE FROM relaciones WHERE origen=? OR destino=?", (o, o))
+                db.execute("DELETE FROM relaciones WHERE origen=destino")
+                db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) "
+                           "SELECT recuerdo, ? FROM menciones WHERE entidad=?", (queda, o))
+                db.execute("DELETE FROM menciones WHERE entidad=?", (o,))
+                n += db.execute("DELETE FROM entidades WHERE id=?", (o,)).rowcount
+        self.recargar()
+        return n
+
+    def borrar_entidad(self, entidad: int) -> bool:
+        """Quita una entidad sin valor (una palabra suelta como 'rapido' o 'persona')."""
+        if entidad == self.id_usuario():
+            return False
+        with self.mem._lock:
+            db = self.mem.db
+            db.execute("DELETE FROM relaciones WHERE origen=? OR destino=?", (entidad, entidad))
+            db.execute("DELETE FROM menciones WHERE entidad=?", (entidad,))
+            ok = db.execute("DELETE FROM entidades WHERE id=?", (entidad,)).rowcount > 0
+        self.recargar()
+        return ok
+
+    def aisladas(self, maximo: int = 60) -> list[dict]:
+        """Entidades sin ninguna relacion, con los recuerdos que las mencionan (para conectarlas)."""
+        with self.mem._lock:
+            db = self.mem.db
+            ents = [dict(f) for f in db.execute(
+                "SELECT e.id, e.nombre, e.tipo FROM entidades e WHERE e.clave != ? AND NOT EXISTS "
+                "(SELECT 1 FROM relaciones r WHERE r.origen=e.id OR r.destino=e.id) LIMIT ?", (USUARIO, int(maximo)))]
+            for e in ents:
+                e["recuerdos"] = [dict(f) for f in db.execute(
+                    "SELECT r.id, r.texto FROM menciones m JOIN recuerdos r ON r.id=m.recuerdo "
+                    "WHERE m.entidad=? ORDER BY r.usado DESC LIMIT 3", (e["id"],))]
+        return ents
+
+    def conectar(self, a: int, tipo: str, b: int, recuerdo: int) -> bool:
+        if not a or not b or a == b:
+            return False
+        with self.mem._lock:
+            db = self.mem.db
+            if not db.execute("SELECT 1 FROM recuerdos WHERE id=?", (recuerdo,)).fetchone():
+                return False
+            return db.execute("INSERT OR IGNORE INTO relaciones (origen, tipo, destino, recuerdo, creado) "
+                              "VALUES (?,?,?,?,?)", (a, _tipo_relacion(tipo), b, recuerdo, time.time())).rowcount > 0
+
+    def conectar_por_menciones(self, entidad: int) -> bool:
+        """Ultimo recurso para no dejarla suelta: se une a la entidad mas conectada que aparece en el mismo
+        recuerdo; si no hay ninguna, al usuario (todo lo que esta en su memoria tiene que ver con el)."""
+        with self.mem._lock:
+            db = self.mem.db
+            f = db.execute(
+                "SELECT m2.entidad, m.recuerdo, (SELECT count(*) FROM relaciones r WHERE r.origen=m2.entidad OR "
+                "r.destino=m2.entidad) AS grado FROM menciones m JOIN menciones m2 ON m2.recuerdo=m.recuerdo "
+                "AND m2.entidad<>m.entidad WHERE m.entidad=? ORDER BY grado DESC LIMIT 1", (entidad,)).fetchone()
+            rec = f["recuerdo"] if f else (db.execute(
+                "SELECT recuerdo FROM menciones WHERE entidad=? LIMIT 1", (entidad,)).fetchone() or [None])[0]
+        if rec is None:
+            return False
+        otro = f["entidad"] if f else self.id_usuario()
+        return self.conectar(entidad, "relacionado_con", otro, rec)
+
     def limpiar_huerfanas(self) -> int:
         with self.mem._lock:
             return self.mem.db.execute(

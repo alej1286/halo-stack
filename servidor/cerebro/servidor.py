@@ -620,7 +620,13 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
     async def memoria_estadisticas():
         e = estado.mem.estadisticas()
         e["ultimo_mantenimiento"] = estado.mem.meta("ultimo_mantenimiento")
+        e["entidades_sueltas"] = len(await asyncio.to_thread(estado.mem.grafo.aisladas, 5000))
         return e
+
+    @app.get("/memoria/bitacora")
+    async def memoria_bitacora(desde: float = 0, limite: int = 300):
+        """Lo que cambio en tu memoria desde 'desde' (creados, actualizados, borrados) con el detalle."""
+        return await asyncio.to_thread(estado.mem.bitacora, desde, min(int(limite), 2000))
 
     @app.get("/memoria/grafo")
     async def memoria_grafo(maximo: int = 300):
