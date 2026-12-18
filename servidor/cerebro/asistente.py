@@ -423,7 +423,7 @@ REGLA_LOCAL = ("REGLA ESTRICTA PARA ESTA RESPUESTA: responde SOLO con datos que 
                "(su memoria, sus documentos, sus correos o los resultados de internet). No supongas ni completes "
                "nombres, fechas, lugares ni cifras. Si el dato no esta escrito arriba, di exactamente: \""
                + NO_LO_TENGO + "\" Maximo 3 frases, directo a lo que pregunto. Hablale de tu, sin saludarlo "
-               "por un nombre.")
+               "por un nombre. Contesta solo lo que pregunto: no agregues fechas, direcciones ni otros datos que no pidio.")
 
 
 def nombres_sin_respaldo(texto: str, contexto: str) -> list[str]:
@@ -1669,6 +1669,8 @@ class Asistente:
         p = re.sub(r"^(hola|oye|hey|buenas( tardes| noches)?|buenos dias|buen dia)\b\s*", "", p).strip()
         if not p or (len(p.split()) <= 6 and CHARLA.search(p)):
             return False  # saludo o charla ("hola, ¿como estas hoy?") no se busca
+        if selector.SOBRE_SU_VIDA.search(p) and not selector.INTERNET_FUERTE.search(p):
+            return False  # "¿donde vivimos actualmente?": es de su vida, se contesta con su memoria
         if NECESITA_INTERNET.search(pregunta):
             return True
         if not self.cfg["modelo"].get("buscar_siempre", True):
