@@ -294,11 +294,16 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     def _cuentas_claude() -> list[dict]:
         provs = cfg.datos["proveedores"]
         estado_cuota = estado.asistente.cuota
-        out = []
+        out, vistas = [], {}
         for i, (k, p) in enumerate((k, p) for k, p in provs.items() if p.get("tipo") == "claude_code"):
             cuenta = p.get("cuenta") or "claude-pro"
+            sesion = proveedores.claude_pro_con_sesion(cuenta)
+            ident = proveedores.identidad_claude(cuenta) if sesion else ""
+            misma = vistas.get(ident) if ident else None  # entro con la misma cuenta que otra: no suma cupo
+            if ident and misma is None:
+                vistas[ident] = i + 1
             out.append({"proveedor": k, "cuenta": cuenta, "numero": i + 1, "nombre": p.get("nombre", k),
-                        "con_sesion": proveedores.claude_pro_con_sesion(cuenta),
+                        "con_sesion": sesion, "misma_que": misma,
                         "plan": estado_cuota.plan(cuenta), "disponible": estado_cuota.cuenta_disponible(cuenta),
                         "conectar": f"conectar-{cuenta}.bat"})
         return out
@@ -311,10 +316,14 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             + "".join(f"set {v}=\r\n" for v in proveedores._VARS_AJENAS if v != "CLAUDE_CONFIG_DIR")
             + f"set CLAUDE_CONFIG_DIR=%USERPROFILE%\\HaloStack\\{cuenta}\r\n"
             "if not exist \"%CLAUDE_CONFIG_DIR%\" mkdir \"%CLAUDE_CONFIG_DIR%\"\r\ncd /d \"%CLAUDE_CONFIG_DIR%\"\r\n"
+            # se empieza de cero: si antes entro con la cuenta equivocada, aqui se corrige
+            "if exist \"%CLAUDE_CONFIG_DIR%\\.credentials.json\" del /q \"%CLAUDE_CONFIG_DIR%\\.credentials.json\"\r\n"
             "echo.\r\necho  ==== Halo Stack: conectar otra cuenta Claude Pro ====\r\n"
             "echo  1. Elige \"Claude account with subscription\" (Pro/Max).\r\n"
-            "echo  2. En el navegador entra con la OTRA cuenta que tiene Claude Pro (no la misma de antes).\r\n"
-            "echo  3. Cuando diga \"Login successful\", escribe /exit y cierra esta ventana.\r\necho.\r\nclaude\r\n",
+            "echo  2. OJO: el navegador entra solo con la cuenta que ya tienes abierta en claude.ai.\r\n"
+            "echo     Copia el enlace largo que aparece aqui abajo y abrelo en una ventana de INCOGNITO\r\n"
+            "echo     (Ctrl+Shift+N en Chrome o Edge). Ahi entra con la OTRA cuenta que tiene Claude Pro.\r\n"
+            "echo  3. Si te pide un codigo, pegalo aqui. Cuando diga \"Login successful\", escribe /exit.\r\necho.\r\nclaude\r\n",
             encoding="utf-8")
         return ruta
 

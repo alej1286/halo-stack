@@ -453,10 +453,24 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                     val tasa = call.argument<Int>("tasa") ?: 24000
                     escritor.execute {
                         try {
+                            val nueva = pista == null || pistaTasa != tasa
                             val p = pistaLista(tasa)
                             if (p.playState != AudioTrack.PLAYSTATE_PLAYING) p.play()
-                            p.write(datos, 0, datos.size, AudioTrack.WRITE_BLOCKING)
-                        } catch (e: Exception) { }
+                            if (cerca) p.setVolume(1.0f)
+                            val n = p.write(datos, 0, datos.size, AudioTrack.WRITE_BLOCKING)
+                            if (nueva || n < 0) {
+                                // para encontrar fallas: a donde sale el audio y con que volumen
+                                val a = am()
+                                val info = mapOf("escritos" to n, "salida" to (p.routedDevice?.type ?: -1),
+                                    "estado" to p.playState, "modo" to a.mode, "cerca" to cerca,
+                                    "vol_llamada" to a.getStreamVolume(AudioManager.STREAM_VOICE_CALL),
+                                    "vol_max" to a.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL),
+                                    "com" to (if (Build.VERSION.SDK_INT >= 31) (a.communicationDevice?.type ?: -1) else -2))
+                                vigia.post { canal?.invokeMethod("pcmInfo", info) }
+                            }
+                        } catch (e: Exception) {
+                            vigia.post { canal?.invokeMethod("pcmInfo", mapOf("error" to e.toString())) }
+                        }
                     }
                     result.success(true)
                 }

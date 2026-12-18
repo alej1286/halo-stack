@@ -129,7 +129,10 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     Auricular.alCambiar = (cerca) {
       unawaited(_rep.rutaOreja(cerca));
       if (mounted) setState(() => _enOreja = cerca);
+      _diag('oreja');
     };
+    Auricular.alAudio = (info) => _diag('audio_nativo', info);
+    _rep.alError = (e) => _diag('audio_error', {'error': e});
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await Future.delayed(const Duration(milliseconds: 150)); // despues de preparar el reproductor
       unawaited(Auricular.llamada(true));
@@ -144,6 +147,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     unawaited(_mic.liberar());
     unawaited(_rep.liberar());
     Auricular.alCambiar = null;
+    Auricular.alAudio = null;
     unawaited(Auricular.llamada(false));
     WakelockPlus.disable().catchError((_) {});
     unawaited(SegundoPlano.terminarLlamada(seguir: widget.s.halo.conectado && widget.s.ajustes.segundoPlano));
@@ -229,8 +233,10 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     }
   }
 
-  void _diag(String evento) {
+  void _diag(String evento, [Map? extra]) {
     _c.mandar({
+      if (extra != null) ...extra.map((k, v) => MapEntry('$k', v)),
+      'nativo': _rep.nativo,
       't': 'diag',
       'evento': evento,
       'bytes_mic': _bytesMic,

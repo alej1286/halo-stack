@@ -471,6 +471,19 @@ def entorno_claude_pro(cuenta: str = "claude-pro") -> dict:
     return env
 
 
+def identidad_claude(cuenta: str = "claude-pro") -> str:
+    """Una huella de la cuenta con la que se entro (no el correo): para saber si dos cuentas son la misma."""
+    import hashlib
+
+    try:
+        with open(os.path.join(carpeta_claude_pro(cuenta), ".claude.json"), encoding="utf-8") as f:
+            a = json.load(f).get("oauthAccount") or {}
+    except (OSError, ValueError):
+        return ""
+    clave = a.get("accountUuid") or a.get("emailAddress") or ""
+    return hashlib.sha256(clave.encode()).hexdigest()[:16] if clave else ""
+
+
 def claude_pro_con_sesion(cuenta: str = "claude-pro") -> bool:
     return os.path.exists(os.path.join(carpeta_claude_pro(cuenta), ".credentials.json"))
 

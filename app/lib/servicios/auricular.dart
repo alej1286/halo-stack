@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 class Auricular {
   static const _canal = MethodChannel('halo/audio');
   static void Function(bool cerca)? alCambiar;
+  static void Function(Map info)? alAudio; // como sale la voz por el AudioTrack nativo (diagnostico)
   static bool _escuchando = false;
 
   /// Audifonos de cable, USB o Bluetooth conectados (para leer en voz alta sin que nadie mas oiga).
@@ -21,6 +22,7 @@ class Auricular {
       _escuchando = true;
       _canal.setMethodCallHandler((c) async {
         if (c.method == 'oreja') alCambiar?.call(c.arguments == true);
+        if (c.method == 'pcmInfo' && c.arguments is Map) alAudio?.call(c.arguments as Map);
         return null;
       });
     }

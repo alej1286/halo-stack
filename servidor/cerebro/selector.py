@@ -61,8 +61,10 @@ RUTAS_LLAMADA = {
     # en llamada, lo personal y lo corto no los contesta el modelo local (contestaba de memoria, sin revisar
     # nada, y a veces inventaba): un modelo de la nube que use la memoria y, si hace falta, tus cuentas
     "personal": ["claude_pro", "gemini_rapido", "groq", "LOCAL"],
-    "corto": ["groq", "gemini_rapido", "LOCAL"],
-    "normal": ["groq", "gemini_rapido", "LOCAL"],
+    # Claude Pro (proceso ya arrancado) contesta en ~1.5-2 s; Groq a veces rechaza el pedido por grande y
+    # Gemini se tarda: en llamada manda la rapidez
+    "corto": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
+    "normal": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
     "actual": ["groq", "gemini_rapido", "gemini", "LOCAL"],
     "complejo": ["groq", "gemini", "claude_pro", "LOCAL"],
 }

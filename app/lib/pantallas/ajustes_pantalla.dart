@@ -66,11 +66,28 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     try {
       final r = await _c.post('/claude/cuentas/${cuenta['proveedor']}/conectar', {});
       _aviso((r as Map)['ok'] == true
-          ? 'En la PC se abrio una ventana: elige "Claude account with subscription", entra con esa cuenta Pro '
-              'en el navegador y cuando diga "Login successful" escribe /exit.'
+          ? 'En la PC se abrio una ventana. Copia el enlace que muestra y abrelo en una ventana de incognito '
+              '(Ctrl+Shift+N) para entrar con la OTRA cuenta. Esta pantalla se actualiza sola.'
           : '${r['error']}');
+      if (r['ok'] == true) unawaited(_esperarSesion(cuenta['proveedor'].toString()));
     } catch (e) {
       _aviso('$e');
+    }
+  }
+
+  /// Mientras inicias sesion en la PC, revisa cada 5 s (hasta 5 min) para mostrarla conectada al momento.
+  Future<void> _esperarSesion(String proveedor) async {
+    for (var i = 0; i < 60 && mounted; i++) {
+      await Future.delayed(const Duration(seconds: 5));
+      await _leerCuota();
+      final c = _cuentas.where((x) => x['proveedor'] == proveedor).firstOrNull;
+      if (c != null && c['con_sesion'] == true) {
+        _aviso(c['misma_que'] != null
+            ? 'Ojo: entraste con la misma cuenta que la ${c['misma_que']}. Toca el boton de iniciar sesion otra vez '
+                'y usa una ventana de incognito con la otra cuenta.'
+            : '${c['nombre']} conectada.');
+        return;
+      }
     }
   }
 
@@ -110,7 +127,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       out.add(Row(children: [
         Expanded(
             child: Text('${cu['numero']}. ${cu['nombre']}'
-                '${!sesion ? ' · falta iniciar sesion' : cu['disponible'] == false ? ' · sin cupo ahora' : ''}',
+                '${!sesion ? ' · falta iniciar sesion' : cu['misma_que'] != null ? ' · es la misma cuenta que la ${cu['misma_que']}' : cu['disponible'] == false ? ' · sin cupo ahora' : ' · conectada'}',
                 style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13))),
         if (!sesion || cu['proveedor'] != 'claude_pro')
           IconButton(
