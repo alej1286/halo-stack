@@ -21,11 +21,19 @@ class Reproductor {
   // pegas el telefono a la oreja. El reproductor de archivos no sonaba ahi hasta despegarlo.
   static const _audio = MethodChannel('halo/audio');
   final bool _nativo = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  bool get nativo => _nativo;
   DateTime _finEstimado = DateTime.fromMillisecondsSinceEpoch(0);
+  void Function(String error)? alError; // la llamada lo manda a la PC para encontrar fallas
   Timer? _alTerminar;
 
   Reproductor() {
     unawaited(_p.setReleaseMode(ReleaseMode.stop));
+    // en Android suena el AudioTrack nativo y la salida la decide el modo llamada (codigo nativo): el reproductor
+    // de archivos no debe tocar el altavoz, o pelea con el auricular
+    if (_nativo) {
+      _fin = _p.onPlayerComplete.listen((_) => _termino());
+      return;
+    }
     // como una llamada: sigue la salida que elige el telefono (auricular junto a la oreja, si no altavoz)
     unawaited(_p.setAudioContext(AudioContext(
       android: const AudioContextAndroid(
@@ -43,6 +51,7 @@ class Reproductor {
   /// Junto a la oreja la voz va al auricular y lejos al altavoz. El reproductor tiene que pedir lo mismo que
   /// el modo llamada: si pide altavoz en cada frase, pelea con el auricular y se oye a ratos o nada.
   Future<void> rutaOreja(bool cerca) async {
+    if (_nativo) return; // la ruta la pone el modo llamada nativo
     try {
       await _p.setAudioContext(AudioContext(
         android: AudioContextAndroid(
@@ -107,7 +116,10 @@ class Reproductor {
       final desde = _finEstimado.isAfter(ahora) ? _finEstimado : ahora.add(const Duration(milliseconds: 120));
       _finEstimado = desde.add(Duration(milliseconds: ms));
       _sonando = true;
-      unawaited(_audio.invokeMethod('pcmEscribir', {'pcm': pcm, 'tasa': tasa}).catchError((_) => null));
+      unawaited(_audio.invokeMethod('pcmEscribir', {'pcm': pcm, 'tasa': tasa}).catchError((e) {
+        alError?.call('$e');
+        return null;
+      }));
     }
     _alTerminar?.cancel();
     final falta = _finEstimado.difference(DateTime.now());

@@ -2887,14 +2887,14 @@ def test_modelo_lento_se_salta_pronto(entorno, monkeypatch):
         out = [t async for t in a._con_respaldo(nombre, lento if nombre == "gemini" else
                                                 {**lento, "nombre": "Gemini pensando a fondo"}, [], None, False)]
         return [t for t in out if isinstance(t, str)]
-    assert aio.run(correr("llamada")) == ["hola"] and vistos == [6, 6]  # se salto al siguiente
+    assert aio.run(correr("llamada")) == ["hola"] and vistos == [4, 4]  # en llamada aun mas pronto
     assert proveedores._PAUSA.get("gemini")  # y queda en pausa: la siguiente pregunta ni lo intenta
     aio.run(correr("telefono"))
     assert vistos == [6, 6]
     aio.run(correr("telefono", "gemini_pro"))
     assert vistos[0] is None  # el que piensa a fondo: su espera normal
     aio.run(correr("llamada", "gemini_pro"))
-    assert vistos[0] == 6
+    assert vistos[0] == 4
     proveedores._PAUSA.clear()
     proveedores._FALLOS.clear()
     t = proveedores._plazo({"_espera": 6})
@@ -3050,6 +3050,8 @@ def test_varias_cuentas_claude_pro(entorno, monkeypatch):
               "claude_pro_2": {"tipo": "claude_code", "cuenta": "claude-pro-2"},
               "gemini": {"tipo": "openai", "url": "https://gemini"}, "local": {"tipo": "ollama"}}
     monkeypatch.setattr(est.asistente.cfg, "proveedores_activos", lambda: falsos)
+    from cerebro import proveedores
+    proveedores._PAUSA.clear()  # pausas que dejaron otras pruebas
     orden = est.asistente._orden_con_cuota("complejo", "telefono")
     assert "claude_pro" in orden and "claude_pro_2" not in orden, orden
     # al reves: se acaba la 1 y sigue la 2

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_recognition_error.dart';
@@ -120,6 +121,12 @@ class Voz {
   final StringBuffer _pendiente = StringBuffer();
   final List<String> _cola = [];
   bool _hablando = false;
+  // pausar y seguir lo que se esta leyendo en voz alta (respuestas, correos, mensajes)
+  bool _pausado = false;
+  String? _actual; // la frase que esta sonando: al seguir, empieza por ella
+  /// Cambia cuando empieza, se pausa, sigue o termina la lectura (para mostrar los botones).
+  final estadoLectura = ValueNotifier<String>('quieto'); // quieto | leyendo | pausado
+  bool get pausado => _pausado;
 
   bool get hablando => _hablando || _cola.isNotEmpty;
 
@@ -200,6 +207,7 @@ class Voz {
   /// Termina cuando ya no queda nada por decir.
   Future<void> terminado() async {
     while (_hablando || _cola.isNotEmpty) {
+      if (_pausado && !_hablando) return; // en pausa: lo que sigue espera a que le des "seguir"
       await Future.delayed(const Duration(milliseconds: 80));
     }
   }
@@ -208,28 +216,58 @@ class Voz {
     final limpia = _limpiar(frase);
     if (limpia.trim().isEmpty) return;
     _cola.add(limpia);
-    if (!_hablando) _decir();
+    if (!_hablando && !_pausado) _decir();
   }
 
   Future<void> _decir() async {
     _hablando = true;
+    estadoLectura.value = 'leyendo';
     try {
       await _pitidos(false);
       await _prepararTts();
       await _tts.setSpeechRate(ajustes.velocidadVoz);
-      while (_cola.isNotEmpty) {
-        await _tts.speak(_cola.removeAt(0));
+      while (_cola.isNotEmpty && !_pausado) {
+        _actual = _cola.removeAt(0);
+        await _tts.speak(_actual!);
+        if (_pausado) {
+          _cola.insert(0, _actual!); // se corto a la mitad: al seguir se repite esa frase
+          break;
+        }
+        _actual = null;
       }
     } catch (_) {
       _cola.clear();
     } finally {
       _hablando = false;
+      _actual = null;
+      estadoLectura.value = _pausado && _cola.isNotEmpty ? 'pausado' : 'quieto';
+      if (!_pausado) estadoLectura.value = 'quieto';
     }
+  }
+
+  /// Pausa la lectura en voz alta; "seguir" continua desde la frase que sonaba.
+  Future<void> pausar() async {
+    if (!hablando) return;
+    _pausado = true;
+    estadoLectura.value = 'pausado';
+    await _tts.stop();
+  }
+
+  void seguir() {
+    if (!_pausado) return;
+    _pausado = false;
+    if (_cola.isEmpty) {
+      estadoLectura.value = 'quieto';
+      return;
+    }
+    if (!_hablando) _decir();
   }
 
   Future<void> callar() async {
     _cola.clear();
     _pendiente.clear();
+    _pausado = false;
+    estadoLectura.value = 'quieto';
     await _tts.stop();
   }
 

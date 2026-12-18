@@ -1558,8 +1558,8 @@ class Asistente:
         reintentado: set[str] = set()
         # primera palabra de un modelo en la nube: si no llega en pocos segundos se pasa al siguiente
         # (Gemini gratis a veces se queda pensando 20 s); en llamada aun menos, para que la voz no se calle
-        espera = 6
         en_llamada = getattr(self, "_ultimo_origen", "") == "llamada"
+        espera = 4 if en_llamada else 6
         while True:
             dijo = False
             try:
