@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 /// Reproduce la voz natural que genera la PC (Kokoro), frase por frase y en orden.
 class Reproductor {
@@ -14,6 +16,13 @@ class Reproductor {
   int _turno = 0; // cambia al parar: descarta audio viejo que llegue tarde
   StreamSubscription<void>? _fin;
   Timer? _seguro; // por si el telefono no avisa que termino el audio (algunos Samsung en modo llamada)
+
+  // En Android la voz va directo a un AudioTrack de llamada (codigo nativo): sigue al auricular cuando
+  // pegas el telefono a la oreja. El reproductor de archivos no sonaba ahi hasta despegarlo.
+  static const _audio = MethodChannel('halo/audio');
+  final bool _nativo = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  DateTime _finEstimado = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _alTerminar;
 
   Reproductor() {
     unawaited(_p.setReleaseMode(ReleaseMode.stop));
@@ -76,14 +85,49 @@ class Reproductor {
 
   void agregar(int turno, int n, Uint8List pcm, int tasa) {
     if (turno != _turno || !_activo) return;
+    if (_nativo) {
+      _pendientes[n] = _wav(pcm, tasa);
+      _escribirNativo();
+      return;
+    }
     _pendientes[n] = _wav(pcm, tasa);
     _tocarSiguiente();
+  }
+
+  /// Manda en orden todas las frases que ya llegaron; el AudioTrack las toca seguidas.
+  void _escribirNativo() {
+    while (_activo) {
+      final wav = _pendientes.remove(_siguiente);
+      if (wav == null) break;
+      _siguiente++;
+      final tasa = _tasa(wav);
+      final pcm = Uint8List.sublistView(wav, 44);
+      final ms = (pcm.length / 2 / tasa * 1000).round();
+      final ahora = DateTime.now();
+      final desde = _finEstimado.isAfter(ahora) ? _finEstimado : ahora.add(const Duration(milliseconds: 120));
+      _finEstimado = desde.add(Duration(milliseconds: ms));
+      _sonando = true;
+      unawaited(_audio.invokeMethod('pcmEscribir', {'pcm': pcm, 'tasa': tasa}).catchError((_) => null));
+    }
+    _alTerminar?.cancel();
+    final falta = _finEstimado.difference(DateTime.now());
+    _alTerminar = Timer(falta.isNegative ? Duration.zero : falta, () {
+      if (DateTime.now().isBefore(_finEstimado)) return;
+      _sonando = false;
+      if (_total != null && _siguiente >= _total!) _activo = false;
+    });
   }
 
   void terminar(int turno, int total) {
     if (turno != _turno) return;
     _total = total;
     if (total == 0 || (_siguiente >= total && !_sonando)) _activo = false;
+  }
+
+  /// Ultima frase de la respuesta ya sonando (para la llamada): cuanto falta para que termine.
+  Duration get faltaPorSonar {
+    final f = _finEstimado.difference(DateTime.now());
+    return f.isNegative ? Duration.zero : f;
   }
 
   Future<void> _tocarSiguiente() async {
@@ -119,6 +163,14 @@ class Reproductor {
     _pendientes.clear();
     _sonando = false;
     _seguro?.cancel();
+    _alTerminar?.cancel();
+    _finEstimado = DateTime.fromMillisecondsSinceEpoch(0);
+    if (_nativo) {
+      try {
+        await _audio.invokeMethod('pcmParar');
+      } catch (_) {}
+      return;
+    }
     try {
       await _p.stop();
     } catch (_) {}

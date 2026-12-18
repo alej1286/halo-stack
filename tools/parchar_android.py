@@ -94,7 +94,10 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -110,6 +113,38 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     private var silenciado = false
     private val flujos = intArrayOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_NOTIFICATION,
         AudioManager.STREAM_SYSTEM)
+
+    // ---- voz de la llamada: PCM directo a un AudioTrack de "comunicacion" (como una llamada de verdad).
+    // Sigue la salida del modo llamada (auricular junto a la oreja, altavoz lejos) sin preparar archivos ni
+    // pelear con la ruta; es lo que hace que se oiga con el telefono pegado al oido.
+    private var pista: AudioTrack? = null
+    private var pistaTasa = 0
+    private val escritor = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    private fun pistaLista(tasa: Int): AudioTrack {
+        val actual = pista
+        if (actual != null && pistaTasa == tasa) return actual
+        actual?.let { try { it.stop(); it.release() } catch (e: Exception) { } }
+        val minimo = AudioTrack.getMinBufferSize(tasa, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val nueva = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(tasa).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+            .setBufferSizeInBytes(maxOf(minimo * 2, tasa / 5))
+            .setTransferMode(AudioTrack.MODE_STREAM).build()
+        nueva.play()
+        pista = nueva
+        pistaTasa = tasa
+        return nueva
+    }
+
+    private fun pistaParar() {
+        val p = pista ?: return
+        pista = null
+        try { p.pause(); p.flush(); p.stop(); p.release() } catch (e: Exception) { }
+    }
 
     // ---- modo llamada: al pegar el telefono a la oreja la voz sale por el auricular (solo tu la oyes)
     private var enLlamada = false
@@ -413,6 +448,22 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                     modoLlamada(call.argument<Boolean>("si") ?: false)
                     result.success(true)
                 }
+                "pcmEscribir" -> {
+                    val datos = call.argument<ByteArray>("pcm") ?: ByteArray(0)
+                    val tasa = call.argument<Int>("tasa") ?: 24000
+                    escritor.execute {
+                        try {
+                            val p = pistaLista(tasa)
+                            if (p.playState != AudioTrack.PLAYSTATE_PLAYING) p.play()
+                            p.write(datos, 0, datos.size, AudioTrack.WRITE_BLOCKING)
+                        } catch (e: Exception) { }
+                    }
+                    result.success(true)
+                }
+                "pcmParar" -> {
+                    escritor.execute { pistaParar() }
+                    result.success(true)
+                }
                 "audifonos" -> {
                     // audifonos de cable, USB o Bluetooth: se puede leer en voz alta sin que nadie mas oiga
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -478,6 +529,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     override fun onDestroy() {
         silenciar(false)
         modoLlamada(false)
+        try { escritor.execute { pistaParar() }; escritor.shutdown() } catch (_: Exception) {}
         if (receptorListo) try { unregisterReceiver(receptor) } catch (_: Exception) {}
         if (Puente.canal === canalTel) Puente.canal = null
         super.onDestroy()

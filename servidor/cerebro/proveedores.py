@@ -7,6 +7,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -448,19 +449,20 @@ _VARS_AJENAS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL
                 "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CONFIG_DIR")
 
 
-def carpeta_claude_pro() -> str:
-    """Configuracion propia de Claude Code para el cerebro, separada de la tuya,
-    asi la sesion de Claude Pro no se mezcla con otras cuentas o proveedores."""
+def carpeta_claude_pro(cuenta: str = "claude-pro") -> str:
+    """Configuracion propia de Claude Code para el cerebro, separada de la tuya, asi la sesion de Claude Pro
+    no se mezcla con otras cuentas o proveedores. Cada cuenta Pro tiene su carpeta (claude-pro, claude-pro-2...)."""
     from .config import carpeta
 
-    c = carpeta() / "claude-pro"
+    cuenta = cuenta if re.fullmatch(r"claude-pro(-\d+)?", cuenta or "") else "claude-pro"
+    c = carpeta() / cuenta
     c.mkdir(exist_ok=True)
     return str(c)
 
 
-def entorno_claude_pro() -> dict:
+def entorno_claude_pro(cuenta: str = "claude-pro") -> dict:
     env = {k: v for k, v in os.environ.items() if k not in _VARS_AJENAS}
-    env["CLAUDE_CONFIG_DIR"] = carpeta_claude_pro()
+    env["CLAUDE_CONFIG_DIR"] = carpeta_claude_pro(cuenta)
     # Respuestas al grano: sin "pensar" antes de hablar y sin trafico extra al arrancar.
     # Solo afecta al Claude Code que usa Halo Stack, no al tuyo.
     env.update({"MAX_THINKING_TOKENS": "0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
@@ -469,8 +471,8 @@ def entorno_claude_pro() -> dict:
     return env
 
 
-def claude_pro_con_sesion() -> bool:
-    return os.path.exists(os.path.join(carpeta_claude_pro(), ".credentials.json"))
+def claude_pro_con_sesion(cuenta: str = "claude-pro") -> bool:
+    return os.path.exists(os.path.join(carpeta_claude_pro(cuenta), ".credentials.json"))
 
 
 def _prompt_claude(mensajes) -> str:
@@ -530,7 +532,8 @@ class _ClaudeCaliente:
     esperando: al llegar tu pregunta se la pasamos al instante, y enseguida se prepara
     el siguiente. Cada proceso responde una sola pregunta (no acumula nada)."""
 
-    def __init__(self):
+    def __init__(self, cuenta: str = "claude-pro"):
+        self.cuenta = cuenta
         self._proc = None
         self._firma = None
         self._sin_extras = False  # por si esta version de Claude Code no conoce algun ajuste
@@ -554,11 +557,11 @@ class _ClaudeCaliente:
 
     async def _lanzar(self, modelo: str):
         exe = shutil.which("claude")
-        if not exe or not claude_pro_con_sesion():
+        if not exe or not claude_pro_con_sesion(self.cuenta):
             return None
         carpeta = tempfile.mkdtemp(prefix="halo-claude-")
         proc = await asyncio.create_subprocess_exec(
-            *self._args(exe, modelo), cwd=carpeta, env=entorno_claude_pro(),
+            *self._args(exe, modelo), cwd=carpeta, env=entorno_claude_pro(self.cuenta),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0),
             limit=LIMITE_LINEA)
@@ -613,6 +616,14 @@ class _ClaudeCaliente:
 
 
 caliente = _ClaudeCaliente()
+_CALIENTES: dict[str, _ClaudeCaliente] = {"claude-pro": caliente}
+
+
+def caliente_de(cuenta: str) -> _ClaudeCaliente:
+    """Un Claude Code ya arrancado por cada cuenta Pro."""
+    if cuenta not in _CALIENTES:
+        _CALIENTES[cuenta] = _ClaudeCaliente(cuenta)
+    return _CALIENTES[cuenta]
 
 
 # Lo que Claude Code informa de tu plan en cada respuesta (rate_limit_event): el % usado de la ventana de 5 horas
@@ -623,7 +634,7 @@ AL_LIMITE_DEL_PLAN = None  # funcion(info: dict) o None
 _HERR_CLAUDE = {"WebSearch": "buscar_web", "WebFetch": "leer_pagina"}
 
 
-async def _leer_claude(proc, timeout: float = 60, avisar: bool = False):
+async def _leer_claude(proc, timeout: float = 60, avisar: bool = False, cuenta: str = "claude-pro"):
     """avisar: cuando Claude va a usar una herramienta (las de Halo por MCP o la web) se produce
     {"t": "herramienta", "nombre": ...}, asi el asistente dice "Busco en Discord…" y no hay silencio."""
     dio_texto = False
@@ -655,7 +666,7 @@ async def _leer_claude(proc, timeout: float = 60, avisar: bool = False):
                 usando = False
             elif d.get("type") == "rate_limit_event" and AL_LIMITE_DEL_PLAN is not None:
                 with __import__("contextlib").suppress(Exception):
-                    AL_LIMITE_DEL_PLAN(d.get("rate_limit_info") or {})
+                    AL_LIMITE_DEL_PLAN(d.get("rate_limit_info") or {}, cuenta)
             elif d.get("type") == "result":
                 final = d.get("result") or ""
                 if d.get("is_error") and not dio_texto:
@@ -680,8 +691,10 @@ async def _claude_code(p, mensajes, foto, avisar: bool = False):
     Solo para ti y en tu PC; consume tus limites de la suscripcion."""
     if not shutil.which("claude"):
         raise ErrorProveedor("Claude Code no esta instalado en la PC")
-    if not claude_pro_con_sesion():
-        raise ErrorProveedor("Falta iniciar sesion con tu Claude Pro: en la PC abre conectar-claude-pro.bat")
+    cuenta = p.get("cuenta") or "claude-pro"
+    if not claude_pro_con_sesion(cuenta):
+        raise ErrorProveedor(f"Falta iniciar sesion con tu Claude Pro: en la PC abre conectar-{cuenta}.bat")
+    caliente = caliente_de(cuenta)
     modelo = p.get("modelo") or ""
     if foto:
         async for t in _claude_code_con_foto(p, mensajes, foto):
@@ -699,7 +712,7 @@ async def _claude_code(p, mensajes, foto, avisar: bool = False):
                 proc.stdin.close()
             except (BrokenPipeError, ConnectionResetError):
                 pass  # se cerro antes de tiempo: el error real sale al leer
-            async for t in _leer_claude(proc, avisar=avisar):
+            async for t in _leer_claude(proc, avisar=avisar, cuenta=cuenta):
                 yield t
             return
         except ErrorProveedor as e:
@@ -709,10 +722,10 @@ async def _claude_code(p, mensajes, foto, avisar: bool = False):
             raise
         finally:
             # cerrar el proceso sin hacerte esperar (tarda ~1 s en apagarse)
-            asyncio.get_running_loop().create_task(_cerrar_claude(proc, modelo))
+            asyncio.get_running_loop().create_task(_cerrar_claude(proc, modelo, caliente))
 
 
-async def _cerrar_claude(proc, modelo):
+async def _cerrar_claude(proc, modelo, caliente=caliente):
     try:
         if proc.returncode is None:
             with __import__("contextlib").suppress(Exception):
@@ -749,14 +762,15 @@ async def _claude_code_con_foto(p, mensajes, foto):
         if p.get("modelo"):
             args += ["--model", p["modelo"]]
         proc = await asyncio.create_subprocess_exec(
-            *args, cwd=carpeta, env=entorno_claude_pro(), stdin=asyncio.subprocess.PIPE,
+            *args, cwd=carpeta, env=entorno_claude_pro(p.get("cuenta") or "claude-pro"),
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0),
             limit=LIMITE_LINEA)
         proc.stdin.write(prompt.encode())
         await proc.stdin.drain()
         proc.stdin.close()
-        async for t in _leer_claude(proc, timeout=90):
+        async for t in _leer_claude(proc, timeout=90, cuenta=p.get("cuenta") or "claude-pro"):
             yield t
         with __import__("contextlib").suppress(Exception):
             await asyncio.wait_for(proc.wait(), 10)
@@ -792,7 +806,7 @@ async def precalentar(p: dict):
     """Carga el modelo local en la GPU al arrancar para que la primera respuesta sea rapida."""
     if p["tipo"] == "claude_code":
         with __import__("contextlib").suppress(Exception):
-            await caliente.preparar(p.get("modelo") or "")
+            await caliente_de(p.get("cuenta") or "claude-pro").preparar(p.get("modelo") or "")
         return
     if p["tipo"] == "ollama":
         try:

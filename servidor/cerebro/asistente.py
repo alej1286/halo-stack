@@ -438,18 +438,35 @@ class Asistente:
         activos = self.cfg.proveedores_activos()
         cuota = getattr(self, "cuota", None)
         sin_claude = cuota is not None and not cuota.disponible()  # tope de Halo o limite del plan
+        if cuota is not None:
+            cuota.otras_cuentas = sum(1 for v in activos.values() if v["tipo"] == "claude_code") > 1
         return {k: v for k, v in activos.items() if v["tipo"] == "ollama" or (
-            not proveedores.en_pausa(k) and not (sin_claude and v["tipo"] == "claude_code"))}
+            not proveedores.en_pausa(k) and not (v["tipo"] == "claude_code" and (
+                sin_claude or (cuota is not None and not cuota.cuenta_disponible(v.get("cuenta") or "claude-pro")))))}
 
     def _orden_con_cuota(self, tipo: str, origen: str) -> list[str]:
         """Los modelos para este tipo de pregunta, con tu Claude Pro donde lo pone el modo de cuota:
         primero (lo que vale la pena) o de respaldo justo antes del local."""
         local = self.cfg["modelo"].get("local_preferido", "local")
-        lista = selector.alternativas(tipo, self._activos_sin_pausa(), origen, local)
-        claude = [k for k in lista if self.cfg.proveedores_activos().get(k, {}).get("tipo") == "claude_code"]
+        activos = self._activos_sin_pausa()
+        # varias cuentas Claude Pro: donde la ruta dice "claude_pro" van todas, en orden (la 1, luego la 2...);
+        # las que se quedaron sin cupo ya no estan en 'activos', asi salta sola a la siguiente
+        cuentas = [k for k, v in activos.items() if v["tipo"] == "claude_code"]
+        para_ruta = activos if "claude_pro" in activos or not cuentas else {**activos, "claude_pro": activos[cuentas[0]]}
+        lista = selector.alternativas(tipo, para_ruta, origen, local)
+        if "claude_pro" in lista or any(k in lista for k in cuentas):
+            pos = min(lista.index(k) for k in lista if k in cuentas or k == "claude_pro")
+            lista = [k for k in lista if k not in cuentas and k != "claude_pro"]
+            lista[pos:pos] = cuentas
+        claude = [k for k in lista if k in cuentas]
         if not claude or origen == "llamada":
             return lista  # en llamada manda la rapidez (la ruta de llamada ya lo decide)
         resto = [k for k in lista if k not in claude]
+        if origen == "fondo":
+            # el trabajo de fondo (archivero, grafo, memoria) va primero con los gratis: tu Claude queda para ti
+            locales = [i for i, k in enumerate(resto) if activos.get(k, {}).get("tipo") == "ollama"]
+            pos = locales[0] if locales else len(resto)
+            return resto[:pos] + claude + resto[pos:]
         if self.cuota.claude_primero(tipo):
             return claude + resto
         locales = [i for i, k in enumerate(resto) if self.cfg.proveedores_activos().get(k, {}).get("tipo") == "ollama"]
@@ -888,7 +905,7 @@ class Asistente:
     async def _completar_nube(self, prompt: str, max_tokens: int = 2500, espera: float = 150) -> str:
         """Una respuesta entera (sin streaming) del mejor modelo libre, de fondo; el local si los demas fallan."""
         mensajes = [{"role": "user", "content": prompt}]
-        for nombre in self._orden_con_cuota("complejo", "fondo")[:4]:
+        for nombre in self._orden_con_cuota("complejo", "fondo")[:6]:
             _, p = self.proveedor(nombre)
             partes: list[str] = []
             try:
@@ -1306,7 +1323,7 @@ class Asistente:
                      "imagen y devuelve SOLO el texto corregido de lo que se ve en la imagen (numeros, fechas, "
                      "nombres y numeros de caso exactos; separa las palabras pegadas). Si algo no se lee, pon [?].\n"
                      "<<<\n" + texto_ocr[:6000] + "\n>>>"}]
-        for nombre in self._orden_con_cuota("foto", "fondo")[:4]:
+        for nombre in self._orden_con_cuota("foto", "fondo")[:6]:
             _, p = self.proveedor(nombre)
             partes: list[str] = []
             try:
@@ -1560,8 +1577,9 @@ class Asistente:
                 proveedores._FALLOS.pop(actual, None)  # volvio a funcionar: la proxima pausa vuelve a ser corta
                 return
             except proveedores.ErrorProveedor as e:
-                if prov["tipo"] == "claude_code" and self.cuota.limite_del_plan(str(e)):
-                    log.warning("[cuota] tu Claude Pro llego al limite del plan: sigo con los demas modelos")
+                if prov["tipo"] == "claude_code" and self.cuota.limite_del_plan(str(e), prov.get("cuenta") or "claude-pro"):
+                    log.warning("[cuota] la cuenta %s de Claude Pro llego al limite del plan: sigo con la siguiente",
+                                prov.get("cuenta") or "claude-pro")
                 seg = 0
                 if prov["tipo"] != "ollama" and (seg := proveedores.pausar_si_toca(actual, e)):
                     log.info("[asistente] %s en pausa %d s", actual, seg)
