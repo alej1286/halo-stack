@@ -711,8 +711,9 @@ class Memoria:
 
     # ------------------------------------------------------------ exportar / importar
     def exportar(self, destino: Path, fotos: bool = True) -> Path:
-        """Toda la memoria en un .zip: la base SQLite completa (recuerdos, vectores,
-        conversaciones, archivo) + las fotos + un manifiesto."""
+        """Toda la memoria en un .zip: la base SQLite completa (recuerdos, vectores, grafo de entidades y
+        relaciones, bitacora de cambios, conversaciones, archivo) + el texto de tus documentos (biblioteca) +
+        las fotos + un manifiesto."""
         destino = Path(destino)
         with tempfile.TemporaryDirectory() as tmp:
             copia = Path(tmp) / "memoria.db"
@@ -725,6 +726,9 @@ class Memoria:
             with zipfile.ZipFile(destino, "w") as z:
                 z.writestr("manifest.json", json.dumps(manifiesto, ensure_ascii=False, indent=1))
                 z.write(copia, "memoria.db", compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+                for f in sorted((self.carpeta / "biblioteca").glob("*.txt.gz")):
+                    if _nombre_seguro(f.name):
+                        z.write(f, f"biblioteca/{f.name}", compress_type=zipfile.ZIP_STORED)  # ya comprimido
                 if fotos:
                     for f in sorted(self.fotos.glob("*")):
                         if f.is_file() and _nombre_seguro(f.name):
@@ -738,6 +742,7 @@ class Memoria:
         db = tmp / "memoria.db"
         fotos = tmp / "fotos"
         fotos.mkdir()
+        (tmp / "biblioteca").mkdir()
         with open(origen, "rb") as f:
             cabecera = f.read(16)
         if cabecera.startswith(b"SQLite format 3"):
@@ -752,6 +757,10 @@ class Memoria:
                             shutil.copyfileobj(src, dst, 1 << 20)
                     elif nombre.startswith("fotos/") and _nombre_seguro(nombre[6:]):
                         with z.open(nombre) as src, open(fotos / nombre[6:], "wb") as dst:
+                            shutil.copyfileobj(src, dst, 1 << 20)
+                    elif (nombre.startswith("biblioteca/") and nombre.endswith(".txt.gz")
+                          and _nombre_seguro(nombre[11:])):
+                        with z.open(nombre) as src, open(tmp / "biblioteca" / nombre[11:], "wb") as dst:
                             shutil.copyfileobj(src, dst, 1 << 20)
         else:
             raise ValueError("no es un archivo de memoria de Halo Stack (.zip o .db)")
@@ -773,6 +782,8 @@ class Memoria:
             raise ValueError("modo debe ser combinar o reemplazar")
         with tempfile.TemporaryDirectory() as t:
             db, fotos = self._abrir_paquete(Path(origen), Path(t))
+            biblio = self.carpeta / "biblioteca"
+            biblio.mkdir(exist_ok=True)
             if modo == "reemplazar":
                 respaldos = self.carpeta / "respaldos"
                 respaldos.mkdir(exist_ok=True)
@@ -786,12 +797,21 @@ class Memoria:
                         f.unlink(missing_ok=True)
                     for f in fotos.glob("*"):
                         shutil.copyfile(f, self.fotos / f.name)
+                    for f in biblio.glob("*.txt.gz"):
+                        f.unlink(missing_ok=True)
+                    for f in (Path(t) / "biblioteca").glob("*.txt.gz"):
+                        shutil.copyfile(f, biblio / f.name)
                     self._abrir()
                     if self.fts:
                         self.db.execute("INSERT INTO recuerdos_fts(recuerdos_fts) VALUES('rebuild')")
                 rep = {"modo": modo, "copia_anterior": copia.name}
             else:
                 rep = {"modo": modo, **self._combinar(db, fotos)}
+                rep["documentos_nuevos"] = 0
+                for f in (Path(t) / "biblioteca").glob("*.txt.gz"):
+                    if not (biblio / f.name).exists():
+                        shutil.copyfile(f, biblio / f.name)
+                        rep["documentos_nuevos"] += 1
         rep["revectorizados"] = await self.revectorizar(solo_pendientes=True) if self.emb.activo else 0
         rep.update({k: v for k, v in self.estadisticas().items() if k in ("recuerdos", "conversaciones", "fotos")})
         return rep

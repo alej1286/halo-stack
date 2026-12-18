@@ -286,6 +286,43 @@ class Conocimiento:
                      if f[1] in nombres]
         return self.unir(self.id_usuario(), otras) if otras else 0
 
+    # relaciones que solo pueden tener UN valor actual (una direccion, un empleo, una abogada...)
+    UNICAS = {"vive_en": "vivio_en", "trabaja_en": "trabajo_en", "trabaja_como": "trabajo_como",
+              "abogada_de": "fue_abogada_de", "abogado_de": "fue_abogado_de", "paralegal_de": "fue_paralegal_de",
+              "esposa_de": "fue_esposa_de", "esposo_de": "fue_esposo_de", "tiene_carro": "tuvo_carro",
+              "estudia_en": "estudio_en"}
+
+    def conflictos(self) -> list[dict]:
+        """La misma persona con dos 'vive_en' (o dos empleos, dos abogadas...): solo uno puede ser el actual."""
+        with self.mem._lock:
+            db = self.mem.db
+            marcas = ",".join("?" * len(self.UNICAS))
+            grupos = []
+            for f in db.execute(
+                    f"SELECT origen, tipo FROM relaciones WHERE tipo IN ({marcas}) GROUP BY origen, tipo "
+                    f"HAVING count(DISTINCT destino) > 1", list(self.UNICAS)):
+                quien = db.execute("SELECT nombre FROM entidades WHERE id=?", (f["origen"],)).fetchone()
+                destinos = [dict(d) for d in db.execute(
+                    "SELECT DISTINCT r.destino AS id, e.nombre, (SELECT group_concat(substr(x.texto,1,220), ' | ') "
+                    "FROM recuerdos x WHERE x.id IN (SELECT recuerdo FROM relaciones r2 WHERE r2.origen=r.origen "
+                    "AND r2.tipo=r.tipo AND r2.destino=r.destino)) AS fuentes FROM relaciones r JOIN entidades e "
+                    "ON e.id=r.destino WHERE r.origen=? AND r.tipo=?", (f["origen"], f["tipo"]))]
+                grupos.append({"origen": f["origen"], "quien": quien[0] if quien else "?", "tipo": f["tipo"],
+                               "destinos": destinos})
+        return grupos
+
+    def pasar_a_pasado(self, origen: int, tipo: str, destino: int) -> int:
+        """'vive_en' viejo -> 'vivio_en' (se conserva la historia, pero ya no es lo actual)."""
+        pasado = self.UNICAS.get(tipo)
+        if not pasado:
+            return 0
+        with self.mem._lock:
+            db = self.mem.db
+            n = db.execute("UPDATE OR IGNORE relaciones SET tipo=? WHERE origen=? AND tipo=? AND destino=?",
+                           (pasado, origen, tipo, destino)).rowcount
+            db.execute("DELETE FROM relaciones WHERE origen=? AND tipo=? AND destino=?", (origen, tipo, destino))
+        return n
+
     def aisladas(self, maximo: int = 60) -> list[dict]:
         """Entidades sin ninguna relacion, con los recuerdos que las mencionan (para conectarlas)."""
         with self.mem._lock:
