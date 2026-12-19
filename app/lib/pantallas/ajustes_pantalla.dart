@@ -77,6 +77,18 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
 
   static const _dias = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
 
+  Widget _botonCuenta(IconData icono, String texto, VoidCallback alTocar, {bool destacado = false}) {
+    final estilo = OutlinedButton.styleFrom(
+      foregroundColor: destacado ? Colors.black : Colors.white,
+      backgroundColor: destacado ? Colors.amber : null,
+      side: const BorderSide(color: Colors.white38),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      minimumSize: const Size(0, 34),
+      textStyle: const TextStyle(fontSize: 12),
+    );
+    return OutlinedButton.icon(onPressed: alTocar, style: estilo, icon: Icon(icono, size: 16), label: Text(texto));
+  }
+
   String _textoRol(Map cu) {
     final h = (cu['horario'] as Map?) ?? {};
     final dias = ((h['dias'] as List?) ?? []).map((d) => _dias[d as int]).join('');
@@ -89,7 +101,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       case 'trabajo':
         return 'Trabajo · solo $horario · $ahora';
       default:
-        return 'Sin marcar: toca el boton de ajustes y elige personal o trabajo · $ahora';
+        return 'Sin marcar: elige si es personal o de trabajo · $ahora';
     }
   }
 
@@ -258,37 +270,28 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     for (final cu in _cuentas) {
       final sesion = cu['con_sesion'] == true;
       out.add(const Divider());
-      out.add(Row(children: [
-        Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('${cu['nombre']}'
-              '${!sesion ? ' · falta iniciar sesion' : cu['misma_que'] != null ? ' · es la misma cuenta que "${cu['misma_que']}"' : cu['disponible'] == false ? ' · sin cupo ahora' : ' · conectada'}',
-              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-          Text(_textoRol(cu), style: const TextStyle(fontSize: 11, color: Colors.white60)),
-        ])),
-        PopupMenuButton<String>(
-          tooltip: 'Personal o trabajo',
-          icon: const Icon(Icons.tune, size: 20),
-          onSelected: (v) => _ajustarCuenta(cu, v),
-          itemBuilder: (_) => const [
-            PopupMenuItem(value: 'personal', child: Text('Es mi cuenta personal (la mas cuidada)')),
-            PopupMenuItem(value: 'trabajo', child: Text('Es de mi trabajo (solo en horario)')),
-            PopupMenuItem(value: 'horario', child: Text('Horario de trabajo...')),
-            PopupMenuItem(value: 'reserva', child: Text('Reserva de la personal...')),
-          ],
-        ),
-        if (!sesion || cu['proveedor'] != 'claude_pro')
-          IconButton(
-              tooltip: 'Iniciar sesion en la PC', icon: const Icon(Icons.login, size: 20),
-              onPressed: () => _conectarCuenta(cu)),
-        if (cu['proveedor'] != 'claude_pro')
-          IconButton(
-              tooltip: 'Pegar token (sin cerrar tu cuenta)', icon: const Icon(Icons.key, size: 20),
-              onPressed: () => _pegarToken(cu)),
-        if (cu['proveedor'] != 'claude_pro')
-          IconButton(
-              tooltip: 'Quitar', icon: const Icon(Icons.delete_outline, size: 20), onPressed: () => _quitarCuenta(cu)),
-      ]));
+      out.add(Text('${cu['nombre']}'
+          '${!sesion ? ' · falta conectarla' : cu['misma_que'] != null ? ' · es la misma cuenta que "${cu['misma_que']}"' : cu['disponible'] == false ? ' · sin cupo ahora' : ' · conectada'}',
+          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)));
+      out.add(Text(_textoRol(cu), style: const TextStyle(fontSize: 11, color: Colors.white60)));
+      // botones con texto (no solo iconos): se ven y se entienden en cualquier telefono
+      final personal = cu['rol'] == 'personal';
+      final principal = cu['proveedor'] == 'claude_pro';
+      out.add(Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 2),
+        child: Wrap(spacing: 8, runSpacing: 6, children: [
+          if (!principal)
+            _botonCuenta(Icons.vpn_key, 'Pegar token', () => _pegarToken(cu), destacado: !sesion),
+          _botonCuenta(personal ? Icons.work_outline : Icons.person_outline,
+              personal ? 'Marcar como trabajo' : 'Marcar como personal',
+              () => _ajustarCuenta(cu, personal ? 'trabajo' : 'personal')),
+          if (!personal) _botonCuenta(Icons.schedule, 'Horario', () => _ajustarCuenta(cu, 'horario')),
+          if (personal) _botonCuenta(Icons.shield_outlined, 'Reserva', () => _ajustarCuenta(cu, 'reserva')),
+          if (!sesion && principal)
+            _botonCuenta(Icons.login, 'Iniciar sesion en la PC', () => _conectarCuenta(cu)),
+          if (!principal) _botonCuenta(Icons.delete_outline, 'Quitar', () => _quitarCuenta(cu)),
+        ]),
+      ));
       out.addAll(_barrasPlan(cu['plan'], pie: false));
     }
     out.add(const SizedBox(height: 6));
