@@ -3308,11 +3308,13 @@ def test_reglas_de_memoria_y_fiabilidad(entorno, monkeypatch):
     assert "[POR CONFIRMAR · grupo" in reglas.etiqueta("fuente", reglas.POR_CONFIRMAR, "en el grupo Juntos")
     # 3) auditoria
     malo = asyncio.run(m.agregar("Ana avisó que ya llegó a la casa hoy por la tarde."))
+    doc = asyncio.run(m.agregar("El usuario nacio el 03/04/1990 en Lima (pasaporte, pag. 2).", origen="archivo"))
 
     async def falso(prov, mensajes, *args, **kw):
         prompt = mensajes[-1]["content"]
         assert "auditor de la memoria" in prompt and f"[{malo}]" in prompt and "Siempre en espanol" in prompt
-        yield json.dumps({"editar": [], "borrar": [{"id": malo, "regla": 3}], "por_confirmar": [],
+        yield json.dumps({"editar": [], "borrar": [{"id": malo, "regla": 3}, {"id": doc, "regla": 4}],
+                          "por_confirmar": [],
                           "problemas": ["aviso del momento ya caducado"]})
 
     async def nube(prompt, *x, **k):
@@ -3321,6 +3323,8 @@ def test_reglas_de_memoria_y_fiabilidad(entorno, monkeypatch):
     monkeypatch.setattr(a, "_completar_nube", nube)
     inf = asyncio.run(a.auditar_memoria(todo=True))
     assert inf["borrados"] and "ya llegó" in inf["borrados"][0] and inf["salud"]["en_cuarentena"] >= 2
+    # un dato de tus documentos sin copia en otro recuerdo no se borra aunque el auditor lo pida
+    assert len(inf["borrados"]) == 1 and any("nacio el 03/04/1990" in x["texto"] for x in m.listar(80, 0, None))
     s = c.get("/memoria/salud", headers=h).json()
     assert s["auditoria"]["borrados"] and s["reglas"] == ["Siempre en espanol"]
     r = c.post(f"/memorias/{rid}/confirmar", headers=h).json()
