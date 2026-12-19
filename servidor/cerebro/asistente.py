@@ -847,7 +847,7 @@ class Asistente:
             # "¿que se hablo en mis grupos?": el resumen de la manana + solo lo nuevo (en llamada, al instante)
             w = getattr(self.herramientas, "whisper", None)
             transcribir = (lambda pcm: w.transcribir(pcm, idioma=None)) if w is not None else None
-            texto = await wa.dia.al_dia(transcribir, rapido=origen == "llamada", segundos=20)
+            texto = await wa.dia.al_dia(transcribir, rapido=origen == "llamada", segundos=75)
             return {"nombre": "WhatsApp: tus grupos", "origen": "whatsapp",
                     "texto": ("En espanol. " + RESUMEN_HABLADO + " Si ya hay un resumen de la manana, no lo repitas "
                               "entero: una frase y el enfasis en lo nuevo. Sin repasar respuestas anteriores.\n\n"
@@ -868,7 +868,7 @@ class Asistente:
             transcribir = (lambda pcm: w.transcribir(pcm, idioma=None)) if w is not None else None
             with contextlib.suppress(Exception):
                 partes.append("Sus grupos:\n" + (await wa.dia.al_dia(transcribir, rapido=origen == "llamada",
-                                                                    segundos=20)
+                                                                    segundos=75)
                                                   or "nada nuevo"))
         if directos:
             partes.append("Mensajes que le escribieron a el directamente (aqui si importa quien, en una frase):\n"
