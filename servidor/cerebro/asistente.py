@@ -37,6 +37,10 @@ ESCRIBE_CORREO = re.compile(r"\b(manda|mandale|envia|enviale|escribe|escribele|r
 RE_MODO_CLAUDE = re.compile(r"\bclaude\b.*\bmodo (ahorro|equilibrado|normal|maximo|maxima)\b|"
                             r"\bmodo (?:de )?(ahorro|equilibrado|maximo)\b.*\bclaude\b")
 PIDE_WA = re.compile(r"\b(whats ?app|wasap|guasap|whatsap)\b")
+# "resumen de discord", "¿que hay nuevo en discord?", "ponme al dia con discord"
+DISCORD_RESUMEN = re.compile(r"\bdiscord\b.*\b(resumen|resume|nuevo|nuevos|novedades|que hay|que se hablo|"
+                             r"que paso|al dia|ultimo|sin leer)\b|\b(resumen|resume|nuevo|novedades|que hay|"
+                             r"que se hablo|que paso|al dia|ultimo|sin leer)\b.*\bdiscord\b")
 GRUPOS_WA = re.compile(r"\b(mis grupos|los grupos|en grupos|de grupos|grupos de whats ?app|grupos)\b")
 # "¿que se hablo en mis grupos?" sin decir WhatsApp: sus grupos son los de WhatsApp (salvo que nombre otra app)
 SUS_GRUPOS = re.compile(r"\b(mis grupos|los grupos)\b")
@@ -599,6 +603,25 @@ class Asistente:
                 adjunto = {"nombre": "WhatsApp", "origen": "whatsapp",
                            "texto": "[NOTA INTERNA, no la repitas] No se pudo leer WhatsApp ahora. Dile en una "
                                     "frase normal que no le cargo el WhatsApp y que lo revisas en un ratito."}
+        dc = getattr(self.herramientas, "discord", None) if self.herramientas is not None else None
+        if (not foto and dc is not None and dc.configurado and DISCORD_RESUMEN.search(p_plano)
+                and (adjunto is None or adjunto.get("origen") == "whatsapp")):
+            # "resumen de discord" / "¿que hay nuevo en discord?": todo lo nuevo de tus servidores, leido entero
+            yield {"t": "herramienta", "nombre": "discord"}
+            try:
+                nuevo = await asyncio.wait_for(dc.lo_nuevo(), 90)
+            except Exception as e:
+                log.warning("[discord] lo nuevo: %s", str(e)[:200])
+                nuevo = "[NOTA INTERNA, no la repitas] No se pudo leer Discord ahora; dilo en una frase."
+            from .whatsapp import RESUMEN_HABLADO
+            texto_dc = ("Discord, lo nuevo en sus servidores desde el ultimo resumen (mensajes en ingles: cuentalo en "
+                        "espanol; aqui si puedes decir quien lo dijo cuando es alguien del equipo):\n" + nuevo)
+            if adjunto is None:
+                adjunto = {"nombre": "Discord: lo nuevo", "origen": "discord",
+                           "texto": "En espanol. " + RESUMEN_HABLADO + "\n\n" + texto_dc}
+            else:
+                adjunto = {**adjunto, "nombre": adjunto["nombre"] + " y Discord",
+                           "texto": adjunto["texto"] + "\n\n" + texto_dc}
         if (adjunto is None and not foto and self.herramientas is not None and self.herramientas.google.conectada
                 and PIDE_ADJUNTOS.search(plano(pregunta).lower())):
             # "abre los adjuntos del correo de Acme": lo hace el codigo (fiable) y el modelo solo explica

@@ -3201,3 +3201,51 @@ def test_cuenta_personal_se_cuida_y_trabajo_solo_en_horario():
     planes["claude-pro-2"]["semana"]["porcentaje"] = 60  # paso la reserva: en horario de trabajo se guarda
     assert cuentas_claude_en_orden(cuentas, cuentas, plan, martes_10am) == ["claude_pro"]
     assert cuentas_claude_en_orden(cuentas, cuentas, plan, sabado) == ["claude_pro_2"]  # el fin de semana es tuya
+
+
+def test_discord_lo_nuevo_y_whatsapp_junta_todo(tmp_path, monkeypatch):
+    """Discord: todo lo nuevo de cada canal por la API (no solo lo de pantalla), y la siguiente vez solo lo que
+    vino despues. WhatsApp: los mensajes que el chat dibuja por pedazos se juntan sin repetir."""
+    import asyncio as aio
+    from cerebro.discord_web import DiscordWeb
+    from cerebro.whatsapp import _juntar_mensajes
+
+    class Cfg:
+        carpeta = tmp_path
+        datos = {"discord": {"activo": True}}
+    dc = DiscordWeb(Cfg(), None)
+    dc._cab = {"authorization": "x"}
+    import time as _t
+    ahora = (int(_t.time() * 1000) - 1420070400000) << 22  # ids de Discord de hoy
+    i1, i2 = str(ahora - 10), str(ahora - 5)
+    mensajes = {"c1": [{"id": i1, "content": "Firmware update is out", "timestamp": "2026-12-18T10:00:00Z",
+                        "author": {"username": "equipo"}},
+                       {"id": i2, "content": "", "attachments": [{}], "timestamp": "2026-12-18T10:01:00Z",
+                        "author": {"username": "ana"}}]}
+    pedidos = []
+
+    async def api(p, ruta, intentos=3):
+        pedidos.append(ruta)
+        if ruta == "/users/@me/guilds":
+            return [{"id": "g1", "name": "Lab"}]
+        if ruta == "/guilds/g1/channels":
+            return [{"id": "c1", "name": "general", "type": 0, "last_message_id": i2},
+                    {"id": "c2", "name": "viejo", "type": 0, "last_message_id": "5"}]
+        if ruta.startswith("/channels/c1/messages"):
+            despues = int(ruta.split("after=")[1].split("&")[0])
+            return [m for m in mensajes["c1"] if int(m["id"]) > despues]
+        raise AssertionError(ruta)
+
+    async def vinculado():
+        return object()
+    monkeypatch.setattr(dc, "_api", api)
+    monkeypatch.setattr(dc, "_vinculado", vinculado)
+    t = aio.run(dc.lo_nuevo())
+    assert "#general (2 mensajes nuevos)" in t and "Firmware update is out" in t and "[adjunto]" in t
+    assert not any("c2" in r for r in pedidos if "messages" in r)  # el canal sin nada nuevo ni se pide
+    dc._canales.clear()
+    assert aio.run(dc.lo_nuevo()) == "No hay mensajes nuevos en tus servidores de Discord."
+    # WhatsApp: pedazos que se solapan
+    a = [{"id": "5"}, {"id": "6"}]
+    assert [m["id"] for m in _juntar_mensajes(a, [{"id": "3"}, {"id": "4"}, {"id": "5"}], True)] == ["3", "4", "5", "6"]
+    assert [m["id"] for m in _juntar_mensajes(a, [{"id": "6"}, {"id": "7"}], False)] == ["5", "6", "7"]

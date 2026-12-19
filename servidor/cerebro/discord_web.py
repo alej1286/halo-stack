@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import time
@@ -446,7 +447,8 @@ class DiscordWeb:
         if not isinstance(datos, list):
             return None
         lista = [{"servidor_id": servidor["id"], "id": c["id"], "nombre": c.get("name", ""),
-                  "foro": c.get("type") == 15, "servidor": servidor["nombre"]}
+                  "foro": c.get("type") == 15, "servidor": servidor["nombre"],
+                  "ultimo": c.get("last_message_id") or ""}
                  for c in datos if c.get("type") in (0, 5, 15) and c.get("name")]
         self._canales[servidor["id"]] = (time.time(), lista)
         return lista
@@ -651,6 +653,61 @@ class DiscordWeb:
                 + "\n".join(lineas))
 
     # ------------------------------------------------------------------ avisos (solo mira la barra, sin navegar)
+    async def lo_nuevo(self, max_canales: int = 30, max_chars: int = 16000) -> str:
+        """Lo que se escribio en tus servidores desde el ultimo resumen (la primera vez: las ultimas 48 h),
+        canal por canal, leido por la API (todo, no solo lo que se ve en pantalla). Queda marcado como visto."""
+        ruta = self.cfg.carpeta / "discord_visto.json"
+        try:
+            visto = json.loads(ruta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            visto = {}
+        hace_48h = str(((int(time.time() * 1000) - 48 * 3600 * 1000) - 1420070400000) << 22)
+        partes, total, leidos = [], 0, 0
+        async with self._lock:
+            p = await self._vinculado()
+            if not self._cab.get("authorization"):
+                # la pagina manda sus cabeceras al cargar: se recarga una vez para tenerlas
+                with contextlib.suppress(Exception):
+                    await p.reload(wait_until="domcontentloaded", timeout=45000)
+                    await p.wait_for_timeout(4000)
+            for s in await self._servidores_api_o_lista(p):
+                canales = await self._canales_api(p, s) or []
+                for c in canales:
+                    if c["foro"] or not c.get("ultimo") or leidos >= max_canales:
+                        continue
+                    desde = visto.get(c["id"]) or hace_48h
+                    if int(c["ultimo"]) <= int(desde):
+                        continue
+                    datos = await self._api(p, f"/channels/{c['id']}/messages?after={desde}&limit=100")
+                    leidos += 1
+                    if not isinstance(datos, list):
+                        continue
+                    msgs = sorted(datos, key=lambda m: int(m["id"]))
+                    if not msgs:
+                        continue
+                    visto[c["id"]] = msgs[-1]["id"]
+                    lineas = []
+                    for m in msgs:
+                        texto = (m.get("content") or "").strip() or ("[adjunto]" if m.get("attachments") else "")
+                        if not texto:
+                            continue
+                        autor = (m.get("author") or {}).get("global_name") or (m.get("author") or {}).get("username", "?")
+                        lineas.append(f"- {_hora(m.get('timestamp', ''))} {autor}: {texto[:500]}")
+                    if lineas:
+                        bloque = f"## {s['nombre']} / #{c['nombre']} ({len(lineas)} mensajes nuevos)\n" + "\n".join(lineas)
+                        partes.append(bloque[: max(1500, max_chars - total)])
+                        total += len(partes[-1])
+        with contextlib.suppress(OSError):
+            ruta.write_text(json.dumps(visto), encoding="utf-8")
+        log.info("[discord] lo nuevo: %d canales con mensajes (%d revisados)", len(partes), leidos)
+        return "\n\n".join(partes) if partes else "No hay mensajes nuevos en tus servidores de Discord."
+
+    async def _servidores_api_o_lista(self, p) -> list[dict]:
+        datos = await self._api(p, "/users/@me/guilds")
+        if isinstance(datos, list) and datos:
+            return [{"id": g["id"], "nombre": g.get("name", ""), "menciones": 0} for g in datos]
+        return [s for s in (await p.evaluate(JS_SERVIDORES) or []) if s.get("nombre")]  # ya con el candado
+
     async def nuevos(self, vistos: dict) -> list[dict]:
         """Menciones nuevas por servidor. vistos: {id_servidor: menciones ya avisadas}; se actualiza.
         La primera vez solo marca (no avisa de lo viejo)."""
