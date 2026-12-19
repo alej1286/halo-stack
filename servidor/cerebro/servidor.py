@@ -489,6 +489,32 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         """Arregla ya lo que se guardo mal de los grupos (experiencias de otros como si fueran tuyas)."""
         return await estado.asistente.limpiar_experiencias_de_grupos()
 
+    @app.get("/pc/info")
+    async def pc_info():
+        """Que maquina es (modelo, procesador, tarjeta de video y su memoria, RAM y ranuras, Thunderbolt/USB4):
+        para recomendar mejoras con datos reales."""
+        if os.name != "nt":
+            return {"error": "solo en Windows"}
+        ps = ("$cs=Get-CimInstance Win32_ComputerSystem;$cpu=Get-CimInstance Win32_Processor;"
+              "$g=Get-CimInstance Win32_VideoController|%{$_.Name};$r=Get-CimInstance Win32_PhysicalMemory;"
+              "$a=Get-CimInstance Win32_PhysicalMemoryArray;"
+              "$n=(& nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>$null);"
+              "$tb=(Get-PnpDevice -ErrorAction SilentlyContinue|?{$_.FriendlyName -match 'Thunderbolt|USB4'}|"
+              "select -Expand FriendlyName -Unique);"
+              "[pscustomobject]@{fabricante=$cs.Manufacturer;modelo=$cs.Model;familia=$cs.SystemFamily;"
+              "sku=$cs.SystemSKUNumber;cpu=$cpu.Name;nucleos=$cpu.NumberOfCores;gpu=@($g);nvidia=$n;"
+              "ram_gb=[math]::Round(($r|measure Capacity -Sum).Sum/1GB,1);"
+              "modulos=@($r|%{\"$([math]::Round($_.Capacity/1GB))GB $($_.Speed)MHz $($_.PartNumber)\"});"
+              "ranuras=($a|measure MemoryDevices -Sum).Sum;thunderbolt_usb4=@($tb)}|ConvertTo-Json -Compress")
+        proc = await asyncio.create_subprocess_exec(
+            "powershell", "-NoProfile", "-Command", ps, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE, creationflags=0x08000000)
+        out, err = await asyncio.wait_for(proc.communicate(), 60)
+        try:
+            return json.loads(out.decode("utf-8", "replace"))
+        except ValueError:
+            return {"error": (err or out).decode("utf-8", "replace")[:500]}
+
     @app.get("/claude/cuentas/comprobar")
     async def claude_cuentas_comprobar():
         """Pregunta a Anthropic que cuenta es cada una (correo tapado) y su uso real."""
