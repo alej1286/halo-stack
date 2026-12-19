@@ -68,7 +68,7 @@ class Guardian:
 
     def _locales(self) -> list[dict]:
         return [p for p in self.cfg.proveedores_activos().values()
-                if p["tipo"] == "ollama" and _es_local(p.get("url", ""))]
+                if p["tipo"] == "ollama" and p.get("motor") != "llamacpp" and _es_local(p.get("url", ""))]
 
     async def revisar(self) -> str:
         """Una revision. Devuelve que paso: 'ok', 'sin_ollama', 'esperando', 'arrancado' o 'no_arranco'."""

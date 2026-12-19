@@ -154,7 +154,10 @@ async def responder(p: dict, mensajes: list[dict], foto: bytes | None, max_token
     """mensajes: [{"role": "system"|"user"|"assistant", "content": str}]
     Produce texto (str) y, si el modelo usa herramientas, avisos {"t": "herramienta", ...}."""
     tipo = p["tipo"]
-    if tipo == "ollama":
+    if tipo == "ollama" and p.get("motor") == "llamacpp":
+        # modelo local servido por llama.cpp (API compatible con OpenAI): se trata como local en todo lo demas
+        gen = _openai({**p, "usa_herramientas": True}, mensajes, foto, max_tokens, temperatura, herramientas)
+    elif tipo == "ollama":
         gen = _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas)
     elif tipo == "openai":
         gen = _openai(p, mensajes, foto, max_tokens, temperatura,
@@ -370,6 +373,8 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
     for ronda in range(4):
         cuerpo = {"model": p["modelo"], "messages": msgs, "stream": True,
                   "max_tokens": max_tokens, "temperature": temperatura}
+        if p.get("sin_pensar"):
+            cuerpo["chat_template_kwargs"] = {"enable_thinking": False}  # Qwen local: responde sin pensar en voz alta
         if razonamiento:
             cuerpo["reasoning_effort"] = razonamiento  # Gemini: piensa poco = responde antes
         if esquemas and ronda < 3:
@@ -923,6 +928,8 @@ async def _claude_code_con_foto(p, mensajes, foto):
 
 async def modelos(p: dict) -> list[str]:
     """Modelos que ofrece un proveedor (para elegir desde el telefono)."""
+    if p.get("motor") == "llamacpp":
+        return [p["modelo"]]
     if p["tipo"] == "ollama":
         r = await _http.get(f"{p['url'].rstrip('/')}/api/tags")
         r.raise_for_status()
@@ -948,6 +955,8 @@ async def precalentar(p: dict):
         with __import__("contextlib").suppress(Exception):
             await caliente_de(p.get("cuenta") or "claude-pro").preparar(p.get("modelo") or "")
         return
+    if p.get("motor") == "llamacpp":
+        return  # llama.cpp ya carga el modelo al arrancar
     if p["tipo"] == "ollama":
         try:
             await _http.post(f"{p['url'].rstrip('/')}/api/generate",
