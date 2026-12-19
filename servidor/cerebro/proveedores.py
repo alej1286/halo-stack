@@ -582,8 +582,9 @@ async def perfil_claude(cuenta: str) -> dict:
             out["plan"] = (cta.get("has_claude_pro") and "pro") or (cta.get("has_claude_max") and "max") or ""
         else:
             out["uso"] = {k: v for k, v in d.items() if isinstance(v, dict) and "utilization" in v}
-    if "uso" not in out:
-        # los tokens de setup-token solo sirven para usar el modelo: un pedido minimo y su limite viene en la respuesta
+    if True:
+        # un pedido minimo: su respuesta dice la organizacion (cada cuenta Pro tiene la suya) y el limite.
+        # Sirve tambien con los tokens de setup-token, que no pueden leer el perfil
         try:
             r = await _http.post("https://api.anthropic.com/v1/messages", timeout=30, headers={
                 **h, "anthropic-version": "2023-06-01", "content-type": "application/json"}, json={
@@ -593,6 +594,8 @@ async def perfil_claude(cuenta: str) -> dict:
             limites = {k.removeprefix("anthropic-ratelimit-unified-"): v for k, v in r.headers.items()
                        if k.startswith("anthropic-ratelimit-unified-")}
             out["uso_cabeceras"] = limites or f"HTTP {r.status_code}: {r.text[:200]}"
+            org = r.headers.get("anthropic-organization-id") or ""
+            out["organizacion_huella"] = __import__("hashlib").sha256(org.encode()).hexdigest()[:12] if org else ""
         except Exception as e:
             out["uso_cabeceras"] = str(e)[:120]
     return out
