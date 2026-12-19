@@ -113,6 +113,7 @@ JS_NO_LEIDOS = r"""
   const esDivisor = f => /^\s*\d+\s+(unread messages?|mensajes? no le[ií]dos?)\s*$/i.test(f.innerText || '');
   let i0 = filas.findIndex(esDivisor);
   const divisor = i0 >= 0;
+  const nDivisor = divisor ? parseInt((filas[i0].innerText || '').match(/\d+/)[0], 10) : 0;
   const out = [], autores = new Set();
   filas.forEach((f, i) => {
     if (divisor && i <= i0) return;
@@ -131,10 +132,12 @@ JS_NO_LEIDOS = r"""
     if (!tipo) return;
     if (!salida && quien) autores.add(quien);
     f.setAttribute('data-halo-i', String(i));
-    out.push({i, de: salida ? 'Tu' : (quien || '?'), cuando, texto, tipo});
+    const conId = f.querySelector('[data-id]') || f.closest('[data-id]');
+    const id = conId ? conId.getAttribute('data-id') : '';
+    out.push({i, id, de: salida ? 'Tu' : (quien || '?'), cuando, texto, tipo});
   });
   const sub = main.querySelector('header [title*=","]');
-  return {chat: titulo ? (titulo.getAttribute('title') || titulo.innerText) : '', divisor,
+  return {chat: titulo ? (titulo.getAttribute('title') || titulo.innerText) : '', divisor, n_divisor: nDivisor,
           grupo: autores.size >= 2 || !!sub, mensajes: out.slice(-maximo)};
 }
 """
@@ -150,6 +153,24 @@ async (antes) => {
   return btoa(s);
 }
 """
+
+
+
+def _juntar_mensajes(previos: list[dict], vista: list[dict], arriba: bool) -> list[dict]:
+    """Une lo ya visto con lo que se ve ahora (WhatsApp dibuja solo un pedazo del chat): sin repetir, en orden."""
+    def clave(m):
+        return m.get("id") or (m.get("cuando"), m.get("de"), m.get("texto"), m.get("tipo"))
+    ids = {clave(m) for m in previos}
+    nuevos = [m for m in vista if clave(m) not in ids]
+    if not nuevos:
+        return previos
+    comunes = [k for k, m in enumerate(vista) if clave(m) in ids]
+    if comunes:
+        antes = [m for m in vista[:comunes[0]] if m in nuevos]
+        despues = [m for m in vista[comunes[-1] + 1:] if m in nuevos]
+        return antes + previos + despues
+    return nuevos + previos if arriba else previos + nuevos
+
 
 
 def audio_a_pcm(datos: bytes) -> bytes:
@@ -379,9 +400,16 @@ class WhatsApp:
             raise ErrorWhatsApp(f"no pude abrir el chat de {chat}")
         return datos
 
-    async def _escuchar(self, p, i: int, transcribir) -> str:
-        """Da play (en silencio) a la nota de voz de la fila i, copia el audio descifrado y lo transcribe."""
-        fila = p.locator(f"#main [data-halo-i='{i}']")
+    async def _escuchar(self, p, i: int, transcribir, ident: str = "") -> str:
+        """Da play (en silencio) a la nota de voz (por su id de WhatsApp, o la fila i), copia el audio
+        descifrado y lo transcribe."""
+        fila = p.locator(f"#main [data-id='{ident}']") if ident else p.locator(f"#main [data-halo-i='{i}']")
+        if ident and not await fila.count():
+            # la lista solo dibuja lo que esta a la vista: se baja (y luego se sube) hasta encontrarla
+            for paso in [2500] * 10 + [-2500] * 20:
+                await self._rueda(p, paso)
+                if await fila.count():
+                    break
         boton = fila.locator("button[aria-label*='play' i], [data-icon*='audio-play'], [data-icon*='ptt-play']").first
         if not await boton.count():
             return ""
@@ -411,25 +439,42 @@ class WhatsApp:
             p = await self._vinculado()
             await self._abrir_chat(p, chat)
             await p.wait_for_timeout(1500)
-            datos = await p.evaluate(JS_NO_LEIDOS, int(maximo))
-            # si son muchos, el aviso "N no leidos" queda arriba: se sube un poco, como uno
-            for _ in range(8):
-                if not datos or datos.get("divisor"):
-                    break
-                with contextlib.suppress(Exception):
-                    caja = await p.locator("#main").bounding_box()
-                    await p.mouse.move(caja["x"] + caja["width"] / 2, caja["y"] + caja["height"] / 2)
-                    await p.mouse.wheel(0, -2500)
-                await p.wait_for_timeout(900)
-                datos = await p.evaluate(JS_NO_LEIDOS, int(maximo))
+            datos = await p.evaluate(JS_NO_LEIDOS, 100000)
             if not datos:
                 raise ErrorWhatsApp(f"no pude abrir el chat de {chat}")
+            # WhatsApp solo dibuja los mensajes que estan a la vista: se recorre el chat y se juntan todos.
+            # Sin el aviso "N no leidos" a la vista, se sube hasta encontrarlo; con el aviso, se baja hasta el final.
+            juntos = list(datos["mensajes"])
+            subir = not datos.get("divisor")
+            sin_novedad = 0
+            for _ in range(40):
+                meta = datos.get("n_divisor") or 0
+                if not subir and meta and len(juntos) >= meta:
+                    break
+                await self._rueda(p, -2500 if subir else 2500)
+                otra = await p.evaluate(JS_NO_LEIDOS, 100000)
+                if not otra:
+                    break
+                antes = len(juntos)
+                juntos = _juntar_mensajes(juntos, otra["mensajes"], arriba=subir)
+                if otra.get("divisor"):
+                    datos.update(divisor=True, n_divisor=otra.get("n_divisor"))
+                    if subir:
+                        subir = False  # ya se vio donde empiezan: ahora hacia abajo, por si falta el final
+                        sin_novedad = 0
+                        continue
+                sin_novedad = sin_novedad + 1 if len(juntos) == antes else 0
+                if sin_novedad >= 2:
+                    break  # arriba del todo sin aviso, o abajo del todo: ya no hay mas
+            datos["mensajes"] = juntos[-max(maximo, int(datos.get("n_divisor") or 0)):]
+            log.info("[whatsapp] %s: %d mensajes nuevos leidos (aviso dice %s)", chat, len(datos["mensajes"]),
+                     datos.get("n_divisor") or "?")
             if transcribir is not None:
                 audios = [m for m in datos["mensajes"] if m["tipo"] == "nota de voz"][-max_audios:]
                 for m in audios:
                     for intento in range(3):
                         try:
-                            m["texto"] = await self._escuchar(p, m["i"], transcribir)
+                            m["texto"] = await self._escuchar(p, m["i"], transcribir, m.get("id") or "")
                             break
                         except Exception as e:
                             # WhatsApp redibuja la lista al cargar: la fila se busca otra vez y se reintenta
@@ -438,6 +483,14 @@ class WhatsApp:
                             with contextlib.suppress(Exception):
                                 await p.evaluate(JS_NO_LEIDOS, int(maximo))  # vuelve a marcar las filas
         return datos
+
+    async def _rueda(self, p, cuanto: int):
+        """Desplaza la lista de mensajes del chat abierto, como con la rueda del mouse."""
+        with contextlib.suppress(Exception):
+            caja = await p.locator("#main").bounding_box()
+            await p.mouse.move(caja["x"] + caja["width"] / 2, caja["y"] + caja["height"] / 2)
+            await p.mouse.wheel(0, cuanto)
+        await p.wait_for_timeout(900)
 
     _BOTONES = "#side button, #side [role='tab'], #side [role='button'], [role='tablist'] button, [role='tab']"
 
