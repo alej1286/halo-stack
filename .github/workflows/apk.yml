@@ -61,7 +61,9 @@ jobs:
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        run: python3 tools/parchar_android.py app
+        run: |
+          python3 tools/parchar_android.py app
+          python3 tools/poner_icono.py app android
 
       - name: Dependencias
         working-directory: app
@@ -102,6 +104,7 @@ jobs:
         run: |
           flutter create --org com.alejandro --project-name halo_stack --platforms web .
           sed -i 's#<title>.*</title>#<title>Halo Stack</title>#' web/index.html
+          python3 ../tools/poner_icono.py . web
 
       - name: Compilar web
         working-directory: app
