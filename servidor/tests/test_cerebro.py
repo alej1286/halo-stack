@@ -1002,6 +1002,10 @@ def test_memoria_se_actualiza_sola(entorno):
                                        {"id": detalle, "texto": "Nada que ver con el tema."}]})
 
     a.completar = modelo_falso
+
+    async def sin_nube(*_a, **_k):
+        return ""
+    a._completar_nube = sin_nube  # sin modelos de la nube: aprende con el local
     asyncio.run(a._aprender("ya no trabajo en Acme Logistics, ahora trabajo en Amazon de supervisor",
                             "Entendido."))
     textos = [r["texto"] for r in m.listar(50, 0, None)]
@@ -3249,3 +3253,32 @@ def test_discord_lo_nuevo_y_whatsapp_junta_todo(tmp_path, monkeypatch):
     a = [{"id": "5"}, {"id": "6"}]
     assert [m["id"] for m in _juntar_mensajes(a, [{"id": "3"}, {"id": "4"}, {"id": "5"}], True)] == ["3", "4", "5", "6"]
     assert [m["id"] for m in _juntar_mensajes(a, [{"id": "6"}, {"id": "7"}], False)] == ["5", "6", "7"]
+
+
+def test_correccion_se_aplica_antes_de_contestar(entorno, monkeypatch):
+    """"correccion: mi hijo se llama X sin acentos": se cambia en su memoria ya (no "luego"), respetando los acentos,
+    y la respuesta lleva lo que cambio."""
+    from cerebro import proveedores
+    cfg, est, c, _ = entorno
+    m, a = est.mem, est.asistente
+    rid = asyncio.run(m.agregar("El hijo del usuario se llama Mateo Pérez Gómez."))
+
+    async def falso(prov, mensajes, *args, **kw):
+        prompt = mensajes[-1]["content"]
+        if "te esta ensenando o corrigiendo" in prompt:
+            assert f"[{rid}]" in prompt
+            yield json.dumps({"editar": [{"id": rid, "texto": "El hijo del usuario se llama Mateo Perez Gomez."}],
+                              "nuevos": [], "borrar": [], "resumen": "Cambie el nombre de tu hijo a Mateo Perez Gomez"})
+        else:
+            yield "Listo, ya cambié el nombre de tu hijo a Mateo Perez Gomez."
+    monkeypatch.setattr(proveedores, "responder", falso)
+    nota = asyncio.run(a.corregir_ya("correccion mi hijo se llama Mateo Perez Gomez sin acentos", "telefono"))
+    assert "Mateo Perez Gomez" in nota and "sin decir 'segun lo que me contaste'" in nota
+    textos = [r["texto"] for r in m.listar(50, 0, None)]
+    assert "El hijo del usuario se llama Mateo Perez Gomez." in textos
+    assert not any("Pérez" in t for t in textos)
+    from cerebro.asistente import ENSENA
+    assert ENSENA.search("correccion mi hijo se llama mateo perez gomez sin acentos")
+    assert not ENSENA.search("como se llama mi hijo?") and not ENSENA.search("mi hijo se llama?")
+    assert ENSENA.search("mi hijo se llama mateo perez")
+

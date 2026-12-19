@@ -79,7 +79,9 @@ PROMPT_VERIFICAR = """{reglas}
 
 Verifica este dato que se dijo en un grupo de WhatsApp del usuario, usando SOLO los resultados de internet de
 abajo (y sabiendo que hoy es {hoy}). Prefiere fuentes oficiales (.gov, organismos, la empresa misma) y medios
-serios; no cuentan foros, redes sociales ni paginas sin autor.
+serios; no cuentan foros, redes sociales ni paginas sin autor. La fuente tiene que hablar de LO MISMO y del mismo
+lugar: el usuario vive en Miami, Florida (EE. UU.); un dato de inmigracion se comprueba con USCIS, EOIR o ICE, no con
+el tribunal de otro estado ni con casos penales. Si la fuente es de otro tema u otro lugar, "sin confirmar".
 
 Dato: {afirmacion}
 

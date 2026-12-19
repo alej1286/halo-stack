@@ -494,6 +494,13 @@ class Memoria:
                 "SELECT id, ts, origen, proveedor, pregunta, respuesta, foto, ms FROM conversaciones "
                 "WHERE ts < ? ORDER BY ts DESC LIMIT ?", (antes or time.time() + 1, limite))]
 
+    def conversaciones_desde(self, desde: float) -> list[dict]:
+        """Lo hablado desde una fecha, la mas vieja primero (para revisar como fue la comunicacion)."""
+        with self._lock:
+            return [dict(f) for f in self.db.execute(
+                "SELECT id, ts, origen, proveedor, pregunta, respuesta, ms FROM conversaciones "
+                "WHERE ts >= ? ORDER BY ts", (desde,))]
+
     def estadisticas(self) -> dict:
         with self._lock:
             r = self.db.execute("SELECT count(*), coalesce(sum(fijo),0), min(creado) FROM recuerdos").fetchone()

@@ -280,6 +280,67 @@ de casa o de plan), da el numero y el texto nuevo completo. Si no, [].
 Responde solo el JSON: {{"hechos": ["..."], "corrige": [{{"id": 0, "texto": "..."}}]}}
 """
 
+# el usuario ensena o corrige algo de su vida: se aplica en su memoria antes de contestar
+ENSENA = re.compile(r"\b(correccion|corrige|corrijo|corregir|no es asi|esta mal|en realidad|se escribe|sin acentos?|"
+                    r"con acentos?|sin tilde|con tilde|ya no|ahora (vivo|vivimos|trabajo)|recuerda que|anota que|"
+                    r"apunta que|guarda que|actualiza|cambia(lo)? a|cambio de)\b"
+                    # "mi hijo se llama X" (un dato, no la pregunta "¿como se llama mi hijo?")
+                    r"|^(?!.*\?)(?!\s*(como|cual|quien)\b).*\b(mi|mis|su|nuestro|nuestra)\s+\w+\s+se llama\s+\w+")
+
+PROMPT_CORREGIR = """El usuario te esta ensenando o corrigiendo algo de su vida. Aplicalo a su memoria.
+
+Lo que dijo: {pregunta}
+
+Recuerdos que pueden tocarse (cada uno con su numero):
+{conocidos}
+
+Reglas:
+- Respeta EXACTAMENTE como lo escribio el usuario: mayusculas, acentos o su falta, orden de los apellidos.
+  "Perez" y "Pérez" NO son lo mismo si el usuario pide uno de los dos.
+- "editar": recuerdos que quedan mal con lo que dijo, con su texto nuevo completo (cambia solo lo que corrigio).
+  Si un recuerdo es la copia de un documento (dice "segun el documento", "certificado", "pag."), no cambies lo que
+  dice el documento: agrega al final "(el usuario lo escribe X)" solo si hace falta.
+- "nuevos": datos que dijo y no estaban (frases en tercera persona: "El usuario ...", "El hijo del usuario ...").
+- "borrar": numeros de recuerdos que lo que dijo deja falsos y no se pueden corregir.
+- "resumen": una frase para el usuario con lo que cambio, en segunda persona ("Cambie el nombre de tu hijo a ...").
+  Si ya estaba exactamente asi, "resumen": "Ya lo tenia exactamente asi: ...".
+Responde SOLO JSON: {{"editar": [{{"id": 0, "texto": "..."}}], "nuevos": ["..."], "borrar": [], "resumen": "..."}}
+"""
+
+PROMPT_LIMPIAR_GRUPOS = """Recuerdos de la memoria del usuario. Varios salieron de grupos de WhatsApp o Discord donde
+cada persona cuenta SU propio caso; el usuario casi no escribe ahi, solo lee noticias y experiencias parecidas.
+Por error, algunos quedaron como si fueran del usuario ("tu corte es el...", "te informaron que tienes una cita",
+"la jueza del caso del usuario..."). Revisa cada uno con sentido comun:
+- Si sale de un grupo y habla del caso de otra persona como si fuera del usuario: reescribelo como experiencia ajena
+  ("En el grupo X, otra persona conto que su ... (experiencia ajena, no es del usuario, sin confirmar)"), o
+  "borrar" si no aporta nada.
+- Si es una noticia o regla comentada en el grupo: dejala como "Se comento en el grupo X (sin confirmar) que ...".
+- Si es algo que le pidieron o dijeron al usuario por su nombre, o NO viene de un grupo (correos, documentos, lo que
+  dijo el usuario), no lo toques.
+{recuerdos}
+Responde SOLO JSON: {{"editar": [{{"id": 0, "texto": "texto nuevo completo"}}], "borrar": [0], "nuevos": []}}
+"""
+
+PROMPT_REVISAR_CONVERSACIONES = """Revisa las conversaciones de hoy entre el usuario y su asistente buscando fallos de
+comunicacion, con sentido comun:
+1. Correcciones o datos que el usuario dio y que su memoria NO refleja (o refleja distinto, hasta en acentos).
+2. Respuestas que contradicen su memoria o inventan datos (nombres, fechas, lugares).
+3. Preguntas que el usuario repitio porque no le entendieron o no le gusto la respuesta.
+4. Cosas atribuidas al usuario que en realidad eran de otra persona (por ejemplo lo que conto alguien de un grupo).
+
+Conversaciones (la mas vieja primero):
+{conversaciones}
+
+Su memoria relacionada (cada recuerdo con su numero):
+{memoria}
+
+Responde SOLO JSON:
+{{"editar": [{{"id": 0, "texto": "texto nuevo completo"}}], "nuevos": ["..."], "borrar": [],
+  "problemas": ["una frase por problema de comunicacion encontrado y que se hizo"],
+  "aviso": "una o dos frases para el usuario solo si se corrigio algo importante en su memoria; si no, vacio"}}
+Solo cambia la memoria cuando el usuario lo dijo claramente. No inventes problemas: si todo estuvo bien, listas vacias.
+"""
+
 ESPERA_LLAMADA = "Dame un segundo. "
 
 PROMPT_ENLAZAR_LOTE = """Arma el grafo de la vida del usuario con estos recuerdos (cada uno con su numero).
@@ -340,6 +401,16 @@ agenda o archivos. Pregunto: {pregunta}
 Tu trabajo es dejar en su memoria SOLO lo duradero y util de ahi (personas y su papel, citas y fechas, plazos,
 decisiones, estados de sus tramites, pedidos que le hicieron, acuerdos), sin repetir ni contradecir lo que ya sabe.
 No guardes publicidad, boletines, noticias, ni el estado del momento que cambia solo (no leidos, saldos).
+GRUPOS DE WHATSAPP (y canales de Discord): ahi cada persona cuenta SU caso. El usuario casi no escribe: solo lee para
+saber de noticias y de experiencias parecidas a la suya. Lo que alguien cuenta de su cita, su corte, su jueza, su
+aprobacion o su tramite es de ESA persona, NUNCA del usuario: no lo guardes como dato del usuario ni le digas "tu
+corte", "tienes una cita" o "te informaron". De un grupo solo guarda, si vale la pena:
+  - lo que le pidieron o dijeron directamente al usuario por su nombre;
+  - experiencias de otros parecidas a su caso, siempre asi: "En el grupo X, otra persona conto que ... (experiencia
+    ajena, no es del usuario, sin confirmar)";
+  - noticias o cambios de reglas, como "Se comento en el grupo X (sin confirmar) que ...".
+Si algo de lo que ya sabe dice que es del usuario pero salio de un grupo y era de otra persona, corrigelo asi o
+borralo.
 
 Lo que ya sabe (cada uno con su numero):
 {conocidos}
@@ -590,6 +661,19 @@ class Asistente:
             yield {"t": "fin", "texto": respuesta, "proveedor": "celular",
                    "ms": int((time.perf_counter() - t0) * 1000)}
             return
+        ensenado = False
+        if adjunto is None and not foto and origen != "investigacion" and ENSENA.search(p_plano):
+            # "correccion: mi hijo se llama X sin acentos": se cambia en su memoria YA (con el mejor modelo) y la
+            # respuesta dice exactamente que cambio. Antes quedaba para "aprender luego" con el modelo local, que
+            # no veia diferencia entre "Pérez" y "Perez" y no cambiaba nada.
+            try:
+                cambios = await asyncio.wait_for(self.corregir_ya(pregunta, origen), 30)
+            except Exception as e:
+                log.warning("[memoria] correccion: %s", str(e)[:200])
+                cambios = None
+            if cambios is not None:
+                ensenado = True
+                adjunto = {"nombre": "Tu memoria", "origen": "memoria", "texto": cambios}
         if (adjunto is None and not foto and wa is not None and wa.conf.get("activo")
                 and (PIDE_WA.search(p_plano) or (SUS_GRUPOS.search(p_plano) and not OTRA_APP.search(p_plano)))
                 and not MANDA_WA.search(p_plano)):
@@ -830,7 +914,8 @@ class Asistente:
         self._ultima = time.monotonic()
         # se aprende mientras conversas (tambien en llamadas), en las pausas: nunca frena una respuesta.
         # Al colgar, ademas se guarda el resumen de toda la llamada.
-        if self.cfg["memoria"].get("aprender", True) and self._vale_aprender(pregunta):
+        if (self.cfg["memoria"].get("aprender", True) and self._vale_aprender(pregunta)
+                and not ensenado):
             self._pendientes.append((pregunta, respuesta))
             self._pendientes = self._pendientes[-30:]
             self.despertar()
@@ -1405,6 +1490,12 @@ class Asistente:
                 if time.time() - float(self.mem.meta("lagunas_cuando") or 0) > 86400:  # una vez al dia
                     self.mem.meta("lagunas_cuando", str(time.time()))
                     await self.investigar_lagunas()
+                if not self.mem.meta("grupos_limpios_v1"):  # una sola vez: arregla lo guardado mal de los grupos
+                    await self.limpiar_experiencias_de_grupos()
+                    self.mem.meta("grupos_limpios_v1", "1")
+                if time.time() - float(self.mem.meta("revision_cuando") or 0) > 86400:  # una vez al dia
+                    self.mem.meta("revision_cuando", str(time.time()))
+                    await self.revisar_conversaciones()
             except Exception as e:
                 log.warning("[memoria] optimizar: %s", e)
             vuelta += 1
@@ -2025,13 +2116,108 @@ class Asistente:
         self.despertar()  # enlazar lo nuevo al grafo
         return rep
 
+    async def _aplicar_ops(self, datos: dict, por_id: dict[int, str], motivo: str, limite: int = 6) -> list[str]:
+        hecho = []
+        for c in (datos.get("editar") or [])[:limite]:
+            try:
+                rid, nuevo = int(c.get("id")), str(c.get("texto", "")).strip()
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if rid in por_id and nuevo and nuevo != por_id[rid]:
+                await self.mem.editar(rid, nuevo, origen="usuario", motivo=motivo)
+                hecho.append(f"{por_id[rid]} -> {nuevo}")
+                log.info("[memoria] corregido %s: %s -> %s", rid, por_id[rid][:70], nuevo[:70])
+        for rid in (datos.get("borrar") or [])[:max(3, limite)]:
+            with contextlib.suppress(TypeError, ValueError):
+                if int(rid) in por_id and self.mem.borrar(int(rid), motivo=motivo):
+                    hecho.append(f"borrado: {por_id[int(rid)]}")
+        for n in [x for x in (datos.get("nuevos") or []) if isinstance(x, str) and x.strip()][:4]:
+            await self.mem.agregar(n.strip(), origen="usuario")
+            hecho.append(f"nuevo: {n.strip()}")
+        return hecho
+
+    async def corregir_ya(self, pregunta: str, origen: str) -> str | None:
+        """Aplica ya en su memoria lo que el usuario ensena o corrige. Devuelve la nota para la respuesta."""
+        conocidos = await self.mem.buscar(pregunta, k=12)
+        por_id = {r["id"]: r["texto"] for r in conocidos}
+        prompt = PROMPT_CORREGIR.format(pregunta=pregunta, conocidos="\n".join(
+            f"[{r['id']}] {r['texto']}" for r in conocidos) or "(nada)")
+        salida = ""
+        for nombre in self._orden_con_cuota("complejo", origen)[:4]:  # el mejor disponible (tu Claude primero)
+            _, p = self.proveedor(nombre)
+            try:
+                salida = "".join([t async for t in proveedores.responder(
+                    p, [{"role": "user", "content": prompt}], None, 700, 0.1) if isinstance(t, str)])
+                if _leer_objeto(salida):
+                    break
+            except Exception as e:
+                log.info("[memoria] %s no pudo corregir: %s", nombre, str(e)[:120])
+        datos = _leer_objeto(salida)
+        if not datos:
+            return None
+        hecho = await self._aplicar_ops(datos, por_id, "lo corrigio el usuario")
+        resumen = str(datos.get("resumen") or "").strip()
+        log.info("[memoria] ensenado: %s", "; ".join(hecho) or "sin cambios")
+        return ("[NOTA INTERNA] Ya quedo aplicado en su memoria ANTES de contestar. Cambios: "
+                + ("; ".join(hecho) if hecho else "ninguno, ya estaba asi")
+                + f". Confirmaselo en una o dos frases naturales ({resumen}), sin repetir sus palabras de "
+                "instruccion (no digas 'sin acentos' como parte del nombre) y sin decir 'segun lo que me contaste'.")
+
+    async def limpiar_experiencias_de_grupos(self) -> dict:
+        """Arregla lo que ya se guardo mal: experiencias de otras personas en grupos de WhatsApp/Discord que
+        quedaron como si fueran del usuario ("tu corte", "te informaron que tienes una cita")."""
+        with self.mem._lock:
+            filas = [dict(f) for f in self.mem.db.execute(
+                "SELECT id, texto FROM recuerdos WHERE texto LIKE '%grupo%' OR texto LIKE '%WhatsApp%' "
+                "OR texto LIKE '%Discord%' OR texto LIKE '%te informaron%' OR texto LIKE '%Te informaron%'")]
+        if not filas:
+            return {"revisados": 0, "cambios": []}
+        hecho = []
+        for k in range(0, len(filas), 40):
+            lote = filas[k:k + 40]
+            por_id = {f["id"]: f["texto"] for f in lote}
+            datos = _leer_objeto(await self._completar_nube(PROMPT_LIMPIAR_GRUPOS.format(
+                recuerdos="\n".join(f"[{i}] {t}" for i, t in por_id.items())), 2500, 120))
+            if datos:
+                hecho += await self._aplicar_ops(datos, por_id, "era experiencia de otra persona del grupo", limite=40)
+        log.info("[memoria] limpieza de grupos: %d revisados, %d cambios", len(filas), len(hecho))
+        return {"revisados": len(filas), "cambios": hecho}
+
+    async def revisar_conversaciones(self, horas: int = 24) -> dict:
+        """Una vez al dia: lee lo que hablaron y arregla lo que quedo mal (memoria sin una correccion, datos
+        inventados, preguntas repetidas). Te avisa solo si corrigio algo importante."""
+        filas = self.mem.conversaciones_desde(time.time() - horas * 3600)
+        filas = [f for f in filas if f.get("origen") not in ("aviso", "investigacion")]
+        if not filas:
+            return {}
+        texto = "\n\n".join(f"[{datetime.fromtimestamp(f['ts']).strftime('%d/%m %H:%M')}] Usuario: "
+                             f"{f['pregunta'][:500]}\nAsistente: {f['respuesta'][:700]}" for f in filas[-40:])
+        conocidos = await self.mem.buscar(" ".join(f["pregunta"] for f in filas[-20:])[:2000], k=25)
+        por_id = {r["id"]: r["texto"] for r in conocidos}
+        datos = _leer_objeto(await self._completar_nube(PROMPT_REVISAR_CONVERSACIONES.format(
+            conversaciones=texto[:24000], memoria="\n".join(f"[{i}] {t}" for i, t in por_id.items())), 1500, 120))
+        if not datos:
+            return {}
+        hecho = await self._aplicar_ops(datos, por_id, "revision diaria de conversaciones")
+        for p in datos.get("problemas") or []:
+            log.info("[revision] %s", str(p)[:300])
+        aviso = str(datos.get("aviso") or "").strip()
+        if hecho and aviso and getattr(self, "avisar", None):
+            with contextlib.suppress(Exception):
+                await self.avisar(aviso, "🔧 Revisé nuestras conversaciones")
+        log.info("[revision] %d problemas, %d cambios en la memoria", len(datos.get("problemas") or []), len(hecho))
+        return {"problemas": datos.get("problemas") or [], "cambios": hecho}
+
     async def _aprender(self, pregunta: str, respuesta: str):
         """Aprende de un intercambio: agrega lo nuevo y actualiza lo que cambio (no deja datos contradictorios)."""
         try:
             conocidos = await self.mem.buscar(pregunta, k=8)
-            salida = await self.completar(PROMPT_APRENDER.format(
+            prompt = PROMPT_APRENDER.format(
                 conocidos="\n".join(f"[{r['id']}] {r['texto']}" for r in conocidos) or "(nada)",
-                pregunta=pregunta, respuesta=respuesta[:800]), max_tokens=300, formato="json")
+                pregunta=pregunta, respuesta=respuesta[:800])
+            # primero un modelo de la nube (el local pasaba por alto correcciones finas, como acentos)
+            salida = await self._completar_nube(prompt, 400, 40) or \
+                await self.completar(prompt, max_tokens=300, formato="json")
             datos = _leer_objeto(salida)
             hechos = datos.get("hechos") if datos else leer_lista(salida)
             por_id = {r["id"]: r["texto"] for r in conocidos}
