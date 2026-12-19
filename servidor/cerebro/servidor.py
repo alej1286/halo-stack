@@ -416,6 +416,11 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         cfg.guardar()
         return {"ok": True, "cuentas": _cuentas_claude()}
 
+    @app.post("/memoria/limpiar-grupos")
+    async def memoria_limpiar_grupos():
+        """Arregla ya lo que se guardo mal de los grupos (experiencias de otros como si fueran tuyas)."""
+        return await estado.asistente.limpiar_experiencias_de_grupos()
+
     @app.get("/claude/cuentas/comprobar")
     async def claude_cuentas_comprobar():
         """Pregunta a Anthropic que cuenta es cada una (correo tapado) y su uso real."""
