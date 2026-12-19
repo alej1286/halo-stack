@@ -124,6 +124,18 @@ b.onclick = async () => {
 </script></body></html>"""
 
 
+async def _vigilar_trabas():
+    """Si algo traba el cerebro (trabajo pesado sin hilo aparte), la app deja de recibir el latido y se reconecta.
+    Se anota cuando pasa, para encontrarlo."""
+    import time as _t
+    while True:
+        antes = _t.monotonic()
+        await asyncio.sleep(1)
+        retraso = _t.monotonic() - antes - 1
+        if retraso > 2:
+            log.warning("[cerebro] se trabo %.1f s (nada respondia mientras tanto)", retraso)
+
+
 def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     cfg = estado.cfg
 
@@ -172,7 +184,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(version_app.programar(cfg, estado.avisar)),
                       asyncio.create_task(Guardian(cfg).programar()),  # si Ollama se cae, lo levanta
                       asyncio.create_task(estado.asistente.programar_archivero()),
-                      asyncio.create_task(estado.asistente.programar_optimizacion())]  # memoria siempre al dia  # tus archivos -> tu memoria
+                      asyncio.create_task(estado.asistente.programar_optimizacion()),
+                      asyncio.create_task(_vigilar_trabas())]  # memoria siempre al dia  # tus archivos -> tu memoria
             if estado.whatsapp.conf["activo"] or estado.discord.configurado:
                 # tu WhatsApp y/o tu Discord vinculados: el navegador propio arranca solo
                 tareas.append(asyncio.create_task(_whatsapp_arrancar()))
@@ -1086,7 +1099,9 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
             await sock.close(code=4401)
             return
         await sock.accept()
-        log.info("[ws] conectado %s (%d en linea)", ip, len(estado.clientes) + 1)
+        motivo = (sock.query_params.get("motivo") or "")[:80]
+        log.info("[ws] conectado %s (%d en linea)%s", ip, len(estado.clientes) + 1,
+                 f" - volvio tras: {motivo}" if motivo else "")
         envio = asyncio.Lock()
         trabajos: dict[str, asyncio.Task] = {}
         audio: dict = {}

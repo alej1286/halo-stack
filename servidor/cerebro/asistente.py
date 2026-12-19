@@ -1010,6 +1010,7 @@ class Asistente:
                 await asyncio.wait_for(leer(), espera)
             except Exception as e:
                 log.info("[documentos] %s no pudo: %s", nombre, str(e)[:120])
+                proveedores.pausar_si_toca(nombre, e)  # el trabajo de fondo no insiste con uno que esta fallando
                 continue
             texto = re.sub(r"<think>.*?</think>", "", "".join(partes), flags=re.S).strip()
             if texto:
