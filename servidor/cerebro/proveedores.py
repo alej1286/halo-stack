@@ -23,6 +23,9 @@ _NUBE = httpx.Timeout(connect=6, read=20, write=20, pool=6)
 
 
 def _plazo(p: dict) -> httpx.Timeout:
+    if p.get("motor") == "llamacpp":
+        # local en esta PC: la primera pregunta lee todo el contexto (y trae el modelo del disco); no es la nube
+        return httpx.Timeout(connect=5, read=120, write=20, pool=6)
     espera = p.get("_espera")
     return httpx.Timeout(connect=min(6, espera), read=espera, write=20, pool=6) if espera else _NUBE
 
@@ -373,6 +376,11 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
     for ronda in range(4):
         cuerpo = {"model": p["modelo"], "messages": msgs, "stream": True,
                   "max_tokens": max_tokens, "temperature": temperatura}
+        if p.get("motor") == "llamacpp":
+            # dos espacios en el motor local: 0 = tus preguntas, 1 = trabajo de fondo. Asi lo de fondo no le
+            # borra al modelo lo que ya tenia leido de tu conversacion (y tu siguiente respuesta sale al instante)
+            cuerpo["id_slot"] = int(p.get("_slot", 1))
+            cuerpo["cache_prompt"] = True
         if p.get("sin_pensar"):
             cuerpo["chat_template_kwargs"] = {"enable_thinking": False}  # Qwen local: responde sin pensar en voz alta
         if razonamiento:

@@ -290,6 +290,11 @@ class Config:
                 continue
             if p["tipo"] == "openai" and not p.get("modelo"):
                 continue
+            if p.get("motor") == "llamacpp":
+                from . import local_moe
+
+                if not local_moe.disponible():
+                    continue  # el modelo grande no esta listo (arrancando o sin RAM): contesta el de respaldo
             if p["tipo"] == "claude_code":
                 from .proveedores import claude_pro_con_sesion
 

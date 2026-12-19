@@ -27,11 +27,27 @@ from . import config
 
 log = logging.getLogger("cerebro")
 
-REPO = "unsloth/Qwen3.6-35B-A3B-GGUF"
-ARCHIVO = "Qwen3.6-35B-A3B-UD-IQ3_S.gguf"  # 13.7 GB: cabe con la RAM libre de esta PC
-ALIAS = "qwen3.6-35b-a3b"
+# modelos grandes tipo MoE que se pueden probar (los expertos en la RAM, lo demas en la tarjeta)
+MODELOS = {
+    "qwen36": {"repo": "unsloth/Qwen3.6-35B-A3B-GGUF", "archivo": "Qwen3.6-35B-A3B-UD-IQ3_S.gguf",  # 13.7 GB
+               "alias": "qwen3.6-35b-a3b", "nombre": "Local nuevo (Qwen 3.6 35B-A3B)"},
+    "gemma4": {"repo": "unsloth/gemma-4-26B-A4B-it-GGUF", "archivo": "gemma-4-26B-A4B-it-UD-IQ3_S.gguf",  # 11.3 GB
+               "alias": "gemma-4-26b-a4b", "nombre": "Local nuevo (Gemma 4 26B-A4B)"},
+}
+modelo_activo = "qwen36"
+
+
+def usar(clave: str):
+    global modelo_activo
+    if clave not in MODELOS:
+        raise ValueError(f"modelo desconocido: {clave}")
+    modelo_activo = clave
+
+
+def _info() -> dict:
+    return MODELOS[modelo_activo]
 PUERTO = 8090
-CONTEXTO = 8192
+CONTEXTO = 32768  # tus preguntas reales llevan 8-19 mil tokens (memoria, herramientas, busquedas)
 NOMBRE = "local_moe"
 
 ASSET_BIN = re.compile(r"^llama-b\d+-bin-win-cuda-12\.\d+-x64\.zip$")
@@ -41,6 +57,9 @@ estado: dict = {"fase": "nada", "detalle": "", "progreso": 0.0, "error": "", "me
                 "elegido": None, "comparacion": []}
 _proc: subprocess.Popen | None = None
 _tarea: asyncio.Task | None = None
+_listo = False  # llama-server arrancado Y calentado: recien ahi se le mandan preguntas
+RAM_MINIMA_GB = 1.5  # por debajo (dos revisiones seguidas) se pasa al modelo de respaldo para no trabar la PC
+RAM_PARA_VOLVER_GB = 8.0
 
 
 def base() -> Path:
@@ -69,7 +88,7 @@ def server_exe() -> Path | None:
 
 
 def modelo_path() -> Path:
-    return base() / ARCHIVO
+    return base() / _info()["archivo"]
 
 
 # ---------------------------------------------------------------- medidas de la PC
@@ -142,13 +161,19 @@ async def instalar():
     async with httpx.AsyncClient(headers={"User-Agent": "halo-stack"}) as c:
         if not server_exe():
             _fase("descargando", "llama.cpp")
-            r = await c.get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest", timeout=30)
+            # "latest" en ese repo no siempre es la compilacion: se busca la mas nueva que traiga la de Windows CUDA 12
+            r = await c.get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15", timeout=30)
             r.raise_for_status()
-            assets = {a["name"]: a["browser_download_url"] for a in r.json()["assets"]}
-            binario = next((n for n in assets if ASSET_BIN.match(n)), None)
-            cudart = next((n for n in assets if ASSET_CUDART.match(n)), None)
+            binario = cudart = etiqueta = None
+            for rel in r.json():
+                assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+                binario = next((n for n in assets if ASSET_BIN.match(n)), None)
+                cudart = next((n for n in assets if ASSET_CUDART.match(n)), None)
+                if binario:
+                    etiqueta = rel.get("tag_name")
+                    break
             if not binario:
-                raise RuntimeError(f"no encuentro llama.cpp CUDA 12 para Windows en {r.json().get('tag_name')}")
+                raise RuntimeError("no encuentro llama.cpp CUDA 12 para Windows en las ultimas versiones")
             carpeta = base() / "bin"
             carpeta.mkdir(exist_ok=True)
             for n in filter(None, (binario, cudart)):
@@ -157,10 +182,11 @@ async def instalar():
                 with zipfile.ZipFile(z) as zf:
                     zf.extractall(carpeta)
                 z.unlink()
-            estado["llamacpp"] = r.json().get("tag_name")
+            estado["llamacpp"] = etiqueta
         m = modelo_path()
+        REPO, ARCHIVO = _info()["repo"], _info()["archivo"]
         if not m.exists() or not (base() / (ARCHIVO + ".ok")).exists():
-            r = await c.get(f"https://huggingface.co/api/models/{REPO}/tree/main", timeout=30)
+            r = await c.get(f"https://huggingface.co/api/models/{REPO}/tree/main", timeout=30, follow_redirects=True)
             r.raise_for_status()
             info = next(x for x in r.json() if x.get("path") == ARCHIVO)
             tam, sha = info["size"], (info.get("lfs") or {}).get("oid")
@@ -191,8 +217,36 @@ async def _vaciar_ollama(url: str = "http://127.0.0.1:11434"):
         log.warning("[moe] no pude vaciar Ollama: %s", e)
 
 
+def disponible() -> bool:
+    """El modelo grande esta listo para contestar (si no, responde el de respaldo de Ollama)."""
+    return _listo and corriendo()
+
+
+def matar_sueltos() -> int:
+    """Cierra los llama-server de esta carpeta que no son el nuestro: si el cerebro se reinicio de golpe, el motor
+    anterior puede quedar vivo ocupando la tarjeta, la RAM y el puerto (y dos copias traban la PC)."""
+    import psutil
+
+    nuestro = _proc.pid if _proc and _proc.poll() is None else None
+    carpeta = str(base() / "bin").lower()
+    n = 0
+    for pr in psutil.process_iter(["pid", "name", "exe"]):
+        try:
+            if (pr.info["name"] or "").lower().startswith("llama-server") and pr.info["pid"] != nuestro and (
+                    (pr.info["exe"] or "").lower().startswith(carpeta)):
+                pr.kill()
+                pr.wait(15)
+                n += 1
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.TimeoutExpired):
+            pass
+    if n:
+        log.warning("[moe] cerre %d copia(s) suelta(s) del motor", n)
+    return n
+
+
 def parar():
-    global _proc
+    global _proc, _listo
+    _listo = False
     if _proc and _proc.poll() is None:
         _proc.terminate()
         try:
@@ -210,13 +264,16 @@ async def arrancar(n_cpu_moe: int, hilos: int = 6) -> bool:
     """llama-server con este reparto. True si quedo listo."""
     global _proc
     parar()
+    matar_sueltos()
     exe = server_exe()
     if not exe or not modelo_path().exists():
         raise RuntimeError("falta instalar llama.cpp o el modelo")
     args = [str(exe), "-m", str(modelo_path()), "--host", "127.0.0.1", "--port", str(PUERTO),
-            "--alias", ALIAS, "-ngl", "99", "--n-cpu-moe", str(n_cpu_moe), "-c", str(CONTEXTO),
-            "-t", str(hilos), "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja", "--parallel", "1",
-            "--chat-template-kwargs", '{"enable_thinking":false}']
+            "--alias", _info()["alias"], "-ngl", "99", "--n-cpu-moe", str(n_cpu_moe), "-c", str(CONTEXTO * 2),
+            "-t", str(hilos), "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja",
+            "--parallel", "2", "--cache-reuse", "256",  # espacio 0: tus preguntas; espacio 1: trabajo de fondo
+            "-b", "2048", "-ub", "2048",  # lotes grandes: leer el contexto largo va mucho mas rapido
+            "--reasoning", "off"]
     banderas = 0x08000000 if os.name == "nt" else 0
     salida = open(base() / "server.log", "wb")
     _proc = subprocess.Popen(args, stdout=salida, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -228,7 +285,8 @@ async def arrancar(n_cpu_moe: int, hilos: int = 6) -> bool:
                 return False
             try:
                 if (await c.get(f"http://127.0.0.1:{PUERTO}/health")).status_code == 200:
-                    return True
+                    await asyncio.sleep(1)
+                    return _proc.poll() is None  # que conteste el nuestro, no una copia vieja
             except Exception:
                 pass
     parar()
@@ -246,12 +304,12 @@ def capas() -> int:
 
 TEXTO_PRUEBA = ("Eres un asistente personal. Contesta en espanol, breve y preciso. " * 4 + "\n" +
                 "Notas: la persona trabaja de lunes a viernes, usa chat y correo, prefiere respuestas cortas, "
-                "verdaderas y con fuente. " * 30)
+                "verdaderas y con fuente. " * 250)  # ~5 mil tokens, como una pregunta real
 
 
 async def medir() -> dict:
     """Velocidad real: leer ~1500 tokens (como una pregunta con su memoria) y escribir 80."""
-    async with httpx.AsyncClient(timeout=180) as c:
+    async with httpx.AsyncClient(timeout=300) as c:
         r = await c.post(f"http://127.0.0.1:{PUERTO}/completion",
                          json={"prompt": TEXTO_PRUEBA + "\nPregunta: resume en tres frases quien es el usuario.\n"
                                                         "Respuesta:", "n_predict": 80, "cache_prompt": False,
@@ -270,7 +328,7 @@ async def ajustar() -> dict:
     await _vaciar_ollama()
     ok = await arrancar(99)
     n = capas()
-    candidatos = [n] + list(range(n - 4, 0, -4))
+    candidatos = [n, n - 1, n - 2] + list(range(n - 4, 0, -4))
     mejor = None
     for i, k in enumerate(candidatos):
         _fase("ajustando", f"probando {k} capas de expertos en la RAM", i / len(candidatos))
@@ -306,81 +364,190 @@ async def ajustar() -> dict:
             estado["mediciones"].append({"n_cpu_moe": mejor["n_cpu_moe"], "hilos": h, **m})
             if m["escribe_tps"] > mejor_h["escribe_tps"] * 1.05:
                 mejor_h = {**mejor_h, **m, "hilos": h}
-    estado["elegido"] = {"n_cpu_moe": mejor_h["n_cpu_moe"], "hilos": mejor_h["hilos"],
-                         "escribe_tps": mejor_h["escribe_tps"], "lee_tps": mejor_h["lee_tps"]}
+    elegido = {"n_cpu_moe": mejor_h["n_cpu_moe"], "hilos": mejor_h["hilos"],
+               "escribe_tps": mejor_h["escribe_tps"], "lee_tps": mejor_h["lee_tps"]}
+    estado.setdefault("elegidos", {})[modelo_activo] = elegido
+    if modelo_activo == "qwen36":
+        estado["elegido"] = elegido
+    estado.setdefault("mediciones_por_modelo", {})[modelo_activo] = estado["mediciones"]
     _guardar_estado()
-    return estado["elegido"]
+    return elegido
 
 
 # ---------------------------------------------------------------- comparacion por el camino real
-# preguntas genericas; las tuyas de verdad van en ~/HaloStack/llamacpp/preguntas.json (no se publican)
+# preguntas genericas; las tuyas de verdad (con lo que se espera oir) van en ~/HaloStack/llamacpp/preguntas.json,
+# que nunca se publica: [{"q": "...", "espera": ["palabra", ...], "no": ["palabra que no debe salir"]}, ...]
 PREGUNTAS = [
-    "¿Cómo se llama mi esposa?",
-    "¿Dónde vivo actualmente?",
-    "¿Cuál es mi color favorito?",
-    "Si salgo de casa a las 5:40 de la tarde y tardo 47 minutos, ¿a qué hora llego?",
-    "Dame en dos frases un consejo para dormir mejor.",
+    {"q": "¿Cuál es mi color favorito?", "espera": [], "no_inventa": True},
+    {"q": "Si salgo de casa a las 5:40 de la tarde y tardo 47 minutos, ¿a qué hora llego?", "espera": ["6:27"]},
+    {"q": "Dame en dos frases un consejo para dormir mejor.", "espera": []},
 ]
+SIN_DATO = ("no lo tengo", "no tengo registr", "no tengo ese dato", "no lo se", "no tengo informacion",
+            "no tengo claro", "no esta en", "no tengo guardad", "no me lo has dicho", "no puedo confirmar")
 
 
-def preguntas_de_prueba() -> list[str]:
+def preguntas_de_prueba() -> list[dict]:
     try:
         lista = json.loads((base() / "preguntas.json").read_text("utf-8"))
-        return [str(x) for x in lista if str(x).strip()] or PREGUNTAS
+        lista = [x if isinstance(x, dict) else {"q": str(x), "espera": []} for x in lista]
+        return [x for x in lista if str(x.get("q", "")).strip()] or PREGUNTAS
     except (OSError, ValueError):
         return PREGUNTAS
 
 
+def calificar(item: dict, respuesta: str) -> dict:
+    """Correcta si dice todo lo que se espera y nada de lo que no; 'no inventa' si dice que no lo sabe."""
+    from .asistente import plano
+
+    r = plano(respuesta or "").lower()
+    if item.get("no_inventa"):
+        ok = any(x in r for x in SIN_DATO)
+    else:
+        def esta(e):  # una palabra, o una lista de formas validas ("12/09/2021" o "12 de septiembre")
+            return any(plano(x).lower() in r for x in (e if isinstance(e, list) else [e]))
+        ok = bool(r) and all(esta(e) for e in item.get("espera", [])) and not any(
+            x in r for x in SIN_DATO if item.get("espera"))
+    ok = ok and not any(plano(n).lower() in r for n in item.get("no", []))
+    return {"correcta": ok}
+
+
 def _proveedor_moe() -> dict:
-    return {"tipo": "ollama", "motor": "llamacpp", "url": f"http://127.0.0.1:{PUERTO}/v1", "modelo": ALIAS,
-            "contexto": CONTEXTO, "nombre": "Local nuevo (Qwen 3.6 35B-A3B)", "sin_pensar": True}
+    return {"tipo": "ollama", "motor": "llamacpp", "url": f"http://127.0.0.1:{PUERTO}/v1",
+            "modelo": _info()["alias"], "contexto": CONTEXTO, "nombre": _info()["nombre"], "sin_pensar": True}
 
 
-async def _contestar(asist, pregunta: str, proveedor: str) -> dict:
+async def calentar(asist, p: dict) -> int:
+    """Lee una vez lo fijo (reglas, tus datos fijos, herramientas) en tu espacio: la primera pregunta de verdad
+    ya no espera a que el modelo lo lea ni a que salga del disco."""
+    from . import proveedores
+    from .asistente import REGLA_LOCAL
+
+    t0 = time.perf_counter()
+    msgs = await asist._contexto("hola", "telefono", herramientas=asist.herramientas is not None)
+    msgs.insert(len(msgs) - 1, {"role": "system", "content": REGLA_LOCAL})
+    with __import__("contextlib").suppress(Exception):
+        async for _ in proveedores.responder({**p, "_slot": 0}, msgs, None, 1, 0.1, herramientas=asist.herramientas):
+            pass
+    return int((time.perf_counter() - t0) * 1000)
+
+
+async def _trabajo_de_fondo(p: dict):
+    """Como en la vida real: entre pregunta y pregunta el cerebro usa el modelo local para otras cosas."""
+    from . import proveedores
+
+    texto = "Resume en una linea: " + "el proveedor confirmo la entrega del pedido para el martes. " * 60
+    with __import__("contextlib").suppress(Exception):
+        async for _ in proveedores.responder(p, [{"role": "user", "content": texto}], None, 30, 0.1):
+            pass
+
+
+async def _contestar(asist, item: dict, proveedor: str) -> dict:
     t0 = time.perf_counter()
     fin: dict = {}
+    primer = None
+    herr = []
     try:
-        async for ev in asist.responder(pregunta, None, "investigacion", proveedor=proveedor):
-            if ev.get("t") == "fin":
+        async for ev in asist.responder(item["q"], None, "investigacion", proveedor=proveedor):
+            if ev.get("t") == "delta" and primer is None and (ev.get("texto") or "").strip():
+                primer = int((time.perf_counter() - t0) * 1000)
+            elif ev.get("t") == "herramienta":
+                herr.append(ev.get("nombre"))
+            elif ev.get("t") == "fin":
                 fin = ev
     except Exception as e:
-        return {"pregunta": pregunta, "error": str(e)[:200]}
-    return {"pregunta": pregunta, "respuesta": fin.get("texto", ""), "proveedor": fin.get("proveedor"),
-            "ms": int((time.perf_counter() - t0) * 1000), "ms_primer": fin.get("ms_primer")}
+        return {"pregunta": item["q"], "error": str(e)[:200], "correcta": False}
+    texto = fin.get("texto", "")
+    return {"pregunta": item["q"], "respuesta": texto, "proveedor": fin.get("proveedor"),
+            "ms": int((time.perf_counter() - t0) * 1000), "ms_primera_palabra": primer, "herramientas": herr,
+            **calificar(item, texto)}
 
 
-async def comparar(asist, preguntas: list[str] | None = None) -> list[dict]:
-    """Mismas preguntas, mismo camino (memoria, reglas, modo estricto), dos modelos locales.
-    Origen 'investigacion': no se guarda en tu historial ni se aprende de estas pruebas."""
+def _resumen(filas: list[dict]) -> dict:
+    out = {}
+    for modelo in dict.fromkeys(x["modelo"] for x in filas):
+        f = [x for x in filas if x["modelo"] == modelo]
+        ms = sorted(x.get("ms") or 999999 for x in f)
+        pp = sorted(x.get("ms_primera_palabra") or x.get("ms") or 999999 for x in f)
+        out[modelo] = {"correctas": sum(1 for x in f if x.get("correcta")), "de": len(f),
+                       "errores": sum(1 for x in f if x.get("error")),
+                       "mediana_ms": ms[len(ms) // 2], "peor_ms": ms[-1],
+                       "mediana_primera_palabra_ms": pp[len(pp) // 2], "peor_primera_palabra_ms": pp[-1]}
+    return out
+
+
+async def _ollama_en_gpu(modelo: str) -> dict:
+    """Cuanto del modelo de Ollama quedo en la tarjeta (si parte se va a la RAM, se vuelve lento)."""
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            for m in (await c.get("http://127.0.0.1:11434/api/ps")).json().get("models", []):
+                if m.get("name", "").startswith(modelo.split(":")[0]):
+                    return {"total_mb": m["size"] // 2**20, "en_gpu_mb": m.get("size_vram", 0) // 2**20,
+                            "todo_en_gpu": m.get("size_vram", 0) >= m["size"], "contexto": m.get("context_length")}
+    except Exception as e:
+        return {"error": str(e)[:200]}
+    return {}
+
+
+# variantes: "actual" (Ollama como esta), "actual_16k" (Ollama con 16K de contexto), o una clave de MODELOS
+VARIANTES = ["actual", "actual_16k", "gemma4"]
+
+
+async def comparar(asist, preguntas: list[dict] | None = None, vueltas: int = 2,
+                   variantes: list[str] | None = None) -> list[dict]:
+    """Mismas preguntas, mismo camino (memoria, reglas, modo estricto), varias variantes, dos vueltas, con
+    trabajo de fondo entre pregunta y pregunta. Origen 'investigacion': no se guarda en tu historial ni se aprende.
+    Se mide RAM libre y VRAM durante toda la prueba (WhatsApp y Discord siguen corriendo)."""
+    from . import proveedores
+
     cfg = asist.cfg
     preguntas = preguntas or preguntas_de_prueba()
-    salida = []
+    variantes = variantes or VARIANTES
+    salida: list[dict] = []
+    medidas: dict = {}
     provs = cfg.datos["proveedores"]
     antes_pref = cfg.datos["modelo"].get("local_preferido", "local")
+    ctx_original = int(provs["local"].get("contexto", 4096))
+    estado["contexto_original"] = ctx_original
+    _guardar_estado()
     try:
-        # 1) el nuevo (Ollama fuera de la GPU para que no se peleen)
-        el = estado.get("elegido") or {}
-        await _vaciar_ollama()
-        if not corriendo() and not await arrancar(el.get("n_cpu_moe", 99), el.get("hilos", 6)):
-            raise RuntimeError("no arranco llama-server")
-        provs[NOMBRE] = _proveedor_moe()
-        cfg.datos["modelo"]["local_preferido"] = NOMBRE  # el trabajo de fondo tambien va al nuevo, no a Ollama
-        for i, q in enumerate(preguntas):
-            _fase("comparando", f"nuevo {i + 1}/{len(preguntas)}")
-            salida.append({"modelo": "nuevo", **await _contestar(asist, q, NOMBRE)})
-        # 2) el actual
+        for var in variantes:
+            if var in MODELOS:
+                usar(var)
+                el = (estado.get("elegidos") or {}).get(var) or {}
+                await _vaciar_ollama()
+                if not await arrancar(el.get("n_cpu_moe", 99), el.get("hilos", 6)):
+                    raise RuntimeError(f"no arranco llama-server con {var}")
+                provs[NOMBRE] = _proveedor_moe()
+                cfg.datos["modelo"]["local_preferido"] = NOMBRE
+                prov_nombre, prov = NOMBRE, provs[NOMBRE]
+                _fase("comparando", f"calentando {var}")
+                medidas.setdefault(var, {})["calentar_ms"] = await calentar(asist, prov)
+            else:
+                parar()
+                provs.pop(NOMBRE, None)
+                cfg.datos["modelo"]["local_preferido"] = antes_pref
+                provs["local"]["contexto"] = 16384 if var == "actual_16k" else ctx_original
+                await proveedores.precalentar(provs["local"])
+                prov_nombre, prov = "local", provs["local"]
+                medidas.setdefault(var, {})["ollama"] = await _ollama_en_gpu(provs["local"]["modelo"])
+            m = medidas[var]
+            m["ram_min_gb"], m["vram_libre_min_mb"] = 99.0, 99999
+            for v in range(vueltas):
+                for i, item in enumerate(preguntas):
+                    _fase("comparando", f"{var} vuelta {v + 1}: {i + 1}/{len(preguntas)}")
+                    salida.append({"modelo": var, "vuelta": v + 1, **await _contestar(asist, item, prov_nombre)})
+                    m["ram_min_gb"] = min(m["ram_min_gb"], ram()["libre_gb"])
+                    m["vram_libre_min_mb"] = min(m["vram_libre_min_mb"], (await vram()).get("libre", 99999))
+                    await _trabajo_de_fondo(prov)
+            if var not in MODELOS:
+                m["ollama_al_final"] = await _ollama_en_gpu(provs["local"]["modelo"])
+    finally:
         parar()
         provs.pop(NOMBRE, None)
         cfg.datos["modelo"]["local_preferido"] = antes_pref
-        from . import proveedores
-        await proveedores.precalentar(provs["local"])
-        for i, q in enumerate(preguntas):
-            _fase("comparando", f"actual {i + 1}/{len(preguntas)}")
-            salida.append({"modelo": "actual", **await _contestar(asist, q, "local")})
-    finally:
-        provs.pop(NOMBRE, None)
-        cfg.datos["modelo"]["local_preferido"] = antes_pref
+        provs["local"]["contexto"] = ctx_original
     estado["comparacion"] = salida
+    estado["resumen"] = {**_resumen(salida), "medidas": medidas}
     _guardar_estado()
     return salida
 
@@ -393,17 +560,24 @@ async def _restaurar(cfg):
     cfg.datos["proveedores"].pop(NOMBRE, None)
     if cfg.datos["modelo"].get("local_preferido") == NOMBRE:
         cfg.datos["modelo"]["local_preferido"] = "local"
+    if estado.get("contexto_original"):
+        cfg.datos["proveedores"]["local"]["contexto"] = int(estado["contexto_original"])
     with __import__("contextlib").suppress(Exception):
         await proveedores.precalentar(cfg.datos["proveedores"]["local"])
 
 
-async def prueba_completa(asist):
+async def prueba_completa(asist, solo_comparar: bool = False, variantes: list[str] | None = None):
     try:
         estado["error"] = ""
+        variantes = variantes or VARIANTES
         _fase("revisando", f"disco {disco()} ram {ram()} vram {await vram()}")
-        await instalar()
-        await ajustar()
-        await comparar(asist)
+        for var in variantes:
+            if var in MODELOS:
+                usar(var)
+                await instalar()
+                if not (solo_comparar and (estado.get("elegidos") or {}).get(var)):
+                    await ajustar()
+        await comparar(asist, variantes=variantes)
         _fase("listo", "prueba terminada; todo volvio a como estaba", 1.0)
     except Exception as e:
         estado["error"] = f"{type(e).__name__}: {e}"[:400]
@@ -413,16 +587,111 @@ async def prueba_completa(asist):
         await _restaurar(asist.cfg)
 
 
-def empezar(asist) -> bool:
+def empezar(asist, solo_comparar: bool = False, variantes: list[str] | None = None) -> bool:
     global _tarea
-    if _tarea and not _tarea.done():
-        return False
-    _tarea = asyncio.get_running_loop().create_task(prueba_completa(asist))
+    if (_tarea and not _tarea.done()) or definitivo(asist.cfg):
+        return False  # con el modelo ya puesto en uso, las pruebas no lo tocan
+    _tarea = asyncio.get_running_loop().create_task(prueba_completa(asist, solo_comparar, variantes))
     return True
+
+
+# ---------------------------------------------------------------- en uso de verdad
+def definitivo(cfg) -> dict | None:
+    p = cfg.datos["proveedores"].get(NOMBRE)
+    return p if p and p.get("definitivo") else None
+
+
+async def iniciar(asist) -> bool:
+    """Arranca el modelo grande con su ajuste y lo deja caliente. Ollama sale de la tarjeta para no pelear."""
+    global _listo
+    p = definitivo(asist.cfg)
+    if not p:
+        return False
+    usar(p.get("clave", "gemma4"))
+    await _vaciar_ollama()
+    t0 = time.perf_counter()
+    if not await arrancar(int(p.get("n_cpu_moe", 99)), int(p.get("hilos", 6))):
+        log.warning("[moe] no arranco el modelo grande; sigue el de respaldo")
+        return False
+    ms = await calentar(asist, p)
+    _listo = True
+    log.info("[moe] %s listo en %.0f s (calentado en %d ms)", p.get("nombre"), time.perf_counter() - t0, ms)
+    return True
+
+
+async def activar(asist, clave: str = "gemma4") -> dict:
+    """Pone en uso el modelo elegido en la prueba, con el 9B de Ollama de respaldo, y borra lo que no se usa."""
+    el = (estado.get("elegidos") or {}).get(clave)
+    if not el:
+        raise RuntimeError(f"{clave} no esta probado todavia")
+    usar(clave)
+    if not modelo_path().exists():
+        raise RuntimeError("falta el archivo del modelo")
+    cfg = asist.cfg
+    provs = cfg.datos["proveedores"]
+    provs[NOMBRE] = {**_proveedor_moe(), "definitivo": True, "clave": clave,
+                     "n_cpu_moe": el["n_cpu_moe"], "hilos": el["hilos"]}
+    cfg.datos["modelo"]["local_preferido"] = NOMBRE
+    borrado = {"archivos": [], "ollama": []}
+    if "rapido" in provs and provs["rapido"].get("activado") is not False:
+        provs["rapido"]["activado"] = False  # el 4B ya no se usa: el grande contesta y el 9B queda de respaldo
+        try:
+            async with httpx.AsyncClient(timeout=60) as c:
+                r = await c.request("DELETE", "http://127.0.0.1:11434/api/delete",
+                                    json={"model": provs["rapido"]["modelo"]})
+                if r.status_code < 300:
+                    borrado["ollama"].append(provs["rapido"]["modelo"])
+        except Exception as e:
+            log.warning("[moe] no pude borrar %s de Ollama: %s", provs["rapido"]["modelo"], e)
+    cfg.guardar()
+    for otra, info in MODELOS.items():  # los modelos grandes que no ganaron: fuera del disco
+        if otra == clave:
+            continue
+        for f in (base() / info["archivo"], base() / (info["archivo"] + ".ok"), base() / (info["archivo"] + ".part")):
+            if f.exists():
+                f.unlink()
+                borrado["archivos"].append(f.name)
+    estado["definitivo"] = {"clave": clave, **el, "borrado": borrado}
+    _guardar_estado()
+    await iniciar(asist)
+    return estado["definitivo"]
+
+
+async def vigilar(asist):
+    """Cada 30 s: si el modelo grande se cayo, lo levanta; si la RAM se queda sin espacio, lo apaga y contesta el
+    9B (Ollama) hasta que haya RAM de sobra otra vez. Asi la PC nunca se traba por el modelo."""
+    await asyncio.sleep(20)
+    bajas, altas, respaldo_desde = 0, 0, None
+    while True:
+        try:
+            if definitivo(asist.cfg):
+                libre = ram()["libre_gb"]
+                if respaldo_desde is None:
+                    if not corriendo():
+                        await iniciar(asist)
+                    elif libre < RAM_MINIMA_GB:
+                        bajas += 1
+                        if bajas >= 2:
+                            log.warning("[moe] RAM libre %.1f GB: apago el modelo grande y contesta el 9B", libre)
+                            parar()
+                            respaldo_desde, altas = time.monotonic(), 0
+                    else:
+                        bajas = 0
+                else:
+                    altas = altas + 1 if libre >= RAM_PARA_VOLVER_GB else 0
+                    if altas >= 6 and time.monotonic() - respaldo_desde > 600:
+                        log.info("[moe] RAM de sobra otra vez (%.1f GB): vuelve el modelo grande", libre)
+                        if await iniciar(asist):
+                            respaldo_desde, bajas = None, 0
+        except Exception as e:
+            log.warning("[moe] vigilante: %s", e)
+        await asyncio.sleep(30)
 
 
 def limpiar_al_arrancar(cfg):
     """Si el cerebro se reinicio a mitad de una prueba, no queda nada a medias en la configuracion."""
+    with __import__("contextlib").suppress(Exception):
+        matar_sueltos()  # el motor del cerebro anterior no se queda ocupando RAM y tarjeta
     if NOMBRE in cfg.datos["proveedores"] and not cfg.datos["proveedores"][NOMBRE].get("definitivo"):
         cfg.datos["proveedores"].pop(NOMBRE, None)
         if cfg.datos["modelo"].get("local_preferido") == NOMBRE:
@@ -430,6 +699,10 @@ def limpiar_al_arrancar(cfg):
         cfg.guardar()
     try:
         estado.update(json.loads((base() / "estado.json").read_text("utf-8")))
+        orig = estado.get("contexto_original")
+        if orig and int(cfg.datos["proveedores"].get("local", {}).get("contexto", orig)) != int(orig):
+            cfg.datos["proveedores"]["local"]["contexto"] = int(orig)  # una prueba cortada no deja el 16K puesto
+            cfg.guardar()
         if estado.get("fase") not in ("listo", "error", "nada"):
             estado["fase"], estado["detalle"] = "interrumpida", "el cerebro se reinicio a mitad de la prueba"
     except (OSError, ValueError):
