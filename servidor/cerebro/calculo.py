@@ -85,3 +85,80 @@ def resolver(pregunta: str) -> str | None:
         return None
     mostrado = re.sub(r"\s+", " ", expr.strip()).replace("**", "^").replace("*", "×").replace("/", "÷")
     return f"{mostrado} = {_bonito(valor)}"
+
+
+# ---------------------------------------------------------------- horas y dias: tambien los cuenta la PC
+_DIAS = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
+_DIAS_ACENTO = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+_HORA = re.compile(r"\b(?:a las |las |la )?(\d{1,2})(?::(\d{2}))?\s*(a\.?\s?m\.?|p\.?\s?m\.?|de la manana|de la tarde|"
+                   r"de la noche|del mediodia)?(?=[\s,.;]|$)")
+_DURACION = re.compile(r"(\d+(?:[.,]\d+)?|una?|media)\s*(horas?|hrs?|h|minutos?|mins?)\b(?:\s+y\s+(media|"
+                       r"(\d+)\s*minutos?))?")
+
+
+def _num(t: str) -> float:
+    return {"un": 1, "una": 1, "media": 0.5}.get(t) or float(t.replace(",", "."))
+
+
+def _decir_hora(minutos: int) -> str:
+    minutos %= 24 * 60
+    h, m = divmod(minutos, 60)
+    parte = "de la mañana" if h < 12 else ("de la tarde" if h < 19 else "de la noche")
+    return f"{h % 12 or 12}:{m:02d} {parte}"
+
+
+def tiempo(pregunta: str, hoy: int | None = None) -> str | None:
+    """'Si salgo a las 5:40 de la tarde y tardo 47 minutos, ¿a que hora llego?' -> la hora exacta.
+    'Si hoy es sabado, ¿que dia sera dentro de 10 dias?' -> el dia exacto. hoy: 0=lunes (por defecto, hoy)."""
+    p = _plano(pregunta)
+    # dia de la semana dentro de / hace N dias o semanas
+    m = re.search(r"\b(?:dentro de|en|hace|pasados?)\s+(\d+)\s+(dias?|semanas?)\b", p)
+    if m and re.search(r"\b(que dia|dia de la semana|cae|caera|sera|fue|era)\b", p):
+        n = int(m.group(1)) * (7 if m.group(2).startswith("semana") else 1)
+        n = -n if "hace" in m.group(0) else n
+        base = re.search(r"\bhoy es (" + "|".join(_DIAS) + r")\b", p)
+        if base:
+            d0 = _DIAS.index(base.group(1))
+        elif hoy is not None:
+            d0 = hoy
+        else:
+            from datetime import datetime
+            d0 = datetime.now().weekday()
+        destino = _DIAS_ACENTO[(d0 + n) % 7]
+        cuando = f"dentro de {abs(n)} días" if n >= 0 else f"hace {abs(n)} días"
+        return f"{_DIAS_ACENTO[d0]} y {cuando}: {destino}"
+    # hora + duracion
+    if not re.search(r"\b(a que hora|que hora|cuando)\b", p):
+        return None
+    durs = list(_DURACION.finditer(p))
+    if not durs:
+        return None
+    horas = [h for h in _HORA.finditer(p) if not any(d.start() <= h.start() < d.end() for d in durs)]
+    horas = [h for h in horas if h.group(2) or h.group(3) or re.search(r"\blas? $", p[:h.start() + 4][-8:])
+             or "a las" in p[max(0, h.start() - 6):h.start() + 6]]
+    if not horas:
+        return None
+    h0 = horas[0]
+    h, mi = int(h0.group(1)), int(h0.group(2) or 0)
+    if h > 23 or mi > 59:
+        return None
+    sufijo = (h0.group(3) or "").replace(" ", "").replace(".", "")
+    if sufijo in ("pm", "delatarde", "delanoche") and h < 12:
+        h += 12
+    elif sufijo in ("am", "delamanana") and h == 12:
+        h = 0
+    total = 0.0
+    for d in durs:
+        v = _num(d.group(1))
+        mins = v * 60 if d.group(2).startswith("h") else v
+        if d.group(3) == "media":
+            mins += 30
+        elif d.group(4):
+            mins += int(d.group(4))
+        total += mins
+    if not total:
+        return None
+    menos = re.search(r"\b(antes|menos|tengo que salir)\b", p) and not re.search(r"\b(llego|llegare|termino)\b", p)
+    resultado = h * 60 + mi + (-total if menos else total)
+    signo = "-" if menos else "+"
+    return f"{_decir_hora(h * 60 + mi)} {signo} {int(total)} minutos = {_decir_hora(int(resultado))}"

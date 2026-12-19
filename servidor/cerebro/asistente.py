@@ -522,6 +522,9 @@ log = logging.getLogger("cerebro")
 
 # El modelo local (9B) como respaldo en preguntas de datos: solo lo escrito, corto, y revisado antes de decirlo
 LOCAL_ESTRICTO = {"personal", "google", "actual", "resumen", "complejo", "pesado", "normal"}
+# fin de frase: punto, ! o ? seguido de espacio, sin cortar abreviaturas (Dra. M. EE. UU. Apt. St.) ni numeros
+FIN_DE_FRASE = re.compile(r"(?<!\b[A-ZÁÉÍÓÚÑ])(?<!\b[A-Z][a-z])(?<!\b[A-Z][a-z]{2})(?<!\bUU)(?<!\bEE)(?<!\b\d)"
+                          r"[.!?]+[\"')]*\s+(?=[A-ZÁÉÍÓÚÑ¿¡\"(\d])")
 NO_LO_TENGO = "No lo tengo claro ahora mismo; déjame revisarlo bien y te confirmo."
 REGLA_LOCAL = ("REGLA ESTRICTA PARA ESTA RESPUESTA: responde SOLO con datos que aparezcan escritos arriba "
                "(su memoria, sus documentos, sus correos o los resultados de internet). No supongas ni completes "
@@ -530,9 +533,15 @@ REGLA_LOCAL = ("REGLA ESTRICTA PARA ESTA RESPUESTA: responde SOLO con datos que 
                "por un nombre. Contesta solo lo que pregunto: no agregues fechas, direcciones ni otros datos que no pidio.")
 
 
+# no son nombres inventados: titulos y lugares que cualquiera escribe con mayuscula
+NO_SON_NOMBRES = {"dr", "dra", "sr", "sra", "srta", "lic", "ing", "estados", "unidos"}
+MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+         "noviembre", "diciembre"]
+
+
 def nombres_sin_respaldo(texto: str, contexto: str) -> list[str]:
     """Palabras con mayuscula a mitad de frase (nombres de personas, lugares, empresas) que no aparecen en ningun
-    lado del contexto: senal de que el modelo las invento."""
+    lado del contexto: senal de que el modelo las invento. Tambien fechas que no estan en el contexto."""
     def norm(t):
         return plano(t).lower()
     ctx = norm(contexto)
@@ -542,8 +551,44 @@ def nombres_sin_respaldo(texto: str, contexto: str) -> list[str]:
         if not antes or antes[-1] in ".!?¿¡:\n\"(":
             continue  # empieza una frase: no es senal de nombre
         palabra = m.group(1)
+        if norm(palabra) in NO_SON_NOMBRES:
+            continue
         if not re.search(rf"\b{re.escape(norm(palabra))}\b", ctx):
             raros.append(palabra)
+    return raros + fechas_sin_respaldo(texto, ctx)
+
+
+def _formas_de_fecha(d: int, m: int, y: int) -> list[str]:
+    mes = MESES[m - 1]
+    formas = [f"{d} de {mes} de {y}", f"{d} de {mes} del {y}", f"{y}-{m:02d}-{d:02d}"]
+    for a, b in ((d, m), (m, d)):  # dia/mes o mes/dia (documentos de EE. UU.)
+        for fa in (str(a), f"{a:02d}"):
+            for fb in (str(b), f"{b:02d}"):
+                formas += [f"{fa}/{fb}/{y}", f"{fa}-{fb}-{y}"]
+    return formas
+
+
+def fechas_sin_respaldo(texto: str, ctx: str) -> list[str]:
+    """Fechas completas (dia, mes y ano) de la respuesta que no estan escritas de ninguna forma en el contexto:
+    un modelo pequeno a veces cambia un dia ("03/12/2021" se vuelve "11 de diciembre de 2021")."""
+    t = plano(texto).lower()
+    raros = []
+    hallado = []
+    for m in re.finditer(r"\b(\d{1,2}) de (" + "|".join(MESES) + r") (?:de |del )?(\d{4})\b", t):
+        hallado.append((m.group(0), int(m.group(1)), MESES.index(m.group(2)) + 1, int(m.group(3))))
+    for m in re.finditer(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", t):
+        a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if a <= 12:
+            hallado.append((m.group(0), b if b <= 31 else a, a, y))  # el texto ya trae los dos ordenes abajo
+        elif b <= 12:
+            hallado.append((m.group(0), a, b, y))
+    for crudo, d, mes, y in hallado:
+        if not (1 <= d <= 31 and 1 <= mes <= 12):
+            continue
+        if crudo in ctx:
+            continue
+        if not any(f in ctx for f in _formas_de_fecha(d, mes, y)):
+            raros.append(crudo)
     return raros
 
 
@@ -874,7 +919,7 @@ class Asistente:
         # informacion actual (precios, clima, noticias, resultados...): se busca ANTES de responder,
         # asi cualquier modelo contesta con datos reales y no de memoria
         web = None
-        cuenta = None if foto else calculo.resolver(pregunta)  # cuentas: las hace la PC, sin internet
+        cuenta = None if foto else (calculo.resolver(pregunta) or calculo.tiempo(pregunta))  # cuentas, horas y dias: los hace la PC
         if (self.herramientas is not None and not foto and not sobre_ti and not cuenta and not adjunto
                 and not formato
                 and self._verificar_en_internet(pregunta)
@@ -1813,6 +1858,9 @@ class Asistente:
             siguientes = [selector.local_preferido(activos, m.get("local_preferido", "local")) or locales[0]]
         actual, prov = nombre, p
         reintentado: set[str] = set()
+        def _tuyo(x):  # el motor local guarda tu conversacion en su propio espacio (no se la pisa el fondo)
+            return {**x, "_slot": 0} if x.get("motor") == "llamacpp" else x
+        prov = _tuyo(prov)
         # primera palabra de un modelo en la nube: si no llega en pocos segundos se pasa al siguiente
         # (Gemini gratis a veces se queda pensando 20 s); en llamada aun menos, para que la voz no se calle
         en_llamada = getattr(self, "_ultimo_origen", "") == "llamada"
@@ -1866,29 +1914,53 @@ class Asistente:
                     raise
                 log.warning("[asistente] %s fallo (%s); pruebo %s", actual, e, siguientes[0])
             actual = siguientes.pop(0)
-            prov = activos[actual]
+            prov = _tuyo(activos[actual])
             yield {"t": "respaldo", "nombre": actual}
 
     async def _local_estricto(self, prov, mensajes, foto, herr):
-        """El modelo local contesta solo con lo escrito en su contexto; la respuesta se revisa entera antes de
-        decirla: si nombra a alguien o algo que no aparece en ningun lado, se cambia por "no lo tengo claro"."""
+        """El modelo local contesta solo con lo escrito en su contexto. Cada frase se revisa ANTES de decirla
+        (asi la primera sale en cuanto esta lista, sin esperar la respuesta entera): si nombra a alguien, algo o
+        una fecha que no aparece en ningun lado, esa frase no se dice y ahi se para."""
         msgs = [dict(x) for x in mensajes]
         msgs.insert(len(msgs) - 1, {"role": "system", "content": REGLA_LOCAL})
-        partes = []
-        async for trozo in proveedores.responder(prov, msgs, foto, min(self._tokens(), 300), 0.1,
-                                                 herramientas=herr):
-            if isinstance(trozo, str):
-                partes.append(trozo)
-            else:
-                yield trozo  # avisos de herramientas: pasan al momento
-        texto = "".join(partes).strip()
         contexto = " ".join(str(x.get("content") or "") for x in mensajes)
-        raros = nombres_sin_respaldo(texto, contexto)
-        if raros:
-            log.warning("[asistente] local nombro algo que no esta en su contexto (%s): no se dice",
-                        ", ".join(raros[:5]))
-            texto = NO_LO_TENGO
-        yield texto or NO_LO_TENGO
+        buf, dicho = "", []
+
+        def revisar(frase: str) -> bool:
+            raros = nombres_sin_respaldo(frase, contexto)
+            if raros:
+                log.warning("[asistente] local nombro algo que no esta en su contexto (%s): no se dice",
+                            ", ".join(raros[:5]))
+            return not raros
+
+        gen = proveedores.responder(prov, msgs, foto, min(self._tokens(), 300), 0.1, herramientas=herr)
+        try:
+            async for trozo in gen:
+                if not isinstance(trozo, str):
+                    yield trozo  # avisos de herramientas: pasan al momento
+                    continue
+                buf += trozo
+                while (m := FIN_DE_FRASE.search(buf)):
+                    frase, buf = buf[:m.end()], buf[m.end():]
+                    if not frase.strip():
+                        continue
+                    if not revisar(frase):
+                        yield (" " if dicho else "") + (NO_LO_TENGO if not dicho else
+                                                         "Lo demás no lo tengo confirmado.")
+                        return
+                    dicho.append(frase)
+                    yield frase
+        finally:
+            await gen.aclose()
+        if buf.strip():
+            if revisar(buf):
+                dicho.append(buf)
+                yield buf
+            else:
+                yield (" Lo demás no lo tengo confirmado." if dicho else NO_LO_TENGO)
+                return
+        if not "".join(dicho).strip():
+            yield NO_LO_TENGO
 
     def _verificar_en_internet(self, pregunta: str) -> bool:
         """Hechos del mundo se verifican en internet antes de responder (precision antes que rapidez).

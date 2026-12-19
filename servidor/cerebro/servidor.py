@@ -188,7 +188,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(Guardian(cfg).programar()),  # si Ollama se cae, lo levanta
                       asyncio.create_task(estado.asistente.programar_archivero()),
                       asyncio.create_task(estado.asistente.programar_optimizacion()),
-                      asyncio.create_task(_vigilar_trabas())]  # memoria siempre al dia  # tus archivos -> tu memoria
+                      asyncio.create_task(_vigilar_trabas()),
+                      asyncio.create_task(local_moe.vigilar(estado.asistente))]  # modelo local grande: arranca y se cuida solo
             if estado.whatsapp.conf["activo"] or estado.discord.configurado:
                 # tu WhatsApp y/o tu Discord vinculados: el navegador propio arranca solo
                 tareas.append(asyncio.create_task(_whatsapp_arrancar()))
@@ -520,14 +521,21 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             return {"error": (err or out).decode("utf-8", "replace")[:500]}
 
     @app.post("/local/moe/probar")
-    async def moe_probar():
+    async def moe_probar(solo_comparar: bool = False, variantes: str = ""):
         """Prueba el modelo local nuevo AL LADO del actual: instala, ajusta a esta PC, compara y deja todo
         como estaba. Se sigue con GET /local/moe."""
-        return {"empezo": local_moe.empezar(estado.asistente), **local_moe.estado}
+        return {"empezo": local_moe.empezar(estado.asistente, solo_comparar,
+                                                  [v for v in variantes.split(",") if v.strip()] or None), **local_moe.estado}
+
+    @app.post("/local/moe/activar")
+    async def moe_activar(modelo: str = "gemma4"):
+        """Pone en uso el modelo grande ya probado (con el 9B de respaldo) y borra lo que no se usa."""
+        return await local_moe.activar(estado.asistente, modelo)
 
     @app.get("/local/moe")
     async def moe_estado():
-        return {**local_moe.estado, "corriendo": local_moe.corriendo(), "vram": await local_moe.vram(),
+        return {**local_moe.estado, "corriendo": local_moe.corriendo(), "disponible": local_moe.disponible(),
+                "vram": await local_moe.vram(),
                 "ram": local_moe.ram(), "disco": local_moe.disco()}
 
     @app.get("/claude/cuentas/comprobar")
