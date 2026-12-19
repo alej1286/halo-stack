@@ -27,6 +27,7 @@ from . import asistente as asistente_mod
 from . import documentos, mantenimiento, proveedores, version_app
 from .asistente import Asistente
 from .guardian import Guardian
+from . import local_moe
 from .google_cuenta import CuentaGoogle, ErrorGoogle
 from .habla import Frases, Habla
 from .herramientas import Herramientas
@@ -161,6 +162,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             # tu Claude Pro recibe las herramientas de Halo por MCP (llama de vuelta a este servidor)
             proveedores.MCP_HALO = {"url": f"http://127.0.0.1:{int(cfg['servidor'].get('puerto', 8765))}",
                                     "token": cfg["servidor"]["token"], "carpeta": str(cfg.carpeta)}
+            with contextlib.suppress(Exception):
+                local_moe.limpiar_al_arrancar(cfg)  # una prueba cortada a mitad no deja nada raro
             async def calentar():
                 try:
                     voz = asyncio.create_task(estado.habla.precargar())  # proceso aparte: arranca en paralelo
@@ -190,6 +193,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 # tu WhatsApp y/o tu Discord vinculados: el navegador propio arranca solo
                 tareas.append(asyncio.create_task(_whatsapp_arrancar()))
         yield
+        local_moe.parar()
         for t in tareas:
             t.cancel()
         with contextlib.suppress(Exception):
@@ -514,6 +518,17 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             return json.loads(out.decode("utf-8", "replace"))
         except ValueError:
             return {"error": (err or out).decode("utf-8", "replace")[:500]}
+
+    @app.post("/local/moe/probar")
+    async def moe_probar():
+        """Prueba el modelo local nuevo AL LADO del actual: instala, ajusta a esta PC, compara y deja todo
+        como estaba. Se sigue con GET /local/moe."""
+        return {"empezo": local_moe.empezar(estado.asistente), **local_moe.estado}
+
+    @app.get("/local/moe")
+    async def moe_estado():
+        return {**local_moe.estado, "corriendo": local_moe.corriendo(), "vram": await local_moe.vram(),
+                "ram": local_moe.ram(), "disco": local_moe.disco()}
 
     @app.get("/claude/cuentas/comprobar")
     async def claude_cuentas_comprobar():
