@@ -85,25 +85,39 @@ class Conexion extends ChangeNotifier {
     iniciar();
   }
 
+  String _motivo = '';
+
   Future<void> _conectar() async {
     _reintento?.cancel();
     estado = EstadoConexion.conectando;
     notifyListeners();
     final base = Uri.parse(ajustes.servidor);
     final uri = base.replace(
-        scheme: base.scheme == 'https' ? 'wss' : 'ws', path: '/ws', queryParameters: {'token': ajustes.token});
+        scheme: base.scheme == 'https' ? 'wss' : 'ws',
+        path: '/ws',
+        // por que se reconecto (la PC lo anota): para encontrar cortes de conexion
+        queryParameters: {'token': ajustes.token, if (_motivo.isNotEmpty) 'motivo': _motivo});
+    _motivo = '';
     try {
       final canal = WebSocketChannel.connect(uri);
       await canal.ready.timeout(const Duration(seconds: 8));
       _canal = canal;
-      _sub = canal.stream.listen(_recibir, onDone: _caido, onError: (_) => _caido(), cancelOnError: true);
+      _sub = canal.stream.listen(_recibir, onDone: () {
+        _motivo = 'cerrada${canal.closeCode != null ? ' ${canal.closeCode}' : ''}';
+        _caido();
+      }, onError: (e) {
+        _motivo = 'error ${e.toString().split('\n').first}';
+        _caido();
+      }, cancelOnError: true);
       _intentos = 0;
       error = null;
       _ultimoRecibido = DateTime.now();
       _latido?.cancel();
       _latido = Timer.periodic(const Duration(seconds: 10), (_) {
-        if (DateTime.now().difference(_ultimoRecibido) > const Duration(seconds: 25)) {
-          _forzarReconexion(); // la PC no contesta ni el latido: conexion muerta
+        // 45 s sin nada (ni el latido): la conexion esta muerta. Con menos, un salto de Tailscale en el
+        // celular cortaba la conexion a cada rato sin necesidad
+        if (DateTime.now().difference(_ultimoRecibido) > const Duration(seconds: 45)) {
+          _forzarReconexion('latido'); // la PC no contesta ni el latido: conexion muerta
           return;
         }
         _enviar({'t': 'ping', 'id': 'latido'});
@@ -135,7 +149,8 @@ class Conexion extends ChangeNotifier {
     _reintento = Timer(Duration(seconds: espera), _conectar);
   }
 
-  void _forzarReconexion() {
+  void _forzarReconexion([String motivo = '']) {
+    if (motivo.isNotEmpty) _motivo = motivo;
     if (estado == EstadoConexion.sinConfigurar || estado == EstadoConexion.conectando) return;
     _intentos = 0;
     _caido();
@@ -151,10 +166,14 @@ class Conexion extends ChangeNotifier {
       }
       return;
     }
-    final antes = _ultimoRecibido;
-    _enviar({'t': 'ping', 'id': 'latido'});
-    await Future.delayed(const Duration(seconds: 3));
-    if (_ultimoRecibido == antes && estado == EstadoConexion.conectado) _forzarReconexion();
+    // dos intentos de 4 s: por Tailscale en el celular a veces el primero tarda
+    for (var i = 0; i < 2; i++) {
+      final antes = _ultimoRecibido;
+      _enviar({'t': 'ping', 'id': 'latido'});
+      await Future.delayed(const Duration(seconds: 4));
+      if (_ultimoRecibido != antes || estado != EstadoConexion.conectado) return;
+    }
+    _forzarReconexion('al volver a la app');
   }
 
   /// Cada pregunta tiene un vigia: si en 12 s no llega nada, la conexion se da por muerta y se reenvia
@@ -170,7 +189,7 @@ class Conexion extends ChangeNotifier {
           _falla(id, 'No pude llegar a tu PC. Revisa que Tailscale este encendido en el celular.');
           return;
         }
-        _forzarReconexion();
+        _forzarReconexion('pregunta sin respuesta');
         _vigilarPedido(id, espera: const Duration(seconds: 15));
       } else {
         _falla(id, 'Tu PC dejo de responder. Vuelve a preguntar.');

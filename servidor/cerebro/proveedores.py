@@ -43,6 +43,15 @@ def pausar_si_toca(nombre: str, error: Exception) -> float:
         n = float(m.group(1)) * {"ms": 0.001, "s": 1, "m": 60}[m.group(2).lower()]
         _PAUSA[nombre] = time.monotonic() + max(5.0, min(n + 2, 600))
         return max(5.0, min(n + 2, 600))
+    if " 429" in t and __import__("re").search(r"per ?day|perday|daily", t, __import__("re").I):
+        # cupo del DIA agotado (Gemini gratis): no vuelve hasta la medianoche del Pacifico; probarlo antes es perder
+        # tiempo en cada pregunta
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        ahora_pt = _dt.now(_tz(_td(hours=-8)))  # hora del Pacifico (sin depender de tzdata en Windows)
+        manana = (ahora_pt + _td(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+        segundos = max(600.0, (manana - ahora_pt).total_seconds())
+        _PAUSA[nombre] = time.monotonic() + segundos
+        return segundos
     segundos = 600 if (" 429" in t or "quota" in t.lower() or "rate limit" in t.lower()) else \
         180 if (" 503" in t or " 502" in t or " 500" in t or "overloaded" in t.lower() or "demand" in t.lower()) else \
         60 if isinstance(error, httpx.TimeoutException) or "timed out" in t.lower() or "timeout" in t.lower() else 0

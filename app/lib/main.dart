@@ -143,17 +143,43 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   }
 
   /// La PC avisa sola (correo importante, buenos dias): notificacion + mensaje en pantalla.
+  // avisos que llegan casi juntos se muestran en UN solo mensaje (con "Ignorar todo"), nunca en cola
+  final List<Map<String, dynamic>> _pendientesAviso = [];
+  Timer? _juntarAvisos;
+  DateTime _ultimaRevision = DateTime.now();
+
+  static bool _deMemoria(String titulo) =>
+      RegExp(r'memoria|recuerdo|🧩', caseSensitive: false).hasMatch(titulo);
+
   void _aviso(Map<String, dynamic> d) {
     final titulo = d['titulo'] as String? ?? 'Aviso';
     final texto = d['texto'] as String? ?? '';
-    // notificacion propia con sonido; si la app es vieja o no hay permiso, la notificacion fija de Halo
-    unawaited(widget.s.telefono.notificar(titulo, texto).then((ok) {
-      if (!ok) SegundoPlano.avisar(titulo, texto.split('\n').first);
-    }));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('$titulo\n${texto.split('\n').first}', maxLines: 3, overflow: TextOverflow.ellipsis),
-      duration: const Duration(seconds: 6),
+    // lo de tu memoria (se ordeno, se completo) no suena en el telefono: queda en su bitacora
+    if (!_deMemoria(titulo)) {
+      // notificacion propia con sonido; si la app es vieja o no hay permiso, la notificacion fija de Halo
+      unawaited(widget.s.telefono.notificar(titulo, texto).then((ok) {
+        if (!ok) SegundoPlano.avisar(titulo, texto.split('\n').first);
+      }));
+    }
+    _pendientesAviso.add(d);
+    _juntarAvisos?.cancel();
+    _juntarAvisos = Timer(const Duration(milliseconds: 1500), _mostrarAvisos);
+  }
+
+  void _mostrarAvisos() {
+    if (!mounted || _pendientesAviso.isEmpty) return;
+    final lista = List<Map<String, dynamic>>.from(_pendientesAviso);
+    _pendientesAviso.clear();
+    final m = ScaffoldMessenger.of(context);
+    m.clearSnackBars(); // nada en cola: el mensaje nuevo reemplaza al anterior
+    final uno = lista.length == 1;
+    final texto = uno
+        ? '${lista.first['titulo'] ?? 'Aviso'}\n${(lista.first['texto'] as String? ?? '').split('\n').first}'
+        : '${lista.length} avisos: ${lista.map((x) => x['titulo'] ?? 'Aviso').take(3).join(' · ')}';
+    m.showSnackBar(SnackBar(
+      content: Text(texto, maxLines: 3, overflow: TextOverflow.ellipsis),
+      duration: const Duration(seconds: 5),
+      showCloseIcon: true, // la X: ignorar todo
       action: SnackBarAction(label: 'Ver', onPressed: () => setState(() => _pestana = 0)),
     ));
   }
@@ -163,6 +189,12 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState estado) {
     if (estado == AppLifecycleState.resumed) {
       unawaited(widget.s.conexion.comprobar());
+      // al volver a la app se mira si hay version nueva (cada 10 min como mucho): sale arriba para instalarla
+      if (!kIsWeb && DateTime.now().difference(_ultimaRevision).inMinutes >= 10 &&
+          widget.s.conexion.estado == EstadoConexion.conectado) {
+        _ultimaRevision = DateTime.now();
+        unawaited(widget.s.actualizador.revisar(widget.s.conexion, instalarSola: widget.s.ajustes.actualizarSola));
+      }
       if (widget.s.conexion.estado == EstadoConexion.conectado) unawaited(_cambiosDeMemoria());
     }
   }
@@ -171,6 +203,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _avisos?.cancel();
+    _juntarAvisos?.cancel();
     _sync?.cancel();
     _acciones?.cancel();
     _notificaciones?.cancel();
@@ -193,8 +226,10 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
       final c = r['creados'] as int? ?? 0, a = r['actualizados'] as int? ?? 0, b = r['borrados'] as int? ?? 0;
       await widget.s.ajustes.setBitacoraVista(hasta);
       if (desde == 0 || c + a + b == 0 || !mounted) return; // la primera vez solo marca desde cuando
+      ScaffoldMessenger.of(context).clearSnackBars();
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        duration: const Duration(seconds: 10),
+        duration: const Duration(seconds: 5),
+        showCloseIcon: true,
         content: Text('Tu memoria desde la ultima vez: $c nuevos, $a actualizados, $b borrados'),
         action: SnackBarAction(
           label: 'Ver',

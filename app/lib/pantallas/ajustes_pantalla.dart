@@ -611,6 +611,40 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     final conectado = _c.estado == EstadoConexion.conectado;
     final titulo = Theme.of(context).textTheme.titleMedium;
     return ListView(padding: const EdgeInsets.all(12), children: [
+      if (!kIsWeb) ...[
+        Text('Version de la app', style: titulo),
+        Card(
+          child: Column(children: [
+            ListTile(
+              leading: Icon(Icons.system_update_outlined,
+                  color: widget.s.actualizador.disponible != null ? Colors.amber : null),
+              title: Text(widget.s.actualizador.disponible != null
+                  ? 'Instalar la version ${widget.s.actualizador.disponible}'
+                  : 'Actualizar ahora'),
+              subtitle: Text(widget.s.actualizador.instalada > 0
+                  ? 'Tienes la version ${widget.s.actualizador.instalada}'
+                  : 'Busca e instala la ultima version'),
+              enabled: conectado,
+              onTap: () async {
+                final hay = await widget.s.actualizador
+                    .revisar(_c, instalarSola: true, avisarSiNoHay: true);
+                if (!hay) _aviso(widget.s.actualizador.mensaje ?? 'Ya tienes la ultima version');
+                if (mounted) setState(() {});
+              },
+            ),
+            SwitchListTile(
+              title: const Text('Actualizar sola'),
+              subtitle: const Text('Instala la version nueva apenas tu PC la tenga'),
+              value: a.actualizarSola,
+              onChanged: (v) async {
+                await a.setActualizarSola(v);
+                if (mounted) setState(() {});
+              },
+            ),
+          ]),
+        ),
+        const SizedBox(height: 12),
+      ],
       Text('Tu PC', style: titulo),
       Card(
         child: Column(children: [
@@ -774,34 +808,6 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         Text('Celular (mensajes, llamadas, Waze)', style: titulo),
         CelularTarjeta(widget.s),
         const SizedBox(height: 12),
-        Text('Actualizaciones', style: titulo),
-        Card(
-          child: Column(children: [
-            SwitchListTile(
-              title: const Text('Actualizar sola'),
-              subtitle: const Text('Instala la version nueva apenas tu PC la tenga'),
-              value: a.actualizarSola,
-              onChanged: (v) async {
-                await a.setActualizarSola(v);
-                if (mounted) setState(() {});
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.system_update_outlined),
-              title: const Text('Actualizar ahora'),
-              subtitle: Text(widget.s.actualizador.instalada > 0
-                  ? 'Tienes la version ${widget.s.actualizador.instalada}'
-                  : 'Busca e instala la ultima version'),
-              enabled: conectado,
-              onTap: () async {
-                final hay = await widget.s.actualizador
-                    .revisar(_c, instalarSola: true, avisarSiNoHay: true);
-                if (!hay) _aviso(widget.s.actualizador.mensaje ?? 'Ya tienes la ultima version');
-                if (mounted) setState(() {});
-              },
-            ),
-          ]),
-        ),
         const SizedBox(height: 12),
       ],
       Text('Voz', style: titulo),
