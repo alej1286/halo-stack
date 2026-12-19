@@ -2302,6 +2302,9 @@ class Asistente:
                 "SELECT id, texto, origen, confianza FROM recuerdos WHERE fijo=0 AND (usado >= ? OR creado >= ?) "
                 "ORDER BY id", (desde, desde))]
         extra = "\n".join(f"{n}. {r}" for n, r in enumerate(self.cfg["memoria"].get("reglas_usuario") or [], 8))
+        quien = "\n".join(f"- {f}" for f in self.mem.fijos()[:12])
+        if quien:  # el auditor sabe quien es el usuario (no confunde su nombre con "otra persona")
+            extra += "\nQuien es el usuario (datos fijos):\n" + quien
         informe = {"revisados": len(filas), "editados": [], "borrados": [], "por_confirmar": 0, "problemas": []}
         for k in range(0, len(filas), 35):
             lote = filas[k:k + 35]
@@ -2331,11 +2334,21 @@ class Asistente:
                     if rid in por_id and nuevo and nuevo != por_id[rid] and \
                             await self.mem.editar(rid, nuevo, origen="auto", motivo=f"auditoria: regla {c.get('regla')}"):
                         informe["editados"].append(f"[regla {c.get('regla')}] {por_id[rid]} -> {nuevo}")
+            origen_de = {f["id"]: f["origen"] for f in lote}
             for c in (d.get("borrar") or [])[:35]:
                 with contextlib.suppress(TypeError, ValueError, AttributeError):
                     rid = int(c.get("id") if isinstance(c, dict) else c)
                     regla = c.get("regla") if isinstance(c, dict) else "?"
-                    if rid in por_id and self.mem.borrar(rid, motivo=f"auditoria: regla {regla}"):
+                    if rid not in por_id:
+                        continue
+                    # lo de tus documentos, correos o lo que dijiste tu solo se borra si su contenido (fechas,
+                    # numeros, nombres) sigue en otro recuerdo: un error del auditor no puede hacerte perder datos
+                    if origen_de.get(rid) in ("archivo", "fuente", "usuario") and not self._tiene_respaldo(
+                            por_id[rid], excepto=rid):
+                        informe["problemas"].append(f"no se borro {rid} (regla {regla}): su contenido no esta en "
+                                                    "ningun otro recuerdo")
+                        continue
+                    if self.mem.borrar(rid, motivo=f"auditoria: regla {regla}"):
                         informe["borrados"].append(f"[regla {regla}] {por_id[rid]}")
             ids = [int(x) for x in (d.get("por_confirmar") or []) if str(x).isdigit() and int(x) in por_id]
             if ids:
@@ -2356,6 +2369,34 @@ class Asistente:
         log.info("[auditoria] %d revisados, %d corregidos, %d borrados, %d por confirmar", informe["revisados"],
                  len(informe["editados"]), len(informe["borrados"]), informe["por_confirmar"])
         return informe
+
+    def _tiene_respaldo(self, texto: str, excepto: int) -> bool:
+        """Si lo importante de un recuerdo (numeros, fechas y palabras clave) esta en otro recuerdo."""
+        numeros = set(re.findall(r"\d+", texto))
+        claves = _clave(texto) - numeros
+        with self.mem._lock:
+            otros = [f[0] for f in self.mem.db.execute("SELECT texto FROM recuerdos WHERE id<>?", (excepto,))]
+        for o in otros:
+            nums_o, clave_o = set(re.findall(r"\d+", o)), _clave(o)
+            if numeros <= nums_o and len(claves & clave_o) >= max(3, int(len(claves) * 0.6)):
+                return True
+        return False
+
+    async def deshacer_borrados_dudosos(self, desde: float) -> list[str]:
+        """Devuelve a tu memoria lo que una auditoria borro de tus documentos/correos sin que su contenido quedara
+        en otro recuerdo."""
+        with self.mem._lock:
+            filas = [dict(f) for f in self.mem.db.execute(
+                "SELECT antes, origen, motivo FROM bitacora WHERE accion='borrado' AND ts >= ? AND motivo LIKE "
+                "'auditoria%'", (desde,))]
+        vueltos = []
+        for f in filas:
+            if f["origen"] in ("archivo", "fuente", "usuario") and f["antes"] and not self._tiene_respaldo(
+                    f["antes"], excepto=-1):
+                if await self.mem.agregar(f["antes"], origen=f["origen"]) is not None:
+                    vueltos.append(f["antes"])
+        log.info("[auditoria] %d recuerdos devueltos (se habian borrado sin respaldo)", len(vueltos))
+        return vueltos
 
     async def revisar_conversaciones(self, horas: int = 24) -> dict:
         """Una vez al dia: lee lo que hablaron y arregla lo que quedo mal (memoria sin una correccion, datos

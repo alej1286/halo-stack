@@ -437,6 +437,10 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         estado._auditando = asyncio.create_task(estado.asistente.auditar_memoria(todo=todo, buen_modelo=True))
         return {"ok": True}
 
+    @app.post("/memoria/deshacer-borrados")
+    async def memoria_deshacer(desde: float = 0):
+        return {"devueltos": await estado.asistente.deshacer_borrados_dudosos(desde)}
+
     @app.post("/memoria/reglas")
     async def memoria_regla_nueva(datos: dict = Body(...)):
         regla = " ".join(str(datos.get("regla") or "").split())
