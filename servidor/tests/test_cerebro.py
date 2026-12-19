@@ -1471,6 +1471,7 @@ def test_asistente_proactivo_correo_y_adjuntos(entorno, monkeypatch):
     monkeypatch.setattr(type(est.google), "conectada", property(lambda self: True))
     est.asistente.completar = completar
     p = est.proactivo
+    monkeypatch.setattr(type(p), "en_horas_tranquilas", lambda self, ahora=None: False)  # la prueba no depende de la hora
     bandeja["messages"] = [{"id": "viejo"}]
     assert aio.run(p.revisar_correo()) == []  # primera vez: solo marca lo que ya habia
     bandeja["messages"] = [{"id": "m2"}, {"id": "m1"}, {"id": "viejo"}]
@@ -2826,12 +2827,10 @@ def test_grupos_del_dia_al_instante(tmp_path, monkeypatch):
         assert "reunion el viernes" in r and "Grupo: Trabajo" in r and "[nota de voz] llevo la comida" in r
         assert "Luis" not in r  # sin quien dijo que
         assert "No hay nada nuevo sin leer" in r
-        # fuera de llamada, con algo ya guardado hoy: tambien al instante, y lo nuevo de fondo
+        # fuera de llamada (te lo pidio en el chat): lee ya lo nuevo, nada de "solo vi la vista previa"
         wa.sin_leer[0]["sin_leer"] = 1
-        t0 = t.perf_counter()
         r = await dia.al_dia()
-        assert t.perf_counter() - t0 < 0.2 and "reunion el viernes" in r and "Padres del cole (1 sin leer)" in r
-        await dia._fondo
+        assert "reunion el viernes" in r and "sin abrir" not in r and "mañana no hay clases" in r
         assert wa.abiertos[-1] == "Padres del cole"
         # si la lista no contesta (WhatsApp ocupado), igual responde con lo guardado
         async def colgado():

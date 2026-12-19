@@ -427,10 +427,16 @@ class WhatsApp:
             if transcribir is not None:
                 audios = [m for m in datos["mensajes"] if m["tipo"] == "nota de voz"][-max_audios:]
                 for m in audios:
-                    try:
-                        m["texto"] = await self._escuchar(p, m["i"], transcribir)
-                    except Exception as e:
-                        log.info("[whatsapp] nota de voz en %s: %s", chat, str(e)[:200])
+                    for intento in range(3):
+                        try:
+                            m["texto"] = await self._escuchar(p, m["i"], transcribir)
+                            break
+                        except Exception as e:
+                            # WhatsApp redibuja la lista al cargar: la fila se busca otra vez y se reintenta
+                            log.info("[whatsapp] nota de voz en %s (intento %d): %s", chat, intento + 1, str(e)[:160])
+                            await p.wait_for_timeout(700)
+                            with contextlib.suppress(Exception):
+                                await p.evaluate(JS_NO_LEIDOS, int(maximo))  # vuelve a marcar las filas
         return datos
 
     _BOTONES = "#side button, #side [role='tab'], #side [role='button'], [role='tablist'] button, [role='tab']"
@@ -606,9 +612,14 @@ class GruposDelDia:
     async def al_dia(self, transcribir=None, rapido: bool = False, segundos: int = 60) -> str:
         """El contexto para contestar. rapido (en llamada): no abre grupos; usa lo guardado y la vista previa de
         la lista (~2 s) y abre lo nuevo de fondo para la siguiente pregunta."""
+        import time
         d = self._hoy()
-        if d.get("resumen") or d.get("nuevos"):
-            rapido = True  # ya hay algo de hoy: se contesta al instante y lo nuevo se lee de fondo
+        inicio = time.monotonic()
+        if self._fondo is not None and not self._fondo.done() and not rapido:
+            # ya se esta leyendo de fondo: se espera a que termine (no se contesta con vistas previas)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(asyncio.shield(self._fondo), segundos)
+            d = self._hoy()
         ocupado = self._fondo is not None and not self._fondo.done()
         lista = []
         if not ocupado:
@@ -623,7 +634,8 @@ class GruposDelDia:
             hay = d.get("resumen") or d.get("nuevos") or lista
             return self._componer(d, lista) if hay else ""
         if lista:
-            grupos = await self.wa.grupos_no_leidos(transcribir, max_grupos=6, segundos=segundos, lista=lista)
+            resta = max(20, segundos - int(time.monotonic() - inicio))
+            grupos = await self.wa.grupos_no_leidos(transcribir, max_grupos=8, segundos=resta, lista=lista)
             self._agregar(grupos)
             d = self._hoy()
             sin_abrir = [c for c in lista if c["nombre"] not in {g["chat"] for g in grupos}]
