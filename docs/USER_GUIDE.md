@@ -201,3 +201,18 @@ Group chats often mention news, rules, deadlines or prices. Halo picks out only 
 ## Disconnected WhatsApp or Discord
 
 If WhatsApp or Discord gets logged out of the assistant, you get an alert. To link it again, open `http://127.0.0.1:8765/whatsapp` (or `/discord`) on the PC and scan the code.
+
+## Reliable memory
+
+- **Every fact has a source and a confidence level.** "Confirmed" means you said it, it came from one of your documents, or it came from a direct email or chat. "To confirm" means it came from a group or the system inferred it. Answers say where a fact comes from, and anything "to confirm" is never presented as certain.
+- **Your rules run before anything is saved.** The built-in rules are:
+  - What someone else tells in a group is never yours.
+  - No gossip.
+  - No passwords, card numbers or Social Security numbers.
+  - Names are kept exactly as you write them.
+
+  Anything that breaks a rule is held back with the reason. You can rescue it if it is valid.
+- **Add your own rules.** Write "regla: ..." in the chat, or use Memory > Reliability > Add. Adding a rule re-checks the whole memory against it.
+- **Audit.** Once a day the system checks new facts against your rules and fixes what breaks them, and it saves a report. Memory > Reliability shows confirmed, to-confirm, corrected and held-back counts, plus the last report.
+- **Corrections.** When you correct something ("corrección: ..."), the change is made before the answer, and the answer tells you exactly what changed.
+- **Instant answers.** Fixed facts (your name, your child's or your spouse's name) are answered straight from memory, without a model.

@@ -416,6 +416,70 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         cfg.guardar()
         return {"ok": True, "cuentas": _cuentas_claude()}
 
+    # ------------------------------------------------------------------ fiabilidad de la memoria
+    def _ultima_auditoria() -> dict:
+        try:
+            return json.loads((cfg.carpeta / "auditorias" / "ultima.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    @app.get("/memoria/salud")
+    async def memoria_salud():
+        """Cuanto esta confirmado, por confirmar, corregido y en cuarentena; la ultima auditoria y tus reglas."""
+        return {"salud": estado.mem.salud(), "auditoria": _ultima_auditoria(),
+                "auditando": bool(getattr(estado, "_auditando", None) and not estado._auditando.done()),
+                "reglas": cfg["memoria"].get("reglas_usuario") or [], "cuarentena": estado.mem.cuarentena(50)}
+
+    @app.post("/memoria/auditar")
+    async def memoria_auditar(todo: bool = True):
+        if getattr(estado, "_auditando", None) and not estado._auditando.done():
+            return {"ok": True, "ya": True}
+        estado._auditando = asyncio.create_task(estado.asistente.auditar_memoria(todo=todo, buen_modelo=True))
+        return {"ok": True}
+
+    @app.post("/memoria/reglas")
+    async def memoria_regla_nueva(datos: dict = Body(...)):
+        regla = " ".join(str(datos.get("regla") or "").split())
+        if len(regla) < 5:
+            raise HTTPException(400, "escribe la regla")
+        lista = cfg["memoria"].setdefault("reglas_usuario", [])
+        if regla not in lista:
+            lista.append(regla)
+            cfg.guardar()
+        if not (getattr(estado, "_auditando", None) and not estado._auditando.done()):
+            estado._auditando = asyncio.create_task(estado.asistente.auditar_memoria(todo=True, buen_modelo=True))
+        return {"ok": True, "reglas": lista}
+
+    @app.delete("/memoria/reglas/{n}")
+    async def memoria_regla_quitar(n: int):
+        lista = cfg["memoria"].setdefault("reglas_usuario", [])
+        if 0 <= n < len(lista):
+            lista.pop(n)
+            cfg.guardar()
+        return {"ok": True, "reglas": lista}
+
+    @app.post("/memorias/{id_}/confirmar")
+    async def memoria_confirmar(id_: int):
+        with estado.mem._lock:
+            n = estado.mem.db.execute("UPDATE recuerdos SET confianza='confirmado', origen='usuario' WHERE id=?",
+                                      (id_,)).rowcount
+        return {"ok": bool(n)}
+
+    @app.post("/memoria/cuarentena/{id_}/rescatar")
+    async def memoria_rescatar(id_: int):
+        """Lo que una regla no dejo guardar y tu dices que si vale: entra como dicho por ti."""
+        with estado.mem._lock:
+            f = estado.mem.db.execute("SELECT texto FROM cuarentena WHERE id=?", (id_,)).fetchone()
+            if f:
+                estado.mem.db.execute("DELETE FROM cuarentena WHERE id=?", (id_,))
+        if not f:
+            raise HTTPException(404, "no existe")
+        with estado.mem._lock:  # se guarda sin pasar otra vez por la regla que lo detuvo: lo decides tu
+            estado.mem.db.execute(
+                "INSERT INTO recuerdos (creado, usado, texto, tipo, origen, confianza) VALUES (?,?,?,?,?,?)",
+                (time.time(), time.time(), f[0], "hecho", "usuario", "confirmado"))
+        return {"ok": True}
+
     @app.post("/memoria/limpiar-grupos")
     async def memoria_limpiar_grupos():
         """Arregla ya lo que se guardo mal de los grupos (experiencias de otros como si fueran tuyas)."""

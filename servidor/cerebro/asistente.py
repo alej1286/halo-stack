@@ -280,6 +280,13 @@ de casa o de plan), da el numero y el texto nuevo completo. Si no, [].
 Responde solo el JSON: {{"hechos": ["..."], "corrige": [{{"id": 0, "texto": "..."}}]}}
 """
 
+NUEVA_REGLA = re.compile(r"^\s*(nueva regla|regla nueva|regla|agrega (una|esta) regla|anade (una|esta) regla)\b[\s:,.-]*")
+# "¿como se llama mi hijo?", "mi esposa se llama?", "¿como me llamo?"
+PREGUNTA_NOMBRE = re.compile(r"^\s*(como|cual es el nombre de|cual es)?\s*(se llama )?(mi|el nombre de mi) "
+                             r"(hijo|hija|esposa|esposo|mama|madre|papa|padre)( se llama)?\s*\??\s*$"
+                             r"|^\s*como se llama mi (hijo|hija|esposa|esposo|mama|madre|papa|padre)\s*\??\s*$")
+PREGUNTA_MI_NOMBRE = re.compile(r"^\s*(como me llamo|cual es mi nombre( completo)?)\s*\??\s*$")
+
 # el usuario ensena o corrige algo de su vida: se aplica en su memoria antes de contestar
 ENSENA = re.compile(r"\b(correccion|corrige|corrijo|corregir|no es asi|esta mal|en realidad|se escribe|sin acentos?|"
                     r"con acentos?|sin tilde|con tilde|ya no|ahora (vivo|vivimos|trabajo)|recuerda que|anota que|"
@@ -319,6 +326,28 @@ Por error, algunos quedaron como si fueran del usuario ("tu corte es el...", "te
   dijo el usuario), no lo toques.
 {recuerdos}
 Responde SOLO JSON: {{"editar": [{{"id": 0, "texto": "texto nuevo completo"}}], "borrar": [0], "nuevos": []}}
+"""
+
+PROMPT_AUDITAR = """Eres el auditor de la memoria personal del usuario. Revisa cada recuerdo contra sus reglas y
+corrige SOLO lo que claramente las rompe. Si un recuerdo esta bien, no lo toques.
+
+Reglas del usuario:
+1. Lo que cuenta otra persona en un grupo de WhatsApp o Discord es de esa persona, nunca del usuario. Si quedo como
+   del usuario, reescribelo como experiencia ajena ("En el grupo X, otra persona conto que ... (sin confirmar)") o
+   borralo si no aporta.
+2. Nada de chismes, publicidad, saludos, cadenas ni datos sin valor para su vida: borrar.
+3. Datos del momento que ya caducaron (no leidos, "ya llego", saldos de un dia, "hoy hay...") : borrar.
+4. Sin repetidos: si dos dicen lo mismo, borra el que tenga menos detalle.
+5. Si dos se contradicen, el mas reciente o el que dijo el usuario manda; corrige o borra el otro.
+6. Nunca cambies nombres, fechas, numeros de caso ni montos si no hay otro recuerdo que lo demuestre.
+7. Lo que no esta confirmado (de grupos, deducido) va en "por_confirmar".
+{extra}
+
+Recuerdos (numero, de donde sale, texto):
+{recuerdos}
+
+Responde SOLO JSON: {{"editar": [{{"id": 0, "texto": "texto nuevo completo", "regla": 1}}],
+ "borrar": [{{"id": 0, "regla": 2}}], "por_confirmar": [0], "problemas": ["frase corta por problema hallado"]}}
 """
 
 PROMPT_REVISAR_CONVERSACIONES = """Revisa las conversaciones de hoy entre el usuario y su asistente buscando fallos de
@@ -662,6 +691,33 @@ class Asistente:
                    "ms": int((time.perf_counter() - t0) * 1000)}
             return
         ensenado = False
+        if adjunto is None and not foto and origen != "investigacion":
+            # nueva regla para tu memoria ("regla: ..."): se guarda y se revisa toda la memoria con ella
+            m_regla = NUEVA_REGLA.match(p_plano)
+            if m_regla:
+                regla = pregunta[m_regla.end():].strip(" :,.-") or pregunta
+                lista = self.cfg["memoria"].setdefault("reglas_usuario", [])
+                if regla not in lista:
+                    lista.append(regla)
+                    self.cfg.guardar()
+                t = asyncio.create_task(self.auditar_memoria(todo=True, buen_modelo=True))
+                self._tareas.add(t)
+                t.add_done_callback(self._tareas.discard)
+                respuesta = (f"Listo, agregué la regla: \"{regla}\". Ya estoy revisando toda tu memoria con ella; "
+                             "lo que la rompa se corrige y te dejo el informe en Memoria > Salud.")
+                self.mem.guardar_intercambio(pregunta, respuesta, origen, "reglas", None, 0)
+                yield {"t": "delta", "texto": respuesta}
+                yield {"t": "fin", "texto": respuesta, "proveedor": "reglas",
+                       "ms": int((time.perf_counter() - t0) * 1000)}
+                return
+            # datos fijos (como se llama tu hijo, tu esposa, tu): al instante, de tu memoria, sin modelo
+            rapido = self.dato_fijo(p_plano)
+            if rapido:
+                self.mem.guardar_intercambio(pregunta, rapido, origen, "memoria", None, 0)
+                yield {"t": "delta", "texto": rapido}
+                yield {"t": "fin", "texto": rapido, "proveedor": "memoria",
+                       "ms": int((time.perf_counter() - t0) * 1000)}
+                return
         if adjunto is None and not foto and origen != "investigacion" and ENSENA.search(p_plano):
             # "correccion: mi hijo se llama X sin acentos": se cambia en su memoria YA (con el mejor modelo) y la
             # respuesta dice exactamente que cambio. Antes quedaba para "aprender luego" con el modelo local, que
@@ -882,6 +938,17 @@ class Asistente:
             yield {"t": "delta", "texto": cola}
         respuesta = "".join(partes).strip() or (
             "Perdona, se me fue la idea. ¿Me lo repites?")
+        # revision de fiabilidad: en preguntas de tu vida contestadas con tu memoria, un nombre que no esta en
+        # ningun lado de lo que se le dio al modelo se marca (no se da por seguro algo inventado)
+        if (tipo == "personal" and not getattr(self.herramientas, "registro", None)
+                and getattr(self, "_ultimo_contexto", "")):
+            raros = nombres_sin_respaldo(respuesta, self._ultimo_contexto + " " + pregunta)
+            if raros:
+                log.warning("[fiabilidad] la respuesta nombro algo que no esta en su memoria: %s", ", ".join(raros))
+                nota = f"\n\n(Ojo: no tengo confirmado {', '.join(dict.fromkeys(raros))}.)"
+                partes.append(nota)
+                respuesta += nota
+                yield {"t": "delta", "texto": nota}
         archivos = []
         if formato and len(respuesta) > 40:
             tipo_doc = "PDF" if formato == "pdf" else "Word"
@@ -1490,6 +1557,10 @@ class Asistente:
                 if time.time() - float(self.mem.meta("lagunas_cuando") or 0) > 86400:  # una vez al dia
                     self.mem.meta("lagunas_cuando", str(time.time()))
                     await self.investigar_lagunas()
+                if not self.mem.meta("auditoria_cuando"):  # la primera vez: toda la memoria, con el mejor modelo
+                    await self.auditar_memoria(todo=True, buen_modelo=True)
+                elif time.time() - float(self.mem.meta("auditoria_cuando") or 0) > 86400:  # luego, lo nuevo cada dia
+                    await self.auditar_memoria()
                 if not self.mem.meta("grupos_limpios_v1"):  # una sola vez: arregla lo guardado mal de los grupos
                     await self.limpiar_experiencias_de_grupos()
                     self.mem.meta("grupos_limpios_v1", "1")
@@ -1886,9 +1957,15 @@ class Asistente:
         contexto = f"Ahora: {DIAS[ahora.weekday()]} {ahora:%d/%m/%Y %H:%M}."
         recuerdos = [r for r in recuerdos if not r.get("fijo")]  # ya estan en el mensaje fijo
         if recuerdos:
-            contexto += "\nLo que sabes del usuario:\n" + "\n".join(
-                f"- {r['texto']}" + (f" ({datetime.fromtimestamp(r['creado']):%d/%m/%Y})" if r["tipo"] == "diario" else "")
-                for r in recuerdos)
+            # cada dato con de donde sale y si esta confirmado: el modelo lo dice asi y no da por seguro lo dudoso
+            from . import reglas as _reglas
+            conf = self.mem.confianza_de([r["id"] for r in recuerdos if r.get("id")])
+            contexto += ("\nLo que sabes del usuario (entre corchetes: si esta confirmado y de donde sale; lo POR "
+                         "CONFIRMAR dilo como 'se comento' o 'no esta confirmado', nunca como hecho):\n" + "\n".join(
+                f"- {_reglas.etiqueta(*conf.get(r.get('id'), (r.get('origen', ''), 'confirmado')), r['texto'])} "
+                f"{r['texto']}"
+                + (f" ({datetime.fromtimestamp(r['creado']):%d/%m/%Y})" if r["tipo"] == "diario" else "")
+                for r in recuerdos))
         if hechos:  # del grafo: relaciones exactas (Tu = el usuario)
             contexto += "\nRelaciones que conoces (Tu = el usuario):\n" + "\n".join(f"- {h}" for h in hechos[:10])
         if cuenta:
@@ -1981,6 +2058,7 @@ class Asistente:
                          "Solo el documento, sin comentarios antes ni despues. El sistema lo convierte en "
                          f"{nombre_f} y lo adjunta en el chat: no digas que no puedes crear archivos.")
         mensajes.append({"role": "user", "content": f"[contexto]\n{contexto}\n[/contexto]\n\n{pregunta}"})
+        self._ultimo_contexto = " ".join(str(m.get("content") or "") for m in mensajes)  # para revisar la respuesta
         return mensajes
 
     async def completar(self, prompt: str, max_tokens: int = 400, formato: str | None = None) -> str:
@@ -2116,6 +2194,36 @@ class Asistente:
         self.despertar()  # enlazar lo nuevo al grafo
         return rep
 
+    def dato_fijo(self, p: str) -> str | None:
+        """Respuestas al instante para datos fijos, sacadas tal cual de tu memoria (no del modelo ni del grafo).
+        Si hay dos versiones distintas, no contesta rapido: decide el modelo con todo el contexto."""
+        p = p.replace("¿", "").strip()
+        m = PREGUNTA_NOMBRE.match(p)
+        if m:
+            rol = next(g for g in m.groups()[3:] if g)
+            patron = rf"\b(el|la) {rol} del usuario se llama ([^.,;(]+?)(?=\s+y\s|\s*[.,;(]|$)"
+            como = {"hijo": "Tu hijo se llama", "hija": "Tu hija se llama", "esposa": "Tu esposa se llama",
+                    "esposo": "Tu esposo se llama", "mama": "Tu mamá se llama", "madre": "Tu mamá se llama",
+                    "papa": "Tu papá se llama", "padre": "Tu papá se llama"}[rol]
+        elif PREGUNTA_MI_NOMBRE.match(p):
+            patron, como = r"\bel usuario se llama ([^.,;(]+?)(?=\s+y\s|\s*[.,;(]|$)", "Te llamas"
+        else:
+            return None
+        with self.mem._lock:
+            filas = [dict(f) for f in self.mem.db.execute(
+                "SELECT texto, origen, confianza FROM recuerdos WHERE texto LIKE '%se llama%' ORDER BY usado DESC")]
+        nombres = []
+        for f in filas:
+            r = re.search(patron, f["texto"], re.I)
+            if r and f["confianza"] == "confirmado":
+                nombres.append((r.groups()[-1].strip(), f["origen"]))
+        distintos = {n for n, _ in nombres}
+        if len(distintos) != 1:
+            return None
+        nombre, origen = nombres[0]
+        de = "me lo dijiste tú" if origen == "usuario" else "según tu memoria"
+        return f"{como} {nombre} ({de})."
+
     async def _aplicar_ops(self, datos: dict, por_id: dict[int, str], motivo: str, limite: int = 6) -> list[str]:
         hecho = []
         for c in (datos.get("editar") or [])[:limite]:
@@ -2182,6 +2290,72 @@ class Asistente:
                 hecho += await self._aplicar_ops(datos, por_id, "era experiencia de otra persona del grupo", limite=40)
         log.info("[memoria] limpieza de grupos: %d revisados, %d cambios", len(filas), len(hecho))
         return {"revisados": len(filas), "cambios": hecho}
+
+    async def auditar_memoria(self, todo: bool = False, buen_modelo: bool = False) -> dict:
+        """Revisa la memoria contra tus reglas y corrige lo que las rompe. todo=True: toda la memoria (la primera vez
+        o cuando agregas una regla); si no, solo lo nuevo o cambiado desde la ultima auditoria. Deja un informe."""
+        from . import reglas as _reglas
+        desde = 0.0 if todo else float(self.mem.meta("auditoria_cuando") or 0)
+        inicio = time.time()
+        with self.mem._lock:
+            filas = [dict(f) for f in self.mem.db.execute(
+                "SELECT id, texto, origen, confianza FROM recuerdos WHERE fijo=0 AND (usado >= ? OR creado >= ?) "
+                "ORDER BY id", (desde, desde))]
+        extra = "\n".join(f"{n}. {r}" for n, r in enumerate(self.cfg["memoria"].get("reglas_usuario") or [], 8))
+        informe = {"revisados": len(filas), "editados": [], "borrados": [], "por_confirmar": 0, "problemas": []}
+        for k in range(0, len(filas), 35):
+            lote = filas[k:k + 35]
+            por_id = {f["id"]: f["texto"] for f in lote}
+            prompt = PROMPT_AUDITAR.format(extra=extra, recuerdos="\n".join(
+                f"[{f['id']}] ({_reglas.etiqueta(f['origen'], f['confianza'], f['texto'])}) {f['texto']}" for f in lote))
+            salida = ""
+            if buen_modelo:  # la auditoria completa con el mejor modelo disponible
+                for nombre in self._orden_con_cuota("complejo", "telefono")[:3]:
+                    _, p = self.proveedor(nombre)
+                    try:
+                        salida = "".join([t async for t in proveedores.responder(
+                            p, [{"role": "user", "content": prompt}], None, 3000, 0.1) if isinstance(t, str)])
+                        if _leer_objeto(salida):
+                            break
+                    except Exception as e:
+                        log.info("[auditoria] %s no pudo: %s", nombre, str(e)[:120])
+            else:
+                salida = await self._completar_nube(prompt, 3000, 120)
+            d = _leer_objeto(salida)
+            if not d:
+                informe["problemas"].append(f"no se pudo revisar el lote {k // 35 + 1} (ningun modelo respondio)")
+                continue
+            for c in (d.get("editar") or [])[:35]:
+                with contextlib.suppress(TypeError, ValueError, AttributeError):
+                    rid, nuevo = int(c.get("id")), str(c.get("texto", "")).strip()
+                    if rid in por_id and nuevo and nuevo != por_id[rid] and \
+                            await self.mem.editar(rid, nuevo, origen="auto", motivo=f"auditoria: regla {c.get('regla')}"):
+                        informe["editados"].append(f"[regla {c.get('regla')}] {por_id[rid]} -> {nuevo}")
+            for c in (d.get("borrar") or [])[:35]:
+                with contextlib.suppress(TypeError, ValueError, AttributeError):
+                    rid = int(c.get("id") if isinstance(c, dict) else c)
+                    regla = c.get("regla") if isinstance(c, dict) else "?"
+                    if rid in por_id and self.mem.borrar(rid, motivo=f"auditoria: regla {regla}"):
+                        informe["borrados"].append(f"[regla {regla}] {por_id[rid]}")
+            ids = [int(x) for x in (d.get("por_confirmar") or []) if str(x).isdigit() and int(x) in por_id]
+            if ids:
+                with self.mem._lock:
+                    self.mem.db.execute(f"UPDATE recuerdos SET confianza='por_confirmar' WHERE id IN "
+                                        f"({','.join('?' * len(ids))})", ids)
+                informe["por_confirmar"] += len(ids)
+            informe["problemas"] += [str(x)[:300] for x in (d.get("problemas") or [])][:20]
+        self.mem.meta("auditoria_cuando", str(inicio))
+        informe["salud"] = self.mem.salud()
+        informe["cuando"] = datetime.now().strftime("%d/%m/%Y %H:%M")
+        with contextlib.suppress(OSError):
+            carpeta = self.mem.carpeta / "auditorias"
+            carpeta.mkdir(exist_ok=True)
+            (carpeta / f"auditoria-{datetime.now():%Y%m%d-%H%M}.json").write_text(
+                json.dumps(informe, ensure_ascii=False, indent=1), encoding="utf-8")
+            (carpeta / "ultima.json").write_text(json.dumps(informe, ensure_ascii=False, indent=1), encoding="utf-8")
+        log.info("[auditoria] %d revisados, %d corregidos, %d borrados, %d por confirmar", informe["revisados"],
+                 len(informe["editados"]), len(informe["borrados"]), informe["por_confirmar"])
+        return informe
 
     async def revisar_conversaciones(self, horas: int = 24) -> dict:
         """Una vez al dia: lee lo que hablaron y arregla lo que quedo mal (memoria sin una correccion, datos

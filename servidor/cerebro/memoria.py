@@ -150,6 +150,12 @@ class Memoria:
         if nueva:
             self.db.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self.db.executescript(ESQUEMA)
+        # de donde sale cada dato y cuanto confiar en el (y lo que tus reglas no dejaron guardar)
+        cols = {f[1] for f in self.db.execute("PRAGMA table_info(recuerdos)")}
+        if "confianza" not in cols:
+            self.db.execute("ALTER TABLE recuerdos ADD COLUMN confianza TEXT NOT NULL DEFAULT 'confirmado'")
+        self.db.execute("CREATE TABLE IF NOT EXISTS cuarentena (id INTEGER PRIMARY KEY, ts REAL NOT NULL, "
+                        "texto TEXT NOT NULL, origen TEXT, motivo TEXT)")
         try:
             self.db.executescript(FTS)
             self.fts = True
@@ -203,9 +209,12 @@ class Memoria:
 
     # ------------------------------------------------------------ recuerdos
     async def agregar(self, texto: str, origen: str = "auto", tipo: str = "hecho", fijo: bool = False) -> int | None:
-        texto = " ".join(texto.split()).strip()
-        if not texto:
+        from . import reglas
+        revisado, confianza, motivo = reglas.revisar(texto, origen)
+        if revisado is None:
+            self.a_cuarentena(texto, origen, motivo)
             return None
+        texto = revisado
         ahora = time.time()
         m = await self.emb.vectores([texto])
         with self._lock:
@@ -215,6 +224,12 @@ class Memoria:
                 igual = next((f for f in self.db.execute(
                     "SELECT id, texto FROM recuerdos WHERE length(texto)=?", (len(texto),))
                     if _plano(f["texto"]) == plano), None)
+                if igual and origen == "usuario" and igual["texto"] != texto:
+                    # el usuario lo escribe distinto (acentos, mayusculas): manda como lo escribe el
+                    self.db.execute("UPDATE recuerdos SET texto=?, origen='usuario', confianza='confirmado', "
+                                    "usado=?, peso=peso+1 WHERE id=?", (texto, ahora, igual["id"]))
+                    self._motivo(igual["id"], "actualizado", "el usuario lo escribe asi")
+                    return igual["id"]
             if igual:
                 self.db.execute("UPDATE recuerdos SET peso=peso+1, usado=?, fijo=max(fijo, ?) WHERE id=?",
                                 (ahora, int(fijo), igual["id"]))
@@ -246,8 +261,9 @@ class Memoria:
                         return pid
                     # parecido pero con un detalle distinto: se guarda aparte para no perderlo
             cur = self.db.execute(
-                "INSERT INTO recuerdos (creado, usado, texto, tipo, origen, fijo, modelo_vec, vec) VALUES (?,?,?,?,?,?,?,?)",
-                (ahora, ahora, texto, tipo, origen, int(fijo), self.emb.nombre if vec8 else None, vec8))
+                "INSERT INTO recuerdos (creado, usado, texto, tipo, origen, fijo, modelo_vec, vec, confianza) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (ahora, ahora, texto, tipo, origen, int(fijo), self.emb.nombre if vec8 else None, vec8, confianza))
             if vec8:
                 self._indice_agregar(cur.lastrowid, vec8)
             return cur.lastrowid
@@ -349,16 +365,22 @@ class Memoria:
         with self._lock:
             return self.db.execute("UPDATE recuerdos SET fijo=? WHERE id=?", (int(fijo), id_)).rowcount > 0
 
-    async def editar(self, id_: int, texto: str, origen: str = "usuario", motivo: str = "") -> bool:
-        texto = " ".join(texto.split()).strip()
-        if not texto:
+    async def editar(self, id_: int, texto: str, origen: str = "usuario", motivo: str = "",
+                     confianza: str | None = None) -> bool:
+        from . import reglas
+        revisado, conf, por_que = reglas.revisar(texto, origen)
+        if revisado is None:  # la correccion rompe una regla: no se aplica, queda en cuarentena
+            self.a_cuarentena(texto, origen, por_que + f" (al corregir el recuerdo {id_})")
             return False
+        texto = revisado
+        confianza = confianza or (reglas.CONFIRMADO if origen == "usuario" else conf)
         m = await self.emb.vectores([texto])
         vec8 = cuantizar(m[0]) if m is not None else None
         with self._lock:
             ok = self.db.execute(
-                "UPDATE recuerdos SET texto=?, vec=?, modelo_vec=?, origen=?, usado=?, peso=peso+1 WHERE id=?",
-                (texto, vec8, self.emb.nombre if vec8 else None, origen, time.time(), id_)).rowcount > 0
+                "UPDATE recuerdos SET texto=?, vec=?, modelo_vec=?, origen=?, usado=?, peso=peso+1, confianza=? "
+                "WHERE id=?", (texto, vec8, self.emb.nombre if vec8 else None, origen, time.time(), confianza,
+                               id_)).rowcount > 0
             if ok:
                 self._indice_quitar(id_)
                 if vec8:
@@ -367,6 +389,36 @@ class Memoria:
                     self._motivo(id_, "actualizado", motivo)
             return ok
 
+    def a_cuarentena(self, texto: str, origen: str, motivo: str):
+        """Lo que tus reglas no dejaron guardar: se anota con el motivo (se puede revisar y rescatar)."""
+        import logging
+        with self._lock:
+            self.db.execute("INSERT INTO cuarentena (ts, texto, origen, motivo) VALUES (?,?,?,?)",
+                            (time.time(), (texto or "")[:2000], origen, motivo))
+        logging.getLogger("cerebro").info("[reglas] no se guardo (%s): %s", motivo, (texto or "")[:120])
+
+    def cuarentena(self, limite: int = 100) -> list[dict]:
+        with self._lock:
+            return [dict(f) for f in self.db.execute(
+                "SELECT id, ts, texto, origen, motivo FROM cuarentena ORDER BY ts DESC LIMIT ?", (limite,))]
+
+    def confianza_de(self, ids: list[int]) -> dict[int, tuple[str, str]]:
+        if not ids:
+            return {}
+        with self._lock:
+            return {f[0]: (f[1], f[2]) for f in self.db.execute(
+                f"SELECT id, origen, confianza FROM recuerdos WHERE id IN ({','.join('?' * len(ids))})", ids)}
+
+    def salud(self) -> dict:
+        """Cuanto de tu memoria esta confirmado, por confirmar, corregido y en cuarentena."""
+        with self._lock:
+            conf = {f[0]: f[1] for f in self.db.execute("SELECT confianza, count(*) FROM recuerdos GROUP BY confianza")}
+            corr = self.db.execute("SELECT count(*) FROM bitacora WHERE accion='actualizado'").fetchone()[0] \
+                if self.db.execute("SELECT name FROM sqlite_master WHERE name='bitacora'").fetchone() else 0
+            cua = self.db.execute("SELECT count(*) FROM cuarentena").fetchone()[0]
+        return {"confirmados": conf.get("confirmado", 0), "por_confirmar": conf.get("por_confirmar", 0),
+                "corregidos": corr, "en_cuarentena": cua}
+
     def fijos(self, maximo: int = 20) -> list[str]:
         """Tus datos fijados (nombre, familia, trabajo): van siempre en el mensaje fijo del modelo."""
         with self._lock:
@@ -374,7 +426,7 @@ class Memoria:
                 "SELECT texto FROM recuerdos WHERE fijo=1 ORDER BY creado LIMIT ?", (maximo,))]
 
     def listar(self, limite: int = 200, desde: int = 0, tipo: str | None = None) -> list[dict]:
-        sql = "SELECT id, creado, usado, texto, tipo, origen, peso, fijo FROM recuerdos"
+        sql = "SELECT id, creado, usado, texto, tipo, origen, peso, fijo, confianza FROM recuerdos"
         args: list = []
         if tipo:
             sql += " WHERE tipo=?"
