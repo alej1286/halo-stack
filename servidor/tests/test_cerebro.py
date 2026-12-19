@@ -3282,3 +3282,46 @@ def test_correccion_se_aplica_antes_de_contestar(entorno, monkeypatch):
     assert not ENSENA.search("como se llama mi hijo?") and not ENSENA.search("mi hijo se llama?")
     assert ENSENA.search("mi hijo se llama mateo perez")
 
+
+
+def test_reglas_de_memoria_y_fiabilidad(entorno, monkeypatch):
+    """Tus reglas corren antes de guardar (lo de un grupo no queda como tuyo, nada de claves), cada dato lleva su
+    confianza, los datos fijos se contestan al instante y la auditoria corrige lo que rompe una regla."""
+    from cerebro import proveedores, reglas
+    cfg, est, c, _ = entorno
+    m, a = est.mem, est.asistente
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    # 1) reglas antes de guardar
+    assert asyncio.run(m.agregar("Te informaron que tienes una cita de ICE, segun el grupo Juntos.")) is None
+    assert asyncio.run(m.agregar("Mi clave de la API es sk-ant-oat01-" + "x" * 30)) is None
+    assert {x["motivo"][:20] for x in m.cuarentena()} >= {"regla: lo que cuenta", "regla: nunca se guar"}
+    rid = asyncio.run(m.agregar("Se comento en el grupo Juntos (sin confirmar) que las audiencias son presenciales."))
+    assert m.confianza_de([rid])[rid][1] == reglas.POR_CONFIRMAR
+    hijo = asyncio.run(m.agregar("El hijo del usuario se llama Mateo Pérez Gómez.", origen="usuario"))
+    # el usuario lo escribe sin acentos: manda como lo escribe el
+    assert asyncio.run(m.agregar("El hijo del usuario se llama Mateo Perez Gomez.", origen="usuario")) == hijo
+    assert any(x["texto"] == "El hijo del usuario se llama Mateo Perez Gomez." for x in m.listar(50, 0, None))
+    # 5) dato fijo al instante, de la memoria
+    assert a.dato_fijo("como se llama mi hijo?") == "Tu hijo se llama Mateo Perez Gomez (me lo dijiste tú)."
+    assert a.dato_fijo("mi hijo se llama?") and a.dato_fijo("cual es el horario?") is None
+    # 2) en el contexto cada dato dice si esta confirmado
+    assert "[POR CONFIRMAR · grupo" in reglas.etiqueta("fuente", reglas.POR_CONFIRMAR, "en el grupo Juntos")
+    # 3) auditoria
+    malo = asyncio.run(m.agregar("Ana avisó que ya llegó a la casa hoy por la tarde."))
+
+    async def falso(prov, mensajes, *args, **kw):
+        prompt = mensajes[-1]["content"]
+        assert "auditor de la memoria" in prompt and f"[{malo}]" in prompt and "Siempre en espanol" in prompt
+        yield json.dumps({"editar": [], "borrar": [{"id": malo, "regla": 3}], "por_confirmar": [],
+                          "problemas": ["aviso del momento ya caducado"]})
+
+    async def nube(prompt, *x, **k):
+        return "".join([t async for t in falso(None, [{"content": prompt}])])
+    cfg["memoria"]["reglas_usuario"] = ["Siempre en espanol"]
+    monkeypatch.setattr(a, "_completar_nube", nube)
+    inf = asyncio.run(a.auditar_memoria(todo=True))
+    assert inf["borrados"] and "ya llegó" in inf["borrados"][0] and inf["salud"]["en_cuarentena"] >= 2
+    s = c.get("/memoria/salud", headers=h).json()
+    assert s["auditoria"]["borrados"] and s["reglas"] == ["Siempre en espanol"]
+    r = c.post(f"/memorias/{rid}/confirmar", headers=h).json()
+    assert r["ok"] and m.confianza_de([rid])[rid][1] == reglas.CONFIRMADO

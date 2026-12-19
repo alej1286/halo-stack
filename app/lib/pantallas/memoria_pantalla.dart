@@ -7,6 +7,7 @@ import '../servicios/conexion.dart';
 import 'bitacora_pantalla.dart';
 import 'espacio_pantalla.dart';
 import 'mapas_pantalla.dart';
+import 'salud_pantalla.dart';
 
 class MemoriaPantalla extends StatefulWidget {
   final Servicios s;
@@ -106,6 +107,26 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
     }
   }
 
+  /// Un dato "por confirmar" (de un grupo o deducido) que tu confirmas: pasa a confirmado y dicho por ti.
+  Future<void> _confirmar(Map<String, dynamic> item) async {
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+              title: const Text('¿Es cierto?'),
+              content: Text('${item['texto']}'),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('No')),
+                FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Si, confirmar')),
+              ],
+            ));
+    if (ok != true) return;
+    await _c.post('/memorias/${item['id']}/confirmar', {});
+    setState(() {
+      item['confianza'] = 'confirmado';
+      item['origen'] = 'usuario';
+    });
+  }
+
   Future<void> _borrar(Map<String, dynamic> item) async {
     try {
       await _c.borrar('/memorias/${item['id']}');
@@ -182,6 +203,11 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
                 ),
               ),
               IconButton(
+                tooltip: 'Fiabilidad: confirmados, auditoria y tus reglas',
+                icon: const Icon(Icons.verified_outlined),
+                onPressed: () => _abrir(SaludPantalla(widget.s)),
+              ),
+              IconButton(
                 tooltip: 'Registro: que se creo, actualizo o borro',
                 icon: const Icon(Icons.history),
                 onPressed: () => _abrir(BitacoraPantalla(widget.s)),
@@ -241,7 +267,9 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
                     subtitle: Text([
                       if (diario) 'resumen del dia',
                       if (it['origen'] == 'usuario') 'lo dijiste tu' else 'aprendido',
+                      if (it['confianza'] == 'por_confirmar') '⚠ por confirmar (toca y mantén para confirmarlo)',
                     ].join(' · ')),
+                    onLongPress: it['confianza'] == 'por_confirmar' ? () => _confirmar(it) : null,
                     trailing: IconButton(
                       icon: Icon(fijo ? Icons.push_pin : Icons.push_pin_outlined),
                       tooltip: 'Fijar (siempre a mano y arriba)',
