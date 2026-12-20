@@ -579,13 +579,19 @@ class Proactivo:
         datos = (_json_de(crudo) or {}).get("datos") or []
         h = self.e.herramientas
         reglas = a.cfg["modelo"].get("reglas") or ""
+        wa = getattr(self.e, "whatsapp", None)
+        ya = set()  # lo ya comprobado hoy no se vuelve a buscar
+        with contextlib.suppress(Exception):
+            ya = {" ".join(str(v.get("afirmacion", "")).lower().split()) for v in (wa.dia._hoy().get("verificados") or [])}
         out = []
-        for d in datos[:5]:
+        for d in datos:
+            if len(out) >= 3:
+                break  # pocas por vez: cada una gasta una busqueda y dos respuestas de modelos gratis
             afirmacion = str(d.get("afirmacion") or "").strip()
-            if not afirmacion:
+            if not afirmacion or " ".join(afirmacion.lower().split()) in ya:
                 continue
             try:
-                resultados = await h._buscar_web(str(d.get("busqueda") or afirmacion)[:200])
+                resultados = await h._buscar_web(str(d.get("busqueda") or afirmacion)[:200], fondo=True)
             except Exception as e:
                 log.info("[grupos] no pude buscar %r: %s", afirmacion[:60], str(e)[:120])
                 resultados = "No encontre resultados."

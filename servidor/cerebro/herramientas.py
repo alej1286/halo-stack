@@ -478,7 +478,16 @@ class Herramientas:
         return "\n\n".join(partes)
 
     # ------------------------------------------------------------------ internet
-    async def _buscar_web(self, consulta: str, **_) -> str:
+    async def _buscar_web(self, consulta: str, fondo: bool = False, **_) -> str:
+        """Busca en internet. Lo de fondo (verificar lo de tus grupos) nunca le quita cupo a tus busquedas:
+        si los buscadores empiezan a bloquear, el fondo espera 10 min. Lo buscado hace poco sale de la memoria."""
+        cache = self.__dict__.setdefault("_cache_web", {})
+        k = " ".join(consulta.lower().split())
+        ahora = time.monotonic()
+        if k in cache and ahora - cache[k][0] < 1800:
+            return cache[k][1]
+        if fondo and ahora < self.__dict__.get("_web_fondo_pausa", 0):
+            return "No encontre resultados."
         clave = self.cfg.datos.get("herramientas", {}).get("brave_api_key", "")
         resultados = []
         if clave:
@@ -489,21 +498,37 @@ class Herramientas:
                 for x in r.json().get("web", {}).get("results", [])[:5]:
                     resultados.append((x.get("title", ""), x.get("description", ""), x.get("url", "")))
         if not resultados:
-            def ddg():
+            def ddg(backend: str = "auto"):
                 from ddgs import DDGS
-                return DDGS(timeout=5).text(consulta, region="us-es", max_results=5)
-            try:  # tope: nunca mas de 9 s buscando
-                encontrados = await asyncio.wait_for(asyncio.to_thread(ddg), timeout=9)
-            except Exception as e:
-                log.warning("[web] busqueda fallo: %s", str(e)[:150])
-                encontrados = []
+                return DDGS(timeout=5).text(consulta, region="us-es", max_results=5, backend=backend)
+            inicio = time.monotonic()
+            encontrados = []
+            # primero todos los buscadores; si fallan (suelen bloquear por rato), Google y Bing, que casi nunca
+            # bloquean a la vez. El fondo no reintenta: no gasta lo que vas a necesitar tu.
+            for backend in (["auto"] if fondo else ["auto", "google, bing"]):
+                quedan = 9 - (time.monotonic() - inicio)  # tope: nunca mas de 9 s buscando
+                if quedan < 2:
+                    break
+                try:
+                    encontrados = await asyncio.wait_for(asyncio.to_thread(ddg, backend), timeout=quedan)
+                except Exception as e:
+                    log.warning("[web] busqueda %sfallo (%s): %s", "de fondo " if fondo else "", backend, str(e)[:150])
+                    encontrados = []
+                if encontrados:
+                    break
             for x in encontrados or []:
                 resultados.append((x.get("title", ""), x.get("body", ""), x.get("href", "")))
         if not resultados:
+            if fondo:
+                self._web_fondo_pausa = time.monotonic() + 600  # los buscadores estan bloqueando: el fondo espera
             return "No encontre resultados."
         hoy = datetime.now().strftime("%d/%m/%Y")
-        return EXTERNO + f"Resultados de internet (hoy es {hoy}):\n" + "\n".join(
+        texto = EXTERNO + f"Resultados de internet (hoy es {hoy}):\n" + "\n".join(
             f"{i}. {t}\n   {re.sub(r'<[^>]+>', '', d)[:300]}\n   {u}" for i, (t, d, u) in enumerate(resultados, 1))
+        if len(cache) > 200:
+            cache.clear()
+        cache[k] = (time.monotonic(), texto)
+        return texto
 
     async def _leer_pagina(self, url: str, **_) -> str:
         p = urllib.parse.urlparse(url)

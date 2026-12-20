@@ -81,3 +81,15 @@ Each reopen is logged on the PC as `[llamada] {"evento": "microfono_detenido", .
 Answers used to be split into short pieces (even at commas), and each piece was synthesized separately, which resets
 the intonation. Now only the first piece is cut early, so the voice starts fast. The rest goes out as whole
 sentences, and sentences that are waiting are joined into a single synthesis of up to about 400 characters.
+
+## Web searches return "No results found"
+
+Search engines block for a while when they get many queries in a row. Two changes keep your own searches working:
+the background check of claims made in your WhatsApp groups now runs at most every 30 minutes (3 claims at most,
+none repeated in the same day), and background searches wait 10 minutes when the engines block. Your own searches
+try Google and Bing if the first round fails, and repeated searches within 30 minutes come from memory.
+
+## The app reconnects right after waking up, or a background web tab reconnects every minute
+
+Android and browsers pause app timers while asleep or in a background tab. The connection watchdog now notices a
+late tick, asks the PC again and waits 15 seconds before treating the connection as dead.
