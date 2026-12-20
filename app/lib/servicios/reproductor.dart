@@ -76,11 +76,15 @@ class Reproductor {
   /// true si ya llego audio que todavia no ha sonado.
   bool get tienePendientes => _pendientes.isNotEmpty;
 
+  /// En Android lo que suena se calcula por el reloj (cuanto audio se mando y cuando acaba), no por un aviso:
+  /// si el aviso se perdia, la llamada se quedaba en "Hablando" para siempre y no te escuchaba.
+  bool get _suenaAhora => _nativo ? DateTime.now().isBefore(_finEstimado) : _sonando;
+
   /// true solo mientras suena audio de verdad.
-  bool get sonando => _activo && _sonando;
+  bool get sonando => _activo && _suenaAhora;
 
   /// true mientras hay voz sonando o por llegar.
-  bool get hablando => _activo && (_sonando || _pendientes.isNotEmpty || _total == null || _siguiente < _total!);
+  bool get hablando => _activo && (_suenaAhora || _pendientes.isNotEmpty || _total == null || _siguiente < _total!);
 
   /// Empieza una respuesta nueva.
   int empezar() {
@@ -127,10 +131,19 @@ class Reproductor {
         return null;
       }));
     }
+    _programarFin();
+  }
+
+  /// Al acabar el audio enviado: marca que ya no suena. Si el temporizador se adelanta (redondea a
+  /// milisegundos), se vuelve a programar en vez de rendirse (antes se quedaba "sonando" para siempre).
+  void _programarFin() {
     _alTerminar?.cancel();
     final falta = _finEstimado.difference(DateTime.now());
-    _alTerminar = Timer(falta.isNegative ? Duration.zero : falta, () {
-      if (DateTime.now().isBefore(_finEstimado)) return;
+    _alTerminar = Timer(falta.isNegative ? Duration.zero : falta + const Duration(milliseconds: 5), () {
+      if (DateTime.now().isBefore(_finEstimado)) {
+        _programarFin();
+        return;
+      }
       _sonando = false;
       if (_total != null && _siguiente >= _total!) _activo = false;
     });
@@ -139,7 +152,7 @@ class Reproductor {
   void terminar(int turno, int total) {
     if (turno != _turno) return;
     _total = total;
-    if (total == 0 || (_siguiente >= total && !_sonando)) _activo = false;
+    if (total == 0 || (_siguiente >= total && !_suenaAhora)) _activo = false;
   }
 
   /// Ultima frase de la respuesta ya sonando (para la llamada): cuanto falta para que termine.
