@@ -1163,6 +1163,7 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             prueba["kokoro_voz"] = datos["voz"]
         h = Habla(prueba, cfg.carpeta)
         h.clave_gemini = estado.habla.clave_gemini
+        h.local = estado.habla.local  # el mismo servicio de voz local (no se carga otro)
         h.usar_proceso = False
         t0 = time.perf_counter()
         primero, partes = None, []
@@ -1199,7 +1200,7 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
                 "--with", "torch", "--with", "torchaudio", "--index", "https://download.pytorch.org/whl/cu128",
                 "python", script]
         if fase == "rapido":  # faster-qwen3-tts trae su propia version del modelo: no mezclar con qwen-tts
-            base = [uv, "run", "--no-project", "--python", "3.12", "--with", "faster-qwen3-tts", "--with", "transformers==4.57.3", "--with", "soundfile",
+            base = [uv, "run", "--no-project", "--python", "3.12", "--with", "faster-qwen3-tts", "--with", "transformers==4.57.3", "--with", "soundfile", "--with", "psutil",
                     "--with", "torch", "--with", "torchaudio", "--index", "https://download.pytorch.org/whl/cu128",
                     "python", script]
         fases = ["disenar", "medir"] if fase == "todo" else [fase]
@@ -1259,9 +1260,15 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
     async def config_voz(datos: dict = Body(...)):
         from .habla import VOCES
         v = cfg["voz"]
-        from .habla import es_gemini
+        from .habla import es_gemini, es_local
+        antes = estado.habla.voz_elegida
         if datos.get("voz") in VOCES or es_gemini(str(datos.get("voz") or "")):
             v["kokoro_voz"] = datos["voz"]
+        ahora = estado.habla.voz_elegida
+        if es_local(ahora):
+            await estado.habla.local.asegurar()   # arranca en segundo plano; mientras, habla el respaldo
+        elif es_local(antes):
+            await estado.habla.local.apagar()     # ya no se usa: libera RAM y GPU
         for k in ("gemini_estilo",):
             if isinstance(datos.get(k), str) and datos[k].strip():
                 v[k] = datos[k].strip()[:400]

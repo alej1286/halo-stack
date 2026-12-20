@@ -100,3 +100,11 @@ late tick, asks the PC again and waits 15 seconds before treating the connection
 - Recognition: Spanish is the default, but if you clearly speak English the sentence is transcribed in English. English names inside a Spanish sentence are guided by the recognition prompt.
 - Voice: the Microsoft Cuban voices read English names with Spanish sounds. The Gemini voices (picker in the call screen, entries starting with Gemini) pronounce English correctly and stream audio as it is generated. They use the free Gemini key; if the free quota runs out, that sentence falls back to the Microsoft voice for 15 minutes.
 - To compare voices: `POST /voz/muestra {"voz": "...", "texto": "..."}` saves a WAV in `HaloStack/voces-muestra`; `POST /voz/transcribir {"archivo": "name.wav"}` shows what the recognizer hears.
+
+
+## Local voice (no internet, no quota)
+
+- Voices starting with "Local" run on the PC GPU through a separate service (`voz_local_servicio.py`, own uv environment, 127.0.0.1:8766, token in `HaloStack/voz-local/servicio.token`). Typical use: about 1.9 GB RAM and 2.7 GB of GPU memory; first sound about 0.8 to 1 s.
+- The voices are original, designed from a text description (`HaloStack/voz-local/referencia-*.wav`, made with `POST /voz/local/probar {"fase": "disenar"}`).
+- While the service loads (about 35 s) or if it fails, that sentence uses the backup voice (`voz.respaldo_local`, a Gemini voice by default) and then Microsoft, so Halo never goes silent. The service is reused across brain restarts; choosing a non-local voice shuts it down to free memory.
+- Logs: `HaloStack/voz-local/servicio.log` and `servicio-uv.log`.
