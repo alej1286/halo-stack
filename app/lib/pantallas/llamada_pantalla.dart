@@ -458,11 +458,12 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
           _volverAEscuchar();
           break;
         }
-        // seguro: si ya termino la respuesta, nada suena ni queda audio por sonar por 10 s
+        // seguro: si ya termino la respuesta, nada suena ni queda audio por sonar por 4 s
         // (se perdio el aviso de fin), a escuchar. Nunca corta una voz que esta llegando.
         if (_respuestaTerminada && !_sonando && !_rep.tienePendientes) {
           _sinSonarDesde ??= DateTime.now();
-          if (DateTime.now().difference(_sinSonarDesde!) > const Duration(seconds: 10)) {
+          if (DateTime.now().difference(_sinSonarDesde!) > const Duration(seconds: 4)) {
+            _diag('fin_perdido');
             _sinSonarDesde = null;
             unawaited(_rep.parar());
             _volverAEscuchar();
