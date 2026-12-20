@@ -94,9 +94,9 @@ class Whisper:
 
     def _prompt(self) -> str:
         # en Miami se mezclan nombres y frases en ingles: el ejemplo le ensena a Whisper a escribirlos en ingles
-        # (antes "Pediatric Associates" salia "Peléatrix Associate")
+        # (antes los nombres en ingles salian como palabras inventadas)
         base = ("Conversación en español latino con Halo, el asistente, en Miami. A veces digo nombres o frases "
-                "en inglés, por ejemplo: busca Home Depot en Coral Way, o Walgreens Pharmacy.")
+                "en inglés, por ejemplo: busca Home Depot en Bird Road, o Walgreens Pharmacy.")
         try:
             nombres = [n for n in (self.nombres() if self.nombres else []) if n and n != "Tú"][:40]
         except Exception:

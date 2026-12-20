@@ -1156,7 +1156,7 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
     async def voz_muestra(datos: dict = Body(...)):
         """Sintetiza un texto con una voz (sin cambiar la tuya) y lo guarda como WAV en la PC para escucharlo."""
         from .habla import VOCES, Habla
-        texto = str(datos.get("texto") or "Hola, soy Halo. Tu cita en Pediatric Associates es el lunes.")[:600]
+        texto = str(datos.get("texto") or "Hola, soy Halo. Tu cita en Walgreens Pharmacy es el lunes.")[:600]
         from .habla import es_gemini
         prueba = {**cfg["voz"], **{k: datos[k] for k in ("gemini_estilo", "gemini_modelo") if k in datos}}
         if datos.get("voz") in VOCES or es_gemini(str(datos.get("voz") or "")):
@@ -1177,6 +1177,56 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         ruta.write_bytes(_wav(pcm))
         return {"archivo": str(ruta), "suena": h.voz, "ms_primer_sonido": round(primero or 0),
                 "ms_total": round((time.perf_counter() - t0) * 1000), "segundos": round(len(pcm) / 48000, 1)}
+
+    @app.post("/voz/local/probar")
+    async def voz_local_probar(datos: dict = Body(default={})):
+        """Prueba de voz local (Qwen3-TTS) en un entorno aparte con baja prioridad: disena voces originales desde
+        una descripcion y mide si el modelo ligero habla rapido en esta PC. No cambia la voz que usas."""
+        import shutil
+        import subprocess
+        fase = str(datos.get("fase") or "todo")
+        if fase not in ("disenar", "medir", "todo", "rapido"):
+            raise HTTPException(400, "fase: disenar, medir, rapido o todo")
+        p = getattr(estado, "_voz_local", None)
+        if p and p.poll() is None:
+            return {"ok": True, "ya": True}
+        uv = shutil.which("uv") or str(Path.home() / ".local" / "bin" / ("uv.exe" if os.name == "nt" else "uv"))
+        carpeta = cfg.carpeta / "voz-local"
+        carpeta.mkdir(exist_ok=True)
+        script = str(Path(__file__).with_name("voz_local.py"))
+        # torch con CUDA: el indice de PyTorch va primero (con "unsafe-best-match" uv elegia el torch sin GPU de PyPI)
+        base = [uv, "run", "--no-project", "--python", "3.12", "--with", "qwen-tts", "--with", "soundfile",
+                "--with", "torch", "--with", "torchaudio", "--index", "https://download.pytorch.org/whl/cu128",
+                "python", script]
+        if fase == "rapido":  # faster-qwen3-tts trae su propia version del modelo: no mezclar con qwen-tts
+            base = [uv, "run", "--no-project", "--python", "3.12", "--with", "faster-qwen3-tts", "--with", "transformers==4.57.3", "--with", "soundfile",
+                    "--with", "torch", "--with", "torchaudio", "--index", "https://download.pytorch.org/whl/cu128",
+                    "python", script]
+        fases = ["disenar", "medir"] if fase == "todo" else [fase]
+        orden = " && ".join(subprocess.list2cmdline(base + [f, str(carpeta)]) for f in fases)
+        registro = open(carpeta / "uv.log", "ab")
+        extra = {"creationflags": 0x00004000 | 0x08000000} if os.name == "nt" else {}  # baja prioridad, sin ventana
+        estado._voz_local = subprocess.Popen(orden, shell=True, cwd=str(carpeta), stdout=registro,
+                                             stderr=subprocess.STDOUT, **extra)
+        log.info("[voz-local] prueba iniciada (%s)", fase)
+        return {"ok": True}
+
+    @app.get("/voz/local/estado")
+    async def voz_local_estado():
+        carpeta = cfg.carpeta / "voz-local"
+        p = getattr(estado, "_voz_local", None)
+        def cola(nombre: str, n: int = 4000) -> str:
+            try:
+                return (carpeta / nombre).read_text(encoding="utf-8", errors="ignore")[-n:]
+            except OSError:
+                return ""
+        try:
+            res = json.loads((carpeta / "resultados.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            res = {}
+        return {"corriendo": bool(p and p.poll() is None), "codigo": p.poll() if p else None,
+                "prueba": cola("prueba.log"), "uv": cola("uv.log", 2500), "resultados": res,
+                "archivos": sorted(x.name for x in carpeta.glob("*.wav")) if carpeta.exists() else []}
 
     @app.post("/voz/transcribir")
     async def voz_transcribir(datos: dict = Body(...)):

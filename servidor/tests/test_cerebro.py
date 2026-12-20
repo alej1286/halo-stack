@@ -800,7 +800,7 @@ def test_voz_gemini_en_streaming_y_respaldo(tmp_path, monkeypatch):
 
     async def todo(texto):
         return [t async for t in h.flujo(texto)]
-    trozos = asyncio.run(todo("Tu cita en Pediatric Associates es el lunes."))
+    trozos = asyncio.run(todo("Tu cita en Walgreens Pharmacy es el lunes."))
     assert len(trozos) >= 3 and b"".join(trozos) == pcm            # en trozos, sin perder audio
     p = pedidos[0]["contents"][0]["parts"][0]
     assert p["text"].startswith("Tu cita") and "ingles" in p["speechMetadata"]["style"]
