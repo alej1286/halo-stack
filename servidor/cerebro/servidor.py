@@ -87,8 +87,26 @@ class Estado:
         self.habla = habla or Habla(cfg["voz"], cfg.carpeta)
         # la voz de Gemini usa la misma clave gratis de Gemini (se lee cada vez: si la cambias, vale al instante)
         self.habla.clave_gemini = lambda: str((cfg["proveedores"].get("gemini") or {}).get("api_key") or "")
+        self.telefono.al_nota_voz = self._nota_de_voz
         self.inicio = time.time()
         self.clientes: set = set()  # telefono, web... (funcion para mandarle mensajes a cada uno)
+
+    async def _nota_de_voz(self, m: dict, datos_b64: str, ruta: str):
+        """Nota de voz de un chat personal de WhatsApp: se escribe (Whisper, en la PC) y te llega como notificacion
+        con el texto y el boton "Escuchar" (en el telefono y en el reloj). Nada se guarda en disco ni en tu memoria."""
+        from .whatsapp import audio_a_pcm
+        try:
+            pcm = await asyncio.to_thread(audio_a_pcm, base64.b64decode(datos_b64))
+            seg = len(pcm) / 32000
+            texto = (await self.whisper.transcribir(pcm)).strip() if self.whisper else ""
+        except Exception as e:
+            log.warning("[whatsapp] no pude escribir la nota de voz de %s: %s", m.get("de"), e)
+            pcm, seg, texto = b"", 0, ""
+        quien = m.get("de") or m.get("chat") or "alguien"
+        cuerpo = f"«{texto}»" if texto else "(no se entendio la nota de voz)"
+        m["texto"] = f"🎤 nota de voz ({seg:.0f} s): {texto or 'sin texto'}"  # asi Halo te la puede contar luego
+        log.info("[whatsapp] nota de voz de %s: %.0f s escrita", quien, seg)
+        await self.avisar("aviso", titulo=f"🎤 {quien} ({seg:.0f} s)", texto=cuerpo, audio=ruta or None)
 
     async def avisar(self, que: str, excepto=None, **extra):
         """Sincroniza: lo que pasa en un dispositivo se refleja al instante en los demas."""

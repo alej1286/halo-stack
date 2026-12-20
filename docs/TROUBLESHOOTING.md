@@ -108,3 +108,10 @@ late tick, asks the PC again and waits 15 seconds before treating the connection
 - The voices are original, designed from a text description (`HaloStack/voz-local/referencia-*.wav`, made with `POST /voz/local/probar {"fase": "disenar"}`).
 - While the service loads (about 35 s) or if it fails, that sentence uses the backup voice (`voz.respaldo_local`, a Gemini voice by default) and then Microsoft, so Halo never goes silent. The service is reused across brain restarts; choosing a non-local voice shuts it down to free memory.
 - Logs: `HaloStack/voz-local/servicio.log` and `servicio-uv.log`.
+
+
+## WhatsApp voice notes on the phone and watch
+
+- Personal (non-group) WhatsApp voice notes: when the notification arrives, the app reads the file WhatsApp already saved on the phone (no chat is opened, so nothing is marked as read), the PC transcribes it with Whisper and sends back a notification with the text and an "Escuchar" button. Needs "Leer y responder mensajes" and "Notas de voz de WhatsApp" (All files access) in the app settings.
+- On a Galaxy Watch the notification appears if Halo Stack notifications are allowed in the Galaxy Wearable app. The "Escuchar" button plays the note on the phone (or connected earbuds); the watch speaker would need a separate watch app.
+- Transcriptions stay only in RAM (last 100 messages), never on disk or in memory.

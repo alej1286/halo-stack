@@ -255,7 +255,7 @@ def test_pregunta_streaming_y_memoria(entorno):
         recibir_hasta_fin(ws)
     assert "Ana" in PEDIDOS[-1]["messages"][-1]["content"]  # recuerdos en el ultimo mensaje
     assert "Ana" not in PEDIDOS[-1]["messages"][0]["content"]  # sistema estable (cache)
-    assert PEDIDOS[-1]["keep_alive"] == -1 and PEDIDOS[-1]["think"] is False
+    assert PEDIDOS[-1]["keep_alive"] == "15m" and PEDIDOS[-1]["think"] is False
 
 
 def test_audio_y_foto(entorno):
@@ -874,6 +874,93 @@ def test_voz_local_en_streaming_con_respaldo(tmp_path, monkeypatch):
     assert asyncio.run(todo("Otra frase.")) == [b"\x02\x00" * 10]   # respaldo
     assert not h.local.listo                                           # se revisa de nuevo luego
     srv.shutdown()
+
+
+def test_llamada_no_busca_por_todo_ni_repite_la_espera(tmp_path):
+    """En una llamada solo se busca antes si pide algo actual; nunca por preguntas sobre la propia charla; y la
+    frase de espera rota y no se repite seguido."""
+    from cerebro.asistente import Asistente, ESPERAS_LLAMADA
+    a = Asistente.__new__(Asistente)
+    a.cfg = {"modelo": {"buscar_siempre": True}}
+    assert not a._verificar_en_internet("¿A qué distancia está la Luna de la Tierra?", "llamada")
+    assert a._verificar_en_internet("¿Cuál es el precio del dólar hoy?", "llamada")
+    assert not a._verificar_en_internet("¿Qué fue lo que pregunté anteriormente?", "llamada")
+    assert not a._verificar_en_internet("¿Qué fue lo que te pregunté anteriormente?", "chat")
+    primera = a._espera_llamada()
+    assert primera in ESPERAS_LLAMADA and a._espera_llamada() == ""   # no otra enseguida
+    a._espera_ts -= 60
+    assert a._espera_llamada() not in ("", primera)                     # luego otra distinta
+
+
+def test_frases_fijas_se_guardan_por_voz(tmp_path, monkeypatch):
+    import asyncio
+    from cerebro import habla as hm
+    monkeypatch.delenv("HALO_HABLA_FALSA", raising=False)
+    h = hm.Habla({"voz_pc": True, "kokoro_voz": "es-CU-BelkysNeural"}, tmp_path)
+    veces = []
+
+    async def microsoft(texto):
+        veces.append(texto)
+        return b"\x03\x00" * 50
+    monkeypatch.setattr(h, "_microsoft", microsoft)
+
+    async def todo(texto):
+        return b"".join([t async for t in h.flujo(texto)])
+    assert asyncio.run(todo("Hola, te escucho.")) == asyncio.run(todo("Hola, te escucho."))
+    assert veces == ["Hola, te escucho."]               # la segunda vez ya estaba hecha
+    asyncio.run(todo("Otra cosa distinta."))
+    asyncio.run(todo("Otra cosa distinta."))
+    assert veces.count("Otra cosa distinta.") == 2      # lo normal no se guarda
+
+
+def test_moe_espera_mas_si_se_apaga_seguido():
+    from cerebro.local_moe import _espera_volver
+    assert [_espera_volver(n) // 60 for n in (0, 1, 2, 3, 4, 9)] == [10, 10, 20, 40, 80, 80]
+
+
+def _opus_de_prueba(segundos: float = 1.5) -> bytes:
+    """Una nota de voz de verdad (ogg/opus, como las de WhatsApp) con un tono."""
+    import io
+    import math
+    import av
+    import numpy as np
+    buf = io.BytesIO()
+    with av.open(buf, "w", format="ogg") as cont:
+        st = cont.add_stream("libopus", rate=48000)
+        st.layout = "mono"
+        n = int(48000 * segundos)
+        tono = (0.2 * np.sin(2 * math.pi * 440 * np.arange(n) / 48000) * 32767).astype("int16")
+        for i in range(0, n, 960):
+            f = av.AudioFrame.from_ndarray(tono[None, i:i + 960], format="s16", layout="mono")
+            f.sample_rate = 48000
+            for pk in st.encode(f):
+                cont.mux(pk)
+        for pk in st.encode(None):
+            cont.mux(pk)
+    return buf.getvalue()
+
+
+def test_nota_de_voz_personal_llega_escrita_con_boton(entorno):
+    """El telefono manda la nota de voz de un chat personal (archivo que WhatsApp ya guardo): la PC la escribe y
+    manda el aviso (sync "aviso") con el texto y la ruta para el boton Escuchar. Los grupos no."""
+    import base64
+    cfg, est, c, whisper = entorno
+    nota = base64.b64encode(_opus_de_prueba()).decode()
+    with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
+        ws.send_json({"t": "notificacion", "app": "whatsapp", "chat": "Grupo X", "de": "Ana", "grupo": True,
+                      "texto": "🎤 Mensaje de voz (0:02)", "nota_voz": nota, "nota_ruta": "/x/g.opus"})
+        ws.send_json({"t": "notificacion", "app": "whatsapp", "chat": "Laura", "de": "Laura", "grupo": False,
+                      "texto": "🎤 Mensaje de voz (0:02)", "nota_voz": nota, "nota_ruta": "/x/PTT-1.opus"})
+        for _ in range(30):
+            d = ws.receive_json()
+            if d.get("t") == "sync" and d.get("que") == "aviso":
+                break
+    assert d["titulo"].startswith("🎤 Laura") and "Max" in d["texto"] and d["audio"] == "/x/PTT-1.opus"
+    assert whisper.recibido > 30000                         # se decodifico el opus (1.5 s a 16 kHz)
+    sophia = [m for m in est.telefono.mensajes if m["chat"] == "Laura"][-1]
+    assert "nota de voz" in sophia["texto"] and "Max" in sophia["texto"]   # Halo te la puede contar
+    grupo = [m for m in est.telefono.mensajes if m["chat"] == "Grupo X"][-1]
+    assert grupo["grupo"] and "nota de voz (" not in grupo["texto"]      # los grupos no se escriben
 
 
 def test_idioma_por_frase():

@@ -54,6 +54,8 @@ VOCES_LOCAL = {
     "local:cubana-cercana": "Local · cubana (sin internet ni cuota)",
 }
 RESPALDO_LOCAL = "gemini:es-419-assistant-2"
+# frases que se repiten (saludo de la llamada y esperas): se guardan ya hechas por voz y suenan al instante
+FRASES_FIJAS = ("Hola, te escucho.", "Dame un segundo.", "Déjame ver.", "Un momento.", "Ya te digo.", "A ver.")
 VOCES = {**VOCES_LOCAL, **VOCES_GEMINI, **VOCES_MICROSOFT, **VOCES_KOKORO}
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta"
 GEMINI_TTS = "gemini-3.8-flash-lite-tts"  # la de menos latencia para conversar (ai.google.dev, dic. 2026)
@@ -99,6 +101,7 @@ class ServicioLocal:
         self.error = ""
         self._tarea: asyncio.Task | None = None
         self._pausa = 0.0
+        self.al_listo = None  # se llama cuando el servicio queda listo (la Habla prepara las frases fijas)
 
     def _token(self) -> str:
         import secrets
@@ -153,6 +156,8 @@ class ServicioLocal:
             if e and e.get("listo"):
                 self.listo, self.error = True, ""
                 log.info("[habla] voz local lista: %s (RAM %s MB)", e.get("voces"), e.get("ram_mb"))
+                if self.al_listo:
+                    asyncio.create_task(self.al_listo())
                 return
             if e and e.get("error"):
                 break
@@ -278,6 +283,8 @@ class Habla:
         self._g_fallos = 0
         self._g_voz_campo = "voice"  # como se llama el campo de la voz en la API (se ajusta solo si cambia)
         self.local = ServicioLocal(Path(carpeta))
+        self.local.al_listo = self._llenar_fijas
+        self._fijas: dict[tuple[str, str], bytes] = {}
 
     @property
     def archivos(self) -> tuple[Path, Path]:
@@ -472,7 +479,34 @@ class Habla:
             self._g_pausa = time.monotonic() + 300
             self._g_fallos = 0
 
+    async def _llenar_fijas(self):
+        """Deja hechas las frases fijas con la voz actual (al quedar lista la voz local)."""
+        for f in FRASES_FIJAS:
+            try:
+                b"".join([t async for t in self.flujo(f)])
+            except Exception as e:
+                log.warning("[habla] no pude preparar '%s': %s", f, e)
+                return
+        log.info("[habla] frases fijas listas con %s", self.voz)
+
     async def flujo(self, texto: str):
+        """Como _flujo, pero las frases fijas salen ya hechas (y se guardan la primera vez)."""
+        clave = (self.voz, texto.strip())
+        if clave[1] in FRASES_FIJAS and not os.environ.get("HALO_HABLA_FALSA"):
+            if clave in self._fijas:
+                yield self._fijas[clave]
+                return
+            partes = []
+            async for t in self._flujo(texto):
+                partes.append(t)
+                yield t
+            if partes and self.voz == clave[0]:  # solo si salio con esa voz (no con un respaldo a medias)
+                self._fijas[clave] = b"".join(partes)
+            return
+        async for t in self._flujo(texto):
+            yield t
+
+    async def _flujo(self, texto: str):
         """La voz de una frase en trozos (local o Gemini en streaming) o de una vez (Microsoft/Kokoro)."""
         if es_local(self.voz_elegida) and not os.environ.get("HALO_HABLA_FALSA"):
             if self.local.listo:

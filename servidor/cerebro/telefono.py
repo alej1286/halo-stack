@@ -28,6 +28,9 @@ class Telefono:
         self._esperas: dict[str, asyncio.Future] = {}
         self._n = itertools.count(1)
         self.mensajes: deque = deque(maxlen=100)
+        # notas de voz de chats personales (el telefono manda el archivo que WhatsApp ya guardo): el servidor pone
+        # aqui la funcion que la transcribe y te avisa. La transcripcion queda solo en RAM, como los mensajes.
+        self.al_nota_voz = None
 
     # ------------------------------------------------------------------ registro
     def registrar(self, enviar, capacidades) -> None:
@@ -82,8 +85,13 @@ class Telefono:
         ultimo = self.mensajes[-1] if self.mensajes else None
         if ultimo and ultimo["app"] == app and ultimo["chat"] == chat and ultimo["texto"] == texto:
             return  # Android repite la notificacion al actualizarla
-        self.mensajes.append({"app": app, "chat": chat, "de": str(d.get("de", ""))[:120] or chat,
-                              "texto": texto, "cuando": float(d.get("cuando") or time.time())})
+        m = {"app": app, "chat": chat, "de": str(d.get("de", ""))[:120] or chat,
+             "texto": texto, "cuando": float(d.get("cuando") or time.time()), "grupo": bool(d.get("grupo"))}
+        self.mensajes.append(m)
+        if d.get("nota_voz") and not m["grupo"] and self.al_nota_voz:
+            with contextlib.suppress(RuntimeError):  # sin bucle de eventos (pruebas): no se transcribe
+                asyncio.get_running_loop().create_task(
+                    self.al_nota_voz(m, str(d["nota_voz"]), str(d.get("nota_ruta") or "")))
 
     def recientes(self, app: str = "", chat: str = "", cantidad: int = 10) -> list[dict]:
         c = plano(chat)

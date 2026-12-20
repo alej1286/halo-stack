@@ -269,6 +269,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         if (permiso(android.Manifest.permission.SEND_SMS)) c.add("sms")
         if (permiso(android.Manifest.permission.CALL_PHONE)) c.add("llamar")
         if (leeNotificaciones()) c.add("mensajes")
+        if (Puente.leeArchivos()) c.add("notas_voz")
         if (Puente.acc != null) { c.add("pantalla"); c.add("accion") }
         return c
     }
@@ -530,17 +531,20 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                 "llamar" -> result.success(llamar(t("numero")))
                 "navegar" -> result.success(navegar(t("destino"), call.argument<String>("app")))
                 "pendientes" -> result.success(Puente.sacarPendientes())
-                "notificar" -> { Puente.notificar(this, t("titulo"), t("texto")); result.success(true) }
+                "notificar" -> { Puente.notificar(this, t("titulo"), t("texto"), call.argument<String>("audio")); result.success(true) }
                 "pantalla" -> result.success(Puente.acc?.pantalla()
                     ?: mapOf("ok" to false, "detalle" to "Falta activar 'Controlar el celular' (Ajustes de Halo > Celular)"))
                 "accion" -> result.success(Puente.acc?.accion(t("que"), call.argument<Int>("n") ?: -1, t("texto"), t("app"))
                     ?: mapOf("ok" to false, "detalle" to "Falta activar 'Controlar el celular' (Ajustes de Halo > Celular)"))
                 "permisosEspeciales" -> result.success(mapOf("notificaciones" to leeNotificaciones(),
-                    "superponer" to Settings.canDrawOverlays(this), "accesibilidad" to (Puente.acc != null)))
+                    "superponer" to Settings.canDrawOverlays(this), "accesibilidad" to (Puente.acc != null),
+                    "archivos" to Puente.leeArchivos()))
                 "abrirAjuste" -> {
                     val i = when (t("cual")) {
                         "superponer" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
                         "accesibilidad" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        // notas de voz de WhatsApp: "Acceso a todos los archivos" para Halo Stack
+                        "archivos" -> Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
                         else -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                     }
                     try { startActivity(i) } catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
@@ -614,6 +618,8 @@ class Actualizada : BroadcastReceiver() {
 notificaciones = '''package %s
 
 import android.app.Notification
+import android.content.BroadcastReceiver
+import android.media.AudioAttributes
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -675,8 +681,10 @@ object Puente {
         } catch (e: Exception) { "No se pudo responder: " + (e.message ?: e.toString()) }
     }
 
-    /** Aviso de Halo (correo importante, cita, buenos dias): notificacion propia con sonido. */
-    fun notificar(ctx: Context, titulo: String, texto: String) {
+    /** Aviso de Halo (correo importante, cita, buenos dias): notificacion propia con sonido. Con "audio" (una nota
+     *  de voz guardada en el celular) lleva el boton "Escuchar": tambien aparece en el reloj y suena en el celular
+     *  (o en los audifonos conectados). */
+    fun notificar(ctx: Context, titulo: String, texto: String, audio: String? = null) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26)
             nm.createNotificationChannel(NotificationChannel("halo_avisos", "Avisos de Halo", NotificationManager.IMPORTANCE_HIGH))
@@ -690,8 +698,40 @@ object Puente {
             .setStyle(Notification.BigTextStyle().bigText(texto))
             .setContentIntent(pi)
             .setAutoCancel(true)
+            .apply {
+                if (!audio.isNullOrBlank() && java.io.File(audio).exists()) {
+                    val oir = Intent(ctx, EscucharNota::class.java).putExtra("ruta", audio)
+                    val po = PendingIntent.getBroadcast(ctx, audio.hashCode(), oir,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                    addAction(Notification.Action.Builder(null, "▶ Escuchar", po).build())
+                }
+            }
             .build()
         try { nm.notify(5000 + (System.currentTimeMillis() %% 1000).toInt(), n) } catch (_: SecurityException) {}
+    }
+
+    /** Permiso "Acceso a todos los archivos" (para leer las notas de voz que WhatsApp ya guardo en el celular). */
+    fun leeArchivos(): Boolean = Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()
+
+    private val notasEnviadas = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /** La nota de voz recien llegada: WhatsApp la descarga sola en el celular, asi que se lee el archivo sin abrir
+     *  el chat (no aparece como leido para quien la mando). La mas nueva de los ultimos 3 minutos que no se haya
+     *  enviado ya. */
+    fun notaDeVozNueva(): java.io.File? {
+        if (!leeArchivos()) return null
+        val raiz = android.os.Environment.getExternalStorageDirectory()
+        val carpetas = listOf(
+            "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes",
+            "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Voice Notes",
+            "WhatsApp/Media/WhatsApp Voice Notes")
+        val limite = System.currentTimeMillis() - 180_000
+        val candidatas = carpetas.map { java.io.File(raiz, it) }.filter { it.isDirectory }
+            .flatMap { c -> (c.listFiles() ?: arrayOf()).flatMap { s -> if (s.isDirectory) (s.listFiles() ?: arrayOf()).toList() else listOf(s) } }
+            .filter { it.isFile && it.lastModified() >= limite && it.length() in 1..8_000_000 && it.absolutePath !in notasEnviadas }
+        val f = candidatas.maxByOrNull { it.lastModified() } ?: return null
+        notasEnviadas.add(f.absolutePath)
+        return f
     }
 
     /** Android no deja abrir apps desde segundo plano: un aviso que abre la app al tocarlo. */
@@ -819,8 +859,45 @@ class Notificaciones : NotificationListenerService() {
         val de = if (grupo != null) titulo.substringAfter(": ", titulo) else chat
         if (texto.isBlank() || chat.isBlank()) return
         n.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true }?.let { Puente.guardarRespuesta(chat, it) }
-        Puente.nuevo(mapOf("app" to app, "chat" to chat, "de" to de, "texto" to texto,
-            "cuando" to (sbn.postTime / 1000.0)))
+        val esGrupo = grupo != null ||
+            (Build.VERSION.SDK_INT >= 28 && ex.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false))
+        val datos = mapOf<String, Any>("app" to app, "chat" to chat, "de" to de, "texto" to texto,
+            "cuando" to (sbn.postTime / 1000.0), "grupo" to esGrupo)
+        val esNota = app == "whatsapp" && !esGrupo &&
+            Regex("🎤|mensaje de voz|nota de voz|voice message", RegexOption.IGNORE_CASE).containsMatchIn(texto)
+        if (!esNota || !Puente.leeArchivos()) { Puente.nuevo(datos); return }
+        // nota de voz de un chat personal: se espera un momento a que WhatsApp termine de guardarla
+        Thread {
+            var f: java.io.File? = null
+            for (i in 0 until 8) { Thread.sleep(1000); f = Puente.notaDeVozNueva(); if (f != null) break }
+            val extra = if (f != null) try {
+                mapOf("nota_voz" to android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP),
+                      "nota_ruta" to f.absolutePath)
+            } catch (_: Exception) { emptyMap<String, String>() } else emptyMap<String, String>()
+            Puente.nuevo(datos + extra)
+        }.start()
+    }
+}
+
+/** Boton "Escuchar" de la notificacion (en el celular o desde el reloj): reproduce la nota de voz. */
+class EscucharNota : BroadcastReceiver() {
+    companion object { private var reproductor: android.media.MediaPlayer? = null }
+
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val ruta = intent.getStringExtra("ruta") ?: return
+        try {
+            reproductor?.release()
+            reproductor = android.media.MediaPlayer().apply {
+                setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                setDataSource(ruta)
+                setOnCompletionListener { it.release(); if (reproductor === it) reproductor = null }
+                prepare()
+                start()
+            }
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(ctx, "No pude reproducir la nota de voz", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 }
 ''' % ns

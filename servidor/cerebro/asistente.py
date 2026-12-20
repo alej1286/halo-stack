@@ -371,6 +371,11 @@ Solo cambia la memoria cuando el usuario lo dijo claramente. No inventes problem
 """
 
 ESPERA_LLAMADA = "Dame un segundo. "
+# en una llamada se van alternando y no se repiten seguido (antes "Dame un segundo" en cada pregunta)
+ESPERAS_LLAMADA = ("Dame un segundo. ", "Déjame ver. ", "Un momento. ", "Ya te digo. ", "A ver. ")
+# preguntas sobre la propia conversacion: nunca se buscan en internet
+SOBRE_LA_CHARLA = re.compile(r"\b(que|lo que) (te )?(pregunte|dije|hablamos|te pedi|conversamos)\b|"
+                             r"\b(anteriormente|hace un momento|lo ultimo que)\b", re.I)
 
 PROMPT_ENLAZAR_LOTE = """Arma el grafo de la vida del usuario con estos recuerdos (cada uno con su numero).
 Entidades: personas, lugares, organizaciones, mascotas, documentos/tramites (I-485, NTA, FOIA), eventos.
@@ -922,7 +927,7 @@ class Asistente:
         cuenta = None if foto else (calculo.resolver(pregunta) or calculo.tiempo(pregunta))  # cuentas, horas y dias: los hace la PC
         if (self.herramientas is not None and not foto and not sobre_ti and not cuenta and not adjunto
                 and not formato
-                and self._verificar_en_internet(pregunta)
+                and self._verificar_en_internet(pregunta, origen)
                 and not NECESITA_GOOGLE.search(pregunta)
                 and not NECESITA_FINANZAS.search(pregunta)
                 and not NECESITA_EXPEDIENTE.search(pregunta)
@@ -930,8 +935,8 @@ class Asistente:
                 and not (self._con_telefono() and NECESITA_TELEFONO.search(pregunta))
                 and self.cfg.datos.get("herramientas", {}).get("internet", True)):
             yield {"t": "herramienta", "nombre": "buscar_web"}
-            if origen == "llamada":
-                yield {"t": "delta", "texto": ESPERA_LLAMADA}
+            if origen == "llamada" and (espera := self._espera_llamada()):
+                yield {"t": "delta", "texto": espera}
             web = await self.herramientas.ejecutar("buscar_web", {"consulta": pregunta})
         mensajes = await self._contexto(pregunta, origen, herramientas=usa_herr, web=web, cuenta=cuenta)
         ms_contexto = int((time.perf_counter() - t0) * 1000)
@@ -955,7 +960,8 @@ class Asistente:
                 yield {"t": "herramienta", "nombre": trozo["nombre"]}
                 if origen == "llamada" and not dicho and not "".join(partes).strip():
                     dicho = True  # asi no hay silencio mientras busca
-                    yield {"t": "delta", "texto": ESPERA_LLAMADA}
+                    if espera := self._espera_llamada():
+                        yield {"t": "delta", "texto": espera}
                 continue
             if primer is None:
                 primer = int((time.perf_counter() - t0) * 1000)
@@ -1962,9 +1968,24 @@ class Asistente:
         if not "".join(dicho).strip():
             yield NO_LO_TENGO
 
-    def _verificar_en_internet(self, pregunta: str) -> bool:
+    def _espera_llamada(self) -> str:
+        """Frase corta mientras busca en una llamada: rota y como mucho una cada 45 s (si no, silencio breve)."""
+        ahora = time.monotonic()
+        if ahora - getattr(self, "_espera_ts", -1e9) < 45:
+            return ""
+        self._espera_ts = ahora
+        self._espera_i = (getattr(self, "_espera_i", -1) + 1) % len(ESPERAS_LLAMADA)
+        return ESPERAS_LLAMADA[self._espera_i]
+
+    def _verificar_en_internet(self, pregunta: str, origen: str = "") -> bool:
         """Hechos del mundo se verifican en internet antes de responder (precision antes que rapidez).
-        No se busca para saludos, charla, cosas tuyas (memoria) ni pedidos a tus cuentas."""
+        No se busca para saludos, charla, cosas tuyas (memoria) ni pedidos a tus cuentas. En una llamada solo se
+        busca antes si pide algo actual (precio, clima, noticias...): el resto lo contesta el modelo, que igual
+        puede buscar por su cuenta si lo necesita (asi no hay 2-3 s de espera en cada pregunta)."""
+        if SOBRE_LA_CHARLA.search(plano(pregunta).lower()):
+            return False
+        if origen == "llamada":
+            return bool(NECESITA_INTERNET.search(pregunta))
         p = re.sub(r"[¿?¡!.,;:]", " ", plano(pregunta).lower()).strip()
         p = re.sub(r"^(hola|oye|hey|buenas( tardes| noches)?|buenos dias|buen dia)\b\s*", "", p).strip()
         if not p or (len(p.split()) <= 6 and CHARLA.search(p)):
