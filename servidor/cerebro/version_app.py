@@ -36,7 +36,10 @@ async def revisar(cfg, avisar=None) -> int | None:
         nueva = int(re.sub(r"\D", "", rel.get("tag_name", "")) or 0)
         if nueva <= version_local(cfg.carpeta):
             return None
-        apk = next((a for a in rel.get("assets", []) if a["name"].endswith(".apk")), None)
+        apk = next((a for a in rel.get("assets", []) if a["name"].startswith("HaloStack-")
+                    and a["name"].endswith(".apk")), None)
+        reloj = next((a for a in rel.get("assets", []) if a["name"].startswith("HaloReloj-")
+                      and a["name"].endswith(".apk")), None)
         web = next((a for a in rel.get("assets", []) if a["name"].startswith("HaloStack-web-")
                     and a["name"].endswith(".zip")), None)
         if not apk:
@@ -53,6 +56,13 @@ async def revisar(cfg, avisar=None) -> int | None:
             tmp.unlink(missing_ok=True)
             raise RuntimeError("el APK descargado es demasiado chico")
         tmp.replace(carpeta_app / "HaloStack.apk")
+        if reloj:  # la app del reloj (se instala desde Ajustes > Reloj)
+            try:
+                rr = await h.get(reloj["browser_download_url"], timeout=300)
+                rr.raise_for_status()
+                (carpeta_app / "HaloReloj.apk").write_bytes(rr.content)
+            except Exception as e:
+                log.warning("[app] no pude bajar la app del reloj: %s", e)
         if web:
             z = await h.get(web["browser_download_url"], timeout=300)
             z.raise_for_status()

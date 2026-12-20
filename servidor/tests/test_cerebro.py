@@ -963,6 +963,50 @@ def test_nota_de_voz_personal_llega_escrita_con_boton(entorno):
     assert grupo["grupo"] and "nota de voz (" not in grupo["texto"]      # los grupos no se escriben
 
 
+def test_reloj_solo_acepta_direcciones_de_la_casa():
+    import pytest as _pt
+    from cerebro.reloj import direccion
+    assert direccion(" 192.168.1.50:37891 ") == "192.168.1.50:37891"
+    assert direccion("10.0.0.7:5555") == "10.0.0.7:5555"
+    for malo in ("8.8.8.8:5555", "192.168.1.50", "hola:123", "192.168.1.50:99999", ""):
+        with _pt.raises(ValueError):
+            direccion(malo)
+
+
+def test_reloj_instalar_sin_apk_avisa(tmp_path):
+    import asyncio
+    from cerebro import reloj
+    r = asyncio.run(reloj.instalar(tmp_path, "192.168.1.5:4000", "123456", "192.168.1.5:5555"))
+    assert not r["ok"] and "app del reloj" in r["detalle"]
+
+
+def test_version_app_distingue_telefono_y_reloj(tmp_path, monkeypatch):
+    """Con la app del reloj en la misma version, el telefono baja SU apk y la del reloj queda aparte."""
+    import asyncio
+    import httpx
+    from cerebro import version_app
+
+    rel = {"tag_name": "app-60", "assets": [
+        {"name": "HaloReloj-60.apk", "browser_download_url": "https://x/reloj.apk"},
+        {"name": "HaloStack-60.apk", "browser_download_url": "https://x/tel.apk"}]}
+
+    def responder(req):
+        u = str(req.url)
+        if "releases/latest" in u:
+            return httpx.Response(200, json=rel)
+        return httpx.Response(200, content=(b"T" if "tel" in u else b"R") * 1_200_000)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(responder), **kw))
+
+    class Cfg(dict):
+        carpeta = tmp_path
+    cfg = Cfg(servidor={})
+    assert asyncio.run(version_app.revisar(cfg)) == 60
+    assert (tmp_path / "app" / "HaloStack.apk").read_bytes()[:1] == b"T"
+    assert (tmp_path / "app" / "HaloReloj.apk").read_bytes()[:1] == b"R"
+
+
 def test_idioma_por_frase():
     from cerebro.habla import idioma_frase
     assert idioma_frase("Sure, I can check your email and tell you the time.") == "English"

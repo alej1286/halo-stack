@@ -1197,6 +1197,22 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         return {"archivo": str(ruta), "suena": h.voz, "ms_primer_sonido": round(primero or 0),
                 "ms_total": round((time.perf_counter() - t0) * 1000), "segundos": round(len(pcm) / 48000, 1)}
 
+    @app.get("/reloj/estado")
+    async def reloj_estado():
+        apk = cfg.carpeta / "app" / "HaloReloj.apk"
+        return {"apk": apk.exists(), "adb": (cfg.carpeta / "adb" / "platform-tools").exists()}
+
+    @app.post("/reloj/instalar")
+    async def reloj_instalar(datos: dict = Body(...)):
+        """Instala la app de Halo en el reloj por Wi-Fi (depuracion inalambrica). El codigo lo escribes tu en la
+        app; no se guarda."""
+        from . import reloj
+        try:
+            return await reloj.instalar(cfg.carpeta, str(datos.get("emparejar") or ""), str(datos.get("codigo") or ""),
+                                        str(datos.get("conectar") or ""))
+        except ValueError as e:
+            return {"ok": False, "detalle": str(e)}
+
     @app.post("/voz/local/probar")
     async def voz_local_probar(datos: dict = Body(default={})):
         """Prueba de voz local (Qwen3-TTS) en un entorno aparte con baja prioridad: disena voces originales desde

@@ -3,7 +3,7 @@ name: Compilar APK
 on:
   push:
     branches: [main]
-    paths: ["app/**", "tools/**", ".github/workflows/apk.yml"]
+    paths: ["app/**", "tools/**", "reloj/**", ".github/workflows/apk.yml"]
   workflow_dispatch:
 
 permissions:
@@ -98,6 +98,25 @@ jobs:
       - name: Nombre del APK
         run: cp app/build/app/outputs/flutter-apk/app-release.apk HaloStack-${{ github.run_number }}.apk
 
+      # app del reloj (Wear OS): misma llave y mismo id que la del telefono. Si falla, la del telefono sale igual.
+      - uses: gradle/actions/setup-gradle@v4
+        continue-on-error: true
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Compilar app del reloj
+        continue-on-error: true
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          NUMERO_VERSION: ${{ github.run_number }}
+        run: |
+          for i in 1 2 3; do
+            gradle -p reloj assembleRelease --no-daemon && break
+            echo "Intento $i fallo; reintento en $((i * 45)) s"; sleep $((i * 45))
+          done
+          cp reloj/app/build/outputs/apk/release/app-release.apk HaloReloj-${{ github.run_number }}.apk
+
       # la misma app para el navegador (chat, memoria y ajustes; sin voz ni lentes)
       - name: Generar web
         working-directory: app
@@ -126,4 +145,5 @@ jobs:
           files: |
             HaloStack-${{ github.run_number }}.apk
             HaloStack-web-${{ github.run_number }}.zip
+            HaloReloj-*.apk
           make_latest: true

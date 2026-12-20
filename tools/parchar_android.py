@@ -67,6 +67,10 @@ if os.environ.get("KEYSTORE_PATH") and "signingConfigs {" not in s:
     s = s.replace('signingConfig = signingConfigs.getByName("debug")',
                   'signingConfig = signingConfigs.getByName("halo")')
 
+# capa de datos de Wear OS: manda las notas de voz a la app del reloj
+if "play-services-wearable" not in s:
+    s += '\ndependencies {\n    implementation("com.google.android.gms:play-services-wearable:19.0.0")\n}\n'
+
 gradle.write_text(s)
 print(s)
 
@@ -685,6 +689,34 @@ object Puente {
      *  de voz guardada en el celular) lleva el boton "Escuchar": tambien aparece en el reloj y suena en el celular
      *  (o en los audifonos conectados). */
     fun notificar(ctx: Context, titulo: String, texto: String, audio: String? = null) {
+        if (audio.isNullOrBlank() || !java.io.File(audio).exists()) { publicar(ctx, titulo, texto, null, false); return }
+        // nota de voz: si el reloj tiene la app de Halo, se le manda (texto + audio) y alli suena en el reloj;
+        // entonces la notificacion del telefono no se repite en el reloj (setLocalOnly)
+        Thread {
+            val enReloj = try { mandarAlReloj(ctx, titulo, texto, java.io.File(audio)) } catch (_: Exception) { false }
+            Handler(Looper.getMainLooper()).post { publicar(ctx, titulo, texto, audio, enReloj) }
+        }.start()
+    }
+
+    /** Manda la nota al reloj por la capa de datos de Wear OS (reintenta sola si el reloj esta lejos). */
+    private fun mandarAlReloj(ctx: Context, titulo: String, texto: String, f: java.io.File): Boolean {
+        val caps = com.google.android.gms.tasks.Tasks.await(
+            com.google.android.gms.wearable.Wearable.getCapabilityClient(ctx)
+                .getCapability("halo_reloj", com.google.android.gms.wearable.CapabilityClient.FILTER_ALL),
+            5, java.util.concurrent.TimeUnit.SECONDS)
+        if (caps.nodes.isEmpty()) return false
+        val pedido = com.google.android.gms.wearable.PutDataMapRequest.create("/nota/" + System.currentTimeMillis()).apply {
+            dataMap.putString("titulo", titulo)
+            dataMap.putString("texto", texto)
+            dataMap.putAsset("audio", com.google.android.gms.wearable.Asset.createFromBytes(f.readBytes()))
+        }.asPutDataRequest().setUrgent()
+        com.google.android.gms.tasks.Tasks.await(
+            com.google.android.gms.wearable.Wearable.getDataClient(ctx).putDataItem(pedido),
+            15, java.util.concurrent.TimeUnit.SECONDS)
+        return true
+    }
+
+    private fun publicar(ctx: Context, titulo: String, texto: String, audio: String?, soloTelefono: Boolean) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26)
             nm.createNotificationChannel(NotificationChannel("halo_avisos", "Avisos de Halo", NotificationManager.IMPORTANCE_HIGH))
@@ -698,6 +730,7 @@ object Puente {
             .setStyle(Notification.BigTextStyle().bigText(texto))
             .setContentIntent(pi)
             .setAutoCancel(true)
+            .setLocalOnly(soloTelefono)
             .apply {
                 if (!audio.isNullOrBlank() && java.io.File(audio).exists()) {
                     val oir = Intent(ctx, EscucharNota::class.java).putExtra("ruta", audio)
