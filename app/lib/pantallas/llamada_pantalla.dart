@@ -292,6 +292,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     _ultimaVoz = DateTime.now();
     if (_fase == _Fase.pensando && _continuando) {
       // seguias hablando: se cancela la respuesta y se junta todo en un solo turno
+      _diag('junta_turnos');
       _cancelarRespuesta();
       final antes = _ultimoAudio;
       if (antes != null) {
@@ -313,6 +314,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       });
     } else if (_fase == _Fase.hablando) {
       // interrupcion con la voz (solo si la activaste)
+      _diag('voz_interrumpe');
       HapticFeedback.lightImpact();
       _cancelarRespuesta();
       _set(() => _fase = _Fase.escuchando);
@@ -355,6 +357,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     _abajo();
     final conVoz = _usaPc;
     if (conVoz) _turnoRep = _rep.empezar();
+    _diag('enviado', {'audio_ms': audio.length ~/ 32});
     final (id, eventos) = _c.audioInicio(origen: 'llamada', proveedor: _modelo(), voz: conVoz);
     _idActual = id;
     for (var i = 0; i < audio.length; i += 32000) {
@@ -400,12 +403,14 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
           _respuestaTerminada = true;
           _turnoHalo = null;
           if (ev.texto.isEmpty) {
+            _diag('fin_sin_texto');
             // no se oyo nada claro: a seguir escuchando
             unawaited(_rep.parar());
             _volverAEscuchar();
           }
           break;
         case 'error':
+          _diag('respuesta_error', {'error': ev.texto});
           _respuestaTerminada = true;
           _turnoHalo = null;
           _set(() => _aviso = ev.texto);
@@ -534,6 +539,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   // ------------------------------------------------------------------ controles
   void _tocar() {
     if (_fase == _Fase.pensando || _fase == _Fase.hablando) {
+      _diag('toque_interrumpe');
       HapticFeedback.lightImpact();
       _cancelarRespuesta();
       _volverAEscuchar();

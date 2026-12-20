@@ -789,15 +789,32 @@ AL_LIMITE_DEL_PLAN = None  # funcion(info: dict) o None
 _HERR_CLAUDE = {"WebSearch": "buscar_web", "WebFetch": "leer_pagina"}
 
 
-async def _leer_claude(proc, timeout: float = 60, avisar: bool = False, cuenta: str = "claude-pro"):
+async def _leer_claude(proc, timeout: float = 60, avisar: bool = False, cuenta: str = "claude-pro",
+                       primera: float | None = None):
     """avisar: cuando Claude va a usar una herramienta (las de Halo por MCP o la web) se produce
-    {"t": "herramienta", "nombre": ...}, asi el asistente dice "Busco en Discord…" y no hay silencio."""
+    {"t": "herramienta", "nombre": ...}, asi el asistente dice "Busco en Discord…" y no hay silencio.
+    primera: segundos para la primera palabra (en una llamada): si no llega, se corta y contesta otro modelo
+    (antes una pregunta en la llamada podia quedarse esperando a Claude hasta 60 s sin decir nada)."""
     dio_texto = False
     final = ""
     usando = False  # mientras corre una herramienta no sale nada por stdout: se le da mas tiempo
+    usada = False   # ya uso una herramienta (la llamada ya dijo "Déjame ver"): sin plazo de primera palabra
+    t0 = time.monotonic()
     try:
         while True:
-            linea = await asyncio.wait_for(proc.stdout.readline(), timeout=110 if usando else timeout)
+            plazo = 110 if usando else timeout
+            if primera and not dio_texto and not usada:
+                queda = primera - (time.monotonic() - t0)
+                if queda <= 0:
+                    proc.kill()
+                    raise ErrorProveedor(f"Claude no empezo a contestar en {primera:.0f} s")
+                plazo = min(plazo, queda)
+            try:
+                linea = await asyncio.wait_for(proc.stdout.readline(), timeout=plazo)
+            except asyncio.TimeoutError:
+                if primera and not dio_texto and not usada and time.monotonic() - t0 >= primera - 0.05:
+                    continue  # se cumplio el plazo de la primera palabra: arriba se corta con su mensaje
+                raise
             if not linea:
                 break
             try:
@@ -812,7 +829,7 @@ async def _leer_claude(proc, timeout: float = 60, avisar: bool = False, cuenta: 
                     yield delta.get("text", "")
                 elif ev.get("type") == "content_block_start" and \
                         (ev.get("content_block") or {}).get("type") in ("tool_use", "server_tool_use"):
-                    usando = True
+                    usando = usada = True
                     nombre = (ev.get("content_block") or {}).get("name", "")
                     nombre = _HERR_CLAUDE.get(nombre, nombre.split("__")[-1])  # mcp__halo__gmail_buscar
                     if avisar and nombre:
@@ -867,7 +884,7 @@ async def _claude_code(p, mensajes, foto, avisar: bool = False):
                 proc.stdin.close()
             except (BrokenPipeError, ConnectionResetError):
                 pass  # se cerro antes de tiempo: el error real sale al leer
-            async for t in _leer_claude(proc, avisar=avisar, cuenta=cuenta):
+            async for t in _leer_claude(proc, avisar=avisar, cuenta=cuenta, primera=p.get("_espera")):
                 yield t
             return
         except ErrorProveedor as e:
