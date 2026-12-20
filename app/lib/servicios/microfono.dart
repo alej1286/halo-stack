@@ -24,7 +24,11 @@ class Microfono {
       echoCancel: true, // quita el eco de la voz de Halo
       noiseSuppress: true,
       autoGain: true,
-      androidConfig: AndroidRecordConfig(audioSource: AndroidAudioSource.voiceCommunication),
+      // manageBluetooth en false: el paquete, al ver cambiar un microfono, borraba la salida que elige la
+      // llamada (clearCommunicationDevice) y la voz de Halo dejaba de ir al auricular. La ruta la manda el
+      // modo llamada nativo.
+      androidConfig: AndroidRecordConfig(
+          audioSource: AndroidAudioSource.voiceCommunication, manageBluetooth: false),
       // Por defecto el paquete PAUSA la grabacion cuando otro audio toma el foco (la voz de Halo al
       // responder): por eso el microfono se quedaba mudo despues del saludo. En una llamada se graba siempre.
       audioInterruption: AudioInterruptionMode.none,

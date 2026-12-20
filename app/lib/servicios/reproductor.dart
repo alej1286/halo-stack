@@ -89,6 +89,12 @@ class Reproductor {
     _siguiente = 0;
     _total = null;
     _activo = true;
+    if (_nativo) {
+      // cada respuesta en una pista nueva (como el saludo, que si se oia): una pista vieja que se quedo sin
+      // audio entre respuestas, o que no siguio el cambio a auricular, podia sonar muda en la oreja
+      _finEstimado = DateTime.fromMillisecondsSinceEpoch(0);
+      unawaited(_audio.invokeMethod('pcmParar').catchError((_) => null));
+    }
     return _turno;
   }
 
