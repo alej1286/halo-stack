@@ -154,6 +154,8 @@ class Memoria:
         cols = {f[1] for f in self.db.execute("PRAGMA table_info(recuerdos)")}
         if "confianza" not in cols:
             self.db.execute("ALTER TABLE recuerdos ADD COLUMN confianza TEXT NOT NULL DEFAULT 'confirmado'")
+        if "revisado" not in cols:  # cuando decidiste dejar un dato "por confirmar" (sale de la lista de pendientes)
+            self.db.execute("ALTER TABLE recuerdos ADD COLUMN revisado REAL")
         self.db.execute("CREATE TABLE IF NOT EXISTS cuarentena (id INTEGER PRIMARY KEY, ts REAL NOT NULL, "
                         "texto TEXT NOT NULL, origen TEXT, motivo TEXT)")
         try:
@@ -402,6 +404,43 @@ class Memoria:
             return [dict(f) for f in self.db.execute(
                 "SELECT id, ts, texto, origen, motivo FROM cuarentena ORDER BY ts DESC LIMIT ?", (limite,))]
 
+    def por_confirmar(self, todos: bool = False, limite: int = 200) -> list[dict]:
+        """Lo que el sistema no pudo confirmar (de grupos, deducido, marcado por la auditoria), para que tu decidas.
+        Sin 'todos', solo los que aun no revisaste; con 'todos', tambien los que dejaste por confirmar."""
+        from . import reglas
+        with self._lock:
+            filas = [dict(f) for f in self.db.execute(
+                "SELECT id, creado, usado, texto, tipo, origen, revisado FROM recuerdos WHERE confianza=? "
+                + ("" if todos else "AND revisado IS NULL ") + "ORDER BY creado DESC LIMIT ?",
+                (reglas.POR_CONFIRMAR, int(limite)))]
+            for f in filas:
+                m = self.db.execute("SELECT motivo FROM bitacora WHERE recuerdo=? AND motivo IS NOT NULL "
+                                    "ORDER BY id DESC LIMIT 1", (f["id"],)).fetchone()
+                f["motivo"] = m[0] if m else ""
+                f["de"] = reglas.etiqueta(f["origen"], reglas.POR_CONFIRMAR, f["texto"]).split("· ", 1)[-1].rstrip("]")
+        return filas
+
+    def mantener(self, id_: int) -> bool:
+        """Lo revisaste y decides dejarlo por confirmar: sigue marcado como dudoso, pero ya no te lo vuelve a pedir."""
+        with self._lock:
+            return self.db.execute("UPDATE recuerdos SET revisado=? WHERE id=? AND confianza='por_confirmar'",
+                                   (time.time(), id_)).rowcount > 0
+
+    def confirmar(self, id_: int) -> bool:
+        """Tu dices que es cierto: pasa a confirmado y dicho por ti."""
+        with self._lock:
+            ok = self.db.execute("UPDATE recuerdos SET confianza='confirmado', origen='usuario', revisado=NULL "
+                                 "WHERE id=?", (id_,)).rowcount > 0
+            if ok:
+                self.db.execute("INSERT INTO bitacora (ts, accion, recuerdo, despues, origen, motivo) "
+                                "SELECT ?, 'actualizado', id, texto, 'usuario', 'confirmado por el usuario' "
+                                "FROM recuerdos WHERE id=?", (time.time(), id_))
+            return ok
+
+    def descartar_cuarentena(self, id_: int) -> bool:
+        with self._lock:
+            return self.db.execute("DELETE FROM cuarentena WHERE id=?", (id_,)).rowcount > 0
+
     def confianza_de(self, ids: list[int]) -> dict[int, tuple[str, str]]:
         if not ids:
             return {}
@@ -416,8 +455,10 @@ class Memoria:
             corr = self.db.execute("SELECT count(*) FROM bitacora WHERE accion='actualizado'").fetchone()[0] \
                 if self.db.execute("SELECT name FROM sqlite_master WHERE name='bitacora'").fetchone() else 0
             cua = self.db.execute("SELECT count(*) FROM cuarentena").fetchone()[0]
+            pend = self.db.execute("SELECT count(*) FROM recuerdos WHERE confianza='por_confirmar' "
+                                   "AND revisado IS NULL").fetchone()[0]
         return {"confirmados": conf.get("confirmado", 0), "por_confirmar": conf.get("por_confirmar", 0),
-                "corregidos": corr, "en_cuarentena": cua}
+                "pendientes": pend, "corregidos": corr, "en_cuarentena": cua}
 
     def fijos(self, maximo: int = 20) -> list[str]:
         """Tus datos fijados (nombre, familia, trabajo): van siempre en el mensaje fijo del modelo."""

@@ -7,6 +7,7 @@ import '../servicios/conexion.dart';
 import 'bitacora_pantalla.dart';
 import 'espacio_pantalla.dart';
 import 'mapas_pantalla.dart';
+import 'por_confirmar_pantalla.dart';
 import 'salud_pantalla.dart';
 
 class MemoriaPantalla extends StatefulWidget {
@@ -201,6 +202,11 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
                     ),
                   ),
                 ),
+              ),
+              IconButton(
+                tooltip: 'Por confirmar: decide tu lo que el sistema no pudo confirmar',
+                icon: const Icon(Icons.fact_check_outlined),
+                onPressed: () => _abrir(PorConfirmarPantalla(widget.s)),
               ),
               IconButton(
                 tooltip: 'Fiabilidad: confirmados, auditoria y tus reglas',

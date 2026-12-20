@@ -2425,8 +2425,9 @@ class Asistente:
             ids = [int(x) for x in (d.get("por_confirmar") or []) if str(x).isdigit() and int(x) in por_id]
             if ids:
                 with self.mem._lock:
-                    self.mem.db.execute(f"UPDATE recuerdos SET confianza='por_confirmar' WHERE id IN "
-                                        f"({','.join('?' * len(ids))})", ids)
+                    # lo que tu ya confirmaste no lo vuelve a poner en duda la auditoria
+                    self.mem.db.execute(f"UPDATE recuerdos SET confianza='por_confirmar' WHERE origen<>'usuario' "
+                                        f"AND id IN ({','.join('?' * len(ids))})", ids)
                 informe["por_confirmar"] += len(ids)
             informe["problemas"] += [str(x)[:300] for x in (d.get("problemas") or [])][:20]
         self.mem.meta("auditoria_cuando", str(inicio))

@@ -157,6 +157,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     // ---- modo llamada: al pegar el telefono a la oreja la voz sale por el auricular (solo tu la oyes)
     private var enLlamada = false
     private var cerca = false
+    private var volumenSubido = false
     private var bloqueoPantalla: PowerManager.WakeLock? = null
     private var canal: MethodChannel? = null
     private val vigia = Handler(Looper.getMainLooper())
@@ -374,11 +375,14 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         val a = am()
         try {
             if (a.mode != AudioManager.MODE_IN_COMMUNICATION) a.mode = AudioManager.MODE_IN_COMMUNICATION
-            if (cerca) {
+            if (cerca && !volumenSubido) {
+                volumenSubido = true  // una vez por cada vez que lo pegas: si luego lo bajas con los botones, se respeta
                 // el volumen del auricular (llamadas) suele estar bajo o en 0: se sube para que se oiga
+                // (en el auricular, casi al maximo: a 10/15 la voz puede quedar baja en la oreja)
                 val max = a.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
-                if (a.getStreamVolume(AudioManager.STREAM_VOICE_CALL) < max * 7 / 10) {
-                    a.setStreamVolume(AudioManager.STREAM_VOICE_CALL, max * 8 / 10, 0)
+                val meta = maxOf(1, max - 1)
+                if (a.getStreamVolume(AudioManager.STREAM_VOICE_CALL) < meta) {
+                    a.setStreamVolume(AudioManager.STREAM_VOICE_CALL, meta, 0)
                 }
             }
             if (Build.VERSION.SDK_INT >= 31) {
@@ -404,6 +408,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         val sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         if (si) {
             cerca = false
+            volumenSubido = false
             sm.getDefaultSensor(Sensor.TYPE_PROXIMITY)?.let {
                 sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
             }
@@ -440,6 +445,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         val ahora = e.values[0] < minOf(5f, rango)   // cerca de la oreja
         if (ahora != cerca) {
             cerca = ahora
+            if (!cerca) volumenSubido = false
             rutear()
             canal?.invokeMethod("oreja", cerca)
         }
