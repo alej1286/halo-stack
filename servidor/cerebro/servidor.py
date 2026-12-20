@@ -474,10 +474,25 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
 
     @app.post("/memorias/{id_}/confirmar")
     async def memoria_confirmar(id_: int):
-        with estado.mem._lock:
-            n = estado.mem.db.execute("UPDATE recuerdos SET confianza='confirmado', origen='usuario' WHERE id=?",
-                                      (id_,)).rowcount
-        return {"ok": bool(n)}
+        return {"ok": estado.mem.confirmar(id_)}
+
+    @app.get("/memoria/por-confirmar")
+    async def memoria_por_confirmar(todos: bool = False, limite: int = 200):
+        """Lo que el sistema no pudo confirmar, para que tu decidas: confirmar, corregir, dejar o borrar."""
+        return {"recuerdos": estado.mem.por_confirmar(todos, min(max(limite, 1), 500)),
+                "salud": estado.mem.salud()}
+
+    @app.post("/memorias/{id_}/mantener")
+    async def memoria_mantener(id_: int):
+        if not estado.mem.mantener(id_):
+            raise HTTPException(404, "no existe o ya no esta por confirmar")
+        return {"ok": True}
+
+    @app.delete("/memoria/cuarentena/{id_}")
+    async def memoria_descartar(id_: int):
+        if not estado.mem.descartar_cuarentena(id_):
+            raise HTTPException(404, "no existe")
+        return {"ok": True}
 
     @app.post("/memoria/cuarentena/{id_}/rescatar")
     async def memoria_rescatar(id_: int):

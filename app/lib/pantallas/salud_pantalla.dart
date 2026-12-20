@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../main.dart';
+import 'por_confirmar_pantalla.dart';
 
 /// Fiabilidad de tu memoria: cuanto esta confirmado, la ultima auditoria contra tus reglas, tus reglas y lo que
 /// las reglas no dejaron guardar (cuarentena).
@@ -83,9 +84,20 @@ class _SaludPantallaState extends State<SaludPantalla> {
     await _cargar();
   }
 
+  Future<void> _descartar(Map c) async {
+    await widget.s.conexion.borrar('/memoria/cuarentena/${c['id']}');
+    _aviso('Descartado');
+    await _cargar();
+  }
+
   Future<void> _rescatar(Map c) async {
     await widget.s.conexion.post('/memoria/cuarentena/${c['id']}/rescatar', {});
     _aviso('Guardado en tu memoria como dicho por ti');
+    await _cargar();
+  }
+
+  Future<void> _decidir() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => PorConfirmarPantalla(widget.s)));
     await _cargar();
   }
 
@@ -122,6 +134,18 @@ class _SaludPantallaState extends State<SaludPantalla> {
                           _cifra('${s['corregidos'] ?? 0}', 'corregidos', Colors.lightBlueAccent),
                           _cifra('${s['en_cuarentena'] ?? 0}', 'no guardados\npor tus reglas', Colors.redAccent),
                         ]),
+                      ),
+                    ),
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.fact_check_outlined, color: Colors.amber),
+                        title: Text((s['pendientes'] ?? 0) == 0
+                            ? 'Nada por decidir'
+                            : '${s['pendientes']} datos esperan tu decision'),
+                        subtitle: const Text('Lo que el sistema no pudo confirmar: confirmalo, corrigelo, '
+                            'dejalo por confirmar o borralo'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: _decidir,
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -185,7 +209,13 @@ class _SaludPantallaState extends State<SaludPantalla> {
                           dense: true,
                           title: Text('${c['texto']}', maxLines: 3, overflow: TextOverflow.ellipsis),
                           subtitle: Text('${c['motivo']}', style: const TextStyle(fontSize: 11)),
-                          trailing: TextButton(onPressed: () => _rescatar(c), child: const Text('Si vale')),
+                          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                            TextButton(onPressed: () => _rescatar(c), child: const Text('Si vale')),
+                            IconButton(
+                                tooltip: 'Descartar',
+                                icon: const Icon(Icons.close, size: 18),
+                                onPressed: () => _descartar(c)),
+                          ]),
                         ),
                       ),
                   ]),

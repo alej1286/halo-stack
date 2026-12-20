@@ -3331,6 +3331,43 @@ def test_reglas_de_memoria_y_fiabilidad(entorno, monkeypatch):
     assert r["ok"] and m.confianza_de([rid])[rid][1] == reglas.CONFIRMADO
 
 
+def test_decides_lo_que_esta_por_confirmar(entorno):
+    """Lo que el sistema no pudo confirmar se lista para que decidas: confirmar, corregir, dejarlo o borrarlo.
+    Dejarlo lo saca de pendientes (sigue dudoso); la auditoria no vuelve a dudar de lo que confirmaste."""
+    import asyncio
+    from cerebro import reglas
+    cfg, est, c, _ = entorno
+    m = est.mem
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    uno = asyncio.run(m.agregar("Se comento en el grupo Vecinos que cierran la piscina en enero."))
+    dos = asyncio.run(m.agregar("El usuario parece salir a correr los sabados.", origen="habitos"))
+    tres = asyncio.run(m.agregar("Dicen en el grupo Vecinos que la cuota sube a 80 dolares."))
+    r = c.get("/memoria/por-confirmar", headers=h).json()
+    ids = [x["id"] for x in r["recuerdos"]]
+    assert set(ids) >= {uno, dos, tres} and r["salud"]["pendientes"] >= 3
+    fila = next(x for x in r["recuerdos"] if x["id"] == uno)
+    assert "grupo" in fila["de"] and fila["texto"].startswith("Se comento")
+    assert c.post(f"/memorias/{uno}/confirmar", headers=h).json()["ok"]
+    assert m.confianza_de([uno])[uno] == ("usuario", reglas.CONFIRMADO)
+    assert c.post(f"/memorias/{dos}/mantener", headers=h).json()["ok"]
+    assert m.confianza_de([dos])[dos][1] == reglas.POR_CONFIRMAR      # sigue dudoso
+    pend = [x["id"] for x in c.get("/memoria/por-confirmar", headers=h).json()["recuerdos"]]
+    assert uno not in pend and dos not in pend and tres in pend
+    todos = [x["id"] for x in c.get("/memoria/por-confirmar", params={"todos": "true"}, headers=h).json()["recuerdos"]]
+    assert dos in todos and uno not in todos
+    assert c.post(f"/memorias/{uno}/mantener", headers=h).status_code == 404  # ya confirmado
+    assert c.delete(f"/memorias/{tres}", headers=h).json()["ok"]
+    # la auditoria no vuelve a poner en duda lo que confirmaste
+    with m._lock:
+        m.db.execute("UPDATE recuerdos SET confianza='por_confirmar' WHERE origen<>'usuario' AND id=?", (uno,))
+    assert m.confianza_de([uno])[uno][1] == reglas.CONFIRMADO
+    # lo no guardado por tus reglas tambien se puede descartar
+    asyncio.run(m.agregar("Mi clave de la API es sk-ant-oat01-" + "y" * 30))
+    cid = m.cuarentena()[0]["id"]
+    assert c.delete(f"/memoria/cuarentena/{cid}", headers=h).json()["ok"]
+    assert all(x["id"] != cid for x in m.cuarentena())
+
+
 def test_verificar_grupos_como_mucho_cada_media_hora(tmp_path):
     """Lo de tus grupos se comprueba en internet como mucho cada 30 min, con todo lo nuevo junto
     (antes era a cada lectura de fondo, cada 3 min, y saturaba buscadores y modelos gratis)."""

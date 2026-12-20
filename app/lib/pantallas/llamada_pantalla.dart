@@ -79,6 +79,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   // diagnostico del microfono (se manda a la PC para encontrar fallas)
   int _bytesMic = 0;
   double _nivelMax = 0;
+  DateTime _enviadoEn = DateTime(2000); // cuando se mando tu ultimo turno
   DateTime? _sinSonarDesde; // en "hablando" pero sin audio sonando
   int _reaperturas = 0;
   bool _preguntoSiSigue = false;
@@ -278,7 +279,13 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   void _alEmpezar(Uint8List previo) {
     _ultimaVoz = DateTime.now();
     _grabando = BytesBuilder(copy: false)..add(previo);
-    if (_fase == _Fase.pensando) _continuando = true; // puede que solo estes terminando la idea
+    // si vuelves a hablar enseguida (1.5 s) es que estabas terminando la idea: se junta todo. Si pasa mas, la
+    // respuesta ya viene en camino: no se cancela (antes "¿me oyes?" repetido la cancelaba una y otra vez y
+    // Halo nunca llegaba a contestar)
+    if (_fase == _Fase.pensando &&
+        DateTime.now().difference(_enviadoEn) < const Duration(milliseconds: 1500)) {
+      _continuando = true;
+    }
   }
 
   void _alConfirmar() {
@@ -326,6 +333,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   // ------------------------------------------------------------------ enviar y recibir
   void _enviar(Uint8List audio) {
     _ultimoAudio = audio;
+    _enviadoEn = DateTime.now();
     _preguntoSiSigue = false;
     if (_c.estado != EstadoConexion.conectado) {
       _pendienteEnvio = audio;
