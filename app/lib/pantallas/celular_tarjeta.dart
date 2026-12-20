@@ -43,6 +43,7 @@ class _CelularTarjetaState extends State<CelularTarjeta> with WidgetsBindingObse
       'notificaciones': especiales['notificaciones'] ?? false,
       'superponer': especiales['superponer'] ?? false,
       'accesibilidad': especiales['accesibilidad'] ?? false,
+      'archivos': especiales['archivos'] ?? false,
     };
     if (!mounted) return;
     setState(() => _permisos = p);
@@ -87,6 +88,9 @@ class _CelularTarjetaState extends State<CelularTarjeta> with WidgetsBindingObse
         _fila('llamar', Icons.call_outlined, 'Llamar', 'Siempre te pregunta antes de llamar'),
         _fila('notificaciones', Icons.notifications_active_outlined, 'Leer y responder mensajes',
             'WhatsApp y SMS que te llegan (en Android: activa "Halo Stack")'),
+        _fila('archivos', Icons.mic_none, 'Notas de voz de WhatsApp',
+            'Halo las escribe y te deja escucharlas desde la notificacion (tambien en el reloj) sin abrir el '
+                'chat. Activa "Acceso a todos los archivos" para Halo Stack'),
         _fila('superponer', Icons.open_in_new, 'Abrir apps desde Halo',
             'Waze, Maps o WhatsApp aunque la app este en segundo plano (activa "Halo Stack")'),
         _fila('accesibilidad', Icons.touch_app_outlined, 'Controlar el celular',

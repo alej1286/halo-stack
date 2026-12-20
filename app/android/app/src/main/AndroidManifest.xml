@@ -17,6 +17,8 @@
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- notas de voz de WhatsApp: leer el archivo que WhatsApp ya guardo (sin abrir el chat) -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- actualizar la app sola desde tu PC -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -65,6 +67,8 @@
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:foregroundServiceType="connectedDevice|microphone|mediaPlayback"
             android:exported="false" />
+
+        <receiver android:name=".EscucharNota" android:exported="false" />
 
         <service
             android:name=".Notificaciones"

@@ -246,6 +246,9 @@ class Conexion extends ChangeNotifier {
     }
     if (t == 'sync') {
       final que = d['que'] as String? ?? '';
+      // los avisos de la PC (correo importante, citas, notas de voz) llegan como sync "aviso": antes solo se
+      // anotaban y nunca salia la notificacion en el telefono (ni en el reloj)
+      if (que == 'aviso' && (d['titulo'] != null || d['texto'] != null)) _avisos.add(d);
       if (que == 'config' && d['proveedores'] != null) actualizarProveedores(d);
       _sync.add(que);
       return;

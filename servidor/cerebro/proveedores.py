@@ -298,7 +298,9 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
     for ronda in range(4):  # hasta 3 rondas de herramientas y una respuesta final
         cuerpo = {
             "model": p["modelo"], "messages": msgs, "stream": True, "think": False,
-            "keep_alive": -1,  # el modelo se queda cargado en la GPU: respuestas al instante
+            # 15 min cargado tras usarlo: si no, el modelo de respaldo se quedaba para siempre en la GPU y le quitaba
+            # espacio a la voz local (que entonces tardaba segundos en empezar)
+            "keep_alive": "15m",
             "options": {**_opciones_ollama(p), "num_predict": max_tokens, "temperature": temperatura},
         }
         if p.get("_formato"):
@@ -968,7 +970,7 @@ async def precalentar(p: dict):
     if p["tipo"] == "ollama":
         try:
             await _http.post(f"{p['url'].rstrip('/')}/api/generate",
-                             json={"model": p["modelo"], "prompt": "", "keep_alive": -1,
+                             json={"model": p["modelo"], "prompt": "", "keep_alive": "15m",
                                    "options": _opciones_ollama(p)}, timeout=300)
         except Exception as e:
             print(f"[modelo] no pude precargar {p['modelo']}: {e}")

@@ -657,11 +657,17 @@ async def activar(asist, clave: str = "gemma4") -> dict:
     return estado["definitivo"]
 
 
+def _espera_volver(apagones: int) -> int:
+    """10 min la primera vez; si se repite, 20, 40 y hasta 80 min (antes se prendia y apagaba cada pocos minutos)."""
+    return 600 * 2 ** min(max(apagones - 1, 0), 3)
+
+
 async def vigilar(asist):
     """Cada 30 s: si el modelo grande se cayo, lo levanta; si la RAM se queda sin espacio, lo apaga y contesta el
     9B (Ollama) hasta que haya RAM de sobra otra vez. Asi la PC nunca se traba por el modelo."""
     await asyncio.sleep(20)
     bajas, altas, respaldo_desde = 0, 0, None
+    apagones, encendido_desde = 0, time.monotonic()  # para no prender y apagar sin parar
     while True:
         try:
             if definitivo(asist.cfg):
@@ -672,17 +678,20 @@ async def vigilar(asist):
                     elif libre < RAM_MINIMA_GB:
                         bajas += 1
                         if bajas >= 2:
-                            log.warning("[moe] RAM libre %.1f GB: apago el modelo grande y contesta el 9B", libre)
+                            # si se vuelve a quedar sin RAM al poco de volver, espera el doble antes de reintentar
+                            apagones = apagones + 1 if time.monotonic() - encendido_desde < 3600 else 1
+                            log.warning("[moe] RAM libre %.1f GB: apago el modelo grande y contesta el 9B "
+                                        "(reintento en %d min)", libre, _espera_volver(apagones) // 60)
                             parar()
                             respaldo_desde, altas = time.monotonic(), 0
                     else:
                         bajas = 0
                 else:
                     altas = altas + 1 if libre >= RAM_PARA_VOLVER_GB else 0
-                    if altas >= 6 and time.monotonic() - respaldo_desde > 600:
+                    if altas >= 6 and time.monotonic() - respaldo_desde > _espera_volver(apagones):
                         log.info("[moe] RAM de sobra otra vez (%.1f GB): vuelve el modelo grande", libre)
                         if await iniciar(asist):
-                            respaldo_desde, bajas = None, 0
+                            respaldo_desde, bajas, encendido_desde = None, 0, time.monotonic()
         except Exception as e:
             log.warning("[moe] vigilante: %s", e)
         await asyncio.sleep(30)
