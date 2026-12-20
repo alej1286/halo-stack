@@ -193,6 +193,11 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             if estado.whatsapp.conf["activo"] or estado.discord.configurado:
                 # tu WhatsApp y/o tu Discord vinculados: el navegador propio arranca solo
                 tareas.append(asyncio.create_task(_whatsapp_arrancar()))
+            if estado.whatsapp.conf["activo"]:
+                def _transcribir():
+                    w = getattr(estado.asistente.herramientas, "whisper", None)
+                    return (lambda pcm: w.transcribir(pcm, idioma=None)) if w is not None else None
+                tareas.append(asyncio.create_task(estado.whatsapp.dia.programar(_transcribir)))
         yield
         local_moe.parar()
         for t in tareas:

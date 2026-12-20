@@ -463,10 +463,19 @@ class Herramientas:
         if grupo:
             d = await self.whatsapp.no_leidos(grupo, transcribir)
             return EXTERNO + formatear_grupos([d] if d.get("mensajes") else [])
-        # resumen de la manana + solo lo nuevo (corto: por Claude Pro la herramienta no puede pasar de ~50 s)
-        texto = await self.whatsapp.dia.al_dia(transcribir, segundos=30)
-        return (EXTERNO + "Como contarselo: " + RESUMEN_HABLADO + "\n\n"
-                + (texto or "No hay mensajes sin leer en sus grupos de WhatsApp hoy."))
+        # resumen de la manana + lo ya leido de fondo. Si la lectura de fondo es reciente, se contesta al instante
+        # (lo llegado en los ultimos minutos va como vista previa y se termina de leer de fondo).
+        dia = self.whatsapp.dia
+        texto = await dia.al_dia(transcribir, rapido=dia.leido_hace_poco(), segundos=30)
+        partes = [EXTERNO + "Como contarselo: " + RESUMEN_HABLADO + "\n\n"
+                  + (texto or "No hay mensajes sin leer en sus grupos de WhatsApp hoy.")]
+        with contextlib.suppress(Exception):  # y lo que le escribieron a el, en la misma consulta (sin otra vuelta)
+            from .whatsapp import formatear_chats
+            directos = [c for c in await asyncio.wait_for(self.whatsapp.chats(solo_sin_leer=True, cantidad=12), 8)
+                        if not c.get("grupo")]
+            partes.append("Mensajes que le escribieron a el directamente (vista previa; si importa quien):\n"
+                          + (formatear_chats(directos) if directos else "ninguno sin leer"))
+        return "\n\n".join(partes)
 
     # ------------------------------------------------------------------ internet
     async def _buscar_web(self, consulta: str, **_) -> str:
