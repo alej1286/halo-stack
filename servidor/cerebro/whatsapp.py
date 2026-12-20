@@ -219,7 +219,8 @@ class WhatsApp:
 
     @property
     def conf(self) -> dict:
-        c = {"activo": False, "enviar": False, "motor": "chrome", "identidad": "opera"}
+        c = {"activo": False, "enviar": False, "motor": "chrome", "identidad": "opera",
+             "leer_de_fondo": True, "leer_cada_min": 3}  # los grupos se leen solos: el resumen sale al instante
         c.update(self.cfg.datos.get("whatsapp", {}) or {})
         return c
 
@@ -451,6 +452,9 @@ class WhatsApp:
                 meta = datos.get("n_divisor") or 0
                 if not subir and meta and len(juntos) >= meta:
                     break
+                if subir and not datos.get("divisor") and len(juntos) >= maximo:
+                    break  # sin el aviso a la vista: ya se tienen los que faltaban (la lista dice cuantos), no se
+                    # sigue subiendo por todo el chat (eso tardaba hasta 40 s por grupo)
                 await self._rueda(p, -2500 if subir else 2500)
                 otra = await p.evaluate(JS_NO_LEIDOS, 100000)
                 if not otra:
@@ -490,7 +494,7 @@ class WhatsApp:
             caja = await p.locator("#main").bounding_box()
             await p.mouse.move(caja["x"] + caja["width"] / 2, caja["y"] + caja["height"] / 2)
             await p.mouse.wheel(0, cuanto)
-        await p.wait_for_timeout(900)
+        await p.wait_for_timeout(600)
 
     _BOTONES = "#side button, #side [role='tab'], #side [role='button'], [role='tablist'] button, [role='tab']"
 
@@ -601,6 +605,7 @@ class GruposDelDia:
         self._fondo: asyncio.Task | None = None
         self.verificar = None  # async fn(texto) -> lista: comprueba en internet los datos de lo nuevo (proactivo)
         self._verificando: set = set()
+        self._ultima_lectura = 0.0  # cuando termino la ultima lectura de fondo (monotonic)
 
     def _hoy(self) -> dict:
         import json
@@ -697,11 +702,43 @@ class GruposDelDia:
             return self._componer(d, sin_abrir)
         return self._componer(d, [])
 
+    async def programar(self, transcribir_de=None):
+        """Cada pocos minutos lee de fondo los grupos con mensajes nuevos y los guarda. Asi, cuando preguntas por
+        tu WhatsApp, ya esta todo leido y el resumen sale en segundos (antes abria cada grupo en ese momento).
+        Ojo: abrir un grupo en WhatsApp Web lo marca como leido tambien en tu telefono."""
+        await asyncio.sleep(90)  # que el navegador termine de arrancar
+        while True:
+            conf = self.wa.conf
+            try:
+                if conf.get("activo") and conf.get("leer_de_fondo", True) and (
+                        self._fondo is None or self._fondo.done()):
+                    lista = [c for c in await asyncio.wait_for(self.wa.chats_de_grupos(), 30) if c.get("sin_leer")]
+                    if lista:
+                        log.info("[whatsapp] de fondo: %d grupo(s) con mensajes nuevos", len(lista))
+                        transcribir = transcribir_de() if transcribir_de else None
+                        self._fondo = asyncio.create_task(self._leer_de_fondo(transcribir, lista))
+                        await asyncio.shield(self._fondo)
+                    else:
+                        import time
+                        self._ultima_lectura = time.monotonic()  # nada nuevo: lo guardado esta al dia
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.info("[whatsapp] lectura de fondo: %s", str(e)[:200])
+            await asyncio.sleep(max(3, int(conf.get("leer_cada_min", 10))) * 60)
+
     async def _leer_de_fondo(self, transcribir, lista):
+        import time
         try:
             self._agregar(await self.wa.grupos_no_leidos(transcribir, max_grupos=6, segundos=150, lista=lista))
+            self._ultima_lectura = time.monotonic()
         except Exception as e:
             log.info("[whatsapp] grupos de fondo: %s", str(e)[:200])
+
+    def leido_hace_poco(self, segundos: int = 300) -> bool:
+        """La lectura de fondo paso hace poco: lo guardado esta al dia y se puede contestar al instante."""
+        import time
+        return bool(self._ultima_lectura) and time.monotonic() - self._ultima_lectura < segundos
 
 
 def formatear_chats(lista: list[dict]) -> str:

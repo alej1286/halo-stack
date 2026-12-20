@@ -121,3 +121,38 @@ def test_modelo_grande_solo_cuando_esta_listo(tmp_path, monkeypatch):
     assert "local_moe" in cfg.proveedores_activos()
     local_moe.limpiar_al_arrancar(cfg)
     assert "local_moe" in cfg.datos["proveedores"]  # el que esta en uso no se borra al reiniciar
+
+
+def test_whatsapp_se_lee_solo_de_fondo(tmp_path, monkeypatch):
+    from cerebro import whatsapp
+
+    leidos = []
+
+    class WA:
+        conf = {"activo": True, "leer_de_fondo": True, "leer_cada_min": 10}
+
+        async def chats_de_grupos(self):  # despues de abrirlo, el grupo queda leido
+            return [{"nombre": "Vecinos", "sin_leer": 0 if leidos else 3, "grupo": True},
+                    {"nombre": "Viejo", "sin_leer": 0}]
+
+        async def grupos_no_leidos(self, transcribir=None, max_grupos=8, segundos=240, lista=None):
+            leidos.extend(c["nombre"] for c in lista)
+            return [{"chat": "Vecinos", "mensajes": [{"de": "Ana", "tipo": "texto", "cuando": "10:00",
+                                         "texto": "Manana no hay agua de 9 a 12"}]}]
+
+    dia = whatsapp.GruposDelDia(WA(), tmp_path / "g.json")
+    vueltas = {"n": 0}
+
+    async def dormir(s):
+        vueltas["n"] += 1
+        if vueltas["n"] > 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(whatsapp.asyncio, "sleep", dormir)
+    try:
+        asyncio.run(dia.programar())
+    except asyncio.CancelledError:
+        pass
+    assert leidos == ["Vecinos"]  # solo los que tienen mensajes nuevos
+    assert "no hay agua" in dia._componer(dia._hoy(), [])  # ya guardado: el resumen no tiene que abrir nada
+    assert dia.leido_hace_poco()  # al preguntar se contesta al instante con lo ya leido
