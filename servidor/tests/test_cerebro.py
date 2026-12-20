@@ -3329,3 +3329,62 @@ def test_reglas_de_memoria_y_fiabilidad(entorno, monkeypatch):
     assert s["auditoria"]["borrados"] and s["reglas"] == ["Siempre en espanol"]
     r = c.post(f"/memorias/{rid}/confirmar", headers=h).json()
     assert r["ok"] and m.confianza_de([rid])[rid][1] == reglas.CONFIRMADO
+
+
+def test_verificar_grupos_como_mucho_cada_media_hora(tmp_path):
+    """Lo de tus grupos se comprueba en internet como mucho cada 30 min, con todo lo nuevo junto
+    (antes era a cada lectura de fondo, cada 3 min, y saturaba buscadores y modelos gratis)."""
+    import asyncio
+    from cerebro.whatsapp import GruposDelDia
+
+    llamadas = []
+
+    async def verificar(texto):
+        llamadas.append(texto)
+        return []
+
+    async def flujo():
+        dia = GruposDelDia(object(), tmp_path / "g.json")
+        dia.verificar = verificar
+        grupo = lambda t: [{"chat": "Cole", "mensajes": [{"cuando": "9:00", "de": "Ana", "tipo": "texto", "texto": t}]}]
+        dia._agregar(grupo("el viernes no hay clases"))
+        await asyncio.sleep(0)
+        dia._agregar(grupo("la reunion es el lunes"))
+        dia._agregar(grupo("traer la merienda"))
+        await asyncio.sleep(0)
+        assert len(llamadas) == 1  # solo la primera vez; lo demas espera
+        dia._ultima_verificacion -= GruposDelDia.VERIFICAR_CADA
+        dia._agregar(grupo("ultimo aviso"))
+        await asyncio.sleep(0)
+        assert len(llamadas) == 2 and "reunion es el lunes" in llamadas[1] and "ultimo aviso" in llamadas[1]
+
+    asyncio.run(flujo())
+
+
+def test_buscar_web_recuerda_y_el_fondo_no_insiste(entorno, monkeypatch):
+    import asyncio
+    import ddgs
+    cfg, est, c, _ = entorno
+    h = est.herramientas
+    pedidos = []
+
+    class Falso:
+        def __init__(self, timeout=5):
+            pass
+
+        def text(self, consulta, region="", max_results=5, backend="auto"):
+            pedidos.append(backend)
+            if backend == "auto":
+                raise RuntimeError("No results found.")
+            return [{"title": "T", "body": "dato", "href": "https://x.org"}]
+
+    monkeypatch.setattr(ddgs, "DDGS", Falso)
+    del h._buscar_web  # el entorno de pruebas la reemplaza por "sin internet": aqui se prueba la de verdad
+    r = asyncio.run(h._buscar_web("precio del cafe"))
+    assert "dato" in r and pedidos == ["auto", "google, bing"]   # tu busqueda prueba otros buscadores
+    asyncio.run(h._buscar_web("precio del cafe"))
+    assert len(pedidos) == 2                                     # lo de hace poco sale de memoria
+    assert asyncio.run(h._buscar_web("otra cosa", fondo=True)) == "No encontre resultados."
+    assert pedidos[-1] == "auto" and len(pedidos) == 3           # el fondo no reintenta...
+    asyncio.run(h._buscar_web("tercera", fondo=True))
+    assert len(pedidos) == 3                                     # ...y espera 10 min si bloquean

@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
 import unicodedata
 from pathlib import Path
 
@@ -413,7 +414,8 @@ class WhatsApp:
                     break
         boton = fila.locator("button[aria-label*='play' i], [data-icon*='audio-play'], [data-icon*='ptt-play']").first
         if not await boton.count():
-            return ""
+            # la fila se redibujo o aun no carga: se reintenta (antes se daba por perdida al primer intento)
+            raise ErrorWhatsApp("no encontre el boton de play de la nota de voz")
         antes = await p.evaluate("() => (window.__haloAudios || []).length")
         await boton.scroll_into_view_if_needed(timeout=5000)
         await boton.click(timeout=5000)
@@ -428,7 +430,7 @@ class WhatsApp:
             if await pausa.count():
                 await pausa.click(timeout=3000)
         if not b64:
-            return ""
+            raise ErrorWhatsApp("la nota de voz no llego a descargarse")
         import base64
         pcm = await asyncio.to_thread(audio_a_pcm, base64.b64decode(b64))
         return (await transcribir(pcm)).strip()
@@ -481,6 +483,9 @@ class WhatsApp:
                             m["texto"] = await self._escuchar(p, m["i"], transcribir, m.get("id") or "")
                             break
                         except Exception as e:
+                            if intento == 2:
+                                log.warning("[whatsapp] no pude escuchar una nota de voz en %s: %s", chat, str(e)[:160])
+                                break
                             # WhatsApp redibuja la lista al cargar: la fila se busca otra vez y se reintenta
                             log.info("[whatsapp] nota de voz en %s (intento %d): %s", chat, intento + 1, str(e)[:160])
                             await p.wait_for_timeout(700)
@@ -598,12 +603,15 @@ class GruposDelDia:
     (abrir un grupo en WhatsApp lo marca como leido, asi que lo leido se queda aqui)."""
 
     MAX_NUEVOS = 12000  # caracteres de "lo nuevo" que se guardan (lo mas reciente)
+    VERIFICAR_CADA = 1800  # s entre comprobaciones en internet de lo que se dijo en tus grupos
 
     def __init__(self, wa, ruta):
         self.wa = wa
         self.ruta = ruta
         self._fondo: asyncio.Task | None = None
         self.verificar = None  # async fn(texto) -> lista: comprueba en internet los datos de lo nuevo (proactivo)
+        self._por_verificar: list[str] = []
+        self._ultima_verificacion = -1e9
         self._verificando: set = set()
         self._ultima_lectura = 0.0  # cuando termino la ultima lectura de fondo (monotonic)
 
@@ -643,10 +651,17 @@ class GruposDelDia:
         nuevo = formatear_grupos(grupos, 8000)
         d["nuevos"].append({"hora": datetime.now().strftime("%H:%M"), "texto": nuevo})
         if self.verificar is not None:  # lo de hechos que se dijo se comprueba en internet de fondo
-            with contextlib.suppress(RuntimeError):
-                t = asyncio.get_running_loop().create_task(self.verificar(nuevo))
-                self._verificando.add(t)
-                t.add_done_callback(self._verificando.discard)
+            # como mucho cada 30 min y con todo lo nuevo junto: antes era a cada lectura (cada 3 min), y eso
+            # saturaba los buscadores y la cuota por minuto de los modelos gratis
+            self._por_verificar.append(nuevo)
+            if not self._verificando and time.monotonic() - self._ultima_verificacion >= self.VERIFICAR_CADA:
+                texto = "\n\n".join(self._por_verificar)[-8000:]
+                self._por_verificar.clear()
+                self._ultima_verificacion = time.monotonic()
+                with contextlib.suppress(RuntimeError):
+                    t = asyncio.get_running_loop().create_task(self.verificar(texto))
+                    self._verificando.add(t)
+                    t.add_done_callback(self._verificando.discard)
         while len(d["nuevos"]) > 1 and sum(len(n["texto"]) for n in d["nuevos"]) > self.MAX_NUEVOS:
             d["nuevos"].pop(0)
         self._guardar(d)

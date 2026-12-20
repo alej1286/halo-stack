@@ -29,6 +29,7 @@ class Conexion extends ChangeNotifier {
   StreamSubscription? _sub;
   Timer? _reintento;
   Timer? _latido;
+  DateTime _ultimoTic = DateTime.now();
   int _intentos = 0;
   int _contador = 0;
   EstadoConexion estado = EstadoConexion.sinConfigurar;
@@ -113,10 +114,24 @@ class Conexion extends ChangeNotifier {
       error = null;
       _ultimoRecibido = DateTime.now();
       _latido?.cancel();
+      _ultimoTic = DateTime.now();
       _latido = Timer.periodic(const Duration(seconds: 10), (_) {
+        final ahora = DateTime.now();
+        // Si este tic llega tarde, la app estaba dormida (Android en reposo, o una pestana del navegador en
+        // segundo plano que solo deja correr el reloj una vez por minuto): el silencio no fue culpa de la PC.
+        // Se pregunta de nuevo y se le dan 15 s para contestar antes de darla por muerta.
+        final dormida = ahora.difference(_ultimoTic) > const Duration(seconds: 20);
+        _ultimoTic = ahora;
+        if (dormida) {
+          if (ahora.difference(_ultimoRecibido) > const Duration(seconds: 30)) {
+            _ultimoRecibido = ahora.subtract(const Duration(seconds: 30));
+          }
+          _enviar({'t': 'ping', 'id': 'latido'});
+          return;
+        }
         // 45 s sin nada (ni el latido): la conexion esta muerta. Con menos, un salto de Tailscale en el
         // celular cortaba la conexion a cada rato sin necesidad
-        if (DateTime.now().difference(_ultimoRecibido) > const Duration(seconds: 45)) {
+        if (ahora.difference(_ultimoRecibido) > const Duration(seconds: 45)) {
           _forzarReconexion('latido'); // la PC no contesta ni el latido: conexion muerta
           return;
         }
