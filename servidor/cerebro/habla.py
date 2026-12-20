@@ -36,9 +36,27 @@ VOCES_MICROSOFT = {
 }
 VOCES_KOKORO = {"ef_dora": "Dora (mujer, local)", "em_alex": "Alex (hombre, local)",
                 "em_santa": "Santa (hombre grave, local)"}
-VOCES = {**VOCES_MICROSOFT, **VOCES_KOKORO}
+# Gemini TTS (Google, gratis con la clave de Gemini): la mas natural, pronuncia bien el ingles y llega en
+# streaming (empieza a sonar antes de terminar la frase). La voz concreta (catalogo con acentos o una disenada)
+# es "gemini:<id del catalogo>". Si falla o se acaba la cuota gratis, esa frase sale con Belkys (Microsoft).
+# (catalogo de Google, dic. 2026: no hay acento cubano; remezclar el acento exige cuenta de pago)
+VOCES_GEMINI = {
+    "gemini:es-419-podcaster-15": "Gemini · latina de EE.UU. (mujer, muy natural, buen ingles)",
+    "gemini:es-419-concierge-12": "Gemini · latino de EE.UU. (hombre, muy natural, buen ingles)",
+    "gemini:es-419-podcaster-13": "Gemini · colombiana (mujer)",
+    "gemini:es-419-assistant-2": "Gemini · mexicana (mujer, cercana)",
+}
+VOCES = {**VOCES_GEMINI, **VOCES_MICROSOFT, **VOCES_KOKORO}
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_TTS = "gemini-3.8-flash-lite-tts"  # la de menos latencia para conversar (ai.google.dev, dic. 2026)
+GEMINI_ESTILO = ("Natural, calida y conversacional, como una persona real hablando por telefono, con ritmo agil. "
+                 "Las palabras y nombres en ingles se pronuncian en ingles, como alguien bilingue de Miami.")
 VOZ_POR_DEFECTO = "es-CU-BelkysNeural"
 KOKORO_RESPALDO = {"es-CU-ManuelNeural": "em_alex", "es-US-AlonsoNeural": "em_alex", "es-MX-JorgeNeural": "em_alex"}
+
+def es_gemini(v: str) -> bool:
+    return v.startswith("gemini:") and len(v) > 7
+
 
 _EMOJI = re.compile("[\U0001F300-\U0001FAFF☀-➿️]")
 
@@ -121,6 +139,10 @@ class Habla:
         self._plock = threading.Lock()
         self._ms_fallos = 0
         self._ms_pausa = 0.0  # hasta cuando no se intenta Microsoft (tras varios fallos seguidos)
+        self.clave_gemini = None  # funcion que da la clave de Gemini (la pone el servidor; nunca se guarda aqui)
+        self._g_pausa = 0.0       # hasta cuando no se intenta Gemini (cuota gratis agotada o fallos)
+        self._g_fallos = 0
+        self._g_voz_campo = "voice"  # como se llama el campo de la voz en la API (se ajusta solo si cambia)
 
     @property
     def archivos(self) -> tuple[Path, Path]:
@@ -134,13 +156,14 @@ class Habla:
     @property
     def microsoft(self) -> bool:
         """Usa las voces de Microsoft (salvo que esten fallando ahora mismo: entonces Kokoro un rato)."""
-        return self.voz_elegida in VOCES_MICROSOFT and time.monotonic() >= self._ms_pausa
+        return (self.voz_elegida in VOCES_MICROSOFT or es_gemini(self.voz_elegida)) and \
+            time.monotonic() >= self._ms_pausa
 
     @property
     def disponible(self) -> bool:
         if not self.cfg.get("voz_pc", True):
             return False
-        return self.voz_elegida in VOCES_MICROSOFT or self.kokoro_listo
+        return self.voz_elegida in VOCES_MICROSOFT or es_gemini(self.voz_elegida) or self.kokoro_listo
 
     def descargar(self):
         """La usa el actualizador: baja el modelo (~330 MB) una sola vez."""
@@ -193,23 +216,133 @@ class Habla:
 
     @property
     def voz_elegida(self) -> str:
-        v = self.cfg.get("kokoro_voz", VOZ_POR_DEFECTO)
-        return v if v in VOCES else VOZ_POR_DEFECTO
+        v = str(self.cfg.get("kokoro_voz", VOZ_POR_DEFECTO))
+        return v if v in VOCES or es_gemini(v) else VOZ_POR_DEFECTO
 
     @property
     def voz(self) -> str:
         """La voz que suena ahora (la elegida, o la de Kokoro que la reemplaza si Microsoft falla)."""
         v = self.voz_elegida
+        if es_gemini(v):
+            if self.gemini:
+                return v
+            v = self.voz_microsoft
         if v in VOCES_MICROSOFT and not self.microsoft:
             return KOKORO_RESPALDO.get(v, "ef_dora")
         return v
+
+    @property
+    def gemini(self) -> bool:
+        """Gemini elegida, con clave y sin pausa por cuota o fallos."""
+        return (es_gemini(self.voz_elegida) and time.monotonic() >= self._g_pausa
+                and bool(self.clave_gemini and self.clave_gemini()))
 
     @property
     def voz_kokoro(self) -> str:
         v = self.voz_elegida
         return v if v in VOCES_KOKORO else KOKORO_RESPALDO.get(v, "ef_dora")
 
+    # ------------------------------------------------------------------ Gemini
+    def _gemini_cuerpo(self, texto: str) -> dict:
+        voz = self.voz_elegida.split(":", 1)[1] if es_gemini(self.voz_elegida) else "Kore"
+        if self._g_voz_campo == "voice":
+            vc = {"voice": voz}
+        else:  # forma anterior de la API
+            vc = {"prebuiltVoiceConfig": {"voiceName": voz}}
+        return {"contents": [{"role": "user", "parts": [
+                    {"text": texto, "speechMetadata": {"style": str(self.cfg.get("gemini_estilo") or GEMINI_ESTILO)}}]}],
+                "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": vc}}}
+
+    async def _gemini_flujo(self, texto: str):
+        """PCM 24 kHz en trozos a medida que Google lo genera (streaming)."""
+        import base64
+        import httpx
+
+        clave = self.clave_gemini() if self.clave_gemini else ""
+        modelo = str(self.cfg.get("gemini_modelo") or GEMINI_TTS)
+        url = f"{GEMINI_URL}/models/{modelo}:streamGenerateContent?alt=sse"
+        t0 = time.perf_counter()
+        primero, total, buf = None, 0, bytearray()
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15, connect=5)) as cli:
+            for intento in range(2):
+                async with cli.stream("POST", url, json=self._gemini_cuerpo(texto),
+                                      headers={"x-goog-api-key": clave}) as r:
+                    if r.status_code == 400 and intento == 0 and self._g_voz_campo == "voice":
+                        detalle = (await r.aread()).decode(errors="ignore")
+                        if "voice" in detalle.lower():  # la API usa el campo anterior: se prueba con el
+                            self._g_voz_campo = "prebuilt"
+                            continue
+                        raise RuntimeError(f"Gemini 400: {detalle[:200]}")
+                    if r.status_code != 200:
+                        detalle = (await r.aread()).decode(errors="ignore")[:200]
+                        if r.status_code == 429:
+                            self._g_pausa = time.monotonic() + 900  # cuota gratis: Microsoft por 15 min
+                        raise RuntimeError(f"Gemini {r.status_code}: {detalle}")
+                    async for linea in r.aiter_lines():
+                        if not linea.startswith("data:"):
+                            continue
+                        try:
+                            d = json.loads(linea[5:])
+                        except ValueError:
+                            continue
+                        for c in d.get("candidates") or []:
+                            for parte in (c.get("content") or {}).get("parts") or []:
+                                dato = (parte.get("inlineData") or parte.get("inline_data") or {}).get("data")
+                                if dato:
+                                    buf.extend(base64.b64decode(dato))
+                        # el primer trozo en cuanto hay 0.3 s (empieza a sonar ya); los demas de 1 s (Google genera
+                        # mas rapido que el tiempo real, asi no hay huecos y la version web no suena entrecortada)
+                        if len(buf) >= (14400 if primero is None else 48000):
+                            if buf[:4] == b"RIFF":  # por si llega con cabecera WAV
+                                del buf[:44]
+                            trozo = bytes(buf[: len(buf) // 2 * 2])
+                            del buf[: len(trozo)]
+                            primero = primero or (time.perf_counter() - t0) * 1000
+                            total += len(trozo)
+                            yield trozo
+                    break
+        if buf:
+            if buf[:4] == b"RIFF":
+                del buf[:44]
+            total += len(buf) // 2 * 2
+            yield bytes(buf[: len(buf) // 2 * 2])
+        if not total:
+            raise RuntimeError("Gemini no devolvio audio")
+        self._g_fallos = 0
+        ms, seg = (time.perf_counter() - t0) * 1000, total / 2 / TASA
+        self.tiempos = (self.tiempos + [f"{primero or ms:.0f}/{ms:.0f} ms / {seg:.1f} s"])[-10:]
+        log.info("[habla] gemini %.0f ms al primer sonido, %.0f ms para %.1f s: %s", primero or ms, ms, seg,
+                 texto[:50])
+
+    def _fallo_gemini(self, e: Exception):
+        self._g_fallos += 1
+        log.warning("[habla] voz de Gemini fallo (%s); esta frase con Microsoft", str(e)[:200])
+        if self._g_fallos >= 2 and time.monotonic() >= self._g_pausa:
+            self._g_pausa = time.monotonic() + 300
+            self._g_fallos = 0
+
+    async def flujo(self, texto: str):
+        """La voz de una frase en trozos (Gemini en streaming) o de una vez (Microsoft/Kokoro)."""
+        if self.gemini and not os.environ.get("HALO_HABLA_FALSA"):
+            dio = False
+            try:
+                async for trozo in self._gemini_flujo(texto):
+                    dio = True
+                    yield trozo
+                self.dispositivo = "Gemini (internet)"
+                return
+            except Exception as e:
+                self._fallo_gemini(e)
+                if dio:
+                    return  # ya sono parte: no se repite la frase con otra voz
+        yield await self.sintetizar(texto, sin_gemini=True)
+
     # ------------------------------------------------------------------ Microsoft
+    @property
+    def voz_microsoft(self) -> str:
+        v = self.voz_elegida
+        return v if v in VOCES_MICROSOFT else VOZ_POR_DEFECTO
+
     def _velocidad_ms(self) -> str:
         return f"{round((float(self.cfg.get('velocidad', 1.05)) - 1) * 100):+d}%"
 
@@ -220,7 +353,7 @@ class Habla:
         t0 = time.perf_counter()
         mp3 = bytearray()
         async def bajar():
-            async for c in edge_tts.Communicate(texto, self.voz_elegida, rate=self._velocidad_ms()).stream():
+            async for c in edge_tts.Communicate(texto, self.voz_microsoft, rate=self._velocidad_ms()).stream():
                 if c.get("type") == "audio":
                     mp3.extend(c["data"])
         await asyncio.wait_for(bajar(), timeout=8)
@@ -275,11 +408,13 @@ class Habla:
     async def precargar(self):
         if not self.disponible:
             return
-        if self.voz_elegida in VOCES_MICROSOFT and not os.environ.get("HALO_HABLA_FALSA"):
+        if (self.voz_elegida in VOCES_MICROSOFT or es_gemini(self.voz_elegida)) and \
+                not os.environ.get("HALO_HABLA_FALSA"):
             try:  # prueba la conexion; Kokoro no se carga (deja libre la memoria de la GPU)
                 await self._microsoft("Hola.")
                 self.dispositivo = "Microsoft (internet)"
-                log.info("[habla] voz de Microsoft lista: %s", self.voz_elegida)
+                log.info("[habla] voz de Microsoft lista: %s%s", self.voz_microsoft,
+                         " (respaldo de Gemini)" if es_gemini(self.voz_elegida) else "")
                 return
             except Exception as e:
                 log.warning("[habla] voz de Microsoft no disponible (%s); uso Kokoro", e)
@@ -339,7 +474,9 @@ class Habla:
             self._ms_pausa = time.monotonic() + 600
             self._ms_fallos = 0
 
-    async def sintetizar(self, texto: str) -> bytes:
+    async def sintetizar(self, texto: str, sin_gemini: bool = False) -> bytes:
+        if not sin_gemini and self.gemini and not os.environ.get("HALO_HABLA_FALSA"):
+            return b"".join([t async for t in self.flujo(texto)])
         async with self._lock:
             if os.environ.get("HALO_HABLA_FALSA"):
                 return b"\0\0" * (len(texto) * 100)
