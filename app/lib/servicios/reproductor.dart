@@ -25,6 +25,7 @@ class Reproductor {
   DateTime _finEstimado = DateTime.fromMillisecondsSinceEpoch(0);
   void Function(String error)? alError; // la llamada lo manda a la PC para encontrar fallas
   Timer? _alTerminar;
+  int _extendido = 0; // ms que se alargo el fin por lo que el altavoz aun tenia por sonar
 
   Reproductor() {
     unawaited(_p.setReleaseMode(ReleaseMode.stop));
@@ -89,6 +90,7 @@ class Reproductor {
   /// Empieza una respuesta nueva.
   int empezar() {
     _turno++;
+    _extendido = 0;
     _pendientes.clear();
     _siguiente = 0;
     _total = null;
@@ -139,10 +141,28 @@ class Reproductor {
   void _programarFin() {
     _alTerminar?.cancel();
     final falta = _finEstimado.difference(DateTime.now());
-    _alTerminar = Timer(falta.isNegative ? Duration.zero : falta + const Duration(milliseconds: 5), () {
+    _alTerminar = Timer(falta.isNegative ? Duration.zero : falta + const Duration(milliseconds: 5), () async {
       if (DateTime.now().isBefore(_finEstimado)) {
         _programarFin();
         return;
+      }
+      if (_nativo && _extendido < 4000) {
+        // el reloj dice que acabo, pero el altavoz arranca tarde (en el carro, hasta ~1 s): se pregunta al
+        // telefono cuanto audio falta de verdad. Asi no vuelve a escuchar mientras su propia voz aun suena
+        // (se oia a si misma y la frase se cortaba)
+        final turno = _turno;
+        _finEstimado = DateTime.now().add(const Duration(milliseconds: 80));
+        int falta = 0;
+        try {
+          falta = (await _audio.invokeMethod<int>('pcmRestante')) ?? 0;
+        } catch (_) {}
+        if (turno != _turno) return;
+        if (falta > 40) {
+          _extendido += falta;
+          _finEstimado = DateTime.now().add(Duration(milliseconds: falta));
+          _programarFin();
+          return;
+        }
       }
       _sonando = false;
       if (_total != null && _siguiente >= _total!) _activo = false;

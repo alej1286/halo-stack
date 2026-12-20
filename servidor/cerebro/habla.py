@@ -22,6 +22,8 @@ from pathlib import Path
 
 import numpy as np
 
+from . import numeros
+
 log = logging.getLogger("cerebro")
 TASA = 24000
 URL_MODELO = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx"
@@ -512,7 +514,9 @@ class Habla:
             if self.local.listo:
                 dio, t0, primero, total = False, time.perf_counter(), None, 0
                 try:
-                    async for trozo in self.local.flujo(texto, self.voz_elegida):
+                    # cifras y abreviaturas en palabras: la voz local leia mal "9480" o "SW" en una direccion
+                    decir = numeros.para_voz(texto) if idioma_frase(texto) == "Spanish" else texto
+                    async for trozo in self.local.flujo(decir, self.voz_elegida):
                         dio = True
                         primero = primero or (time.perf_counter() - t0) * 1000
                         total += len(trozo)

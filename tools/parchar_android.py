@@ -122,6 +122,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     // Sigue la salida del modo llamada (auricular junto a la oreja, altavoz lejos) sin preparar archivos ni
     // pelear con la ruta; es lo que hace que se oiga con el telefono pegado al oido.
     @Volatile private var pista: AudioTrack? = null
+    @Volatile private var escritosFrames = 0L  // audio mandado a la pista actual (para saber cuanto falta)
     private var pistaTasa = 0
     private val escritor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
@@ -142,6 +143,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         nueva.play()
         pista = nueva
         pistaTasa = tasa
+        escritosFrames = 0L
         return nueva
     }
 
@@ -155,6 +157,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     private fun pistaParar() {
         val p = pista ?: return
         pista = null
+        escritosFrames = 0L
         try { p.pause(); p.flush(); p.stop(); p.release() } catch (e: Exception) { }
     }
 
@@ -481,6 +484,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                             if (p.playState != AudioTrack.PLAYSTATE_PLAYING) p.play()
                             if (cerca) p.setVolume(1.0f)
                             val n = p.write(datos, 0, datos.size, AudioTrack.WRITE_BLOCKING)
+                            if (n > 0 && pista === p) escritosFrames += (n / 2).toLong()
                             if (nueva || n < 0) {
                                 // para encontrar fallas (una vez por respuesta): a donde sale, con que volumen y,
                                 // un segundo despues, si el audio de verdad avanzo
@@ -507,6 +511,15 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                         }
                     }
                     result.success(true)
+                }
+                "pcmRestante" -> {
+                    // ms de voz ya mandada que el altavoz todavia no toca
+                    val p = pista
+                    val ms = try {
+                        if (p == null || pistaTasa <= 0) 0L
+                        else maxOf(0L, escritosFrames - (p.playbackHeadPosition.toLong() and 0xFFFFFFFFL)) * 1000L / pistaTasa
+                    } catch (e: Exception) { 0L }
+                    result.success(ms.toInt())
                 }
                 "pcmParar" -> {
                     escritor.execute { pistaParar() }

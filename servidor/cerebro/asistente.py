@@ -632,6 +632,30 @@ def cuentas_claude_en_orden(listas: dict, todas: dict, plan_de, ahora: datetime 
         orden.append(k)
     return orden
 
+
+async def aviso_si_tarda(fuente, segundos: float):
+    """Pasa los trozos de `fuente`; si el primero tarda mas de `segundos`, antes produce {"t": "tarda"} (una vez)."""
+    it = fuente.__aiter__()
+    sig = asyncio.ensure_future(it.__anext__())
+    try:
+        hecho, _ = await asyncio.wait({sig}, timeout=segundos)
+        if not hecho:
+            yield {"t": "tarda"}
+        while True:
+            try:
+                trozo = await sig
+            except StopAsyncIteration:
+                return
+            yield trozo
+            sig = asyncio.ensure_future(it.__anext__())
+    finally:
+        if not sig.done():
+            sig.cancel()
+            with contextlib.suppress(BaseException):
+                await sig
+        with contextlib.suppress(BaseException):
+            await it.aclose()
+
 class Asistente:
     def __init__(self, cfg, memoria: Memoria, herramientas=None):
         self.cfg = cfg
@@ -948,7 +972,18 @@ class Asistente:
         pide_codigo = bool(formato) or bool(PIDE_CODIGO.search(pregunta))
         sin_codigo = SinCodigo()
         sin_relleno = SinRelleno() if not formato else None
-        async for trozo in self._con_respaldo(nombre, p, mensajes, foto, usa_herr):
+        if origen == "llamada":
+            log.info("[llamada] pregunta: %s con %s (contexto %d ms)", tipo or "-", nombre, ms_contexto)
+        fuente = self._con_respaldo(nombre, p, mensajes, foto, usa_herr)
+        if origen == "llamada" and not dicho:
+            fuente = aviso_si_tarda(fuente, 4.0)  # 4 s sin nada: una frase corta, asi sabes que te oyo
+        async for trozo in fuente:
+            if isinstance(trozo, dict) and trozo.get("t") == "tarda":
+                if not dicho and not "".join(partes).strip():
+                    dicho = True
+                    if espera := self._espera_llamada():
+                        yield {"t": "delta", "texto": espera}
+                continue
             if isinstance(trozo, dict) and trozo.get("t") == "respaldo":
                 nombre = trozo["nombre"]
                 continue
@@ -1879,6 +1914,10 @@ class Asistente:
                 if prov["tipo"] in ("openai", "anthropic") and not prov.get("_espera") and (
                         en_llamada or not lento):  # el que piensa a fondo tarda adrede (fuera de llamada)
                     prov = {**prov, "_espera": espera}
+                if prov["tipo"] == "claude_code" and en_llamada and not prov.get("_espera") and siguientes:
+                    # Claude Pro abre un programa en la PC: suele empezar en 2-4 s, pero a veces se queda callado.
+                    # En una llamada no se le espera mas de 9 s: contesta el siguiente
+                    prov = {**prov, "_espera": 9}
                 if prov["tipo"] == "ollama" and getattr(self, "_tipo_actual", None) in LOCAL_ESTRICTO:
                     # el modelo local con datos tuyos o de hechos: solo lo que esta escrito, y se revisa antes de
                     # decirlo (un 9B confundia nombres: "Hola" con un nombre equivocado)
@@ -1983,6 +2022,11 @@ class Asistente:
         busca antes si pide algo actual (precio, clima, noticias...): el resto lo contesta el modelo, que igual
         puede buscar por su cuenta si lo necesita (asi no hay 2-3 s de espera en cada pregunta)."""
         if SOBRE_LA_CHARLA.search(plano(pregunta).lower()):
+            return False
+        p_vida = re.sub(r"[¿?¡!.,;:]", " ", plano(pregunta).lower())
+        if selector.SOBRE_SU_VIDA.search(p_vida) and not selector.INTERNET_FUERTE.search(p_vida):
+            # su familia, su nombre, donde vive: se contesta con su memoria. Nunca se manda a un buscador
+            # (antes "¿donde vivimos actualmente?" en una llamada buscaba en internet con datos de su familia)
             return False
         if origen == "llamada":
             return bool(NECESITA_INTERNET.search(pregunta))

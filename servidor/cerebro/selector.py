@@ -31,7 +31,7 @@ CHARLA = re.compile(r"^(hola|buenas|buenos|gracias|ok|okay|vale|perfecto|genial|
 # lo que de verdad pide internet aunque hable de ti ("precio de mi seguro" no; "busca..." si)
 INTERNET_FUERTE = re.compile(r"\b(busca|buscame|en internet|noticia|noticias|precio|precios|clima|pronostico|"
                              r"temperatura|va a llover|dolar|euro|bitcoin|cotiza|cotizacion|quien gano|resultado|"
-                             r"marcador|elecciones?)\b")
+                             r"marcador|elecciones?|tiempo hace|hace frio|hace calor|llueve|lluvia|trafico)\b")
 # preguntas sobre su propia vida: su familia, donde vive, su nombre ("¿donde vivimos actualmente?")
 SOBRE_SU_VIDA = re.compile(r"\b(mi|mis|me llamo|como me llamo|mi nombre|vivo|vivimos|nuestra|nuestro|nuestros|"
                            r"nuestras)\b")
@@ -127,8 +127,11 @@ def tipo_de_pregunta(pregunta: str, origen: str = "telefono", foto: bool = False
         return "google"  # tu dinero: un modelo que use bien las herramientas (si Plaid no esta, lo dira)
     if (google_conectada and NECESITA_GOOGLE.search(pregunta)) or (telefono and NECESITA_TELEFONO.search(pregunta)):
         return "google"  # tus cuentas o tu celular: un modelo que use bien las herramientas
-    if SOBRE_SU_VIDA.search(sin_saludo) and not INTERNET_FUERTE.search(sin_saludo) and palabras <= 25:
-        return "personal"  # "¿como se llama mi hijo y donde vivimos actualmente?": su memoria, no internet
+    if (SOBRE_SU_VIDA.search(sin_saludo) and not INTERNET_FUERTE.search(sin_saludo)
+            and (palabras <= 25 or (palabras <= 50 and not COMPLEJO.search(sin_saludo)))):
+        # "¿como se llama mi hijo y donde vivimos actualmente?": su memoria, no internet. En una llamada se
+        # juntan varias preguntas de su vida en un solo turno (mas de 25 palabras): siguen siendo de su vida
+        return "personal"
     if NECESITA_INTERNET.search(pregunta):
         return "actual"
     if COMPLEJO.search(sin_saludo) or palabras > 25:

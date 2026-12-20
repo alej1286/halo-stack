@@ -1500,6 +1500,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                           subidos: list[tuple[str, bytes]] | None = None):
             # con voz=True la PC tambien habla: cada frase se sintetiza (Kokoro) apenas se completa
             # y se manda como audio; al final llega "audio_fin".
+            t_atender = time.perf_counter()
             cola: asyncio.Queue | None = asyncio.Queue() if voz else None
             locutor = None
             if cola is not None:
@@ -1544,7 +1545,8 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                     foto = foto or foto_a
                 async for ev in estado.asistente.responder(pregunta, foto, origen, prov, adjunto):
                     if ev.get("t") == "fin":
-                        log.info("[respuesta] %s %s %s ms", ev.get("proveedor"), ev.get("auto") or "", ev.get("ms"))
+                        log.info("[respuesta] %s %s %s ms (primera palabra %s ms)", ev.get("proveedor"),
+                                 ev.get("auto") or "", ev.get("ms"), ev.get("ms_primer"))
                     await enviar({**ev, "id": id_})
                     if ev.get("t") == "fin":  # el chat de los otros dispositivos se actualiza
                         asyncio.create_task(estado.avisar("chat", excepto=enviar, origen=origen))
@@ -1559,10 +1561,12 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                     cola.put_nowait(None)
                     await locutor
             except asyncio.CancelledError:
+                log.info("[respuesta] cancelada (%s) a los %.1f s", origen, time.perf_counter() - t_atender)
                 if locutor:
                     locutor.cancel()
                 await enviar({"t": "cancelado", "id": id_})
             except Exception as e:
+                log.warning("[respuesta] fallo (%s): %s", origen, str(e)[:300])
                 if locutor:
                     locutor.cancel()
                 await enviar({"t": "error", "id": id_, "mensaje": str(e) or e.__class__.__name__})
