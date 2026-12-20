@@ -811,6 +811,79 @@ def test_voz_gemini_en_streaming_y_respaldo(tmp_path, monkeypatch):
     assert asyncio.run(todo("Y otra.")) == [b"\x02\x00" * 100] and len(pedidos) == 2
 
 
+def test_voz_local_en_streaming_con_respaldo(tmp_path, monkeypatch):
+    """La voz local (servicio aparte en 127.0.0.1) llega en trozos con token; elige ingles o espanol por frase;
+    si el servicio falla, esa frase sale con el respaldo (Gemini mexicana) y luego se reintenta."""
+    import asyncio
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from cerebro import habla as hm
+
+    monkeypatch.delenv("HALO_HABLA_FALSA", raising=False)
+    pedidos, estado = [], {"falla": False}
+
+    class Falso(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            ok = self.headers.get("X-Token") == token
+            self.send_response(200 if ok else 403)
+            self.end_headers()
+            self.wfile.write(json.dumps({"listo": True, "voces": ["mexicana-cercana"]}).encode())
+
+        def do_POST(self):
+            d = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            pedidos.append((self.headers.get("X-Token"), d))
+            if estado["falla"]:
+                self.send_response(500)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.end_headers()
+            for _ in range(3):
+                self.wfile.write(b"\x05\x00" * 4801)  # trozos impares en bytes al juntarse: se corrigen
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Falso)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    (tmp_path / "voz-local").mkdir()
+    (tmp_path / "voz-local" / "referencia-mexicana-cercana.wav").write_bytes(b"RIFF")
+    h = hm.Habla({"voz_pc": True, "kokoro_voz": "local:mexicana-cercana"}, tmp_path)
+    token = h.local._token()
+    h.local.PUERTO = srv.server_address[1]
+    h.clave_gemini = lambda: ""  # sin Gemini en esta prueba: el respaldo final es Microsoft
+    assert h.disponible and h.voz == "es-CU-BelkysNeural"  # mientras carga, habla el respaldo
+
+    async def microsoft(texto):
+        return b"\x02\x00" * 10
+    monkeypatch.setattr(h, "_microsoft", microsoft)
+
+    async def todo(texto):
+        return [t async for t in h.flujo(texto)]
+    asyncio.run(h.local._arrancar())
+    assert h.local.listo and h.voz == "local:mexicana-cercana"
+    trozos = asyncio.run(todo("Sure, I can check your email from Home Depot."))
+    assert sum(map(len, trozos)) == 3 * 9602 and all(len(t) % 2 == 0 for t in trozos)
+    tok, d = pedidos[-1]
+    assert tok == token and d["voz"] == "mexicana-cercana" and d["idioma"] == "English"
+    asyncio.run(todo("Tu cita es el lunes en Walgreens Pharmacy."))
+    assert pedidos[-1][1]["idioma"] == "Spanish"
+    estado["falla"] = True
+    assert asyncio.run(todo("Otra frase.")) == [b"\x02\x00" * 10]   # respaldo
+    assert not h.local.listo                                           # se revisa de nuevo luego
+    srv.shutdown()
+
+
+def test_idioma_por_frase():
+    from cerebro.habla import idioma_frase
+    assert idioma_frase("Sure, I can check your email and tell you the time.") == "English"
+    assert idioma_frase("Busca Home Depot en Bird Road.") == "Spanish"
+    assert idioma_frase("¿Qué hora es?") == "Spanish"
+    assert idioma_frase("OK.") == "Spanish"
+
+
 def test_whisper_elige_ingles_solo_si_esta_seguro():
     from cerebro.voz import Whisper
 

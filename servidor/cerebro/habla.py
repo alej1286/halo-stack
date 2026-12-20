@@ -46,7 +46,15 @@ VOCES_GEMINI = {
     "gemini:es-419-podcaster-13": "Gemini · colombiana (mujer)",
     "gemini:es-419-assistant-2": "Gemini · mexicana (mujer, cercana)",
 }
-VOCES = {**VOCES_GEMINI, **VOCES_MICROSOFT, **VOCES_KOKORO}
+# Voz local (Qwen3-TTS en la GPU, servicio aparte): natural, buen ingles, sin internet ni cuota. Son voces
+# ORIGINALES disenadas por descripcion (voz-local/referencia-*.wav). Si el servicio no esta listo o falla, esa
+# frase sale con la voz de respaldo (voz.respaldo_local, por defecto la Gemini mexicana) y luego Microsoft.
+VOCES_LOCAL = {
+    "local:mexicana-cercana": "Local · latina cercana (sin internet ni cuota)",
+    "local:cubana-cercana": "Local · cubana (sin internet ni cuota)",
+}
+RESPALDO_LOCAL = "gemini:es-419-assistant-2"
+VOCES = {**VOCES_LOCAL, **VOCES_GEMINI, **VOCES_MICROSOFT, **VOCES_KOKORO}
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta"
 GEMINI_TTS = "gemini-3.8-flash-lite-tts"  # la de menos latencia para conversar (ai.google.dev, dic. 2026)
 GEMINI_ESTILO = ("Natural, calida y conversacional, como una persona real hablando por telefono, con ritmo agil. "
@@ -56,6 +64,132 @@ KOKORO_RESPALDO = {"es-CU-ManuelNeural": "em_alex", "es-US-AlonsoNeural": "em_al
 
 def es_gemini(v: str) -> bool:
     return v.startswith("gemini:") and len(v) > 7
+
+
+def es_local(v: str) -> bool:
+    return v in VOCES_LOCAL
+
+
+_EN = set("the and you your is are to of for with what how can will this that it in on at my me please "
+          "sure yes no do does have has i'm it's don't thanks hello hi".split())
+_ES = set("el la los las de que y en un una es por para con no se lo mi tu te como está qué sí hola gracias "
+          "del al pero muy ya hay".split())
+
+
+def idioma_frase(texto: str) -> str:
+    """'English' si la frase es claramente en ingles; si no, 'Spanish' (los nombres en ingles dentro de una
+    frase en espanol los resuelve el modelo)."""
+    t = texto.lower()
+    if re.search(r"[áéíóúñ¿¡]", t):
+        return "Spanish"
+    palabras = re.findall(r"[a-z']+", t)
+    en, es = sum(p in _EN for p in palabras), sum(p in _ES for p in palabras)
+    return "English" if en >= 2 and en > es else "Spanish"
+
+
+class ServicioLocal:
+    """El proceso de voz local (voz_local_servicio.py en su propio entorno de uv). Se reutiliza entre reinicios
+    del cerebro: si ya responde en el puerto con el mismo token, no se vuelve a cargar el modelo."""
+
+    PUERTO = 8766
+
+    def __init__(self, carpeta_halo: Path):
+        self.dir = Path(carpeta_halo) / "voz-local"
+        self.listo = False
+        self.error = ""
+        self._tarea: asyncio.Task | None = None
+        self._pausa = 0.0
+
+    def _token(self) -> str:
+        import secrets
+        self.dir.mkdir(parents=True, exist_ok=True)
+        f = self.dir / "servicio.token"
+        if not f.exists():
+            f.write_text(secrets.token_hex(16), encoding="utf-8")
+        return f.read_text(encoding="utf-8").strip()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.PUERTO}"
+
+    async def _estado(self) -> dict | None:
+        import httpx
+        try:
+            async with httpx.AsyncClient(timeout=3) as cli:
+                r = await cli.get(f"{self.url}/estado", headers={"X-Token": self._token()})
+            return r.json() if r.status_code == 200 else None
+        except Exception:
+            return None
+
+    def _lanzar(self):
+        import shutil
+        uv = shutil.which("uv") or str(Path.home() / ".local" / "bin" / ("uv.exe" if os.name == "nt" else "uv"))
+        script = str(Path(__file__).with_name("voz_local_servicio.py"))
+        orden = [uv, "run", "--no-project", "--python", "3.12", "--with", "faster-qwen3-tts", "--with",
+                 "transformers==4.57.3", "--with", "soundfile", "--with", "psutil", "--with", "torch", "--with",
+                 "torchaudio", "--index", "https://download.pytorch.org/whl/cu128", "python", script,
+                 str(self.dir), str(self.PUERTO)]
+        registro = open(self.dir / "servicio-uv.log", "ab")
+        extra = {"creationflags": 0x08000000} if os.name == "nt" else {"start_new_session": True}  # sin ventana
+        subprocess.Popen(orden, cwd=str(self.dir), stdout=registro, stderr=subprocess.STDOUT, **extra)
+
+    async def asegurar(self):
+        """Arranca (o reutiliza) el servicio en segundo plano; mientras carga, habla el respaldo."""
+        if self.listo or (self._tarea and not self._tarea.done()) or time.monotonic() < self._pausa:
+            return
+        self._tarea = asyncio.create_task(self._arrancar())
+
+    async def _arrancar(self):
+        if not any(self.dir.glob("referencia-*.wav")):
+            self.error = "faltan las voces disenadas (voz-local/referencia-*.wav)"
+            log.warning("[habla] voz local: %s", self.error)
+            return
+        e = await self._estado()
+        if e is None:
+            log.info("[habla] voz local: arrancando el servicio")
+            await asyncio.to_thread(self._lanzar)
+        for _ in range(240):  # hasta 8 min (la primera vez baja paquetes)
+            e = await self._estado()
+            if e and e.get("listo"):
+                self.listo, self.error = True, ""
+                log.info("[habla] voz local lista: %s (RAM %s MB)", e.get("voces"), e.get("ram_mb"))
+                return
+            if e and e.get("error"):
+                break
+            await asyncio.sleep(2)
+        self.error = (e or {}).get("error") or "el servicio de voz local no arranco"
+        self._pausa = time.monotonic() + 600  # se reintenta en 10 min
+        log.warning("[habla] voz local no disponible: %s", self.error)
+
+    async def flujo(self, texto: str, voz: str):
+        import httpx
+        nombre = voz.split(":", 1)[1]
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=2)) as cli:
+            async with cli.stream("POST", f"{self.url}/hablar", headers={"X-Token": self._token()},
+                                  json={"texto": texto, "voz": nombre, "idioma": idioma_frase(texto)}) as r:
+                if r.status_code != 200:
+                    detalle = (await r.aread()).decode(errors="ignore")[:200]
+                    raise RuntimeError(f"voz local {r.status_code}: {detalle}")
+                resto = b""
+                async for b in r.aiter_bytes():
+                    b = resto + b
+                    par = len(b) // 2 * 2
+                    resto = b[par:]
+                    if par:
+                        yield b[:par]
+
+    def fallo(self):
+        self.listo = False  # se revisa de nuevo en la proxima frase
+        self._pausa = time.monotonic() + 30
+
+    async def apagar(self):
+        import httpx
+        self.listo = False
+        try:
+            async with httpx.AsyncClient(timeout=3) as cli:
+                await cli.post(f"{self.url}/apagar", headers={"X-Token": self._token()})
+        except Exception:
+            pass
 
 
 _EMOJI = re.compile("[\U0001F300-\U0001FAFF☀-➿️]")
@@ -143,6 +277,7 @@ class Habla:
         self._g_pausa = 0.0       # hasta cuando no se intenta Gemini (cuota gratis agotada o fallos)
         self._g_fallos = 0
         self._g_voz_campo = "voice"  # como se llama el campo de la voz en la API (se ajusta solo si cambia)
+        self.local = ServicioLocal(Path(carpeta))
 
     @property
     def archivos(self) -> tuple[Path, Path]:
@@ -156,14 +291,15 @@ class Habla:
     @property
     def microsoft(self) -> bool:
         """Usa las voces de Microsoft (salvo que esten fallando ahora mismo: entonces Kokoro un rato)."""
-        return (self.voz_elegida in VOCES_MICROSOFT or es_gemini(self.voz_elegida)) and \
-            time.monotonic() >= self._ms_pausa
+        return (self.voz_elegida in VOCES_MICROSOFT or es_gemini(self.voz_elegida)
+                or es_local(self.voz_elegida)) and time.monotonic() >= self._ms_pausa
 
     @property
     def disponible(self) -> bool:
         if not self.cfg.get("voz_pc", True):
             return False
-        return self.voz_elegida in VOCES_MICROSOFT or es_gemini(self.voz_elegida) or self.kokoro_listo
+        return (self.voz_elegida in VOCES_MICROSOFT or es_gemini(self.voz_elegida) or es_local(self.voz_elegida)
+                or self.kokoro_listo)
 
     def descargar(self):
         """La usa el actualizador: baja el modelo (~330 MB) una sola vez."""
@@ -223,6 +359,10 @@ class Habla:
     def voz(self) -> str:
         """La voz que suena ahora (la elegida, o la de Kokoro que la reemplaza si Microsoft falla)."""
         v = self.voz_elegida
+        if es_local(v):
+            if self.local.listo:
+                return v
+            v = self.voz_gemini or VOZ_POR_DEFECTO
         if es_gemini(v):
             if self.gemini:
                 return v
@@ -232,9 +372,20 @@ class Habla:
         return v
 
     @property
+    def voz_gemini(self) -> str:
+        """La voz de Gemini que toca: la elegida, o el respaldo de la voz local."""
+        v = self.voz_elegida
+        if es_gemini(v):
+            return v
+        if es_local(v):
+            r = str(self.cfg.get("respaldo_local") or RESPALDO_LOCAL)
+            return r if es_gemini(r) else ""
+        return ""
+
+    @property
     def gemini(self) -> bool:
-        """Gemini elegida, con clave y sin pausa por cuota o fallos."""
-        return (es_gemini(self.voz_elegida) and time.monotonic() >= self._g_pausa
+        """Gemini elegida (o de respaldo de la local), con clave y sin pausa por cuota o fallos."""
+        return (bool(self.voz_gemini) and time.monotonic() >= self._g_pausa
                 and bool(self.clave_gemini and self.clave_gemini()))
 
     @property
@@ -244,7 +395,7 @@ class Habla:
 
     # ------------------------------------------------------------------ Gemini
     def _gemini_cuerpo(self, texto: str) -> dict:
-        voz = self.voz_elegida.split(":", 1)[1] if es_gemini(self.voz_elegida) else "Kore"
+        voz = self.voz_gemini.split(":", 1)[1] if self.voz_gemini else "Kore"
         if self._g_voz_campo == "voice":
             vc = {"voice": voz}
         else:  # forma anterior de la API
@@ -322,7 +473,29 @@ class Habla:
             self._g_fallos = 0
 
     async def flujo(self, texto: str):
-        """La voz de una frase en trozos (Gemini en streaming) o de una vez (Microsoft/Kokoro)."""
+        """La voz de una frase en trozos (local o Gemini en streaming) o de una vez (Microsoft/Kokoro)."""
+        if es_local(self.voz_elegida) and not os.environ.get("HALO_HABLA_FALSA"):
+            if self.local.listo:
+                dio, t0, primero, total = False, time.perf_counter(), None, 0
+                try:
+                    async for trozo in self.local.flujo(texto, self.voz_elegida):
+                        dio = True
+                        primero = primero or (time.perf_counter() - t0) * 1000
+                        total += len(trozo)
+                        yield trozo
+                    self.dispositivo = "local (GPU)"
+                    ms = (time.perf_counter() - t0) * 1000
+                    self.tiempos = (self.tiempos + [f"{primero or ms:.0f}/{ms:.0f} ms / {total / 2 / TASA:.1f} s"])[-10:]
+                    log.info("[habla] local %.0f ms al primer sonido, %.0f ms para %.1f s: %s", primero or ms, ms,
+                             total / 2 / TASA, texto[:50])
+                    return
+                except Exception as e:
+                    log.warning("[habla] voz local fallo (%s); esta frase con el respaldo", str(e)[:200])
+                    self.local.fallo()
+                    if dio:
+                        return
+            else:
+                await self.local.asegurar()
         if self.gemini and not os.environ.get("HALO_HABLA_FALSA"):
             dio = False
             try:
@@ -408,8 +581,10 @@ class Habla:
     async def precargar(self):
         if not self.disponible:
             return
-        if (self.voz_elegida in VOCES_MICROSOFT or es_gemini(self.voz_elegida)) and \
-                not os.environ.get("HALO_HABLA_FALSA"):
+        if es_local(self.voz_elegida) and not os.environ.get("HALO_HABLA_FALSA"):
+            await self.local.asegurar()  # en segundo plano; mientras carga habla el respaldo
+        if (self.voz_elegida in VOCES_MICROSOFT or es_gemini(self.voz_elegida) or es_local(self.voz_elegida)) \
+                and not os.environ.get("HALO_HABLA_FALSA"):
             try:  # prueba la conexion; Kokoro no se carga (deja libre la memoria de la GPU)
                 await self._microsoft("Hola.")
                 self.dispositivo = "Microsoft (internet)"
@@ -475,7 +650,8 @@ class Habla:
             self._ms_fallos = 0
 
     async def sintetizar(self, texto: str, sin_gemini: bool = False) -> bytes:
-        if not sin_gemini and self.gemini and not os.environ.get("HALO_HABLA_FALSA"):
+        if not sin_gemini and (self.gemini or (es_local(self.voz_elegida) and self.local.listo)) and \
+                not os.environ.get("HALO_HABLA_FALSA"):
             return b"".join([t async for t in self.flujo(texto)])
         async with self._lock:
             if os.environ.get("HALO_HABLA_FALSA"):

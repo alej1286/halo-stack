@@ -147,9 +147,9 @@ def rapido(carpeta: Path):
     log(carpeta, f"rapido: GPU libre {libre:.2f} GB")
     t0 = time.perf_counter()
     m = FasterQwen3TTS.from_pretrained(LIGERO)
-    log(carpeta, f"modelo rapido cargado en {time.perf_counter() - t0:.0f} s")
+    log(carpeta, f"modelo rapido cargado en {time.perf_counter() - t0:.0f} s {_ram_mb()}")
     r = resultados(carpeta)
-    r["rapido"] = {"gpu_libre_gb": round(libre, 2), "voces": {}}
+    r["rapido"] = {"gpu_libre_gb": round(libre, 2), "carga": _ram_mb(), "voces": {}}
     for nombre in VOCES:
         ref = carpeta / f"referencia-{nombre}.wav"
         if not ref.exists():
@@ -174,6 +174,8 @@ def rapido(carpeta: Path):
         r["rapido"]["voces"][nombre] = tiempos
         escribir(carpeta, r)
     r["rapido"]["vram_pico_gb"] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
+    r["rapido"]["final"] = _ram_mb()
+    log(carpeta, f"RAM al terminar {_ram_mb()}")
     escribir(carpeta, r)
     log(carpeta, "medicion rapida lista")
 
