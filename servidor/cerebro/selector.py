@@ -75,6 +75,9 @@ RUTAS_LLAMADA = {
     "normal": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
     "actual": ["claude_pro", "groq", "gemini_rapido", "gemini", "LOCAL"],
     "complejo": ["claude_pro", "groq", "gemini", "LOCAL"],
+    # "no te oigo", "¿me escuchas?": en llamada tambien rapido (el local tardaba ~9 s con la GPU ocupada
+    # transcribiendo y hablando)
+    "charla": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
 }
 # Claude Pro: modelo segun la dificultad (Haiku rapido; Sonnet para lo pesado)
 MODELO_CLAUDE = {"complejo": "sonnet", "pesado": "sonnet", "google": "sonnet", "resumen": "sonnet"}

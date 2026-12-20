@@ -117,7 +117,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     // ---- voz de la llamada: PCM directo a un AudioTrack de "comunicacion" (como una llamada de verdad).
     // Sigue la salida del modo llamada (auricular junto a la oreja, altavoz lejos) sin preparar archivos ni
     // pelear con la ruta; es lo que hace que se oiga con el telefono pegado al oido.
-    private var pista: AudioTrack? = null
+    @Volatile private var pista: AudioTrack? = null
     private var pistaTasa = 0
     private val escritor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
@@ -134,10 +134,18 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                 .setSampleRate(tasa).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setBufferSizeInBytes(maxOf(minimo * 2, tasa / 5))
             .setTransferMode(AudioTrack.MODE_STREAM).build()
+        salidaPreferida()?.let { nueva.setPreferredDevice(it) }
         nueva.play()
         pista = nueva
         pistaTasa = tasa
         return nueva
+    }
+
+    // La salida que toca: auricular junto a la oreja, altavoz lejos. Se le dice directo a la pista, porque en
+    // algunos Samsung una pista ya abierta no sigue el cambio del modo llamada y la voz no se oia en la oreja.
+    private fun salidaPreferida(): AudioDeviceInfo? {
+        val tipo = if (cerca) AudioDeviceInfo.TYPE_BUILTIN_EARPIECE else AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        return try { am().getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == tipo } } catch (e: Exception) { null }
     }
 
     private fun pistaParar() {
@@ -382,6 +390,10 @@ class MainActivity : FlutterActivity(), SensorEventListener {
             } else {
                 if (a.isSpeakerphoneOn == cerca) a.isSpeakerphoneOn = !cerca
             }
+            // y la voz que ya esta sonando va a esa misma salida
+            val p = pista
+            val d = salidaPreferida()
+            if (p != null && d != null && p.preferredDevice?.id != d.id) p.setPreferredDevice(d)
         } catch (e: Exception) { }
     }
 
@@ -459,14 +471,25 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                             if (cerca) p.setVolume(1.0f)
                             val n = p.write(datos, 0, datos.size, AudioTrack.WRITE_BLOCKING)
                             if (nueva || n < 0) {
-                                // para encontrar fallas: a donde sale el audio y con que volumen
+                                // para encontrar fallas (una vez por respuesta): a donde sale, con que volumen y,
+                                // un segundo despues, si el audio de verdad avanzo
                                 val a = am()
-                                val info = mapOf("escritos" to n, "salida" to (p.routedDevice?.type ?: -1),
+                                val cabeza = p.playbackHeadPosition
+                                fun info(extra: Map<String, Any?>) = mapOf("escritos" to n,
+                                    "salida" to (p.routedDevice?.type ?: -1), "preferida" to (p.preferredDevice?.type ?: -1),
                                     "estado" to p.playState, "modo" to a.mode, "cerca" to cerca,
                                     "vol_llamada" to a.getStreamVolume(AudioManager.STREAM_VOICE_CALL),
                                     "vol_max" to a.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL),
-                                    "com" to (if (Build.VERSION.SDK_INT >= 31) (a.communicationDevice?.type ?: -1) else -2))
-                                vigia.post { canal?.invokeMethod("pcmInfo", info) }
+                                    "mudo" to a.isStreamMute(AudioManager.STREAM_VOICE_CALL),
+                                    "com" to (if (Build.VERSION.SDK_INT >= 31) (a.communicationDevice?.type ?: -1) else -2)) + extra
+                                vigia.post { canal?.invokeMethod("pcmInfo", info(mapOf("momento" to "inicio"))) }
+                                vigia.postDelayed({
+                                    try {
+                                        val avance = p.playbackHeadPosition - cabeza
+                                        canal?.invokeMethod("pcmInfo", info(mapOf("momento" to "1s", "avanzo_ms" to avance * 1000 / tasa,
+                                            "cortes" to p.underrunCount)))
+                                    } catch (e: Exception) { }
+                                }, 1000)
                             }
                         } catch (e: Exception) {
                             vigia.post { canal?.invokeMethod("pcmInfo", mapOf("error" to e.toString())) }
