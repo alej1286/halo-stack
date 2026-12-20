@@ -1185,8 +1185,8 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         import shutil
         import subprocess
         fase = str(datos.get("fase") or "todo")
-        if fase not in ("disenar", "medir", "todo", "rapido"):
-            raise HTTPException(400, "fase: disenar, medir, rapido o todo")
+        if fase not in ("disenar", "medir", "todo", "rapido", "supertonic", "pocket", "livianas"):
+            raise HTTPException(400, "fase: disenar, medir, rapido, supertonic, pocket, livianas o todo")
         p = getattr(estado, "_voz_local", None)
         if p and p.poll() is None:
             return {"ok": True, "ya": True}
@@ -1204,6 +1204,13 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
                     "python", script]
         fases = ["disenar", "medir"] if fase == "todo" else [fase]
         orden = " && ".join(subprocess.list2cmdline(base + [f, str(carpeta)]) for f in fases)
+        if fase in ("supertonic", "pocket", "livianas"):  # solo CPU: sin torch con GPU (ni indice de PyTorch)
+            ligero = {"supertonic": ["--with", "supertonic"], "pocket": ["--with", "pocket-tts"]}
+            def cmd(f):
+                return subprocess.list2cmdline([uv, "run", "--no-project", "--python", "3.12", *ligero[f], "--with",
+                                                "soundfile", "--with", "psutil", "python", script, f, str(carpeta)])
+            # una tras otra aunque la primera falle (& en vez de &&)
+            orden = " & ".join(cmd(f) for f in (["supertonic", "pocket"] if fase == "livianas" else [fase]))
         registro = open(carpeta / "uv.log", "ab")
         extra = {"creationflags": 0x00004000 | 0x08000000} if os.name == "nt" else {}  # baja prioridad, sin ventana
         estado._voz_local = subprocess.Popen(orden, shell=True, cwd=str(carpeta), stdout=registro,

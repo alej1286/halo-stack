@@ -178,11 +178,101 @@ def rapido(carpeta: Path):
     log(carpeta, "medicion rapida lista")
 
 
+LIVIANAS = {
+    "es": "Hola. Tu cita es el lunes a las diez en Walgreens Pharmacy, en Bird Road. "
+          "¿Quieres que te la recuerde por la mañana?",
+    "en": "Sure, I can check your email from Home Depot and tell you what time the delivery is.",
+    "corta": "Sí, te oigo bien. ¿En qué te ayudo?",
+}
+
+
+def _ram_mb() -> dict:
+    import psutil
+    m = psutil.Process().memory_info()
+    return {"ram_mb": round(m.rss / 2**20), "ram_pico_mb": round(getattr(m, "peak_wset", m.rss) / 2**20)}
+
+
+def _copiar_a_muestras(carpeta: Path, nombre: str):
+    destino = carpeta.parent / "voces-muestra"
+    destino.mkdir(exist_ok=True)
+    (destino / nombre).write_bytes((carpeta / nombre).read_bytes())
+
+
+def supertonic(carpeta: Path):
+    """Supertonic 3: ONNX en CPU, sin torch ni GPU."""
+    from supertonic import TTS
+
+    t0 = time.perf_counter()
+    tts = TTS(auto_download=True)
+    log(carpeta, f"supertonic cargado en {time.perf_counter() - t0:.0f} s {_ram_mb()}")
+    r = resultados(carpeta)
+    r["supertonic"] = {"carga": _ram_mb(), "voces": {}}
+    for voz in ("F1", "F3", "F5"):
+        estilo = tts.get_voice_style(voice_name=voz)
+        filas = []
+        for clave, texto in LIVIANAS.items():
+            lang = "en" if clave == "en" else "es"
+            t1 = time.perf_counter()
+            wav, dur = tts.synthesize(texto, voice_style=estilo, lang=lang, total_steps=8, speed=1.05)
+            ms = (time.perf_counter() - t1) * 1000
+            nombre = f"supertonic-{voz}-{clave}.wav"
+            tts.save_audio(wav, str(carpeta / nombre))
+            _copiar_a_muestras(carpeta, nombre)
+            seg = float(dur[0]) if hasattr(dur, "__len__") else float(dur)
+            filas.append({"frase": clave, "ms": round(ms), "segundos_audio": round(seg, 1), **_ram_mb()})
+            log(carpeta, f"supertonic {voz} {clave}: {seg:.1f} s de audio en {ms:.0f} ms")
+        r["supertonic"]["voces"][voz] = filas
+        escribir(carpeta, r)
+    log(carpeta, "supertonic listo")
+
+
+def pocket(carpeta: Path):
+    """Pocket TTS (Kyutai): 100M, CPU, en streaming. Voz de su catalogo (clonar exige permiso en su cuenta)."""
+    import numpy as np
+    import soundfile as sf
+    from pocket_tts import TTSModel
+
+    r = resultados(carpeta)
+    r["pocket"] = {"modelos": {}}
+    for idioma, frases in (("spanish", ("es", "corta")), ("english", ("en",))):
+        t0 = time.perf_counter()
+        m = TTSModel.load_model(language=idioma, quantize=True)
+        log(carpeta, f"pocket {idioma} cargado en {time.perf_counter() - t0:.0f} s {_ram_mb()}")
+        voces = {"spanish": ["lola"], "english": ["lola", "alba"]}[idioma]  # la misma voz en los dos idiomas
+        filas = []
+        for voz in voces:
+            try:
+                estado = m.get_state_for_audio_prompt(voz)
+            except Exception as e:
+                log(carpeta, f"pocket sin voz {voz}: {e!r}")
+                continue
+            for clave in frases:
+                t1 = time.perf_counter()
+                primero, trozos = None, []
+                for ch in m.generate_audio_stream(estado, LIVIANAS[clave]):
+                    primero = primero or (time.perf_counter() - t1) * 1000
+                    trozos.append(np.asarray(ch, dtype=np.float32).reshape(-1))
+                ms = (time.perf_counter() - t1) * 1000
+                wav = np.concatenate(trozos)
+                nombre = f"pocket-{voz}-{clave}.wav"
+                sf.write(str(carpeta / nombre), wav, m.sample_rate)
+                _copiar_a_muestras(carpeta, nombre)
+                seg = len(wav) / m.sample_rate
+                filas.append({"voz": voz, "frase": clave, "ms_primer_sonido": round(primero or ms), "ms": round(ms),
+                              "segundos_audio": round(seg, 1), **_ram_mb()})
+                log(carpeta, f"pocket {voz} {clave}: primer sonido {primero or ms:.0f} ms, {seg:.1f} s en {ms:.0f} ms")
+        r["pocket"]["modelos"][idioma] = filas
+        escribir(carpeta, r)
+        del m
+    log(carpeta, "pocket listo")
+
+
 if __name__ == "__main__":
     fase, carpeta = sys.argv[1], Path(sys.argv[2])
     carpeta.mkdir(parents=True, exist_ok=True)
     try:
-        {"disenar": disenar, "medir": medir, "rapido": rapido}[fase](carpeta)
+        {"disenar": disenar, "medir": medir, "rapido": rapido, "supertonic": supertonic,
+         "pocket": pocket}[fase](carpeta)
     except Exception as e:  # queda en el registro para verlo desde el cerebro
         import traceback
         log(carpeta, f"ERROR en {fase}: {e!r}\n{traceback.format_exc()}")
