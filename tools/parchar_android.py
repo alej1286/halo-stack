@@ -698,21 +698,31 @@ object Puente {
         }.start()
     }
 
-    /** Manda la nota al reloj por la capa de datos de Wear OS (reintenta sola si el reloj esta lejos). */
+    /** Manda la nota al reloj SOLO por Bluetooth: canal directo telefono-reloj (ChannelClient), sin guardar
+     *  nada en la nube de Google. Si el reloj no esta conectado por Bluetooth ahora, no se manda (la notificacion
+     *  del telefono queda como siempre). */
     private fun mandarAlReloj(ctx: Context, titulo: String, texto: String, f: java.io.File): Boolean {
+        val w = com.google.android.gms.wearable.Wearable.getCapabilityClient(ctx)
         val caps = com.google.android.gms.tasks.Tasks.await(
-            com.google.android.gms.wearable.Wearable.getCapabilityClient(ctx)
-                .getCapability("halo_reloj", com.google.android.gms.wearable.CapabilityClient.FILTER_ALL),
+            w.getCapability("halo_reloj", com.google.android.gms.wearable.CapabilityClient.FILTER_REACHABLE),
             5, java.util.concurrent.TimeUnit.SECONDS)
-        if (caps.nodes.isEmpty()) return false
-        val pedido = com.google.android.gms.wearable.PutDataMapRequest.create("/nota/" + System.currentTimeMillis()).apply {
-            dataMap.putString("titulo", titulo)
-            dataMap.putString("texto", texto)
-            dataMap.putAsset("audio", com.google.android.gms.wearable.Asset.createFromBytes(f.readBytes()))
-        }.asPutDataRequest().setUrgent()
-        com.google.android.gms.tasks.Tasks.await(
-            com.google.android.gms.wearable.Wearable.getDataClient(ctx).putDataItem(pedido),
-            15, java.util.concurrent.TimeUnit.SECONDS)
+        val nodo = caps.nodes.firstOrNull { it.isNearby } ?: return false  // isNearby = conectado directo (Bluetooth)
+        val canales = com.google.android.gms.wearable.Wearable.getChannelClient(ctx)
+        val canal = com.google.android.gms.tasks.Tasks.await(canales.openChannel(nodo.id, "/nota"),
+            10, java.util.concurrent.TimeUnit.SECONDS)
+        try {
+            val salida = com.google.android.gms.tasks.Tasks.await(canales.getOutputStream(canal),
+                10, java.util.concurrent.TimeUnit.SECONDS)
+            java.io.DataOutputStream(java.io.BufferedOutputStream(salida)).use { d ->
+                val audio = f.readBytes()
+                d.writeUTF(titulo.take(200))
+                d.writeUTF(texto.take(4000))
+                d.writeInt(audio.size)
+                d.write(audio)
+            }
+        } finally {
+            try { canales.close(canal) } catch (_: Exception) {}
+        }
         return true
     }
 

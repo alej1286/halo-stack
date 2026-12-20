@@ -27,7 +27,8 @@
             android:name=".NotasService"
             android:exported="true">
             <intent-filter>
-                <action android:name="com.google.android.gms.wearable.DATA_CHANGED" />
+                <!-- canal directo por Bluetooth desde el telefono (nada pasa por la nube) -->
+                <action android:name="com.google.android.gms.wearable.CHANNEL_EVENT" />
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/nota" />
             </intent-filter>
         </service>
