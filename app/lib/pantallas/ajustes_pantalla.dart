@@ -10,6 +10,7 @@ import '../main.dart';
 import '../servicios/conexion.dart';
 import '../servicios/halo.dart';
 import 'celular_tarjeta.dart';
+import 'reloj_tarjeta.dart';
 import 'google_tarjeta.dart';
 
 class AjustesPantalla extends StatefulWidget {
@@ -808,6 +809,10 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         Text('Celular (mensajes, llamadas, Waze)', style: titulo),
         CelularTarjeta(widget.s),
         const SizedBox(height: 12),
+      ],
+      if (conectado) ...[
+        Text('Reloj (Galaxy Watch)', style: titulo),
+        RelojTarjeta(widget.s),
         const SizedBox(height: 12),
       ],
       Text('Voz', style: titulo),
