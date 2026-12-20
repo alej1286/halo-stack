@@ -505,7 +505,7 @@ class Herramientas:
             encontrados = []
             # primero todos los buscadores; si fallan (suelen bloquear por rato), Google y Bing, que casi nunca
             # bloquean a la vez. El fondo no reintenta: no gasta lo que vas a necesitar tu.
-            for backend in (["auto"] if fondo else ["auto", "google, bing"]):
+            for backend in (["auto"] if fondo else ["auto", "brave, yahoo, startpage"]):
                 quedan = 9 - (time.monotonic() - inicio)  # tope: nunca mas de 9 s buscando
                 if quedan < 2:
                     break

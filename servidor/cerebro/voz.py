@@ -93,12 +93,26 @@ class Whisper:
             raise
 
     def _prompt(self) -> str:
-        base = "Conversación en español latino con Halo, el asistente."
+        # en Miami se mezclan nombres y frases en ingles: el ejemplo le ensena a Whisper a escribirlos en ingles
+        # (antes "Pediatric Associates" salia "Peléatrix Associate")
+        base = ("Conversación en español latino con Halo, el asistente, en Miami. A veces digo nombres o frases "
+                "en inglés, por ejemplo: busca Home Depot en Coral Way, o Walgreens Pharmacy.")
         try:
             nombres = [n for n in (self.nombres() if self.nombres else []) if n and n != "Tú"][:40]
         except Exception:
             nombres = []
         return base + (" Nombres: " + ", ".join(nombres) + "." if nombres else "")
+
+    @staticmethod
+    def _espanol_o_ingles(m, audio) -> str:
+        """'en' solo si Whisper esta claramente seguro de que hablaste en ingles; si no, 'es' (los nombres en
+        ingles dentro de una frase en espanol los resuelve el prompt)."""
+        try:
+            _, _, probs = m.detect_language(audio)
+            p = dict(probs)
+            return "en" if p.get("en", 0) > 0.6 and p.get("en", 0) > 2 * p.get("es", 0) else "es"
+        except Exception:
+            return "es"
 
     async def transcribir(self, pcm16: bytes, idioma: str | None = "config") -> str:
         """idioma: "config" (el de los ajustes), None para detectarlo solo (notas de voz en ingles o espanol)."""
@@ -114,8 +128,14 @@ class Whisper:
 
     def _transcribir(self, audio, prompt: str, idioma: str | None = "config") -> str:
         t0 = time.perf_counter()
-        segs, _ = self._cargar().transcribe(
-            audio, language=(self.cfg.get("idioma") or None) if idioma == "config" else idioma, beam_size=int(self.cfg.get("beam", 1)),
+        m = self._cargar()
+        lengua = (self.cfg.get("idioma") or None) if idioma == "config" else idioma
+        if lengua == "es":
+            # espanol por defecto, pero si hablas en ingles se transcribe en ingles (antes lo forzaba a espanol
+            # y una frase en ingles salia como palabras inventadas). Detectarlo cuesta ~50 ms en la GPU.
+            lengua = self._espanol_o_ingles(m, audio)
+        segs, _ = m.transcribe(
+            audio, language=lengua, beam_size=int(self.cfg.get("beam", 1)),
             # el telefono ya recorta los silencios: sin VAD extra y en una sola pasada (temperature=0),
             # asi no hay re-decodificaciones que tripliquen el tiempo
             vad_filter=bool(self.cfg.get("vad", False)), temperature=0.0,

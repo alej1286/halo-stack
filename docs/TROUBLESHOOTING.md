@@ -93,3 +93,10 @@ try Google and Bing if the first round fails, and repeated searches within 30 mi
 
 Android and browsers pause app timers while asleep or in a background tab. The connection watchdog now notices a
 late tick, asks the PC again and waits 15 seconds before treating the connection as dead.
+
+
+## English words sound wrong or are not understood
+
+- Recognition: Spanish is the default, but if you clearly speak English the sentence is transcribed in English. English names inside a Spanish sentence are guided by the recognition prompt.
+- Voice: the Microsoft Cuban voices read English names with Spanish sounds. The Gemini voices (picker in the call screen, entries starting with Gemini) pronounce English correctly and stream audio as it is generated. They use the free Gemini key; if the free quota runs out, that sentence falls back to the Microsoft voice for 15 minutes.
+- To compare voices: `POST /voz/muestra {"voz": "...", "texto": "..."}` saves a WAV in `HaloStack/voces-muestra`; `POST /voz/transcribir {"archivo": "name.wav"}` shows what the recognizer hears.

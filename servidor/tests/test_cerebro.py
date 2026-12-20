@@ -746,6 +746,9 @@ def test_voz_de_la_pc_frase_por_frase(entorno):
         async def sintetizar(self, texto):
             return b"\x01\x00" * len(texto)
 
+        async def flujo(self, texto):
+            yield await self.sintetizar(texto)
+
     est.habla = HablaFalsa()
     with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
         assert json.loads(ws.receive_text())["voz_pc"] is True
@@ -760,6 +763,68 @@ def test_voz_de_la_pc_frase_por_frase(entorno):
     assert audios and audios[0]["n"] == 0 and audios[0]["tasa"] == 24000
     assert eventos[-1]["n"] == len(audios)
     assert [e["t"] for e in eventos].index("fin") < len(eventos) - 1  # el texto llega antes que el final del audio
+
+
+def test_voz_gemini_en_streaming_y_respaldo(tmp_path, monkeypatch):
+    """La voz de Gemini llega en trozos (streaming SSE) y suena antes de terminar; si Google falla o se acaba la
+    cuota gratis (429), esa frase sale con la voz de Microsoft y Gemini descansa un rato."""
+    import asyncio
+    import base64
+    import httpx
+    from cerebro import habla as hm
+
+    monkeypatch.delenv("HALO_HABLA_FALSA", raising=False)
+    pcm = (b"\x10\x00" * 72000)  # 3 s de audio
+    pedidos = []
+
+    def responder(req: httpx.Request):
+        pedidos.append(json.loads(req.content))
+        assert req.headers["x-goog-api-key"] == "clave-de-prueba" and "streamGenerateContent" in str(req.url)
+        if len(pedidos) > 1:
+            return httpx.Response(429, text="quota")
+        trozos = [pcm[i:i + 16000] for i in range(0, len(pcm), 16000)]
+        cuerpo = "".join("data: " + json.dumps({"candidates": [{"content": {"parts": [
+            {"inlineData": {"mimeType": "audio/L16", "data": base64.b64encode(t).decode()}}]}}]}) + "\n\n"
+            for t in trozos)
+        return httpx.Response(200, text=cuerpo, headers={"content-type": "text/event-stream"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(responder), **kw))
+    h = hm.Habla({"voz_pc": True, "kokoro_voz": "gemini:VozCubana"}, tmp_path)
+    h.clave_gemini = lambda: "clave-de-prueba"
+    assert h.disponible and h.gemini and h.voz == "gemini:VozCubana"
+
+    async def microsoft(texto):
+        return b"\x02\x00" * 100
+    monkeypatch.setattr(h, "_microsoft", microsoft)
+
+    async def todo(texto):
+        return [t async for t in h.flujo(texto)]
+    trozos = asyncio.run(todo("Tu cita en Pediatric Associates es el lunes."))
+    assert len(trozos) >= 3 and b"".join(trozos) == pcm            # en trozos, sin perder audio
+    p = pedidos[0]["contents"][0]["parts"][0]
+    assert p["text"].startswith("Tu cita") and "ingles" in p["speechMetadata"]["style"]
+    assert pedidos[0]["generationConfig"]["speechConfig"]["voiceConfig"]["voice"] == "VozCubana"
+    # cuota agotada: la frase sale con Microsoft y Gemini queda en pausa (no se insiste en cada frase)
+    assert asyncio.run(todo("Otra frase.")) == [b"\x02\x00" * 100]
+    assert not h.gemini and h.voz == "es-CU-BelkysNeural"
+    assert asyncio.run(todo("Y otra.")) == [b"\x02\x00" * 100] and len(pedidos) == 2
+
+
+def test_whisper_elige_ingles_solo_si_esta_seguro():
+    from cerebro.voz import Whisper
+
+    class M:
+        def __init__(self, probs):
+            self.probs = probs
+
+        def detect_language(self, audio):
+            return max(self.probs, key=lambda x: x[1])[0], 0, self.probs
+
+    assert Whisper._espanol_o_ingles(M([("en", 0.9), ("es", 0.08)]), None) == "en"
+    assert Whisper._espanol_o_ingles(M([("en", 0.5), ("es", 0.45)]), None) == "es"   # dudoso: espanol
+    assert Whisper._espanol_o_ingles(M([("pt", 0.6), ("es", 0.3)]), None) == "es"   # nunca portugues
+    assert Whisper._espanol_o_ingles(None, None) == "es"
 
 
 def test_voz_en_proceso_aparte(tmp_path, monkeypatch):
@@ -3418,7 +3483,7 @@ def test_buscar_web_recuerda_y_el_fondo_no_insiste(entorno, monkeypatch):
     monkeypatch.setattr(ddgs, "DDGS", Falso)
     del h._buscar_web  # el entorno de pruebas la reemplaza por "sin internet": aqui se prueba la de verdad
     r = asyncio.run(h._buscar_web("precio del cafe"))
-    assert "dato" in r and pedidos == ["auto", "google, bing"]   # tu busqueda prueba otros buscadores
+    assert "dato" in r and pedidos == ["auto", "brave, yahoo, startpage"]   # tu busqueda prueba otros buscadores
     asyncio.run(h._buscar_web("precio del cafe"))
     assert len(pedidos) == 2                                     # lo de hace poco sale de memoria
     assert asyncio.run(h._buscar_web("otra cosa", fondo=True)) == "No encontre resultados."
