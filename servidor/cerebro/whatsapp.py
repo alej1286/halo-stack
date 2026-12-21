@@ -614,6 +614,7 @@ class GruposDelDia:
         self._ultima_verificacion = -1e9
         self._verificando: set = set()
         self._ultima_lectura = 0.0  # cuando termino la ultima lectura de fondo (monotonic)
+        self.al_leer = None  # fn(grupos): lo nuevo de tus grupos, para juzgar si algo te toca a ti (proactivo)
 
     def _hoy(self) -> dict:
         import json
@@ -650,6 +651,9 @@ class GruposDelDia:
         d = self._hoy()
         nuevo = formatear_grupos(grupos, 8000)
         d["nuevos"].append({"hora": datetime.now().strftime("%H:%M"), "texto": nuevo})
+        if self.al_leer is not None:
+            with contextlib.suppress(Exception):
+                self.al_leer(grupos)
         if self.verificar is not None:  # lo de hechos que se dijo se comprueba en internet de fondo
             # como mucho cada 30 min y con todo lo nuevo junto: antes era a cada lectura (cada 3 min), y eso
             # saturaba los buscadores y la cuota por minuto de los modelos gratis

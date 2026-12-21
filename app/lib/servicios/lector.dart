@@ -40,7 +40,7 @@ class Lector {
     final texto = (n['texto'] ?? '').toString().trim();
     if (texto.isEmpty || chat.isEmpty) return;
     if (de != chat) return; // grupo: va en el resumen de grupos, no uno por uno
-    final app = n['app'] == 'sms' ? 'Mensaje' : 'WhatsApp';
+    final app = n['app'] == 'sms' ? 'Mensaje' : (n['app'] == 'discord' ? 'Discord' : 'WhatsApp');
     await _decir('$app de $de: ${texto.length > 600 ? '${texto.substring(0, 600)}…' : texto}');
   }
 

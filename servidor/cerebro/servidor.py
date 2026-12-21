@@ -77,6 +77,8 @@ class Estado:
         self.proactivo = Proactivo(self)
         self.asistente.avisar = self.proactivo.avisar  # "termine de leer tu documento grande" llega como aviso
         self.herramientas.triaje = self.proactivo.triaje  # "no me avises de esto" tambien se dice en el chat
+        self.whatsapp.dia.al_leer = self.proactivo.grupos_leidos  # lo nuevo de tus grupos: ¿algo te toca a ti?
+        self.telefono.al_quitar = self.proactivo.triaje.reaccion_chat  # abres o descartas: aprende que sigues
         self.asistente.whatsapp = self.whatsapp
         self.herramientas.whatsapp = self.whatsapp  # el modelo tambien puede leer chats por su cuenta
         self.whatsapp.dia.verificar = self.proactivo.verificar_grupos  # datos de tus grupos: comprobados en internet
@@ -509,6 +511,13 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     async def avisos_probar(datos: dict = Body(default={})):
         """Que decidiria con tus correos reales, sin avisar, sin marcar nada y sin bajar adjuntos (diagnostico)."""
         p, h = estado.proactivo, estado.herramientas
+        fuente = str(datos.get("fuente") or "correo")
+        if fuente == "discord":
+            r = await p.revisar_discord(probar=True)
+            return {"decisiones": r} if r is not None else JSONResponse(
+                {"error": "no pude leer tus menciones de Discord"}, status_code=503)
+        if fuente == "grupos":
+            return {"decisiones": await p.revisar_grupos(probar=True, grupos=p.grupos_de_hoy())}
         if not h.google.conectada:
             return JSONResponse({"error": "Google no esta conectado"}, status_code=400)
         q = str(datos.get("consulta") or "in:inbox newer_than:2d")
