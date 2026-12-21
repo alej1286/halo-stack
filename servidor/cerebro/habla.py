@@ -487,7 +487,7 @@ class Habla:
         for f in FRASES_FIJAS:
             try:
                 partes = [t async for t in self._flujo(f)]
-                if partes:
+                if partes and self.voz == voz:  # si la local fallo a medias, no se guarda el respaldo con su clave
                     self._fijas[(voz, f.strip())] = b"".join(partes)
             except Exception as e:
                 log.warning("[habla] no pude preparar '%s': %s", f, e)

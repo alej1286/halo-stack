@@ -2224,8 +2224,9 @@ class Asistente:
         nuevos al grafo (entidades y relaciones). Una pregunta lo interrumpe al instante."""
         fallos = 0
         while True:
-            # en llamada se espera un silencio mas largo: Whisper usa la misma GPU mientras hablas
-            pausa = 25 if getattr(self, "_ultimo_origen", "") == "llamada" else \
+            # en llamada se espera 2 min sin preguntas: Whisper y la voz local usan la misma GPU mientras hablas
+            # (con 25 s la voz local salia lenta en la llamada del carro)
+            pausa = 120 if getattr(self, "_ultimo_origen", "") == "llamada" else \
                 float(self.cfg["memoria"].get("pausa_para_aprender", 8))
             espera = pausa - (time.monotonic() - self._ultima)
             if espera > 0:

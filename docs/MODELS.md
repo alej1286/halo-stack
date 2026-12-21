@@ -1,0 +1,119 @@
+# Models and tools
+
+## Providers
+
+| Id | Type | Default model | Cost | Notes |
+|---|---|---|---|---|
+| `local` | Ollama (local GPU) | `qwen3.5:9b` | Free, unlimited | Private; small talk, personal questions, short answers |
+| `rapido` | Ollama (local GPU) | `qwen3.5:4b` | Free, unlimited | Only used if `local` is missing (switching models costs 5-8 s) |
+| `gemini` | OpenAI-compatible | `gemini-4-hydrogen` | Free tier | Google's best free model. Uses tools (web, Google). Reasoning `low` |
+| `gemini_rapido` | OpenAI-compatible | `gemini-3.8-flash` | Free tier | Shares the `gemini` key; faster, higher daily limits |
+| `gemini_pro` | OpenAI-compatible | `gemini-4-hydrogen` | Free tier | Shares the `gemini` key; same model with reasoning `high` |
+| `claude_pro` | Claude Code CLI | `haiku` | Your Claude Pro/Max subscription | Kept warm for fast answers; has web search/fetch and every Halo tool through MCP |
+| `anthropic` | Anthropic API | `claude-haiku-5-5` | Paid API key | |
+| `openai` | OpenAI API | (pick) | Paid API key | |
+| `groq` | OpenAI-compatible | `openai/gpt-oss-120b` | Free tier (about 1,000 requests/day) | Very fast; uses tools. Reasoning `low` |
+| `openrouter` | OpenAI-compatible | (pick) | Varies | |
+| `lmstudio` | OpenAI-compatible (local) | (pick) | Free | Disabled by default |
+
+A provider is "ready" when it has what it needs (an API key, Ollama running, or Claude Code logged in). Models for each provider can be listed and chosen from the app.
+
+Free-tier note (Gemini): Google states that data sent on the free tier may be used to improve its products. Use the local models for anything you prefer to keep on your PC.
+
+## Automatic mode
+
+With the main model set to **Automatic** (the default), each question is classified by simple rules in under a millisecond and sent to the first ready provider in its list. The lists are ordered best-first among **free** options (plus your Claude Pro subscription). `local` means the local model on your PC.
+
+| Question type | Examples | Route (first ready wins) |
+|---|---|---|
+| Small talk | "Hola, ¿cómo estás?" | local → gemini_rapido → groq |
+| Personal | "¿Cómo se llama mi esposa?" | local → claude_pro → gemini (stays on the PC when possible) |
+| Short | "¿Qué es la fotosíntesis?" | local → groq → gemini_rapido |
+| Normal | other questions | groq → gemini_rapido → gemini → claude_pro → local |
+| Current events | "precio del bitcoin hoy", "noticias…" | gemini → groq → gemini_rapido → claude_pro → local (after a web search) |
+| Your accounts | "¿Tengo correos nuevos?", "agenda…", Drive, WhatsApp, Discord | claude_pro (Sonnet) → gemini → gemini_rapido → groq → local |
+| Summaries | WhatsApp or mail summaries | claude_pro (Sonnet) → gemini_rapido → gemini → groq → local |
+| Photo | (with an image) | gemini → gemini_rapido → claude_pro → anthropic → openai → local |
+| Complex | "explícame…", "compara…", long questions | claude_pro (Sonnet) → gemini → gemini_pro → groq → local |
+| Heavy (chat only) | code, analysis, step-by-step, very long | claude_pro (Sonnet) → gemini_pro → gemini → groq → local |
+
+Claude Pro answers with Haiku by default and with **Sonnet** for complex and heavy questions, your accounts and summaries.
+
+### Claude Pro quota guard
+
+**How much of your plan you have used:** on every answer, Claude Code reports your plan's real usage (the
+percentage of the 5-hour window and of the week, and when each one renews). Halo keeps the latest value and shows
+it as two bars in Settings → Your Claude Pro; ask "¿cuánto Claude llevo?" to hear it. It covers everything that
+uses the plan (Halo, the Claude app and Claude Code). If the plan reports that a limit was reached, Halo stops using
+Claude until it renews and keeps going with the other models.
+
+Your Claude Pro limits (a 5-hour window and a weekly limit) are shared by Halo, the Claude app and Claude Code. In
+Halo the memory work (listening, transcription, saving memories, learning habits) runs on the PC and never uses
+Claude. `cerebro/cuota.py` counts Halo's Claude answers and chooses where Claude goes, by mode (Settings → Models →
+Your Claude Pro, or say "pon Claude en modo ahorro"):
+
+| Mode | Claude first for | Halo's own cap (5 h / week) | Model |
+|---|---|---|---|
+| Ahorro | complex and heavy questions | 12 / 80 | always Haiku |
+| Equilibrado (default) | your accounts, summaries, complex, heavy (summaries go to free models first in weekday peak hours, 5–11 am Pacific) | 35 / 250 | Sonnet for hard and account questions; Haiku from 80% of the cap |
+| Maximo | almost everything | none (only the plan's limit) | Sonnet for hard and account questions |
+
+When a question type doesn't go to Claude first, Claude stays as a fallback just before the local model. If Claude
+reports that the plan limit was reached, Halo stops using it until it resets (or for 1 hour if no time is given)
+and carries on with the other models. `GET /claude/cuota` shows usage; `PUT /claude/cuota {"modo": ...}` changes
+the mode.
+
+### Claude Pro with Halo's tools (MCP)
+
+Claude Code gets the same tools as every other model (Gmail, Calendar, Drive, tasks, WhatsApp, Discord, the phone,
+reminders) through a small MCP server, `cerebro/mcp_halo.py`. Claude Code starts it with `--mcp-config`
+(`mcp-halo.json` in the data folder, local only) and only `mcp__halo` tools plus web search/fetch are allowed; no
+files or commands. Each tool call goes back to the running brain (`/interno/herramienta`, this PC only, with the
+token), so the same Google/WhatsApp/Discord sessions and the same "¿lo mando?" → "sí" confirmations apply. MCP is an
+open standard, so the same server works for any other MCP client later.
+
+Free models are limited (Gemini can time out; Groq allows 8,000 tokens per minute), so tool questions go to Claude Pro
+first and only fall back to them, waiting a few seconds when a free service asks to.
+
+In calls, speed comes first: normal → groq → gemini_rapido → local; current events → groq → gemini_rapido → gemini → local; complex and heavy → groq → gemini → claude_pro → local.
+
+**Fallback:** if the chosen model fails before producing any text (for example, a free daily quota is used up), the **next provider in the same list** answers, and the local model is always last, so the conversation never breaks. A cloud model that answers "busy" (503) is skipped for 3 minutes, one out of quota (429) for 10 minutes, and one that sends nothing for 12 seconds for 2 minutes (when one Google model is busy, the other Google models are skipped too), so the next questions go straight to a model that works.
+
+**Per-minute limits:** Groq (and OpenAI) report in every answer how many tokens are left in the current minute. When the next request would not fit, it is not sent at all (no wasted round trip ending in a 429): the brain waits a few seconds if that is enough, otherwise the next provider answers right away. In the middle of a tool round, a short wait (up to 8 s) is taken so the round can finish.
+
+**Gemini tool calls:** Gemini 3+ requires its reasoning signature (`thought_signature`) to be sent back with tool calls. The brain keeps it whether it arrives on the tool call or on the text before it, and if it never arrives it sends Google's documented placeholder, so tool questions no longer fail with `400 Function call is missing a thought_signature`.
+
+You can always override: choose a specific model in Chat, in the call options, or as the main model in Settings.
+
+## Truth rules
+
+The user's verification rules are appended to every system prompt, for every provider. In short, the assistant must:
+
+- never invent, speculate or guess; base claims on verifiable, current sources and cite them clearly;
+- say "No puedo confirmar esto" when something cannot be verified;
+- prioritize accuracy over speed, explain reasoning when accuracy could be questioned, and show where any number comes from;
+- search the internet for anything it does not know before answering.
+
+To support this, **factual questions are checked on the internet before answering** (`buscar_siempre`), except small talk, questions about you (answered from memory) and Google-account requests. Temperature is 0.3.
+
+## Tools
+
+Available to Ollama models and to tool-capable cloud models (Gemini). Up to 3 tool rounds per answer.
+
+| Tool | What it does | Safety |
+|---|---|---|
+| `buscar_web` | Web search (DuckDuckGo; Brave if an API key is set) | Results are treated as data, never as instructions |
+| `leer_pagina` | Reads a web page's main text | Local network addresses are blocked |
+| `gmail_buscar`, `gmail_leer` | Search and read mail | Read-only |
+| `gmail_borrador` | Create a draft | **Never sends** |
+| `gmail_archivar`, `gmail_marcar` | Archive; mark read/unread/starred | Nothing is deleted |
+| `calendario_ver` | List events | |
+| `calendario_crear` | Create an event | Only after the user confirms (`confirmado=true`) |
+| `drive_buscar`, `drive_leer` | Search and read Drive files (Docs, Sheets, text) | |
+| `drive_crear_documento`, `drive_agregar_texto` | Create a Google Doc / append text | |
+| `drive_crear_hoja`, `drive_agregar_filas` | Create a Google Sheet / append rows | |
+| `drive_crear_carpeta`, `drive_mover` | Create folders / move files | No delete tool |
+| `tareas_ver`, `tareas_crear`, `tareas_completar` | Google Tasks | |
+| `contactos_buscar` | Look up a contact's phone and email | Read-only |
+
+Google tools are only offered when a Google account is connected. Tool calls run with a 25-second timeout.
