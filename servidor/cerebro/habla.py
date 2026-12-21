@@ -482,14 +482,17 @@ class Habla:
             self._g_fallos = 0
 
     async def _llenar_fijas(self):
-        """Deja hechas las frases fijas con la voz actual (al quedar lista la voz local)."""
+        """Deja hechas las frases fijas con la voz local (al quedar lista)."""
+        voz = self.voz_elegida  # la local ya esta lista: se cachea con su clave, no con la del respaldo
         for f in FRASES_FIJAS:
             try:
-                b"".join([t async for t in self.flujo(f)])
+                partes = [t async for t in self._flujo(f)]
+                if partes:
+                    self._fijas[(voz, f.strip())] = b"".join(partes)
             except Exception as e:
                 log.warning("[habla] no pude preparar '%s': %s", f, e)
                 return
-        log.info("[habla] frases fijas listas con %s", self.voz)
+        log.info("[habla] frases fijas listas con %s", voz)
 
     async def flujo(self, texto: str):
         """Como _flujo, pero las frases fijas salen ya hechas (y se guardan la primera vez)."""

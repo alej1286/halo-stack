@@ -122,7 +122,8 @@ async def ejecutar(cfg, mem, asistente) -> dict:
     if not destino.exists():
         with mem._lock:
             mem.db.execute("VACUUM INTO ?", (str(destino),))
-    for viejo in sorted(copias.glob("memoria-*.db"))[: -int(cm.get("copias_seguridad", 3)) or None]:
+    n = max(1, int(cm.get("copias_seguridad", 3)))
+    for viejo in sorted(copias.glob("memoria-*.db"))[:-n]:
         viejo.unlink(missing_ok=True)
 
     mem.meta("ultimo_mantenimiento", datetime.now().isoformat(timespec="seconds"))

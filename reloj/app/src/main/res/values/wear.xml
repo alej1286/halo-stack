@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- el telefono busca relojes con esta capacidad para mandarles las notas de voz -->
-    <string-array name="android_wear_capabilities">
-        <item>halo_reloj</item>
-    </string-array>
-    <string name="app_name">Halo</string>
-</resources>

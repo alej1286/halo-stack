@@ -1,9 +1,0 @@
-Halo glasses scripts (main.lua, layouts and views) and the Halo firmware image
-(assets/firmware/halo/0.8.35.bin) come unchanged from the Noa app by Brilliant Labs:
-https://github.com/brilliantlabsAR/noa-app (commit e346409)
-Copyright 2024-2026 Brilliant Labs Ltd. Licensed under the Apache License 2.0
-(see LICENSE-noa.txt). The firmware image contains Alif Semiconductor SDK code under
-the Alif Semiconductor Software License Agreement, which allows redistribution and
-limits use to Alif silicon (Halo uses Alif silicon).
-The Noa, Halo and Brilliant Labs names and logos are not covered by that license and
-are not used by this app's branding.

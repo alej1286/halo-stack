@@ -812,8 +812,9 @@ async def _leer_claude(proc, timeout: float = 60, avisar: bool = False, cuenta: 
             try:
                 linea = await asyncio.wait_for(proc.stdout.readline(), timeout=plazo)
             except asyncio.TimeoutError:
-                if primera and not dio_texto and not usada and time.monotonic() - t0 >= primera - 0.05:
-                    continue  # se cumplio el plazo de la primera palabra: arriba se corta con su mensaje
+                if primera and not dio_texto and not usada:
+                    proc.kill()
+                    raise ErrorProveedor(f"Claude no empezo a contestar en {primera:.0f} s")
                 raise
             if not linea:
                 break

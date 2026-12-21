@@ -932,11 +932,12 @@ class Memoria:
                             continue
                         vec = f.get("vec") if f.get("modelo_vec") == self.emb.nombre else None
                         cur = self.db.execute(
-                            "INSERT INTO recuerdos (creado, usado, texto, tipo, origen, peso, fijo, modelo_vec, vec) "
-                            "VALUES (?,?,?,?,?,?,?,?,?)",
+                            "INSERT INTO recuerdos (creado, usado, texto, tipo, origen, peso, fijo, modelo_vec, vec, confianza) "
+                            "VALUES (?,?,?,?,?,?,?,?,?,?)",
                             (f.get("creado") or time.time(), f.get("usado") or time.time(), f["texto"],
                              f.get("tipo") or "hecho", f.get("origen") or "auto", f.get("peso") or 1,
-                             f.get("fijo") or 0, self.emb.nombre if vec else None, vec))
+                             f.get("fijo") or 0, self.emb.nombre if vec else None, vec,
+                             f.get("confianza") or "confirmado"))
                         if vec:
                             self._indice_agregar(cur.lastrowid, vec)
                         rep["recuerdos_nuevos"] += 1
