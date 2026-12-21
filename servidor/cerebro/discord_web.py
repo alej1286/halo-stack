@@ -702,6 +702,33 @@ class DiscordWeb:
         log.info("[discord] lo nuevo: %d canales con mensajes (%d revisados)", len(partes), leidos)
         return "\n\n".join(partes) if partes else "No hay mensajes nuevos en tus servidores de Discord."
 
+    async def menciones(self, desde: str = "0", cantidad: int = 25) -> list[dict] | None:
+        """Lo que te dijeron al mencionarte (la bandeja de menciones de Discord), mas nuevo que 'desde' (id).
+        Solo lectura, con tu sesion de Discord Web en la PC. None si no se pudo leer por esta via."""
+        if (await self.estado()).get("estado") != "vinculado":
+            return None
+        async with self._lock:
+            p = await self._vinculado()
+            if not self._cab.get("authorization"):
+                with contextlib.suppress(Exception):
+                    await p.reload(wait_until="domcontentloaded", timeout=45000)
+                    await p.wait_for_timeout(4000)
+            datos = await self._api(p, f"/users/@me/mentions?limit={int(cantidad)}&roles=true&everyone=false")
+            if not isinstance(datos, list):
+                return None
+            servidores = {s["id"]: s["nombre"] for s in await self._servidores_api_o_lista(p) if s.get("id")}
+        salida = []
+        for m in datos:
+            if int(m.get("id", 0)) <= int(desde or 0):
+                continue
+            autor = (m.get("author") or {}).get("global_name") or (m.get("author") or {}).get("username", "?")
+            texto = (m.get("content") or "").strip() or ("[adjunto]" if m.get("attachments") else "")
+            gid = str(m.get("guild_id") or "")
+            salida.append({"id": str(m["id"]), "servidor_id": gid, "servidor": servidores.get(gid, "mensaje directo"),
+                           "canal_id": str(m.get("channel_id") or ""), "autor": autor, "texto": texto[:800],
+                           "cuando": _hora(m.get("timestamp", ""))})
+        return sorted(salida, key=lambda x: int(x["id"]))
+
     async def _servidores_api_o_lista(self, p) -> list[dict]:
         datos = await self._api(p, "/users/@me/guilds")
         if isinstance(datos, list) and datos:

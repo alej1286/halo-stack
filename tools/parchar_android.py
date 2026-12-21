@@ -926,7 +926,31 @@ class Accesibilidad : android.accessibilityservice.AccessibilityService() {
 class Notificaciones : NotificationListenerService() {
     private val apps = mapOf(
         "com.whatsapp" to "whatsapp", "com.whatsapp.w4b" to "whatsapp",
-        "com.samsung.android.messaging" to "sms", "com.google.android.apps.messaging" to "sms")
+        "com.samsung.android.messaging" to "sms", "com.google.android.apps.messaging" to "sms",
+        "com.discord" to "discord")
+
+    /** Que hiciste con la notificacion: la abriste (tocar) o la deslizaste sin abrir. Solo eso (sin texto): asi
+     *  Halo aprende que chats y grupos sigues. Lo que quita WhatsApp solo o Halo no cuenta. */
+    override fun onNotificationRemoved(sbn: StatusBarNotification, rankingMap: RankingMap, reason: Int) {
+        val app = apps[sbn.packageName] ?: return
+        val n = sbn.notification ?: return
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        val como = when (reason) {
+            REASON_CLICK -> "abrio"
+            REASON_CANCEL -> "descarto"
+            else -> return
+        }
+        val ex = n.extras ?: return
+        val titulo = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
+        val grupo = ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
+        val chat = grupo ?: titulo.substringBefore(": ").substringBefore(" (")
+        if (chat.isBlank()) return
+        val esGrupo = grupo != null ||
+            (Build.VERSION.SDK_INT >= 28 && ex.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false))
+        Puente.nuevo(mapOf<String, Any>("app" to app, "chat" to chat, "de" to chat, "texto" to "",
+            "quitada" to como, "grupo" to esGrupo, "cuando" to (System.currentTimeMillis() / 1000.0)))
+    }
+
     private val voz = Regex("🎤|mensaje de voz|nota de voz|voice message", RegexOption.IGNORE_CASE)
 
     override fun onListenerConnected() { Puente.oyente = this }

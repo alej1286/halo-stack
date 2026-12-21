@@ -14,7 +14,7 @@ import time
 import unicodedata
 from collections import deque
 
-APPS_MENSAJES = {"whatsapp": "WhatsApp", "sms": "SMS"}
+APPS_MENSAJES = {"whatsapp": "WhatsApp", "sms": "SMS", "discord": "Discord"}
 
 
 def plano(t: str) -> str:
@@ -31,6 +31,9 @@ class Telefono:
         # notas de voz de chats personales (el telefono manda el archivo que WhatsApp ya guardo): el servidor pone
         # aqui la funcion que la transcribe y te avisa. La transcripcion queda solo en RAM, como los mensajes.
         self.al_nota_voz = None
+        # que haces con las notificaciones (las abres o las descartas): asi Halo aprende que chats y grupos sigues
+        self.al_quitar = None  # fn(app, chat, como, grupo)
+        self.ultimo_por_app: dict[str, float] = {}  # cuando te notifico cada app (Discord ya te avisa? no repetir)
 
     # ------------------------------------------------------------------ registro
     def registrar(self, enviar, capacidades) -> None:
@@ -80,6 +83,12 @@ class Telefono:
             return
         texto = str(d.get("texto", ""))[:1000]
         chat = str(d.get("chat", ""))[:120]
+        if d.get("quitada"):  # la abriste ("abrio") o la deslizaste sin abrir ("descarto")
+            if self.al_quitar and chat:
+                with contextlib.suppress(Exception):
+                    self.al_quitar(app, chat, str(d["quitada"]), bool(d.get("grupo")))
+            return
+        self.ultimo_por_app[app] = time.time()
         if not texto or not chat:
             return
         ultimo = self.mensajes[-1] if self.mensajes else None

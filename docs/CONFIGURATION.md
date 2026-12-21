@@ -80,7 +80,8 @@ Proactive alerts. All optional.
 | `avisar_whatsapp` | `false` | Also alert about WhatsApp text messages. Off by default: WhatsApp already notifies them, so Halo only adds transcribed voice notes |
 | `reemplazar_notas_whatsapp` | `true` | The Halo voice note notification (text + Listen) replaces the WhatsApp one for that note, on the phone and the watch, when it holds nothing else |
 | `resumen_avisos` | `"12:30,18:30"` | Times of the silent digest with what arrived but did not deserve to interrupt you (empty string = off) |
-| `vigilar_discord` | `true` | Alert about new Discord mentions of you |
+| `vigilar_discord` | `true` | Judge new Discord mentions of you (by their text) |
+| `criterio_grupos` | `true` | Judge WhatsApp group messages; only what is for you interrupts |
 | `horas_tranquilas` | `"22:30-07:00"` | Quiet hours: only urgent alerts; the rest wait (empty string = no quiet hours) |
 | `max_avisos_hora` | `4` | At most this many alerts per hour; extra ones are delivered together later |
 
@@ -102,9 +103,22 @@ Every new email gets one of three levels: **now** (sounds on the phone and watch
   interrupting you with that sender; opened ones count the other way.
 - Same sender and subject twice in a day is alerted once.
 
+**Discord and WhatsApp groups** get the same judge. Discord mentions are read with their text (from the linked
+Discord Web session) and WhatsApp groups as they are read during the day (`criterio_grupos`, default `true`). A
+message only interrupts you when someone talks to you directly; group chatter and chats you usually ignore go to
+the digest or nowhere. If the Discord app already notifies you on the phone, Halo does not repeat it unless it
+is critical. With app 58 or later the phone also tells Halo which chat notifications you open or dismiss, and
+chats you keep dismissing stop interrupting you.
+
+**Ready actions.** When an alert implies something to do, Halo can leave it ready: a reminder, a calendar event
+(dates only taken from the message, never invented) or, for email from a person who waits for your answer, a
+Gmail draft (never sent). It asks and waits 30 minutes for your yes; nothing happens without it. Drafts that
+promise attachments or claim you already did something are discarded.
+
 Optional: you can still say in chat "do not alert me about X" or "always alert me about Y" (`avisos_ajustar`).
 `GET /avisos/criterio` shows what it learned; `POST /avisos/probar {"consulta": "...", "cantidad": 10}` shows
-what it would decide for real emails without alerting, marking or downloading anything.
+what it would decide for real emails without alerting, marking or downloading anything. Add `"fuente": "discord"`
+or `"fuente": "grupos"` to try recent Discord mentions or today's WhatsApp groups instead.
 
 ## `[whatsapp]`
 

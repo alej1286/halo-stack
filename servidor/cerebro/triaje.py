@@ -95,7 +95,7 @@ class Triaje:
             d = json.loads(self.ruta.read_text("utf-8"))
         except (OSError, ValueError):
             d = {}
-        for k in ("remitentes", "reglas", "hechos", "avisados", "reacciones"):
+        for k in ("remitentes", "reglas", "hechos", "avisados", "reacciones", "chats"):
             d.setdefault(k, {})
         d.setdefault("resumen", [])
         return d
@@ -132,13 +132,21 @@ class Triaje:
             s["nombre"] = s["nombre"] or nombre_de(h.get("from", ""))[:80]
         r = (await google.api("GET", f"{GMAIL}/messages", params={"q": "in:sent newer_than:180d",
                                                                   "maxResults": 150})).json()
+        nombres: dict[str, int] = defaultdict(int)
         for m in r.get("messages", []):
             await asyncio.sleep(pausa)
             d = (await google.api("GET", f"{GMAIL}/messages/{m['id']}", params={
-                "format": "metadata", "metadataHeaders": ["To", "Cc"]})).json()
+                "format": "metadata", "metadataHeaders": ["To", "Cc", "From"]})).json()
             for x in d.get("payload", {}).get("headers", []):
+                if x["name"].lower() == "from":  # su nombre, tal como firma (para saber cuando le hablan a el)
+                    n = nombre_de(x["value"])
+                    if "@" not in n:
+                        nombres[n] += 1
+                    continue
                 for a in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", x["value"].lower()):
                     stats[a]["resp"] += 1
+        if nombres:
+            self.datos["yo"] = max(nombres, key=nombres.get)[:80]
         self.datos["remitentes"] = {a: s for a, s in stats.items() if s["n"] or s["resp"]}
         self.datos["actualizado"] = time.time()
         self.guardar()
@@ -221,6 +229,45 @@ class Triaje:
                     f"{s['avisos_abiertos'] + s['avisos_ignorados']}.")
         return txt + {"ignorado": " Casi nunca los abre: no le interesan.",
                       "lees": " Casi siempre los abre.", "persona": " Es alguien con quien trata."}.get(s["tipo"], "")
+
+    # ------------------------------------------------------------------ chats y grupos (WhatsApp, Discord)
+    def reaccion_chat(self, app: str, chat: str, como: str, grupo: bool = False):
+        """Que hiciste con la notificacion de un chat en tu telefono: "abrio" (la tocaste) o "descarto" (la
+        deslizaste sin abrirla). Asi aprende que grupos y chats sigues y cuales no te interesan."""
+        if como not in ("abrio", "descarto") or not chat:
+            return
+        c = self.datos["chats"].setdefault(f"{app}|{chat[:120]}", {"abrio": 0, "descarto": 0})
+        c[como] += 1
+        c["grupo"], c["t"] = bool(grupo), time.time()
+        if len(self.datos["chats"]) > 400:  # los mas viejos se olvidan
+            viejos = sorted(self.datos["chats"], key=lambda k: self.datos["chats"][k].get("t", 0))[:50]
+            for k in viejos:
+                self.datos["chats"].pop(k, None)
+        self.guardar()
+
+    def senal_chat(self, app: str, chat: str) -> dict:
+        c = self.datos["chats"].get(f"{app}|{chat[:120]}") or {}
+        abrio, descarto = c.get("abrio", 0), c.get("descarto", 0)
+        if abrio >= 2 and abrio >= descarto:
+            tipo = "sigues"
+        elif descarto >= 3 and abrio == 0:
+            tipo = "ignorado"
+        elif abrio or descarto:
+            tipo = "normal"
+        else:
+            tipo = "nuevo"
+        return {"abrio": abrio, "descarto": descarto, "tipo": tipo}
+
+    def describir_chat(self, app: str, chat: str) -> str:
+        s = self.senal_chat(app, chat)
+        if s["tipo"] == "nuevo":
+            return f"{chat}: sin datos de lo que hace con sus notificaciones."
+        return (f"{chat}: abrio {s['abrio']} notificaciones y descarto sin abrir {s['descarto']}"
+                + {"sigues": " (lo sigue).", "ignorado": " (no le interesa)."}.get(s["tipo"], "."))
+
+    @property
+    def yo(self) -> str:
+        return str(self.datos.get("yo") or "")
 
     # ------------------------------------------------------------------ lo que tu le dices
     def regla(self, addr: str) -> str | None:
