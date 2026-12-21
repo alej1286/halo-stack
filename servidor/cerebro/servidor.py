@@ -76,6 +76,7 @@ class Estado:
         self.asistente = Asistente(cfg, self.mem, self.herramientas)
         self.proactivo = Proactivo(self)
         self.asistente.avisar = self.proactivo.avisar  # "termine de leer tu documento grande" llega como aviso
+        self.herramientas.triaje = self.proactivo.triaje  # "no me avises de esto" tambien se dice en el chat
         self.asistente.whatsapp = self.whatsapp
         self.herramientas.whatsapp = self.whatsapp  # el modelo tambien puede leer chats por su cuenta
         self.whatsapp.dia.verificar = self.proactivo.verificar_grupos  # datos de tus grupos: comprobados en internet
@@ -106,7 +107,11 @@ class Estado:
         cuerpo = f"«{texto}»" if texto else "(no se entendio la nota de voz)"
         m["texto"] = f"🎤 nota de voz ({seg:.0f} s): {texto or 'sin texto'}"  # asi Halo te la puede contar luego
         log.info("[whatsapp] nota de voz de %s: %.0f s escrita", quien, seg)
-        await self.avisar("aviso", titulo=f"🎤 {quien} ({seg:.0f} s)", texto=cuerpo, audio=ruta or None)
+        extra = {}
+        # la de Halo (texto + Escuchar) reemplaza a la de WhatsApp de esa nota: asi no llegan dos
+        if m.get("wa_clave") and ruta and self.proactivo.conf.get("reemplazar_notas_whatsapp", True):
+            extra["reemplaza"] = m["wa_clave"]
+        await self.avisar("aviso", titulo=f"🎤 {quien} ({seg:.0f} s)", texto=cuerpo, audio=ruta or None, **extra)
 
     async def avisar(self, que: str, excepto=None, **extra):
         """Sincroniza: lo que pasa en un dispositivo se refleja al instante en los demas."""
@@ -491,6 +496,40 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             lista.pop(n)
             cfg.guardar()
         return {"ok": True, "reglas": lista}
+
+    @app.get("/avisos/criterio")
+    async def avisos_criterio():
+        """Lo que Halo aprendio de ti para decidir que te interrumpe (y lo que tu le pediste, si algo)."""
+        t = estado.proactivo.triaje
+        return {"reglas": t.reglas(), "remitentes": len(t.datos["remitentes"]),
+                "aprendido": t.datos.get("actualizado", 0), "reacciones": t.datos.get("reacciones", {}),
+                "en_resumen": len(t.datos["resumen"])}
+
+    @app.post("/avisos/probar")
+    async def avisos_probar(datos: dict = Body(default={})):
+        """Que decidiria con tus correos reales, sin avisar, sin marcar nada y sin bajar adjuntos (diagnostico)."""
+        p, h = estado.proactivo, estado.herramientas
+        if not h.google.conectada:
+            return JSONResponse({"error": "Google no esta conectado"}, status_code=400)
+        q = str(datos.get("consulta") or "in:inbox newer_than:2d")
+        n = max(1, min(int(datos.get("cantidad") or 10), 30))
+        r = await h.google.api("GET", f"{h.GMAIL}/messages", params={"q": q, "maxResults": n})
+        sit, out = await p.situacion(), []
+        for m in r.json().get("messages", []):
+            try:
+                out.append(await p._evaluar(m["id"], sit, probar=True) or {"id": m["id"], "error": "sin respuesta"})
+            except Exception as e:
+                out.append({"id": m["id"], "error": str(e)[:200]})
+            await asyncio.sleep(0.3)
+        return {"situacion": sit, "decisiones": out}
+
+    @app.post("/avisos/opinion")
+    async def avisos_opinion(datos: dict = Body(...)):
+        try:
+            hechos = estado.proactivo.triaje.opinar(str(datos.get("remitente") or ""), str(datos.get("opinion") or ""))
+        except ValueError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+        return {"ok": bool(hechos), "aplicado": hechos}
 
     @app.post("/memorias/{id_}/confirmar")
     async def memoria_confirmar(id_: int):

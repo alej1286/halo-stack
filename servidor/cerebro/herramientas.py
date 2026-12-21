@@ -181,6 +181,16 @@ WHATSAPP = [
        {"grupo": {"type": "string", "description": "solo ese grupo (opcional)"}}, []),
 ]
 
+AVISOS = [
+    _f("avisos_ajustar", "Cambia de que le avisa su asistente. Usala SOLO si el usuario lo pide claramente ('no me "
+       "avises de las alertas de Google', 'avisame siempre de mi abogada', 'vuelve a avisarme de Chase'). Lo "
+       "normal es que el asistente aprenda solo de lo que el abre y responde.",
+       {"quien": {"type": "string", "description": "correo, dominio o nombre del remitente, p. ej. Google Alerts"},
+        "opinion": {"type": "string", "enum": ["silenciar", "importante", "normal"],
+                    "description": "silenciar = no avisar; importante = avisar siempre; normal = que decida solo"}},
+       ["quien", "opinion"]),
+]
+
 TELEFONO = [
     _f("mensaje_enviar", "Prepara un mensaje por WhatsApp o SMS desde el celular del usuario. No se envia hasta "
        "que el usuario confirme; la herramienta te dice que preguntarle.",
@@ -229,7 +239,7 @@ FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar":
           "whatsapp_chats": "Reviso tu WhatsApp. ", "whatsapp_leer": "Leo el chat. ",
           "whatsapp_grupos": "Reviso tus grupos, dame un momento. ",
           "finanzas_saldos": "Reviso tus cuentas. ", "finanzas_movimientos": "Reviso tus movimientos. ",
-          "finanzas_resumen": "Reviso tus gastos. "}
+          "finanzas_resumen": "Reviso tus gastos. ", "avisos_ajustar": ""}
 
 # preguntas que claramente necesitan tus cuentas (se atienden con un modelo que usa herramientas)
 # tu dinero (Plaid): saldos, gastos, movimientos
@@ -312,6 +322,7 @@ class Herramientas:
         self.pregunta = ""  # lo ultimo que pregunto el usuario (para completar lo que el modelo olvide)
         self.pendiente: dict | None = None  # accion que espera tu "si" (enviar, llamar)
         self.whisper = None  # lo pone el servidor (para escuchar notas de voz de WhatsApp)
+        self.triaje = None  # lo pone el servidor (criterio de los avisos)
         self._http = httpx.AsyncClient(timeout=10, follow_redirects=True, headers=_UA)
 
     def esquemas(self) -> list[dict]:
@@ -329,7 +340,18 @@ class Herramientas:
         fz = getattr(self, "finanzas", None)
         if fz is not None and fz.conectado:
             lista += FINANZAS
+        if getattr(self, "triaje", None) is not None and self.google.conectada:
+            lista += AVISOS
         return lista
+
+    async def _avisos_ajustar(self, quien: str, opinion: str, **_) -> str:
+        hechos = self.triaje.opinar(quien, opinion)
+        if not hechos:
+            return (f"No encontre a '{quien}' entre los remitentes de su correo. Pidele el correo exacto o el "
+                    "nombre como aparece en Gmail.")
+        que = {"silenciar": "ya no le avisaras", "importante": "le avisaras siempre",
+               "normal": "decidiras solo, segun lo que el abre y responde"}[opinion]
+        return f"Listo: de {', '.join(h.split(':', 1)[1] for h in hechos)} {que}."
 
     # ------------------------------------------------------------------ confirmaciones
     PLAZO = 180  # segundos para decir "si"

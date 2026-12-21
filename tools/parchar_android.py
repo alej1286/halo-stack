@@ -548,7 +548,8 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                 "llamar" -> result.success(llamar(t("numero")))
                 "navegar" -> result.success(navegar(t("destino"), call.argument<String>("app")))
                 "pendientes" -> result.success(Puente.sacarPendientes())
-                "notificar" -> { Puente.notificar(this, t("titulo"), t("texto"), call.argument<String>("audio")); result.success(true) }
+                "notificar" -> { Puente.notificar(this, t("titulo"), t("texto"), call.argument<String>("audio"),
+                    call.argument<String>("reemplaza"), call.argument<Boolean>("silencioso") == true); result.success(true) }
                 "pantalla" -> result.success(Puente.acc?.pantalla()
                     ?: mapOf("ok" to false, "detalle" to "Falta activar 'Controlar el celular' (Ajustes de Halo > Celular)"))
                 "accion" -> result.success(Puente.acc?.accion(t("que"), call.argument<Int>("n") ?: -1, t("texto"), t("app"))
@@ -701,14 +702,34 @@ object Puente {
     /** Aviso de Halo (correo importante, cita, buenos dias): notificacion propia con sonido. Con "audio" (una nota
      *  de voz guardada en el celular) lleva el boton "Escuchar": tambien aparece en el reloj y suena en el celular
      *  (o en los audifonos conectados). */
-    fun notificar(ctx: Context, titulo: String, texto: String, audio: String? = null) {
-        if (audio.isNullOrBlank() || !java.io.File(audio).exists()) { publicar(ctx, titulo, texto, null, false); return }
+    @Volatile var oyente: Notificaciones? = null
+
+    fun notificar(ctx: Context, titulo: String, texto: String, audio: String? = null, reemplaza: String? = null,
+                  silencioso: Boolean = false) {
+        if (audio.isNullOrBlank() || !java.io.File(audio).exists()) { publicar(ctx, titulo, texto, null, false, silencioso); return }
         // nota de voz: si el reloj tiene la app de Halo, se le manda (texto + audio) y alli suena en el reloj;
         // entonces la notificacion del telefono no se repite en el reloj (setLocalOnly)
         Thread {
             val enReloj = try { mandarAlReloj(ctx, titulo, texto, java.io.File(audio)) } catch (_: Exception) { false }
-            Handler(Looper.getMainLooper()).post { publicar(ctx, titulo, texto, audio, enReloj) }
+            Handler(Looper.getMainLooper()).post {
+                publicar(ctx, titulo, texto, audio, enReloj, false)
+                if (!reemplaza.isNullOrBlank()) quitarDeWhatsApp(reemplaza)
+            }
         }.start()
+    }
+
+    /** La de Halo (texto + Escuchar) ya esta: se quita la de WhatsApp de esa nota de voz (en el telefono y, por
+     *  eso, en el reloj), asi no llegan dos. Solo si esa notificacion no tenia otros mensajes. Quitarla no marca
+     *  nada como leido. Si queda sola la notificacion resumen de WhatsApp, tambien se quita. */
+    private fun quitarDeWhatsApp(clave: String) {
+        val o = oyente ?: return
+        try {
+            o.cancelNotification(clave)
+            val activas = o.activeNotifications ?: return
+            val wa = activas.filter { it.packageName == "com.whatsapp" || it.packageName == "com.whatsapp.w4b" }
+            val hijas = wa.filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+            if (hijas.isEmpty()) wa.forEach { o.cancelNotification(it.key) }
+        } catch (_: Exception) {}
     }
 
     /** Manda la nota al reloj SOLO por Bluetooth: canal directo telefono-reloj (ChannelClient), sin guardar
@@ -739,13 +760,18 @@ object Puente {
         return true
     }
 
-    private fun publicar(ctx: Context, titulo: String, texto: String, audio: String?, soloTelefono: Boolean) {
+    private fun publicar(ctx: Context, titulo: String, texto: String, audio: String?, soloTelefono: Boolean,
+                         silencioso: Boolean = false) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= 26)
+        // el resumen de lo que no merecia interrumpirte va por un canal que no suena ni vibra
+        val canal = if (silencioso) "halo_resumen" else "halo_avisos"
+        if (Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(NotificationChannel("halo_avisos", "Avisos de Halo", NotificationManager.IMPORTANCE_HIGH))
+            nm.createNotificationChannel(NotificationChannel("halo_resumen", "Resumen de Halo (sin sonido)", NotificationManager.IMPORTANCE_LOW))
+        }
         val abrir = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
         val pi = PendingIntent.getActivity(ctx, 7, abrir, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val n = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(ctx, "halo_avisos")
+        val n = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(ctx, canal)
                  else @Suppress("DEPRECATION") Notification.Builder(ctx))
             .setSmallIcon(ctx.applicationInfo.icon)
             .setContentTitle(titulo)
@@ -901,6 +927,18 @@ class Notificaciones : NotificationListenerService() {
     private val apps = mapOf(
         "com.whatsapp" to "whatsapp", "com.whatsapp.w4b" to "whatsapp",
         "com.samsung.android.messaging" to "sms", "com.google.android.apps.messaging" to "sms")
+    private val voz = Regex("🎤|mensaje de voz|nota de voz|voice message", RegexOption.IGNORE_CASE)
+
+    override fun onListenerConnected() { Puente.oyente = this }
+    override fun onListenerDisconnected() { if (Puente.oyente === this) Puente.oyente = null }
+
+    /** Esta notificacion de WhatsApp trae SOLO notas de voz (ningun texto que te perderias si se quita). */
+    private fun soloNotas(ex: Bundle, texto: String): Boolean {
+        val msgs = if (Build.VERSION.SDK_INT >= 24)
+            ex.getParcelableArray(Notification.EXTRA_MESSAGES)?.mapNotNull { (it as? Bundle)?.getCharSequence("text")?.toString() }
+        else null
+        return if (msgs.isNullOrEmpty()) voz.containsMatchIn(texto) else msgs.all { voz.containsMatchIn(it) }
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val app = apps[sbn.packageName] ?: return
@@ -919,9 +957,9 @@ class Notificaciones : NotificationListenerService() {
             (Build.VERSION.SDK_INT >= 28 && ex.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false))
         val datos = mapOf<String, Any>("app" to app, "chat" to chat, "de" to de, "texto" to texto,
             "cuando" to (sbn.postTime / 1000.0), "grupo" to esGrupo)
-        val esNota = app == "whatsapp" && !esGrupo &&
-            Regex("🎤|mensaje de voz|nota de voz|voice message", RegexOption.IGNORE_CASE).containsMatchIn(texto)
+        val esNota = app == "whatsapp" && !esGrupo && voz.containsMatchIn(texto)
         if (!esNota || !Puente.leeArchivos()) { Puente.nuevo(datos); return }
+        val conClave = if (soloNotas(ex, texto)) datos + ("wa_clave" to sbn.key) else datos
         // nota de voz de un chat personal: se espera un momento a que WhatsApp termine de guardarla
         Thread {
             var f: java.io.File? = null
@@ -930,7 +968,7 @@ class Notificaciones : NotificationListenerService() {
                 mapOf("nota_voz" to android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP),
                       "nota_ruta" to f.absolutePath)
             } catch (_: Exception) { emptyMap<String, String>() } else emptyMap<String, String>()
-            Puente.nuevo(datos + extra)
+            Puente.nuevo(conClave + extra)
         }.start()
     }
 }
