@@ -88,6 +88,8 @@ class Telefono:
         m = {"app": app, "chat": chat, "de": str(d.get("de", ""))[:120] or chat,
              "texto": texto, "cuando": float(d.get("cuando") or time.time()), "grupo": bool(d.get("grupo"))}
         self.mensajes.append(m)
+        if d.get("wa_clave"):  # la notificacion de WhatsApp que la de Halo reemplaza (solo notas de voz)
+            m["wa_clave"] = str(d["wa_clave"])[:300]
         if d.get("nota_voz") and not m["grupo"] and self.al_nota_voz:
             with contextlib.suppress(RuntimeError):  # sin bucle de eventos (pruebas): no se transcribe
                 asyncio.get_running_loop().create_task(

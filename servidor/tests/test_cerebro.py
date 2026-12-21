@@ -1736,9 +1736,10 @@ def test_asistente_proactivo_correo_y_adjuntos(entorno, monkeypatch):
 
     async def completar(prompt, max_tokens=400, formato=None):
         if "Factura" in prompt and "$250" in prompt:
-            return json.dumps({"importante": True, "aviso": "Factura de Acme por $250, vence el 30 de diciembre.",
-                               "relacion": "esperabas la factura de Acme"})
-        return json.dumps({"importante": False, "aviso": ""})
+            return json.dumps({"nivel": "ahora", "critico": False,
+                               "aviso": "Factura de Acme por $250, vence el 30 de diciembre.",
+                               "accion": "pagarla antes del 30", "motivo": "esperabas la factura de Acme"})
+        return json.dumps({"nivel": "nada", "aviso": ""})
 
     est.google.api = api
     monkeypatch.setattr(type(est.google), "conectada", property(lambda self: True))
@@ -2271,7 +2272,7 @@ def test_proactivo_con_mesura(tmp_path):
                         herramientas=None)
     p = Proactivo(e)
     p.datos["avisados"] = {}
-    cfg.datos["asistente"] = {"horas_tranquilas": "", "max_avisos_hora": 2}
+    cfg.datos["asistente"] = {"horas_tranquilas": "", "max_avisos_hora": 2, "avisar_whatsapp": True}
 
     async def todo():
         assert await p.revisar_mensajes() == []          # primera vez: solo marca lo que ya habia

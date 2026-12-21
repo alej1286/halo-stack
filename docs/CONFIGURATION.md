@@ -76,12 +76,35 @@ Proactive alerts. All optional.
 | `habitos` | `true` | Learn habits every night |
 | `hora_habitos` | `"03:30"` | When to learn habits (`GET /asistente/habitos` shows them, `POST` learns now) |
 | `consulta` | `in:inbox newer_than:2d -category:promotions -category:social -category:forums` | Gmail search used to find new mail |
-| `vigilar_whatsapp` | `true` | Alert about important unread WhatsApp chats (reads previews only) |
+| `vigilar_whatsapp` | `true` | Watch WhatsApp (needed by `avisar_whatsapp`) |
+| `avisar_whatsapp` | `false` | Also alert about WhatsApp text messages. Off by default: WhatsApp already notifies them, so Halo only adds transcribed voice notes |
+| `reemplazar_notas_whatsapp` | `true` | The Halo voice note notification (text + Listen) replaces the WhatsApp one for that note, on the phone and the watch, when it holds nothing else |
+| `resumen_avisos` | `"12:30,18:30"` | Times of the silent digest with what arrived but did not deserve to interrupt you (empty string = off) |
 | `vigilar_discord` | `true` | Alert about new Discord mentions of you |
 | `horas_tranquilas` | `"22:30-07:00"` | Quiet hours: only urgent alerts; the rest wait (empty string = no quiet hours) |
 | `max_avisos_hora` | `4` | At most this many alerts per hour; extra ones are delivered together later |
 
 `POST /asistente/revisar` checks mail immediately; `POST /asistente/resumen` sends the daily summary now.
+
+### How Halo decides what interrupts you (`triaje.py`)
+
+Every new email gets one of three levels: **now** (sounds on the phone and watch), **digest** (silent summary at
+`resumen_avisos` times) or **nothing**. Halo learns this from what you do, without rules:
+
+- Once a day it reads, slowly and read-only, the last 60 days of your inbox and sent mail: for each sender, how many
+  arrive, how many you open and whether you write to them. Stats stay on the PC (`triaje.json`).
+- The local model judges each email with those signals, your recent context (what you asked Halo today, who wrote
+  to you, your calendar) and related memories. Code then applies common sense on top: a sender you almost never
+  open, or bulk mail from someone you do not deal with, never interrupts unless it is critical (money, security,
+  a legal or immigration deadline of yours, health or family); a person you correspond with who writes to you
+  directly always does.
+- One day after an alert it checks whether you opened that email. Two ignored alerts from a sender and it stops
+  interrupting you with that sender; opened ones count the other way.
+- Same sender and subject twice in a day is alerted once.
+
+Optional: you can still say in chat "do not alert me about X" or "always alert me about Y" (`avisos_ajustar`).
+`GET /avisos/criterio` shows what it learned; `POST /avisos/probar {"consulta": "...", "cantidad": 10}` shows
+what it would decide for real emails without alerting, marking or downloading anything.
 
 ## `[whatsapp]`
 

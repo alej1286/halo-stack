@@ -157,7 +157,8 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
     // lo de tu memoria (se ordeno, se completo) no suena en el telefono: queda en su bitacora
     if (!_deMemoria(titulo)) {
       // notificacion propia con sonido; si la app es vieja o no hay permiso, la notificacion fija de Halo
-      unawaited(widget.s.telefono.notificar(titulo, texto, audio: d['audio'] as String?).then((ok) {
+      unawaited(widget.s.telefono.notificar(titulo, texto, audio: d['audio'] as String?,
+          reemplaza: d['reemplaza'] as String?, silencioso: d['silencioso'] == true).then((ok) {
         if (!ok) SegundoPlano.avisar(titulo, texto.split('\n').first);
       }));
     }

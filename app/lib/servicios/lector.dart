@@ -26,6 +26,7 @@ class Lector {
 
   Future<void> _aviso(Map<String, dynamic> d) async {
     if (!activo) return;
+    if (d['silencioso'] == true) return; // el resumen de lo que no urge no se lee en voz alta
     final titulo = limpiarTitulo(d['titulo'] as String? ?? 'Aviso');
     final texto = limpiarAviso(d['texto'] as String? ?? '');
     if (texto.isEmpty) return;
