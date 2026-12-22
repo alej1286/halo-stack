@@ -586,9 +586,13 @@ class Proactivo:
                     "propuesta": d.get("propuesta")}
         if nivel == "nada":
             return None
-        texto = f"De {quien}: {asunto}\n{str(d.get('aviso', '')).strip()}"
+        fuente = f"{quien} {de} {asunto} {cab.get('date', '')}\n{cuerpo}\n{texto_adj}\n{sabe}"
+        original = " ".join(str(cuerpo or "").split())[:280]
+        texto = f"De {quien}: {asunto}\n" + _sin_inventos(str(d.get('aviso', '')).strip(), fuente, original)
         if str(d.get("accion") or "").strip():
-            texto += f"\n👉 {str(d['accion']).strip()}"
+            accion = _sin_inventos(str(d["accion"]).strip(), fuente, "")
+            if "(Ojo:" not in accion:  # una accion con un dato inventado no se sugiere
+                texto += f"\n👉 {accion}"
         if adjuntos:
             nombres = ", ".join(a["nombre"] for a in adjuntos)
             texto += f"\n📎 Guardé {nombres} en tu Drive, carpeta Halo Temporal."
@@ -843,6 +847,8 @@ class Proactivo:
             texto = (await self.e.asistente.completar(PROMPT_RESUMEN_AVISOS.format(cosas=lista[:9000]),
                                                       max_tokens=500)).strip()
             texto = re.sub(r"<think>.*?</think>", "", texto, flags=re.S).strip()
+        if texto and sin_respaldo_avisos(texto, lista):
+            texto = ""  # el resumen trae algo que no esta en los avisos: va la lista tal cual
         if not texto:  # sin modelo: la lista tal cual (nada inventado)
             texto = "\n".join(f"- {c['titulo']}" for c in cosas[:12])
         await self._entregar(texto, f"📬 Lo demás que llegó ({len(cosas)})", silencioso=True)
@@ -917,6 +923,7 @@ class Proactivo:
             texto = str(a.get("aviso", "")).strip()
             if not texto:
                 continue
+            texto = _sin_inventos(texto, f"{m['chat']} {m['de']} {m['texto']}\n{sabe}", m["texto"][:280])
             avisos.append(f"{m['origen']} · {m['chat']}: {texto}")
             claves.append(m["clave"])
             urgente = urgente or bool(a.get("urgente"))
@@ -1016,6 +1023,8 @@ class Proactivo:
         texto = await self.e.asistente.completar(PROMPT_GRUPOS.format(estilo=RESUMEN_HABLADO,
                                                                      grupos=texto_grupos), max_tokens=900)
         texto = (texto or "").strip()
+        if texto:
+            texto = _sin_inventos(texto, texto_grupos, "")
         if texto and verificados:
             texto += "\n\n" + formatear_verificados(verificados)
         if texto:
@@ -1117,6 +1126,23 @@ class Proactivo:
         d = json.loads(re.search(r"\{.*\}", crudo, re.S).group(0))
         return [str(x).strip() for x in d.get("sugerencias", []) if str(x).strip()][:3]
 
+
+
+def sin_respaldo_avisos(texto: str, fuente: str) -> list[str]:
+    from .verdad import sin_respaldo
+    return sin_respaldo(texto, fuente)
+
+
+def _sin_inventos(texto: str, fuente: str, si_no: str) -> str:
+    """Un aviso o resumen escrito por un modelo: si trae un nombre, fecha o cifra que no esta en lo que leyo, se
+    usa lo que dice la fuente tal cual (`si_no`) o, si no hay, se marca lo no confirmado."""
+    from .verdad import sin_respaldo
+    raros = sin_respaldo(texto, fuente)
+    if not raros:
+        return texto
+    log.warning("[fiabilidad] aviso con datos que no estan en la fuente (%s): uso el texto original",
+                ", ".join(raros[:5]))
+    return si_no or f"{texto}\n(Ojo: no está confirmado: {', '.join(dict.fromkeys(raros))})"
 
 def _json_de(texto: str) -> dict | None:
     m = re.search(r"\{.*\}", texto or "", re.S)

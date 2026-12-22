@@ -209,6 +209,28 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 except Exception as e:
                     print(f"[cerebro] aviso al calentar: {e!r}")
 
+            async def _correcciones():
+                """Correcciones que el usuario pidio (archivo correcciones.json en la carpeta de Halo, solo en la PC):
+                [{"recuerdo": id, "texto": "..."}]. Se aplican como dichas por el y el archivo queda como aplicado.
+                Despues se revisa quien es quien en el grafo."""
+                ruta = cfg.carpeta / "correcciones.json"
+                if ruta.exists():
+                    try:
+                        for c in json.loads(ruta.read_text(encoding="utf-8")):
+                            ok = await estado.mem.editar(int(c["recuerdo"]), str(c["texto"]), origen="usuario",
+                                                         motivo="corregido por el usuario")
+                            log.info("[memoria] correccion del recuerdo %s: %s", c["recuerdo"], "hecha" if ok else "no")
+                        ruta.rename(ruta.with_name(f"correcciones-aplicadas-{int(time.time())}.json"))
+                    except Exception as e:
+                        log.warning("[memoria] no pude aplicar correcciones.json: %s", e)
+                try:
+                    n = await asyncio.to_thread(estado.mem.limpiar_etiquetas)
+                    rep = await asyncio.to_thread(estado.mem.grafo.reparar_identidades)
+                    log.info("[grafo] quien es quien revisado: %s (etiquetas quitadas: %d)", rep, n)
+                    estado.asistente.despertar()  # lo que quedo por enlazar, se enlaza con quien es quien
+                except Exception as e:
+                    log.warning("[grafo] no pude revisar quien es quien: %s", e)
+
             async def _revisar_cuentas():
                 await asyncio.sleep(30)  # despues del arranque, sin estorbar
                 while True:
@@ -228,7 +250,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(estado.asistente.programar_optimizacion()),
                       asyncio.create_task(_vigilar_trabas()),
                       asyncio.create_task(local_moe.vigilar(estado.asistente)),  # modelo local grande: arranca y se cuida solo
-                      asyncio.create_task(_revisar_cuentas())]  # de que cuenta es cada clave (solo lee)
+                      asyncio.create_task(_revisar_cuentas()),
+                      asyncio.create_task(_correcciones())]  # de que cuenta es cada clave (solo lee)
             if estado.whatsapp.conf["activo"] or estado.discord.configurado:
                 # tu WhatsApp y/o tu Discord vinculados: el navegador propio arranca solo
                 tareas.append(asyncio.create_task(_whatsapp_arrancar()))

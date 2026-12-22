@@ -1279,7 +1279,8 @@ def test_memoria_se_actualiza_sola(entorno):
 
     async def modelo_falso(prompt, max_tokens=400, formato=None):
         assert formato == "json" and f"[{viejo}]" in prompt
-        return json.dumps({"hechos": ["El usuario tiene un perro llamado Max."],
+        return json.dumps({"hechos": ["El usuario tiene un perro llamado Max.",
+                                      "El usuario vive en Orlando desde 2019."],  # esto no lo dijo: inventado
                            "corrige": [{"id": viejo, "texto": "El usuario ahora trabaja en Amazon como supervisor."},
                                        {"id": 99999, "texto": "inventado"},
                                        {"id": detalle, "texto": "Nada que ver con el tema."}]})
@@ -1289,9 +1290,11 @@ def test_memoria_se_actualiza_sola(entorno):
     async def sin_nube(*_a, **_k):
         return ""
     a._completar_nube = sin_nube  # sin modelos de la nube: aprende con el local
-    asyncio.run(a._aprender("ya no trabajo en Acme Logistics, ahora trabajo en Amazon de supervisor",
-                            "Entendido."))
+    asyncio.run(a._aprender("ya no trabajo en Acme Logistics, ahora trabajo en Amazon de supervisor; "
+                            "y tengo un perro, se llama Max", "Entendido."))
     textos = [r["texto"] for r in m.listar(50, 0, None)]
+    assert not any("Orlando" in t for t in textos)  # lo que el usuario no dijo no se guarda
+    assert any("Orlando" in x["texto"] for x in m.cuarentena())
     assert "El usuario ahora trabaja en Amazon como supervisor." in textos  # corregido, no duplicado
     assert not any("Acme Logistics" in t for t in textos)
     assert any("perro llamado Max" in t for t in textos)
@@ -1573,7 +1576,12 @@ def test_aprende_de_lo_que_consulta_y_se_optimiza_sola(entorno):
     a = est.asistente
 
     async def flujo():
-        correo = "De: Laura <laura@ejemplo.com>\nAsunto: Cita\nConfirmado: su cita es el 5 de enero a las 9 am."
+        correo = ("De: Laura <laura@ejemplo.com>\nFecha: Thu, 18 Dec 2026 10:02:11 -0500\nAsunto: Cita\n"
+                  "Confirmado: su cita es el 5 de enero a las 9 am.")
+        # un correo sin la fecha que el modelo dice: ese dato no se guarda (seria inventado)
+        sin_fecha = "De: Laura <laura@ejemplo.com>\nAsunto: Cita\nConfirmado: su cita es el 5 de enero a las 9 am. "
+        assert await a._aprender_de_fuentes("¿me confirmo Laura?", [("gmail_leer", sin_fecha)]) == 0
+        assert any("no esta en la fuente" in x["motivo"] for x in est.mem.cuarentena())
         assert await a._aprender_de_fuentes("¿me confirmo Laura?", [("gmail_leer", correo)]) == 1
         assert await a._aprender_de_fuentes("¿me confirmo Laura?", [("gmail_leer", correo)]) == 0  # ya visto
         textos = [r["texto"] for r in est.mem.db.execute("SELECT texto FROM recuerdos WHERE origen='fuente'")]
@@ -1624,7 +1632,7 @@ def test_bitacora_y_grafo_sin_sueltas(entorno):
         rid = await est.mem.agregar("Pedro Ruiz trabaja en Acme", "auto")
         g.guardar(rid, {"entidades": [["Pedro Ruiz", "persona"], ["Acme", "organizacion"]],
                         "relaciones": [["Pedro Ruiz", "trabaja_en", "Acme"]]})
-        assert g.unir_nombre_del_usuario() == 1
+        assert g.unir_nombre_del_usuario() in (0, 1)  # ahora ya lo resuelve el grafo al guardar
         assert "Pedro Ruiz" not in {e["nombre"] for e in g.lista(100)}
         assert any(r["de"] == "Tú" and r["a"] == "Acme" for r in g.detalle(g.id_usuario())["relaciones"])
         assert r1
@@ -3716,3 +3724,100 @@ def test_charla_en_llamada_no_espera_al_local():
     activos = {"claude_pro": {"tipo": "claude_code"}, "groq": {"tipo": "openai"}, "local": {"tipo": "ollama"}}
     assert selector.alternativas("charla", activos, "llamada")[0] == "claude_pro"  # "no te oigo": al instante
     assert selector.alternativas("charla", activos, "telefono")[0] == "local"       # fuera de llamada, igual que antes
+
+
+def test_quien_es_quien_usuario_e_hijo_con_el_mismo_nombre(entorno):
+    """El usuario y su hijo se llaman parecido: nunca un nodo aparte para el usuario, el hijo con su nombre completo,
+    y si el recuerdo no deja claro de quien habla, no se adivina (queda como duda y se pregunta)."""
+    import asyncio
+    import json as _json
+    cfg, est, c, _ = entorno
+    m, g = est.mem, est.mem.grafo
+
+    async def flujo():
+        await m.agregar("El usuario se llama Pedro Ruiz Gomez y le dicen Pedro.", "usuario", fijo=True)
+        await m.agregar("El hijo del usuario se llama Pedro Ruiz Lopez.", "usuario", fijo=True)
+        r_salud = await m.agregar("Un chat informo el 03/02/2025 que Pedro tiene una cita con el dentista.", "fuente")
+        r_hijo = await m.agregar("El hijo Pedro tiene que ir al hospital todos los meses.", "usuario")
+        r_yo = await m.agregar("Pedro Ruiz Gomez firma sus cartas con su nombre completo.", "fuente")
+        r_lopez = await m.agregar("Pedro Ruiz Lopez nacio el 16/09/2026 en Miami.", "archivo")
+        return r_salud, r_hijo, r_yo, r_lopez
+    r_salud, r_hijo, r_yo, r_lopez = asyncio.run(flujo())
+    ident = g.identidades()
+    assert ident["familia"]["hijo"]["nombre"] == "Pedro Ruiz Lopez"
+    # un nombre suelto que no es como lo llaman puede ser otra persona: tampoco se adivina
+    assert g.resolver("Ruiz", "Ruiz llamo ayer", ident) == ("?", ["usuario", "hijo", "otra"])
+    assert g.resolver("Gomez", "Gomez llamo ayer", ident) == ("?", ["usuario", "otra"])
+    assert g.resolver("Ana Diaz", "Ana Diaz es la doctora", ident) is None
+    # ambiguo: no se crea otra persona "Pedro"
+    assert g.guardar(r_salud, {"entidades": [["Pedro", "persona"], ["dentista", "otro"]],
+                               "relaciones": [["Pedro", "tiene_cita_con", "dentista"]]})["dudas"] == 1
+    nombres = {e["nombre"] for e in g.lista(100)}
+    assert "Pedro" not in nombres
+    # el rol pegado al nombre, una palabra propia o el nombre completo lo aclaran
+    g.guardar(r_hijo, {"entidades": [["Pedro", "persona"], ["hospital", "lugar"]],
+                       "relaciones": [["Pedro", "va_a", "hospital"]]})
+    g.guardar(r_yo, {"entidades": [["Pedro Ruiz Gomez", "persona"]], "relaciones": []})
+    g.guardar(r_lopez, {"entidades": [["Pedro Ruiz Lopez", "persona"], ["Miami", "lugar"]],
+                        "relaciones": [["Pedro Ruiz Lopez", "nacio_en", "Miami"]]})
+    nombres = {e["nombre"] for e in g.lista(100)}
+    assert "Pedro Ruiz Lopez" in nombres and "Pedro Ruiz Gomez" not in nombres and "Pedro" not in nombres
+    hijo = next(e for e in g.lista(100) if e["nombre"] == "Pedro Ruiz Lopez")
+    assert {r["a"] for r in g.detalle(hijo["id"])["relaciones"]} >= {"hospital", "Miami"}
+    # reparar lo viejo: "Hijo" generico con la relacion al reves, y un "Pedro" suelto
+    rid = asyncio.run(m.agregar("El usuario es padre de su hijo, que va a la guarderia.", "auto"))
+    with m._lock:
+        ahora = 1.0
+        hid = m.db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                           "('hijo','Hijo','persona',?,?)", (ahora, ahora)).lastrowid
+        m.db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,?)",
+                     (hid, "padre_de", g.id_usuario(), rid, ahora))
+        pid = m.db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                           "('pedro ruiz','Pedro Ruiz','persona',?,?)", (ahora, ahora)).lastrowid
+        m.db.execute("INSERT INTO menciones (recuerdo, entidad) VALUES (?,?)", (r_yo, pid))
+        for n in ("Grupo de WhatsApp Vecinos Unidos", "Vecinos Unidos"):
+            e = m.db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES (?,?,?,?,?)",
+                             (n.lower(), n, "organizacion", ahora, ahora)).lastrowid
+            m.db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,?)",
+                         (g.id_usuario(), "es_parte_de", e, rid, ahora))
+    g.recargar()
+    rep = g.reparar_identidades()
+    nombres = {e["nombre"] for e in g.lista(200)}
+    assert "Hijo" not in nombres and "Pedro Ruiz" not in nombres, (rep, nombres)
+    assert rep["duplicados"] == 1 and "Grupo de WhatsApp Vecinos Unidos" in nombres and "Vecinos Unidos" not in nombres
+    hijo = next(e for e in g.lista(200) if e["nombre"] == "Pedro Ruiz Lopez")
+    rels = g.detalle(hijo["id"])["relaciones"]
+    assert not any(r["tipo"] == "padre_de" and r["de"] == "Pedro Ruiz Lopez" for r in rels), rels
+    assert any(r["tipo"] == "hijo_de" and r["a"] == "Tú" for r in rels), rels
+    # la duda: la averigua el modelo; si no se sabe, queda en Por confirmar con la pregunta
+    dudas = g.dudas_pendientes()
+    assert [d["nombre"] for d in dudas] == ["Pedro"] and set(dudas[0]["candidatos"]) == {"usuario", "hijo"}
+
+    async def no_sabe(prompt, *a, **k):
+        return _json.dumps({"0": "no_se"})
+    est.asistente._completar_nube = no_sabe
+    rep = asyncio.run(est.asistente.resolver_dudas())
+    assert rep == {"resueltas": 0, "preguntas": 1}
+    pend = {x["id"]: x for x in m.por_confirmar()}
+    assert r_salud in pend and "eres tú o tu hijo" in pend[r_salud]["motivo"]
+
+    # al corregirlo el usuario, se enlaza bien
+    asyncio.run(m.editar(r_salud, "Un chat informo el 03/02/2025 que Pedro Ruiz Gomez tiene una cita con el dentista.", "usuario"))
+    g.guardar(r_salud, {"entidades": [["Pedro Ruiz Gomez", "persona"], ["dentista", "otro"]],
+                        "relaciones": [["Pedro Ruiz Gomez", "tiene_cita_con", "dentista"]]})
+    assert any(r["a"] == "dentista" for r in g.detalle(g.id_usuario())["relaciones"])
+
+
+def test_etiqueta_pegada_se_quita(entorno):
+    import asyncio
+    cfg, est, c, _ = entorno
+    m = est.mem
+    rid = asyncio.run(m.agregar("Dato de prueba que se va a ensuciar con la etiqueta", "auto"))
+    with m._lock:
+        m.db.execute("UPDATE recuerdos SET texto=? WHERE id=?",
+                     ("[12] ([por_confirmar · correo/chat/agenda]) Dato de prueba que se va a ensuciar", rid))
+    assert m.limpiar_etiquetas() == 1
+    assert next(x for x in m.listar() if x["id"] == rid)["texto"] == "Dato de prueba que se va a ensuciar"
+    # y un modelo que la copie al corregir no la deja pegada
+    asyncio.run(m.editar(rid, "[POR CONFIRMAR · documento tuyo] Dato de prueba corregido", "auto"))
+    assert next(x for x in m.listar() if x["id"] == rid)["texto"] == "Dato de prueba corregido"
