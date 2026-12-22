@@ -134,20 +134,23 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
           const Text('Uso de modelos en la nube', style: TextStyle(fontWeight: FontWeight.bold)),
           const Text('Consultas de chat de Halo por día UTC. Los límites locales no garantizan costo cero.',
               style: TextStyle(fontSize: 12)),
-          for (final m in filas.whereType<Map>()) ...[
-            const SizedBox(height: 12),
+          for (final m in filas.whereType<Map>())
             Builder(builder: (context) {
               final usados = (m['solicitudes'] as num?)?.toInt() ?? 0;
               final limite = (m['limite_local'] as num?)?.toInt();
               final referencia = limite ?? 100;
               final h = m['tokens_proveedor'];
-              return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              return _cajaModelo(activo: m['listo'] == true, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
-                  Expanded(child: Text('${m['nombre']} · ${m['modelo']}${m['listo'] == true ? '' : ' · inactivo'}')),
+                  Expanded(child: Text('${m['nombre']}',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14))),
+                  _estadoModelo(m['listo'] == true),
                   IconButton(onPressed: (m['modelo'] ?? '').toString().isEmpty ? null : () => _limiteUso(m), icon: const Icon(Icons.tune), tooltip: 'Ajustar límite local'),
                 ]),
+                Text('Modelo: ${m['modelo']}', style: const TextStyle(fontSize: 12, color: Colors.white70)),
                 Text(_lineaCuenta(m['correo_cuenta'], m['cuenta_detalle']),
                     style: const TextStyle(fontSize: 12, color: Colors.white70)),
+                const SizedBox(height: 6),
                 LinearProgressIndicator(value: (usados / referencia).clamp(0.0, 1.0).toDouble()),
                 Text(limite == null
                     ? '$usados intentos · referencia visual 100, sin límite local'
@@ -164,9 +167,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                 if (h is Map && h['total'] is num && h['restantes'] is num && h['total'] > 0)
                   Text('Última lectura del proveedor · ${h['restantes']} de ${h['total']} tokens por ventana',
                       style: const TextStyle(fontSize: 12)),
-              ]);
+              ]));
             }),
-          ],
         ]),
       ),
     );
@@ -384,6 +386,41 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     }
   }
 
+  /// Cada modelo en su propia caja: borde de color a la izquierda (verde = listo, gris = inactivo), fondo
+  /// propio y separacion, asi se ve donde empieza y termina la informacion de cada uno
+  Widget _cajaModelo({required bool activo, required Widget child, VoidCallback? alTocar}) {
+    final color = activo ? Colors.greenAccent.shade400 : Colors.white24;
+    final caja = Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 10),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          // franja de color a la izquierda: dice de un vistazo si el modelo esta listo
+          decoration: BoxDecoration(border: Border(left: BorderSide(color: color, width: 5))),
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+          child: child,
+        ),
+      ),
+    );
+    return alTocar == null ? caja : InkWell(borderRadius: BorderRadius.circular(10), onTap: alTocar, child: caja);
+  }
+
+  Widget _estadoModelo(bool activo) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: (activo ? Colors.greenAccent : Colors.white38).withValues(alpha: 0.15),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Text(activo ? 'activo' : 'inactivo',
+            style: TextStyle(fontSize: 11, color: activo ? Colors.greenAccent : Colors.white60)),
+      );
+
   /// "Cuenta: correo", o por que no se sabe (Google y Groq no lo dicen, una cuenta con token tampoco)
   String _lineaCuenta(dynamic correo, dynamic detalle) {
     final c = (correo ?? '').toString();
@@ -407,17 +444,17 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     final out = <Widget>[];
     for (final cu in _cuentas) {
       final sesion = cu['con_sesion'] == true;
-      out.add(const Divider());
-      out.add(Text('${cu['nombre']}'
+      final caja = <Widget>[];
+      caja.add(Text('${cu['nombre']}'
           '${!sesion ? ' · falta conectarla' : cu['misma_que'] != null ? ' · es la misma cuenta que "${cu['misma_que']}"' : cu['disponible'] == false ? ' · sin cupo ahora' : ' · conectada'}',
-          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)));
-      out.add(Text(_lineaCuenta(cu['correo'], cu['cuenta_detalle']),
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)));
+      caja.add(Text(_lineaCuenta(cu['correo'], cu['cuenta_detalle']),
           style: const TextStyle(fontSize: 12, color: Colors.white70)));
-      out.add(Text(_textoRol(cu), style: const TextStyle(fontSize: 11, color: Colors.white60)));
+      caja.add(Text(_textoRol(cu), style: const TextStyle(fontSize: 11, color: Colors.white60)));
       // botones con texto (no solo iconos): se ven y se entienden en cualquier telefono
       final personal = cu['rol'] == 'personal';
       final principal = cu['proveedor'] == 'claude_pro';
-      out.add(Padding(
+      caja.add(Padding(
         padding: const EdgeInsets.only(top: 6, bottom: 2),
         child: Wrap(spacing: 8, runSpacing: 6, children: [
           if (!principal)
@@ -432,7 +469,10 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
           if (!principal) _botonCuenta(Icons.delete_outline, 'Quitar', () => _quitarCuenta(cu)),
         ]),
       ));
-      out.addAll(_barrasPlan(cu['plan'], pie: false));
+      caja.addAll(_barrasPlan(cu['plan'], pie: false));
+      out.add(_cajaModelo(
+          activo: sesion && cu['disponible'] != false,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: caja)));
     }
     out.add(const SizedBox(height: 6));
     out.add(const Text('En horario de trabajo se usan primero las de trabajo y la personal queda de ultima. '
@@ -992,13 +1032,19 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
               },
             ),
             for (final e in _c.proveedores.entries)
-              ListTile(
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: _cajaModelo(
+                activo: (e.value as Map)['listo'] == true,
+                child: ListTile(
+                contentPadding: EdgeInsets.zero,
                 leading: Radio<String>(
                   value: e.key,
                   groupValue: _c.principal,
                   onChanged: (e.value as Map)['listo'] == true ? (v) => _principal(v!) : null,
                 ),
-                title: Text(((e.value as Map)['nombre'] ?? e.key).toString()),
+                title: Text(((e.value as Map)['nombre'] ?? e.key).toString(),
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
                 subtitle: Text(((e.value as Map)['listo'] == true
                         ? 'Listo · ${((e.value as Map)['modelo'] ?? '').toString().isEmpty ? 'modelo por defecto' : (e.value as Map)['modelo']}'
                         : ((e.value as Map)['tipo'] == 'claude_code' ? 'Instala Claude Code en la PC' : 'Falta API key o modelo')) +
@@ -1008,7 +1054,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                     })()),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _configurarProveedor(e.key, e.value as Map),
-              ),
+              ))),
+            const SizedBox(height: 10),
           ]),
         ),
       const SizedBox(height: 12),

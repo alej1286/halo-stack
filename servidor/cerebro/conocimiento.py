@@ -45,6 +45,18 @@ CREATE TABLE IF NOT EXISTS menciones (
     PRIMARY KEY (recuerdo, entidad)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS men_entidad ON menciones(entidad);
+CREATE TABLE IF NOT EXISTS dudas (        -- un nombre que puede ser de dos personas (el usuario y su hijo...)
+    recuerdo INTEGER NOT NULL,
+    nombre TEXT NOT NULL,
+    candidatos TEXT NOT NULL,             -- JSON: ["usuario", "hijo"]
+    decision TEXT,                        -- a quien se refiere, cuando se averiguo (o "no_se")
+    creado REAL NOT NULL,
+    PRIMARY KEY (recuerdo, nombre)
+);
+CREATE TRIGGER IF NOT EXISTS dudas_au AFTER UPDATE OF texto ON recuerdos BEGIN
+    DELETE FROM dudas WHERE recuerdo = old.id; END;
+CREATE TRIGGER IF NOT EXISTS dudas_ad AFTER DELETE ON recuerdos BEGIN
+    DELETE FROM dudas WHERE recuerdo = old.id; END;
 CREATE TRIGGER IF NOT EXISTS g_ad AFTER DELETE ON recuerdos BEGIN
     DELETE FROM menciones WHERE recuerdo = old.id;
     DELETE FROM relaciones WHERE recuerdo = old.id; END;
@@ -59,7 +71,9 @@ USUARIO = "usuario"
 
 PROMPT_ENLAZAR = """Extrae las entidades y relaciones de este recuerdo del usuario.
 Entidades: personas, lugares, organizaciones, mascotas, objetos, eventos, temas (oficios, gustos, comidas).
-"El usuario" es la entidad "Usuario". Usa nombres propios cuando existan.
+"El usuario" es la entidad "Usuario". Usa nombres propios cuando existan. Quien es quien (nombres exactos):
+{quien}
+Si un nombre puede ser de dos de ellos y el texto no lo aclara, escribelo con " (?)" al final; nunca adivines.
 "su/sus" se refiere a la persona nombrada justo antes. Solo lo que dice el texto, sin inventar.
 Relaciones cortas en espanol con guion bajo, de quien hacia quien: esposa_de, hijo_de, padre_de,
 madre_de, hermano_de, jefe_de, doctor_de, pediatra_de, trabaja_en, trabaja_como, vive_en, compra_en,
@@ -84,6 +98,22 @@ Responde solo el JSON."""
 
 _VACIAS = {"de", "del", "la", "el", "los", "las", "y", "en", "mi", "mis", "tu", "su", "un", "una", "que", "con",
            "por", "para", "como", "donde", "quien", "cual", "cuando", "esta", "este", "eso", "esa", "hoy"}
+
+
+# quien es quien, sacado de lo que el usuario dijo ("El usuario se llama ... y le dicen ...",
+# "El hijo del usuario se llama ..."): asi un nombre parecido no crea otra persona ni se confunde con un familiar
+_PAT_USUARIO = re.compile(r"\b[Ee]l usuario se llama ([^,.;()]+?)(?:\s+y\s+le\s+dicen\s+([^,.;()]+?))?\s*(?:[,.;(]|$)")
+_PAT_FAMILIA = re.compile(r"\b(?:[Ll]a|[Ee]l)\s+(esposa|esposo|pareja|hijo|hija|madre|padre|hermano|hermana)\s+del\s+"
+                          r"usuario\s+se\s+llama\s+([^,.;()]+?)(?=\s+y\s|\s*[,.;(]|$)")
+_ROL = re.compile(r"(?:el |la |su |mi )?(esposa|esposo|pareja|hijo|hija|madre|padre|hermano|hermana)"
+                  r"(?: del usuario| de usuario)?")
+# "padre_de" de un hijo hacia el usuario esta al reves: con el rol conocido se sabe cual es la relacion correcta
+_ROL_DE = {"hijo": "hijo_de", "hija": "hija_de", "esposa": "esposa_de", "esposo": "esposo_de", "pareja": "pareja_de",
+           "madre": "madre_de", "padre": "padre_de", "hermano": "hermano_de", "hermana": "hermana_de"}
+_REL_FAMILIA = {"hijo_de", "hija_de", "padre_de", "madre_de", "esposa_de", "esposo_de", "pareja_de", "hermano_de",
+                "hermana_de"}
+# prefijos que no cambian de que se habla ("Grupo de WhatsApp JUNTOS PODEMOS" = "JUNTOS PODEMOS")
+_PREFIJOS = ("grupo de whatsapp ", "grupo de discord ", "grupo ", "el ", "la ", "los ", "las ")
 
 
 def normalizar(texto: str) -> str:
@@ -140,6 +170,94 @@ class Conocimiento:
     def id_usuario(self) -> int:
         return self._nombres.get(USUARIO, 0)
 
+    # ------------------------------------------------------------ quien es quien
+    def identidades(self) -> dict:
+        """{"usuario": {"nombre", "tokens"}, "familia": {rol: {"nombre", "clave", "tokens"}}} con lo que el usuario
+        dijo de su nombre y el de su familia."""
+        with self.mem._lock:
+            textos = [f[0] for f in self.mem.db.execute(
+                "SELECT texto FROM recuerdos WHERE (origen='usuario' OR fijo=1) AND texto LIKE '%se llama%' "
+                "ORDER BY fijo DESC, id")]
+        usuario = {"nombre": "", "tokens": set(), "nombres": set()}
+        familia: dict[str, dict] = {}
+        for t in textos:
+            for m in _PAT_USUARIO.finditer(t):
+                usuario["nombre"] = usuario["nombre"] or m.group(1).strip()
+                for n in (m.group(1), m.group(2)):
+                    if n:
+                        usuario["nombres"].add(normalizar(n))
+                        usuario["tokens"] |= {w for w in normalizar(n).split() if w not in _VACIAS}
+            for m in _PAT_FAMILIA.finditer(t):
+                rol, nombre = m.group(1).lower(), m.group(2).strip()
+                if rol not in familia and len(normalizar(nombre).split()) >= 1:
+                    familia[rol] = {"nombre": nombre, "clave": normalizar(nombre),
+                                    "tokens": {w for w in normalizar(nombre).split() if w not in _VACIAS}}
+        return {"usuario": usuario, "familia": familia}
+
+    @staticmethod
+    def _esta_en(nombre: str, tipo: str, texto: str) -> bool:
+        """Una persona, lugar u organizacion solo entra al grafo si su nombre esta escrito en el recuerdo (cada
+        palabra importante del nombre). Los nombres de eventos, tramites y temas los pone el modelo para describir,
+        no son datos, y no se revisan asi."""
+        if normalizar(str(tipo)) not in ("persona", "lugar", "organizacion", "mascota"):
+            return True
+        palabras = set(normalizar(texto).split())
+        importantes = [w for w in normalizar(nombre).split() if len(w) >= 3 and w not in _VACIAS]
+        return all(w in palabras for w in importantes)
+
+    @staticmethod
+    def _cabe(toks: set[str], de: set[str]) -> bool:
+        """Todas las palabras del nombre estan en el nombre completo (una inicial vale: "J. Pedro")."""
+        return bool(toks) and bool(de) and all(t in de or (len(t) == 1 and any(d.startswith(t) for d in de))
+                                               for t in toks)
+
+    def resolver(self, nombre: str, texto: str = "", ident: dict | None = None):
+        """A quien se refiere un nombre de persona. Devuelve:
+        (USUARIO, "Tú") | (clave, nombre completo del familiar) | ("?", [candidatos]) si puede ser de varios y el
+        recuerdo no deja claro de quien | None si no tiene que ver con el usuario ni su familia."""
+        ident = ident or self.identidades()
+        u, fam = ident["usuario"], ident["familia"]
+        dudoso = bool(re.search(r"\(\s*\?\s*\)\s*$", str(nombre)))  # el modelo marco que no sabe de quien es
+        clave = normalizar(re.sub(r"\(\s*\?\s*\)\s*$", "", str(nombre)))
+        if clave in ("usuario", "el usuario", "yo", "tu"):
+            return (USUARIO, "Tú")
+        m = _ROL.fullmatch(clave)
+        if m and m.group(1) in fam:  # "Hijo", "su esposa", "el hijo del usuario": el familiar con su nombre
+            f = fam[m.group(1)]
+            return (f["clave"], f["nombre"])
+        toks = {w for w in clave.split() if w not in _VACIAS}
+        if not toks:
+            return None
+        cands = (["usuario"] if (self._cabe(toks, u["tokens"]) or clave in u["nombres"]) else []) + [
+            r for r, f in fam.items() if self._cabe(toks, f["tokens"])]
+        if not cands:
+            return None
+        def final(c):
+            return (USUARIO, "Tú") if c == "usuario" else (fam[c]["clave"], fam[c]["nombre"])
+        # un solo nombre suelto que no es como lo llaman ("Juan", "Ruiz") puede ser otra persona: no se adivina
+        fuerte = clave in u["nombres"] or any(clave == f["clave"] for f in fam.values()) or len(toks) >= 2
+        if len(cands) == 1 and fuerte:
+            return final(cands[0])
+        # varios se llaman parecido: el recuerdo lo aclara con una palabra que solo tiene uno de los nombres
+        # ("Lopez", "Gomez"), o con el rol pegado al nombre ("el hijo Pedro", "Pedro, su hijo")
+        plano = normalizar(texto or "")
+        palabras = set(plano.split())
+        tokens = {c: (u["tokens"] if c == "usuario" else fam[c]["tokens"]) for c in cands}
+        # (una palabra del nombre de uno que no esta en el de los otros ni en el nombre mismo que se busca)
+        propios = [c for c in cands
+                   if (tokens[c] - toks - set().union(*(tokens[o] for o in cands if o != c))) & palabras]
+        if len(propios) == 1:
+            return final(propios[0])
+        base = re.escape(" ".join(clave.split()))
+        por_rol = [c for c in cands if c != "usuario" and re.search(
+            rf"\b{c}\s+(?:del usuario\s+)?{base}\b|\b{base}\s+(?:su|el|la)\s+{c}\b", plano)]
+        if len(por_rol) == 1:
+            return final(por_rol[0])
+        if "usuario" in cands and re.search(rf"\b(?:el usuario|usuario)\s+{base}\b|\b{base}\s+(?:el usuario)\b",
+                                            plano):
+            return final("usuario")
+        return ("?", cands + ([] if fuerte else ["otra"]))
+
     # ------------------------------------------------------------ escribir
     def _entidad(self, nombre: str, tipo: str, ahora: float) -> int | None:
         nombre = " ".join(str(nombre).split())[:80]
@@ -171,21 +289,52 @@ class Conocimiento:
             elif isinstance(e, dict) and e.get("nombre"):
                 tipos[normalizar(str(e["nombre"]))] = (str(e["nombre"]), str(e.get("tipo", "otro")))
         n_rel = 0
+        ident = self.identidades()
+        dudas: list[tuple[str, list[str]]] = []
         with self.mem._lock:
             db = self.mem.db
-            existe = db.execute("SELECT 1 FROM recuerdos WHERE id=?", (recuerdo,)).fetchone()
+            existe = db.execute("SELECT texto FROM recuerdos WHERE id=?", (recuerdo,)).fetchone()
             if not existe:
                 return {"entidades": 0, "relaciones": 0}
+            texto = existe[0] or ""
+            decididas = {normalizar(f[0]): f[1] for f in db.execute(
+                "SELECT nombre, decision FROM dudas WHERE recuerdo=? AND decision IS NOT NULL", (recuerdo,))}
             db.execute("BEGIN")
             try:
                 db.execute("DELETE FROM menciones WHERE recuerdo=?", (recuerdo,))
                 db.execute("DELETE FROM relaciones WHERE recuerdo=?", (recuerdo,))
-                ids: dict[str, int] = {}
+                db.execute("DELETE FROM dudas WHERE recuerdo=? AND decision IS NULL", (recuerdo,))
+                ids: dict[str, int | None] = {}
 
                 def ent(nombre: str) -> int | None:
                     clave = normalizar(nombre)
                     if clave not in ids:
                         nom, tipo = tipos.get(clave, (nombre, "otro"))
+                        res = None
+                        if normalizar(str(tipo)) in ("persona", "otro", ""):
+                            res = self.resolver(nom, texto, ident)
+                            limpio = normalizar(re.sub(r"\(\s*\?\s*\)\s*$", "", nom))
+                            if res and res[0] == "?" and limpio in decididas:  # ya se averiguo de quien es
+                                d = decididas[limpio]
+                                fam = ident["familia"]
+                                res = ((USUARIO, "Tú") if d == "usuario" else
+                                       (fam[d]["clave"], fam[d]["nombre"]) if d in fam else
+                                       ("otra", "") if d == "otra" else None)
+                                if res and res[0] == "otra":  # es otra persona: su propio nodo
+                                    res = None
+                                    nom = re.sub(r"\s*\(\s*\?\s*\)\s*$", "", nom).strip()
+                                elif res is None:
+                                    ids[clave] = None  # no se sabe de quien es: no se inventa otra persona
+                                    return None
+                        if res and res[0] == "?":
+                            dudas.append((re.sub(r"\s*\(\s*\?\s*\)\s*$", "", nom).strip(), res[1]))
+                            ids[clave] = None
+                            return None
+                        if res:
+                            nom, tipo = (("usuario", "persona") if res[0] == USUARIO else (res[1], "persona"))
+                        elif not self._esta_en(nom, tipo, texto):
+                            ids[clave] = None  # una persona, lugar o empresa que no esta en el recuerdo: inventada
+                            return None
                         i = self._entidad(nom, tipo, ahora)
                         if i is None:
                             return None
@@ -204,15 +353,18 @@ class Conocimiento:
                         db.execute("INSERT OR IGNORE INTO relaciones (origen, tipo, destino, recuerdo, creado) "
                                    "VALUES (?,?,?,?,?)", (a, _tipo_relacion(str(r[1])), b, recuerdo, ahora))
                         n_rel += 1
-                for i in set(ids.values()):
+                for i in set(ids.values()) - {None}:
                     db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) VALUES (?,?)", (recuerdo, i))
+                for nombre_d, cands in dudas:
+                    db.execute("INSERT OR IGNORE INTO dudas (recuerdo, nombre, candidatos, creado) VALUES (?,?,?,?)",
+                               (recuerdo, nombre_d, json.dumps(cands), ahora))
                 db.execute("UPDATE recuerdos SET enlazado=1 WHERE id=?", (recuerdo,))
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
                 raise
         self.recargar()
-        return {"entidades": len(ids), "relaciones": n_rel}
+        return {"entidades": len([i for i in ids.values() if i]), "relaciones": n_rel, "dudas": len(dudas)}
 
     def pendientes(self, limite: int = 1) -> list[tuple[int, str]]:
         with self.mem._lock:
@@ -222,7 +374,8 @@ class Conocimiento:
 
     async def enlazar(self, recuerdo: int, texto: str, completar) -> dict:
         """Pide al modelo local las entidades y relaciones de un recuerdo y las guarda."""
-        salida = await completar(PROMPT_ENLAZAR.format(texto=texto[:600]), 300, formato="json")
+        salida = await completar(PROMPT_ENLAZAR.format(texto=texto[:600], quien=self.quien_es_quien() or "-"),
+                                 300, formato="json")
         return self.guardar(recuerdo, leer_json(salida))
 
     # ------------------------------------------------------------ mantenimiento del grafo
@@ -285,6 +438,140 @@ class Conocimiento:
             otras = [f[0] for f in self.mem.db.execute("SELECT id, clave FROM entidades WHERE clave != ?", (USUARIO,))
                      if f[1] in nombres]
         return self.unir(self.id_usuario(), otras) if otras else 0
+
+    def reparar_identidades(self) -> dict:
+        """Revisa las personas que ya estan en el grafo con lo que el usuario dijo de quien es quien:
+        - el mismo usuario con otro nombre ("Pedro", "Juan Pedro") se une a su nodo;
+        - un familiar con nombre generico ("Hijo") o incompleto pasa a su nombre completo;
+        - un nombre que puede ser de dos (el usuario y su hijo se llaman igual) y cuyo recuerdo no lo aclara se
+          quita y sus recuerdos se vuelven a enlazar (si sigue sin saberse, queda como duda para averiguarla);
+        - relaciones de familia al reves ("el hijo padre_de el usuario") se corrigen;
+        - duplicados que solo cambian por un prefijo ("Grupo de WhatsApp X" y "X") se unen."""
+        ident = self.identidades()
+        rep = {"al_usuario": 0, "familia": 0, "dudas": 0, "parentesco": 0, "duplicados": 0}
+        yo = self.id_usuario()
+        with self.mem._lock:
+            ents = [dict(f) for f in self.mem.db.execute(
+                "SELECT id, clave, nombre, tipo FROM entidades WHERE clave != ? AND tipo IN ('persona', 'otro')",
+                (USUARIO,))]
+        for e in ents:
+            with self.mem._lock:
+                recs = [tuple(f) for f in self.mem.db.execute(
+                    "SELECT r.id, r.texto FROM menciones m JOIN recuerdos r ON r.id=m.recuerdo WHERE m.entidad=?",
+                    (e["id"],))]
+            res = self.resolver(e["nombre"], " ".join(t for _, t in recs), ident)
+            if res is None:
+                continue
+            if res[0] == "?":
+                # no se sabe de quien es: fuera del grafo, y sus recuerdos se vuelven a leer con quien es quien
+                self.borrar_entidad(e["id"])
+                with self.mem._lock:
+                    for rid, _ in recs:
+                        self.mem.db.execute("UPDATE recuerdos SET enlazado=0 WHERE id=?", (rid,))
+                rep["dudas"] += 1
+                continue
+            if res[0] == USUARIO:
+                rep["al_usuario"] += self.unir(yo, [e["id"]])
+                continue
+            if e["clave"] == res[0]:
+                continue
+            with self.mem._lock:
+                canon = self.mem.db.execute("SELECT id FROM entidades WHERE clave=?", (res[0],)).fetchone()
+                if not canon:  # se le pone su nombre completo
+                    self.mem.db.execute("UPDATE entidades SET clave=?, nombre=?, tipo='persona' WHERE id=?",
+                                        (res[0], res[1], e["id"]))
+                    rep["familia"] += 1
+            if canon:
+                rep["familia"] += self.unir(canon[0], [e["id"]])
+        self.recargar()
+        rep["parentesco"] = self.corregir_parentesco(ident)
+        rep["duplicados"] = self.unir_duplicados()
+        return rep
+
+    def corregir_parentesco(self, ident: dict | None = None) -> int:
+        """Con el rol que dijo el usuario (su hijo se llama X), la relacion entre X y el usuario es una sola:
+        "X hijo_de Tu". Las que contradicen eso (X padre_de Tu, Tu hijo_de X...) se corrigen."""
+        ident = ident or self.identidades()
+        yo, n = self.id_usuario(), 0
+        with self.mem._lock:
+            db = self.mem.db
+            for rol, f in ident["familia"].items():
+                fila = db.execute("SELECT id FROM entidades WHERE clave=?", (f["clave"],)).fetchone()
+                if not fila:
+                    continue
+                el, bien = fila[0], _ROL_DE.get(rol)
+                if not bien:
+                    continue
+                malas = [dict(x) for x in db.execute(
+                    "SELECT id, origen, tipo, destino, recuerdo FROM relaciones WHERE "
+                    "((origen=? AND destino=?) OR (origen=? AND destino=?))", (el, yo, yo, el))]
+                for r in malas:
+                    if r["tipo"] not in _REL_FAMILIA or (r["origen"] == el and r["tipo"] == bien):
+                        continue
+                    # "Tu padre_de X" dice lo mismo que "X hijo_de Tu": se deja una sola, la del rol
+                    db.execute("DELETE FROM relaciones WHERE id=?", (r["id"],))
+                    db.execute("INSERT OR IGNORE INTO relaciones (origen, tipo, destino, recuerdo, creado) "
+                               "VALUES (?,?,?,?,?)", (el, bien, yo, r["recuerdo"], time.time()))
+                    n += 1
+        return n
+
+    def unir_duplicados(self) -> int:
+        """"Grupo de WhatsApp JUNTOS PODEMOS" y "JUNTOS PODEMOS" son lo mismo: queda la mas conectada, con el
+        nombre mas completo."""
+        def base(clave: str) -> str:
+            for p in _PREFIJOS:
+                if clave.startswith(p):
+                    return clave[len(p):]
+            return clave
+        grupos: dict[str, list[dict]] = {}
+        for e in self.lista(5000):
+            if e["id"] == self.id_usuario():
+                continue
+            b = base(normalizar(e["nombre"]))
+            if len(b) >= 4:
+                grupos.setdefault(b, []).append(e)
+        n = 0
+        for g in grupos.values():
+            if len(g) < 2:
+                continue
+            g.sort(key=lambda e: (e["grado"] + e["menciones"], len(e["nombre"])), reverse=True)
+            queda = g[0]
+            largo = max(g, key=lambda e: len(e["nombre"]))
+            n += self.unir(queda["id"], [e["id"] for e in g[1:]])
+            if largo["id"] != queda["id"]:
+                with self.mem._lock:
+                    self.mem.db.execute("UPDATE entidades SET nombre=? WHERE id=?", (largo["nombre"], queda["id"]))
+        if n:
+            self.recargar()
+        return n
+
+    def dudas_pendientes(self, limite: int = 30) -> list[dict]:
+        with self.mem._lock:
+            return [dict(f) | {"candidatos": json.loads(f["candidatos"])} for f in self.mem.db.execute(
+                "SELECT d.recuerdo, d.nombre, d.candidatos, r.texto, r.origen, r.confianza FROM dudas d "
+                "JOIN recuerdos r ON r.id=d.recuerdo WHERE d.decision IS NULL ORDER BY d.creado LIMIT ?",
+                (int(limite),))]
+
+    def decidir_duda(self, recuerdo: int, nombre: str, decision: str) -> bool:
+        """Ya se sabe de quien habla (o "no_se"): el recuerdo se vuelve a enlazar con eso."""
+        with self.mem._lock:
+            ok = self.mem.db.execute("UPDATE dudas SET decision=? WHERE recuerdo=? AND nombre=?",
+                                     (decision, recuerdo, nombre)).rowcount > 0
+            if ok and decision != "no_se":
+                self.mem.db.execute("UPDATE recuerdos SET enlazado=0 WHERE id=?", (recuerdo,))
+        return ok
+
+    def quien_es_quien(self, ident: dict | None = None) -> str:
+        """Para los modelos que arman el grafo: los nombres exactos del usuario y su familia."""
+        ident = ident or self.identidades()
+        lineas = []
+        if ident["usuario"]["nombre"]:
+            otros = sorted(n for n in ident["usuario"]["nombres"] if n != normalizar(ident["usuario"]["nombre"]))
+            lineas.append(f'- "Usuario" = {ident["usuario"]["nombre"]}' +
+                          (f" (tambien le dicen: {', '.join(otros)})" if otros else ""))
+        for rol, f in ident["familia"].items():
+            lineas.append(f'- {rol} del usuario = "{f["nombre"]}"')
+        return "\n".join(lineas)
 
     # relaciones que solo pueden tener UN valor actual (una direccion, un empleo, una abogada...)
     UNICAS = {"vive_en": "vivio_en", "trabaja_en": "trabajo_en", "trabaja_como": "trabajo_como",

@@ -29,11 +29,21 @@ SECRETO = re.compile(r"(sk-ant-[a-z0-9_-]{10,}|sk-[a-z0-9]{20,}|gsk_[a-z0-9]{20,
                      r"\bcontrase(n|ñ)a\s*(es|:)\s*\S+|\bpassword\s*(is|:)\s*\S+)", re.I)
 TARJETA = re.compile(r"\b(?:\d[ -]?){15,16}\b")
 SSN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+# la etiqueta con la que el sistema le muestra un dato al modelo ("[POR CONFIRMAR · documento tuyo]", "[790] (...)")
+# nunca es parte del dato: si un modelo la copia al corregir un recuerdo, se quita antes de guardar
+ETIQUETA_PEGADA = re.compile(r"^\s*(?:\[\d+\]\s*)?\(?\s*\[(?:por[ _]confirmar|confirmado)\s*·[^\]]*\]\s*\)?\s*", re.I)
+
+
+def sin_etiqueta(texto: str) -> str:
+    t, antes = texto or "", None
+    while antes != t:
+        antes, t = t, ETIQUETA_PEGADA.sub("", t)
+    return t
 
 
 def revisar(texto: str, origen: str) -> tuple[str | None, str, str]:
     """Devuelve (texto a guardar o None, confianza, motivo si se rechazo o se marco)."""
-    t = " ".join((texto or "").split())
+    t = sin_etiqueta(" ".join((texto or "").split()))
     p = _plano(t)
     if len(t) < 12:
         return None, "", "regla: dato vacio o demasiado corto"

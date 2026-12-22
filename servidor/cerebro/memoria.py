@@ -210,8 +210,16 @@ class Memoria:
         return [(int(self._ids[i]), float(sims[i])) for i in top]
 
     # ------------------------------------------------------------ recuerdos
-    async def agregar(self, texto: str, origen: str = "auto", tipo: str = "hecho", fijo: bool = False) -> int | None:
-        from . import reglas
+    async def agregar(self, texto: str, origen: str = "auto", tipo: str = "hecho", fijo: bool = False,
+                      fuente: str | None = None) -> int | None:
+        """fuente: de donde lo saco un modelo (el correo, el documento, la conversacion). Si el dato trae un nombre,
+        una fecha o una cifra que no esta en la fuente, el modelo lo invento: no se guarda (queda en cuarentena)."""
+        from . import reglas, verdad
+        if fuente is not None:
+            raros = verdad.sin_respaldo(reglas.sin_etiqueta(texto), fuente)
+            if raros:
+                self.a_cuarentena(texto, origen, "no esta en la fuente (posible invento): " + ", ".join(raros[:6]))
+                return None
         revisado, confianza, motivo = reglas.revisar(texto, origen)
         if revisado is None:
             self.a_cuarentena(texto, origen, motivo)
@@ -368,8 +376,15 @@ class Memoria:
             return self.db.execute("UPDATE recuerdos SET fijo=? WHERE id=?", (int(fijo), id_)).rowcount > 0
 
     async def editar(self, id_: int, texto: str, origen: str = "usuario", motivo: str = "",
-                     confianza: str | None = None) -> bool:
-        from . import reglas
+                     confianza: str | None = None, fuente: str | None = None) -> bool:
+        """fuente: con que corrigio un modelo este recuerdo; si la correccion trae algo que no esta ahi, no se aplica."""
+        from . import reglas, verdad
+        if fuente is not None:
+            raros = verdad.sin_respaldo(reglas.sin_etiqueta(texto), fuente)
+            if raros:
+                self.a_cuarentena(texto, origen, f"correccion del recuerdo {id_} con algo que no esta en la fuente "
+                                  "(posible invento): " + ", ".join(raros[:6]))
+                return False
         revisado, conf, por_que = reglas.revisar(texto, origen)
         if revisado is None:  # la correccion rompe una regla: no se aplica, queda en cuarentena
             self.a_cuarentena(texto, origen, por_que + f" (al corregir el recuerdo {id_})")
@@ -419,6 +434,33 @@ class Memoria:
                 f["motivo"] = m[0] if m else ""
                 f["de"] = reglas.etiqueta(f["origen"], reglas.POR_CONFIRMAR, f["texto"]).split("· ", 1)[-1].rstrip("]")
         return filas
+
+    def pedir_aclaracion(self, id_: int, pregunta: str) -> bool:
+        """El sistema no sabe algo de este recuerdo (de quien habla): queda en Por confirmar con la pregunta."""
+        from . import reglas
+        with self._lock:
+            ok = self.db.execute("UPDATE recuerdos SET confianza=?, revisado=NULL WHERE id=? AND origen != 'usuario'",
+                                 (reglas.POR_CONFIRMAR, id_)).rowcount > 0
+            if ok:
+                self.db.execute("INSERT INTO bitacora (ts, accion, recuerdo, origen, motivo) VALUES (?,?,?,?,?)",
+                                (time.time(), "duda", id_, "auto", pregunta[:200]))
+        return ok
+
+    def limpiar_etiquetas(self) -> int:
+        """Recuerdos que quedaron con la etiqueta del sistema pegada al texto ("[POR CONFIRMAR · ...] ...", que un
+        modelo copio al corregirlos): se les quita. El texto cambia, asi que se vuelven a enlazar al grafo."""
+        from . import reglas
+        n = 0
+        with self._lock:
+            filas = [tuple(f) for f in self.db.execute(
+                "SELECT id, texto FROM recuerdos WHERE texto LIKE '[%' OR texto LIKE '([%'")]
+            for id_, texto in filas:
+                limpio = reglas.sin_etiqueta(texto)
+                if limpio != texto and len(limpio) >= 12:
+                    self.db.execute("UPDATE recuerdos SET texto=? WHERE id=?", (limpio, id_))
+                    self._motivo(id_, "actualizado", "se quito la etiqueta del sistema que quedo pegada al texto")
+                    n += 1
+        return n
 
     def mantener(self, id_: int) -> bool:
         """Lo revisaste y decides dejarlo por confirmar: sigue marcado como dudoso, pero ya no te lo vuelve a pedir."""

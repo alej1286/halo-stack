@@ -381,7 +381,12 @@ SOBRE_LA_CHARLA = re.compile(r"\b(que|lo que) (te )?(pregunte|dije|hablamos|te p
 PROMPT_ENLAZAR_LOTE = """Arma el grafo de la vida del usuario con estos recuerdos (cada uno con su numero).
 Entidades: personas, lugares, organizaciones, mascotas, documentos/tramites (I-485, NTA, FOIA), eventos.
 NO son entidades: adjetivos, palabras sueltas o genericas (rapido, gratis, persona, comida, correo, documento 09).
-"El usuario" es "Usuario". Usa SIEMPRE el nombre ya conocido si la entidad ya existe (no crees duplicados):
+"El usuario" es "Usuario". Quien es quien (usa estos nombres EXACTOS para ellos, nunca otro nodo):
+{quien}
+Si un nombre puede ser de mas de una de esas personas (por ejemplo el usuario y su hijo se llaman parecido), decide
+por el contexto del recuerdo; si no se puede saber con seguridad, escribe el nombre con " (?)" al final
+(ej. "Pedro (?)"). Nunca adivines.
+Usa SIEMPRE el nombre ya conocido si la entidad ya existe (no crees duplicados):
 {conocidas}
 Lo que ya no es actual va en pasado: vivio_en (direccion anterior), trabajo_en, fue_abogada_de, tuvo_carro; vive_en,
 trabaja_en, abogada_de, tiene_carro solo para lo de ahora. Si el recuerdo dice "desde ... hasta ...", es pasado.
@@ -398,9 +403,25 @@ Ordenalo:
   "esposa_del_usuario" y "Ana"): [numero_que_queda, [numeros_que_se_unen]]. Queda el nombre mas completo.
 - "borrar": las que no son entidades de valor (adjetivos, palabras genericas, campos vacios, cosas sin sentido).
 La marcada (EL USUARIO) es el usuario: si otra es el mismo usuario con su nombre completo, unela a ella (queda la
-del usuario).
+del usuario). Quien es quien:
+{quien}
+NUNCA unas al usuario con un familiar ni a dos familiares entre si aunque se llamen parecido (el usuario y su hijo
+pueden compartir nombre). Si dudas, no unas.
 {entidades}
 Responde solo el JSON: {{"unir": [[0, [0]]], "borrar": [0]}}"""
+
+PROMPT_DUDAS = """En la memoria del usuario hay recuerdos con un nombre que puede ser de mas de una persona.
+Quien es quien:
+{quien}
+Lo que se sabe de cada uno:
+{saber}
+Para cada duda decide de quien habla el recuerdo, con sentido comun y SOLO con lo que dice el texto y lo que se sabe
+(edades, fechas de nacimiento, trabajo, tramites, medicinas de adulto o de bebe). Si no se puede saber con seguridad,
+responde "no_se": es mejor preguntar que equivocarse.
+Dudas:
+{dudas}
+("otra" = es otra persona distinta, si esa opcion aparece.)
+Responde solo el JSON: {{"<numero de duda>": "usuario" | "<rol>" | "otra" | "no_se"}}"""
 
 PROMPT_CONECTAR = """Estas entidades del grafo del usuario quedaron sueltas. Con lo que dicen sus recuerdos, unelas con la
 relacion correcta a otra entidad conocida o al "Usuario". Entidades conocidas: {conocidas}
@@ -539,63 +560,8 @@ REGLA_LOCAL = ("REGLA ESTRICTA PARA ESTA RESPUESTA: responde SOLO con datos que 
                "por un nombre. Contesta solo lo que pregunto: no agregues fechas, direcciones ni otros datos que no pidio.")
 
 
-# no son nombres inventados: titulos y lugares que cualquiera escribe con mayuscula
-NO_SON_NOMBRES = {"dr", "dra", "sr", "sra", "srta", "lic", "ing", "estados", "unidos"}
-MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
-         "noviembre", "diciembre"]
-
-
-def nombres_sin_respaldo(texto: str, contexto: str) -> list[str]:
-    """Palabras con mayuscula a mitad de frase (nombres de personas, lugares, empresas) que no aparecen en ningun
-    lado del contexto: senal de que el modelo las invento. Tambien fechas que no estan en el contexto."""
-    def norm(t):
-        return plano(t).lower()
-    ctx = norm(contexto)
-    raros = []
-    for m in re.finditer(r"(?<![.!?¿¡:\n]\s)(?<!^)\b([A-ZÁÉÍÓÚÑ][a-záéíóúñü]{2,})\b", texto):
-        antes = texto[:m.start()].rstrip()
-        if not antes or antes[-1] in ".!?¿¡:\n\"(":
-            continue  # empieza una frase: no es senal de nombre
-        palabra = m.group(1)
-        if norm(palabra) in NO_SON_NOMBRES:
-            continue
-        if not re.search(rf"\b{re.escape(norm(palabra))}\b", ctx):
-            raros.append(palabra)
-    return raros + fechas_sin_respaldo(texto, ctx)
-
-
-def _formas_de_fecha(d: int, m: int, y: int) -> list[str]:
-    mes = MESES[m - 1]
-    formas = [f"{d} de {mes} de {y}", f"{d} de {mes} del {y}", f"{y}-{m:02d}-{d:02d}"]
-    for a, b in ((d, m), (m, d)):  # dia/mes o mes/dia (documentos de EE. UU.)
-        for fa in (str(a), f"{a:02d}"):
-            for fb in (str(b), f"{b:02d}"):
-                formas += [f"{fa}/{fb}/{y}", f"{fa}-{fb}-{y}"]
-    return formas
-
-
-def fechas_sin_respaldo(texto: str, ctx: str) -> list[str]:
-    """Fechas completas (dia, mes y ano) de la respuesta que no estan escritas de ninguna forma en el contexto:
-    un modelo pequeno a veces cambia un dia ("03/12/2021" se vuelve "11 de diciembre de 2021")."""
-    t = plano(texto).lower()
-    raros = []
-    hallado = []
-    for m in re.finditer(r"\b(\d{1,2}) de (" + "|".join(MESES) + r") (?:de |del )?(\d{4})\b", t):
-        hallado.append((m.group(0), int(m.group(1)), MESES.index(m.group(2)) + 1, int(m.group(3))))
-    for m in re.finditer(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", t):
-        a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        if a <= 12:
-            hallado.append((m.group(0), b if b <= 31 else a, a, y))  # el texto ya trae los dos ordenes abajo
-        elif b <= 12:
-            hallado.append((m.group(0), a, b, y))
-    for crudo, d, mes, y in hallado:
-        if not (1 <= d <= 31 and 1 <= mes <= 12):
-            continue
-        if crudo in ctx:
-            continue
-        if not any(f in ctx for f in _formas_de_fecha(d, mes, y)):
-            raros.append(crudo)
-    return raros
+# lo que se revisa para no decir ni guardar nada inventado (nombres, fechas y cifras sin respaldo): ver verdad.py
+from .verdad import MESES, fechas_sin_respaldo, nombres_sin_respaldo, sin_respaldo  # noqa: E402,F401
 
 
 # ---------------------------------------------------------------- varias cuentas Claude Pro: trabajo y personal
@@ -1053,11 +1019,13 @@ class Asistente:
             yield {"t": "delta", "texto": cola}
         respuesta = "".join(partes).strip() or (
             "Perdona, se me fue la idea. ¿Me lo repites?")
-        # revision de fiabilidad: en preguntas de tu vida contestadas con tu memoria, un nombre que no esta en
-        # ningun lado de lo que se le dio al modelo se marca (no se da por seguro algo inventado)
-        if (tipo == "personal" and not getattr(self.herramientas, "registro", None)
-                and getattr(self, "_ultimo_contexto", "")):
-            raros = nombres_sin_respaldo(respuesta, self._ultimo_contexto + " " + pregunta)
+        # revision de fiabilidad: en lo que se contesta con datos (tu vida, tus cuentas, documentos, internet), un
+        # nombre, fecha o cifra que no esta en ningun lado de lo que se le dio al modelo (ni en lo que leyo con sus
+        # herramientas) se marca como no confirmado: nada inventado se da por seguro
+        leido = " ".join(str(t) for _, t in (getattr(self.herramientas, "registro", None) or []))
+        con_datos = tipo in ("personal", "resumen", "google", "actual") or bool(adjunto) or bool(leido)
+        if con_datos and getattr(self, "_ultimo_contexto", "") and respuesta.strip() != NO_LO_TENGO:
+            raros = sin_respaldo(respuesta, f"{self._ultimo_contexto} {pregunta} {leido}")
             if raros:
                 log.warning("[fiabilidad] la respuesta nombro algo que no esta en su memoria: %s", ", ".join(raros))
                 nota = f"\n\n(Ojo: no tengo confirmado {', '.join(dict.fromkeys(raros))}.)"
@@ -1351,10 +1319,12 @@ class Asistente:
             total += len(trozo)
         return "\n".join(salida)
 
-    async def _aplicar_cambios(self, d: dict, por_id: dict) -> int:
+    async def _aplicar_cambios(self, d: dict, por_id: dict, fuente: str = "") -> int:
         """Aplica 'corrige' y 'borrar' del modelo, solo sobre recuerdos que se le mostraron y nunca sobre lo que el
-        usuario dijo o fijo el mismo (eso solo lo cambia el)."""
+        usuario dijo o fijo el mismo (eso solo lo cambia el). Una correccion solo puede traer lo que esta en la
+        fuente o en los recuerdos que se le mostraron (si no, el modelo lo invento y no se aplica)."""
         n = 0
+        respaldo = fuente + "\n" + "\n".join(str(v.get("texto", "")) for v in por_id.values())
         for c in (d.get("corrige") or [])[:20]:
             try:
                 rid, nuevo = int(c.get("id")), " ".join(str(c.get("texto", "")).split())
@@ -1363,10 +1333,11 @@ class Asistente:
             previo = por_id.get(rid)
             if previo and nuevo and nuevo != previo["texto"] and previo.get("origen") != "usuario" \
                     and not previo.get("fijo"):
-                await self.mem.editar(rid, nuevo, origen=previo.get("origen") or "archivo",
-                                      motivo="actualizado con informacion nueva o unido con otro igual")
-                log.info("[documentos] actualizado %s: %s -> %s", rid, previo["texto"][:50], nuevo[:50])
-                n += 1
+                if await self.mem.editar(rid, nuevo, origen=previo.get("origen") or "archivo",
+                                         motivo="actualizado con informacion nueva o unido con otro igual",
+                                         confianza=previo.get("confianza"), fuente=respaldo):
+                    log.info("[documentos] actualizado %s: %s -> %s", rid, previo["texto"][:50], nuevo[:50])
+                    n += 1
         for rid in (d.get("borrar") or [])[:40]:
             with contextlib.suppress(TypeError, ValueError):
                 previo = por_id.get(int(rid))
@@ -1450,9 +1421,11 @@ class Asistente:
             log.info("[memoria] no pude aprender de las fuentes: %s", e)
             return 0
         d = _leer_objeto(r)
-        n = await self._aplicar_cambios(d, {c["id"]: c for c in conocidos})
+        n = await self._aplicar_cambios(d, {c["id"]: c for c in conocidos}, fuente=f"{pregunta}\n{texto}")
+        # cada dato tiene que estar escrito en lo que se leyo (o en lo que ya sabe): si no, el modelo lo invento
+        respaldo = f"{pregunta}\n{texto}\n" + "\n".join(c["texto"] for c in conocidos)
         for h in [str(x).strip() for x in (d.get("hechos") or []) if str(x).strip()][:12]:
-            if await self.mem.agregar(h, "fuente", "hecho") is not None:
+            if await self.mem.agregar(h, "fuente", "hecho", fuente=respaldo) is not None:
                 n += 1
         if n:
             log.info("[memoria] %d datos nuevos o actualizados de %s", n, ", ".join(sorted({x for x, _ in nuevas})))
@@ -1470,6 +1443,7 @@ class Asistente:
                 break
             conocidas = ", ".join(e["nombre"] for e in g.lista(120))
             r = await self._completar_nube(PROMPT_ENLAZAR_LOTE.format(
+                quien=g.quien_es_quien() or "(no se sabe todavia)",
                 conocidas=conocidas or "(ninguna)",
                 recuerdos="\n".join(f"[{i}] {t[:500]}" for i, t in pend)), 4000)
             datos = (_leer_objeto(r).get("recuerdos") or {})
@@ -1484,12 +1458,55 @@ class Asistente:
                 break  # el modelo no dio nada util: se sigue en la proxima pasada
         return hechos
 
+    async def resolver_dudas(self) -> dict:
+        """Nombres que pueden ser de dos personas (el usuario y su hijo): se averigua con lo que se sabe de cada
+        uno. Lo que sigue sin saberse no entra al grafo, y si no lo dijo el usuario queda en "Por confirmar" con la
+        pregunta, para que lo aclare."""
+        g = self.mem.grafo
+        dudas = await asyncio.to_thread(g.dudas_pendientes, 20)
+        if not dudas:
+            return {"resueltas": 0, "preguntas": 0}
+        ident = await asyncio.to_thread(g.identidades)
+        def lo_que_se_sabe(clave: str) -> str:
+            with self.mem._lock:
+                filas = [f[0] for f in self.mem.db.execute(
+                    "SELECT r.texto FROM entidades e JOIN menciones m ON m.entidad=e.id JOIN recuerdos r "
+                    "ON r.id=m.recuerdo WHERE e.clave=? ORDER BY r.fijo DESC, r.usado DESC LIMIT 6", (clave,))]
+            return " | ".join(t[:200] for t in filas) or "(nada mas)"
+        saber = [f"- Usuario: {lo_que_se_sabe('usuario')}"] + [
+            f"- {rol} ({f['nombre']}): {lo_que_se_sabe(f['clave'])}" for rol, f in ident["familia"].items()]
+        texto = "\n".join(f"[{i}] nombre \"{d['nombre']}\" (puede ser: {', '.join(d['candidatos'])}): "
+                          f"{d['texto'][:500]}" for i, d in enumerate(dudas))
+        r = _leer_objeto(await self._completar_nube(PROMPT_DUDAS.format(
+            quien=g.quien_es_quien(ident), saber="\n".join(saber), dudas=texto), 1500))
+        rep = {"resueltas": 0, "preguntas": 0}
+        for i, d in enumerate(dudas):
+            decision = str(r.get(str(i)) or "no_se").strip().lower()
+            if decision not in d["candidatos"]:
+                decision = "no_se"
+            await asyncio.to_thread(g.decidir_duda, d["recuerdo"], d["nombre"], decision)
+            if decision != "no_se":
+                rep["resueltas"] += 1
+                log.info("[grafo] duda: \"%s\" del recuerdo %s es %s", d["nombre"], d["recuerdo"], decision)
+                continue
+            if d["origen"] != "usuario":  # que lo aclare el usuario: aparece en Por confirmar con la pregunta
+                quienes = " o ".join("tú" if c == "usuario" else "otra persona" if c == "otra" else
+                                     f"tu {c} ({ident['familia'][c]['nombre']})"
+                                     for c in d["candidatos"] if c in ("usuario", "otra") or c in ident["familia"])
+                await asyncio.to_thread(self.mem.pedir_aclaracion, d["recuerdo"],
+                                        f"¿«{d['nombre']}» eres {quienes}? Corrígelo para que lo diga")
+                rep["preguntas"] += 1
+        return rep
+
     async def ordenar_grafo(self) -> dict:
         """Que el grafo quede util y todo unido: une duplicados, quita entidades sin valor y conecta las sueltas
         (con la relacion que dicen sus recuerdos; si no, con quien aparecen o con el usuario)."""
         g = self.mem.grafo
-        rep = {"enlazados": await self.enlazar_pendientes(), "unidas": 0, "borradas": 0, "conectadas": 0}
+        await asyncio.to_thread(self.mem.limpiar_etiquetas)
+        rep = {"identidades": await asyncio.to_thread(g.reparar_identidades)}
+        rep |= {"enlazados": await self.enlazar_pendientes(), "unidas": 0, "borradas": 0, "conectadas": 0}
         rep["unidas"] += await asyncio.to_thread(g.unir_nombre_del_usuario)
+        rep["dudas"] = await self.resolver_dudas()
         if not self.mem.meta("grafo_rehecho_v1"):
             # una sola vez: lo que armo el modelo local se rehace con el mejor modelo (relaciones mas fiables)
             with self.mem._lock:
@@ -1501,7 +1518,8 @@ class Asistente:
         mayor = max((e["id"] for e in ents), default=0)
         if len(ents) > 1 and mayor > ultima:  # hay entidades nuevas desde la ultima vez
             yo = g.id_usuario()
-            r = await self._completar_nube(PROMPT_ORDENAR_GRAFO.format(entidades="\n".join(
+            r = await self._completar_nube(PROMPT_ORDENAR_GRAFO.format(quien=g.quien_es_quien() or "-",
+                                                                     entidades="\n".join(
                 f"[{e['id']}] {e['nombre']}{' (EL USUARIO)' if e['id'] == yo else ''} ({e['tipo']}, "
                 f"{e['grado']} conexiones)" for e in ents)), 3000)
             d = _leer_objeto(r)
@@ -1843,10 +1861,11 @@ class Asistente:
                 log.warning("[documentos] no pude registrar %s: %s", cual, e)
                 continue
             d = _leer_objeto(r)
-            n += await self._aplicar_cambios(d, por_id)
+            n += await self._aplicar_cambios(d, por_id, fuente=f"{cual}\n{trozo}")
+            respaldo = f"{cual}\n{trozo}\n" + "\n".join(c["texto"] for c in conocidos)
             for h in [str(h).strip() for h in (d.get("hechos") or []) if str(h).strip()][:20]:
                 guardados.append(h)
-                if await self.mem.agregar(h, "archivo", "hecho") is not None:
+                if await self.mem.agregar(h, "archivo", "hecho", fuente=respaldo) is not None:
                     n += 1
             if len(trozos) > 1:
                 log.info("[documentos] %s: %d datos hasta ahora", cual, n)
@@ -2385,13 +2404,16 @@ class Asistente:
             if isinstance(datos.get("resumen"), str) and datos["resumen"].strip():
                 resumenes.append(datos["resumen"].strip())
             hechos += [str(h).strip() for h in datos.get("hechos") or [] if isinstance(h, str) and h.strip()]
+        # lo que dijo el asistente no es un dato: los datos salen de lo que dijo el usuario (o ya estaba en su memoria)
+        del_usuario = " ".join(t["pregunta"] for t in turnos) + "\n" + "\n".join(r["texto"] for r in conocidos)
         for h in hechos[:12]:
-            if await self.mem.agregar(h, origen="auto"):
+            if await self.mem.agregar(h, origen="auto", fuente=del_usuario):
                 rep["recuerdos_nuevos"] += 1
         if resumenes and (hechos or len(turnos) >= 3):
             resumen = " ".join(resumenes)[:600]
+            charla_toda = "\n".join(lineas) + "\n" + del_usuario + f"\n{fecha:%d/%m/%Y %H:%M} {minutos}"
             rid = await self.mem.agregar(f"Llamada del {fecha:%d/%m/%Y %H:%M} ({minutos} min): {resumen}",
-                                         origen="auto", tipo="nota")
+                                         origen="auto", tipo="nota", fuente=charla_toda)
             if rid:
                 rep["recuerdos_nuevos"] += 1
             rep["resumen"] = resumen
@@ -2429,15 +2451,20 @@ class Asistente:
         de = "me lo dijiste tú" if origen == "usuario" else "según tu memoria"
         return f"{como} {nombre} ({de})."
 
-    async def _aplicar_ops(self, datos: dict, por_id: dict[int, str], motivo: str, limite: int = 6) -> list[str]:
+    async def _aplicar_ops(self, datos: dict, por_id: dict[int, str], motivo: str, limite: int = 6,
+                           fuente: str = "") -> list[str]:
+        """Cambios que pidio el usuario, escritos por un modelo: lo que el modelo escribe tiene que estar en lo que
+        dijo el usuario o en los recuerdos que se le mostraron; si trae algo mas, no se aplica (seria un invento)."""
         hecho = []
+        respaldo = fuente + "\n" + "\n".join(por_id.values())
         for c in (datos.get("editar") or [])[:limite]:
             try:
                 rid, nuevo = int(c.get("id")), str(c.get("texto", "")).strip()
             except (TypeError, ValueError, AttributeError):
                 continue
             if rid in por_id and nuevo and nuevo != por_id[rid]:
-                await self.mem.editar(rid, nuevo, origen="usuario", motivo=motivo)
+                if not await self.mem.editar(rid, nuevo, origen="usuario", motivo=motivo, fuente=respaldo):
+                    continue
                 hecho.append(f"{por_id[rid]} -> {nuevo}")
                 log.info("[memoria] corregido %s: %s -> %s", rid, por_id[rid][:70], nuevo[:70])
         for rid in (datos.get("borrar") or [])[:max(3, limite)]:
@@ -2445,8 +2472,8 @@ class Asistente:
                 if int(rid) in por_id and self.mem.borrar(int(rid), motivo=motivo):
                     hecho.append(f"borrado: {por_id[int(rid)]}")
         for n in [x for x in (datos.get("nuevos") or []) if isinstance(x, str) and x.strip()][:4]:
-            await self.mem.agregar(n.strip(), origen="usuario")
-            hecho.append(f"nuevo: {n.strip()}")
+            if await self.mem.agregar(n.strip(), origen="usuario", fuente=respaldo) is not None:
+                hecho.append(f"nuevo: {n.strip()}")
         return hecho
 
     async def corregir_ya(self, pregunta: str, origen: str) -> str | None:
@@ -2468,7 +2495,7 @@ class Asistente:
         datos = _leer_objeto(salida)
         if not datos:
             return None
-        hecho = await self._aplicar_ops(datos, por_id, "lo corrigio el usuario")
+        hecho = await self._aplicar_ops(datos, por_id, "lo corrigio el usuario", fuente=pregunta)
         resumen = str(datos.get("resumen") or "").strip()
         log.info("[memoria] ensenado: %s", "; ".join(hecho) or "sin cambios")
         return ("[NOTA INTERNA] Ya quedo aplicado en su memoria ANTES de contestar. Cambios: "
@@ -2533,11 +2560,17 @@ class Asistente:
             if not d:
                 informe["problemas"].append(f"no se pudo revisar el lote {k // 35 + 1} (ningun modelo respondio)")
                 continue
+            fila_de = {f["id"]: f for f in lote}
             for c in (d.get("editar") or [])[:35]:
                 with contextlib.suppress(TypeError, ValueError, AttributeError):
                     rid, nuevo = int(c.get("id")), str(c.get("texto", "")).strip()
+                    # la auditoria corrige la forma, no inventa: lo nuevo tiene que estar en el recuerdo o en lo
+                    # que se sabe del usuario; y no cambia de donde salio el dato ni si estaba confirmado
                     if rid in por_id and nuevo and nuevo != por_id[rid] and \
-                            await self.mem.editar(rid, nuevo, origen="auto", motivo=f"auditoria: regla {c.get('regla')}"):
+                            await self.mem.editar(rid, nuevo, origen=fila_de[rid]["origen"],
+                                                  motivo=f"auditoria: regla {c.get('regla')}",
+                                                  confianza=fila_de[rid]["confianza"],
+                                                  fuente=f"{por_id[rid]}\n{quien}"):
                         informe["editados"].append(f"[regla {c.get('regla')}] {por_id[rid]} -> {nuevo}")
             origen_de = {f["id"]: f["origen"] for f in lote}
             for c in (d.get("borrar") or [])[:35]:
@@ -2619,7 +2652,9 @@ class Asistente:
             conversaciones=texto[:24000], memoria="\n".join(f"[{i}] {t}" for i, t in por_id.items())), 1500, 120))
         if not datos:
             return {}
-        hecho = await self._aplicar_ops(datos, por_id, "revision diaria de conversaciones")
+        # lo que dijo el asistente no cuenta como dato: solo lo que dijo el usuario
+        hecho = await self._aplicar_ops(datos, por_id, "revision diaria de conversaciones",
+                                        fuente="\n".join(f["pregunta"] for f in filas[-40:]))
         for p in datos.get("problemas") or []:
             log.info("[revision] %s", str(p)[:300])
         aviso = str(datos.get("aviso") or "").strip()
@@ -2649,10 +2684,12 @@ class Asistente:
                     continue
                 # solo recuerdos que se le mostraron y sobre el mismo tema (comparten alguna palabra clave)
                 if rid in por_id and nuevo and nuevo != por_id[rid] and _clave(nuevo) & _clave(por_id[rid]):
-                    await self.mem.editar(rid, nuevo, origen="auto")
+                    # lo nuevo de la correccion tiene que venir de lo que dijo el usuario
+                    await self.mem.editar(rid, nuevo, origen="auto", fuente=f"{pregunta}\n{por_id[rid]}")
                     log.info("[memoria] actualizado %s: %s -> %s", rid, por_id[rid][:60], nuevo[:60])
+            respaldo = pregunta + "\n" + "\n".join(por_id.values())
             for hecho in [h for h in hechos or [] if isinstance(h, str) and h.strip()][:5]:
-                await self.mem.agregar(hecho, origen="auto")
+                await self.mem.agregar(hecho, origen="auto", fuente=respaldo)
             return True
         except asyncio.CancelledError:
             raise

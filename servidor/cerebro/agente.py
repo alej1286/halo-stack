@@ -19,6 +19,8 @@ import time
 import unicodedata
 from datetime import date, datetime
 
+from .verdad import sin_respaldo
+
 log = logging.getLogger("cerebro")
 
 # herramientas que el agente puede usar por su cuenta: solo leen (gmail_adjuntos guarda en Halo Temporal, como siempre)
@@ -221,8 +223,12 @@ class Agente:
                 break
             for x in d.get("hechos") or []:
                 x = str(x).strip()
-                if x and x not in hechos:
+                # un "hecho" del plan tiene que estar en lo que se encontro (o en la pregunta): si trae un nombre,
+                # fecha o cifra que no aparece, el modelo lo invento y no se da por confirmado
+                if x and x not in hechos and not sin_respaldo(x, f"{pregunta}\n{memoria}\n" + "\n".join(hallazgos)):
                     hechos.append(x)
+                elif x and x not in hechos:
+                    log.info("[agente] hecho sin respaldo descartado: %s", x[:160])
             falta = str(d.get("falta") or "").strip()
             pasos = []
             for p in (d.get("pasos") or [])[:maximo]:
