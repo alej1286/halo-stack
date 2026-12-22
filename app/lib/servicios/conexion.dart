@@ -379,6 +379,11 @@ class Conexion extends ChangeNotifier {
     return _respuesta(r);
   }
 
+  Future<dynamic> delete(String ruta) async {
+    final r = await http.delete(_http(ruta), headers: _cabeceras).timeout(const Duration(seconds: 20));
+    return _respuesta(r);
+  }
+
   Future<dynamic> post(String ruta, Map<String, dynamic> datos, {Duration? espera}) async {
     final r = await http.post(_http(ruta), headers: _cabeceras, body: jsonEncode(datos))
         .timeout(espera ?? const Duration(seconds: 20));

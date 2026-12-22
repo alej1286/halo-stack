@@ -439,8 +439,20 @@ Responde solo el JSON:
 Reglas: cada nombre, fecha y cifra tiene que estar escrito en las pruebas. Si las pruebas no aclaran quien es,
 "es": "no_se" y listas vacias. Nunca confundas al usuario con alguien de su familia aunque se llamen igual."""
 
-PROMPT_CONECTAR = """Estas entidades del grafo del usuario quedaron sueltas. Con lo que dicen sus recuerdos, unelas con la
-relacion correcta a otra entidad conocida o al "Usuario". Entidades conocidas: {conocidas}
+PROMPT_PRECISAR = """Estas relaciones del grafo del usuario dicen solo "relacionado_con", que no informa nada. Con el texto
+del recuerdo de cada una (su evidencia), di la relacion exacta de A hacia B, en espanol corto con guion bajo
+(trabaja_en, pediatra_de, emitido_por, pago_a, tramite_de, documento_de, cliente_de, vive_en, es_parte_de...).
+Para cada una copia en "cita" las palabras EXACTAS del recuerdo que lo dicen. Si el texto no dice una relacion mas
+precisa, pon "igual". Nada que no este escrito.
+Quien es quien:
+{quien}
+{lista}
+Responde solo el JSON: {{"<numero>": {{"tipo": "...", "cita": "..."}} | "igual"}}"""
+
+PROMPT_CONECTAR = """Estas entidades del grafo del usuario no tienen camino hasta el (llegaron a su memoria por algo que
+tiene que ver con el, directo o indirecto, y eso tiene que verse). Con lo que dicen sus recuerdos, unelas con la
+relacion EXACTA (no "relacionado_con") a otra entidad conocida o al "Usuario". La otra entidad tiene que estar
+nombrada en ese mismo recuerdo (o ser el Usuario): se comprueba. Entidades conocidas: {conocidas}
 {sueltas}
 Responde solo el JSON: {{"relaciones": [["de", "rel", "a", numero_de_recuerdo]], "borrar": [numero_de_entidad]}}
 ("borrar" solo si no tiene ningun valor)."""
@@ -1573,6 +1585,32 @@ class Asistente:
         self.mem.meta("investigados", json.dumps(hechos))
         return rep
 
+    async def precisar_relaciones(self, maximo: int = 30) -> int:
+        """Las "relacionado_con" pasan a la relacion exacta que dice su recuerdo. Solo si el modelo copia las
+        palabras del recuerdo que lo dicen y esas palabras estan de verdad ahi (se comprueba)."""
+        g = self.mem.grafo
+        filas = await asyncio.to_thread(g.relaciones_genericas, maximo)
+        if not filas:
+            return 0
+        lista = "\n".join(f"[{i}] A = {f['de']} | B = {f['a']} | recuerdo: {f['texto'][:500]}"
+                          for i, f in enumerate(filas))
+        d = _leer_objeto(await self._completar_nube(PROMPT_PRECISAR.format(
+            quien=g.quien_es_quien() or "-", lista=lista), 2500))
+        n = 0
+        for i, f in enumerate(filas):
+            r = d.get(str(i))
+            if not isinstance(r, dict):
+                continue
+            tipo, cita = str(r.get("tipo") or "").strip(), g_normal(str(r.get("cita") or ""))
+            if (len(cita) >= 6 and cita in g_normal(f["texto"]) and tipo
+                    and g_normal(tipo).replace(" ", "_") not in ("relacionado_con", "relacionada_con", "igual")):
+                if await asyncio.to_thread(g.precisar, f["id"], tipo):
+                    n += 1
+        await asyncio.to_thread(g.marcar_revisadas, [f["id"] for f in filas])
+        if n:
+            log.info("[grafo] %d relaciones precisadas con la cita de su recuerdo", n)
+        return n
+
     async def resolver_dudas(self) -> dict:
         """Nombres que pueden ser de dos personas (el usuario y su hijo): se averigua con lo que se sabe de cada
         uno. Lo que sigue sin saberse no entra al grafo, y si no lo dijo el usuario queda en "Por confirmar" con la
@@ -1626,7 +1664,8 @@ class Asistente:
         (con la relacion que dicen sus recuerdos; si no, con quien aparecen o con el usuario)."""
         g = self.mem.grafo
         await asyncio.to_thread(self.mem.limpiar_etiquetas)
-        rep = {"identidades": await asyncio.to_thread(g.reparar_identidades)}
+        rep = {"identidades": await asyncio.to_thread(g.reparar_identidades),
+               "verificadas": await asyncio.to_thread(g.verificar_relaciones)}
         rep |= {"enlazados": await self.enlazar_pendientes(), "unidas": 0, "borradas": 0, "conectadas": 0}
         rep["unidas"] += await asyncio.to_thread(g.unir_nombre_del_usuario)
         rep["dudas"] = await self.resolver_dudas()
@@ -1669,7 +1708,8 @@ class Asistente:
             for rel in d.get("relaciones") or []:
                 with contextlib.suppress(Exception):
                     a, b = por_nombre.get(g_normal(str(rel[0]))), por_nombre.get(g_normal(str(rel[2])))
-                    if await asyncio.to_thread(g.conectar, a, str(rel[1]), b, int(rel[3])):
+                    # solo si su recuerdo nombra a los dos: una relacion sin evidencia no entra
+                    if await asyncio.to_thread(g.conectar_verificada, a, str(rel[1]), b, int(rel[3])):
                         rep["conectadas"] += 1
             for e in d.get("borrar") or []:
                 with contextlib.suppress(Exception):
@@ -1679,6 +1719,7 @@ class Asistente:
                 if await asyncio.to_thread(g.conectar_por_menciones, e["id"]):
                     rep["conectadas"] += 1
         rep["al_pasado"] = await self._resolver_actuales()
+        rep["precisadas"] = await self.precisar_relaciones()
         rep["borradas"] += await asyncio.to_thread(g.limpiar_huerfanas)
         self.mem.meta("grafo_ordenado_hasta", str(mayor))
         await asyncio.to_thread(g.recargar)

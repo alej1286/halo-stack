@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../main.dart';
+import '../servicios/conexion.dart';
 
 const double _lado = 1200;
 
@@ -68,7 +69,9 @@ void _texto(Canvas c, String t, Offset centro, {double tam = 13, Color color = C
 }
 
 // ======================================================================= GRAFO
-/// Grafo de conocimiento: quien es quien y como se relaciona (lo exacto).
+/// Grafo de conocimiento: quien es quien y como se relaciona (lo exacto). Se puede buscar por nombre, por
+/// significado o el camino entre dos nodos; filtrar por tipo, estado y fechas; enfocar un nodo con 1-3 saltos;
+/// ver la evidencia de cada relacion, corregirla, combinar duplicados y enlazar lo que quedo suelto.
 class GrafoPantalla extends StatefulWidget {
   final Servicios s;
   const GrafoPantalla(this.s, {super.key});
@@ -77,16 +80,46 @@ class GrafoPantalla extends StatefulWidget {
   State<GrafoPantalla> createState() => _GrafoPantallaState();
 }
 
+String _plano(String t) {
+  const de = 'áéíóúüñÁÉÍÓÚÜÑ';
+  const a = 'aeiouunAEIOUUN';
+  final b = StringBuffer();
+  for (final ch in t.split('')) {
+    final i = de.indexOf(ch);
+    b.write(i >= 0 ? a[i] : ch);
+  }
+  return b.toString().toLowerCase();
+}
+
 class _GrafoPantallaState extends State<GrafoPantalla> {
   List<Map<String, dynamic>> _ents = [];
   List<Map<String, dynamic>> _rels = [];
-  Map<String, dynamic>? _stats;
   Map<String, dynamic>? _detalle;
   int? _elegido;
   String? _tipo;
   String? _error;
+  String _hoy = '';
+  int _porEnlazar = 0;
   bool _cargando = true;
   final _vista = TransformationController();
+  Size _ventana = const Size(400, 400);
+
+  // filtros
+  final Set<String> _estados = {}; // proximo, pasado, por_confirmar
+  DateTimeRange? _rango;
+  bool _soloVigentes = false;
+  int _saltos = 0; // 0 = todo; 1-3 = solo lo que esta a esa distancia del elegido
+
+  // busqueda
+  String _modo = 'nombre'; // nombre | significado | camino
+  final _consulta = TextEditingController();
+  Set<int> _resaltados = {};
+  List<Map<String, dynamic>> _resultados = [];
+  Map<String, dynamic>? _desde, _hasta;
+  List<Map<String, dynamic>> _pasos = [];
+  Set<int> _relsCamino = {};
+
+  Conexion get _c => widget.s.conexion;
 
   @override
   void initState() {
@@ -94,19 +127,23 @@ class _GrafoPantallaState extends State<GrafoPantalla> {
     _cargar();
   }
 
+  void _aviso(String t) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
+  }
+
   Future<void> _cargar() async {
     setState(() => _cargando = true);
     try {
-      final c = widget.s.conexion;
-      final g = await c.get('/memoria/conocimiento', {'maximo': '150'});
-      final e = await c.get('/memoria/estadisticas');
+      final g = await _c.get('/grafo/explorar', {'maximo': '400'});
       if (!mounted) return;
       setState(() {
         _ents = _lista(g['entidades']);
         _rels = _lista(g['relaciones']);
-        _stats = (e as Map)['grafo'] == null ? null : Map<String, dynamic>.from(e['grafo'] as Map);
+        _hoy = '${g['hoy'] ?? ''}';
+        _porEnlazar = (g['por_enlazar'] as num? ?? 0).toInt();
         _cargando = false;
         _error = null;
+        if (_elegido != null && _elegido! >= _ents.length) _elegido = null;
       });
     } catch (e) {
       if (mounted) {
@@ -118,64 +155,434 @@ class _GrafoPantallaState extends State<GrafoPantalla> {
     }
   }
 
-  Future<void> _elegir(int? i) async {
+  int _indice(int id) => _ents.indexWhere((e) => e['id'] == id);
+
+  Future<void> _elegir(int? i, {bool centrar = false}) async {
     setState(() {
       _elegido = i;
       _detalle = null;
     });
     if (i == null) return;
+    if (centrar) _centrar(i);
     try {
-      final d = await widget.s.conexion.get('/memoria/entidad/${_ents[i]['id']}');
+      final d = await _c.get('/grafo/entidad/${_ents[i]['id']}');
       if (mounted && _elegido == i) setState(() => _detalle = Map<String, dynamic>.from(d as Map));
     } catch (_) {}
   }
 
   void _irA(int entidadId) {
-    final i = _ents.indexWhere((e) => e['id'] == entidadId);
-    if (i >= 0) _elegir(i);
+    final i = _indice(entidadId);
+    if (i >= 0) _elegir(i, centrar: true);
   }
 
-  Future<void> _enlazarYa() async {
-    try {
-      await widget.s.conexion.post('/memoria/enlazar', {});
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Enlazando en segundo plano. Desliza hacia abajo en un momento para ver el resultado.')));
+  void _centrar(int i) {
+    final p = _pos(_ents[i]);
+    const escala = 1.4;
+    _vista.value = Matrix4.identity()
+      ..translate(_ventana.width / 2 - p.dx * escala, _ventana.height / 2 - p.dy * escala)
+      ..scale(escala);
+  }
+
+  // ---------------------------------------------------------------- que se ve
+  bool _pasaFiltros(Map<String, dynamic> e) {
+    if (e['es_usuario'] == true) return true;
+    if (_tipo != null && e['tipo'] != _tipo) return false;
+    final fechas = List<String>.from(e['fechas'] as List? ?? []);
+    if (_estados.contains('proximo') && !fechas.any((f) => f.compareTo(_hoy) >= 0)) return false;
+    if (_estados.contains('pasado') && (fechas.isEmpty || fechas.any((f) => f.compareTo(_hoy) >= 0))) return false;
+    if (_estados.contains('por_confirmar') && e['por_confirmar'] != true) return false;
+    if (_rango != null) {
+      final a = _rango!.start.toIso8601String().substring(0, 10), b = _rango!.end.toIso8601String().substring(0, 10);
+      if (!fechas.any((f) => f.compareTo(a) >= 0 && f.compareTo(b) <= 0)) return false;
+    }
+    return true;
+  }
+
+  Set<int>? _visibles() {
+    final filtros = _tipo != null || _estados.isNotEmpty || _rango != null;
+    Set<int>? vis = filtros ? {for (final e in _ents) if (_pasaFiltros(e)) e['id'] as int} : null;
+    if (_saltos > 0 && _elegido != null) {
+      final ady = <int, Set<int>>{};
+      for (final r in _rels) {
+        if (_soloVigentes && r['vigente'] == 0) continue;
+        ady.putIfAbsent(r['a'] as int, () => {}).add(r['b'] as int);
+        ady.putIfAbsent(r['b'] as int, () => {}).add(r['a'] as int);
       }
+      final inicio = _ents[_elegido!]['id'] as int;
+      final cerca = <int>{inicio};
+      var frontera = {inicio};
+      for (var k = 0; k < _saltos; k++) {
+        final nueva = <int>{};
+        for (final x in frontera) {
+          for (final y in ady[x] ?? <int>{}) {
+            if (cerca.add(y)) nueva.add(y);
+          }
+        }
+        frontera = nueva;
+      }
+      vis = vis == null ? cerca : vis.intersection(cerca)..add(inicio);
+    }
+    return vis;
+  }
+
+  // ---------------------------------------------------------------- busquedas
+  Iterable<Map<String, dynamic>> _opciones(TextEditingValue v) {
+    final q = _plano(v.text.trim());
+    if (q.isEmpty) return const [];
+    final empieza = _ents.where((e) => _plano('${e['nombre']}').startsWith(q));
+    final contiene = _ents.where((e) => !_plano('${e['nombre']}').startsWith(q) && _plano('${e['nombre']}').contains(q));
+    return [...empieza, ...contiene].take(12);
+  }
+
+  Widget _autocompletar(String etiqueta, void Function(Map<String, dynamic>) elegir) => Autocomplete<Map<String, dynamic>>(
+        optionsBuilder: _opciones,
+        displayStringForOption: (e) => '${e['nombre']}',
+        onSelected: elegir,
+        fieldViewBuilder: (ctx, ctrl, foco, enviar) => TextField(
+          controller: ctrl,
+          focusNode: foco,
+          decoration: InputDecoration(isDense: true, hintText: etiqueta, prefixIcon: const Icon(Icons.search)),
+        ),
+      );
+
+  Future<void> _buscarSignificado() async {
+    final q = _consulta.text.trim();
+    if (q.isEmpty) return;
+    try {
+      final r = await _c.get('/grafo/significado', {'q': q});
+      final lista = _lista(r['entidades']);
+      setState(() {
+        _resultados = lista;
+        _resaltados = {for (final e in lista) e['id'] as int};
+      });
+      if (lista.isEmpty) _aviso('No encontré nada parecido en tu memoria.');
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      _aviso('$e');
     }
   }
 
+  Future<void> _buscarCamino() async {
+    if (_desde == null || _hasta == null) {
+      _aviso('Elige el nodo de origen y el de destino.');
+      return;
+    }
+    try {
+      final r = await _c.get('/grafo/camino', {'a': '${_desde!['id']}', 'b': '${_hasta!['id']}'});
+      final pasos = _lista(r['pasos']);
+      setState(() {
+        _pasos = pasos;
+        _relsCamino = {for (final p in pasos) p['id'] as int};
+        _resaltados = {for (final p in pasos) ...[p['origen'] as int, p['destino'] as int]};
+      });
+      if (pasos.isEmpty) _aviso('No hay camino entre esos dos nodos.');
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  void _limpiarBusqueda() => setState(() {
+        _resaltados = {};
+        _resultados = [];
+        _pasos = [];
+        _relsCamino = {};
+        _consulta.clear();
+      });
+
+  // ---------------------------------------------------------------- edicion
+  Future<String?> _pedirTexto(String titulo, {String inicial = '', String etiqueta = ''}) async {
+    final ctrl = TextEditingController(text: inicial);
+    final r = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(titulo),
+        content: TextField(controller: ctrl, autofocus: true, decoration: InputDecoration(labelText: etiqueta)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('Guardar')),
+        ],
+      ),
+    );
+    return (r == null || r.isEmpty) ? null : r;
+  }
+
+  Future<void> _editarEntidad(Map<String, dynamic> e) async {
+    String tipo = '${e['tipo']}';
+    final nombre = TextEditingController(text: '${e['nombre']}');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) => AlertDialog(
+          title: const Text('Corregir nodo'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(
+                controller: nombre,
+                enabled: e['es_usuario'] != true,
+                decoration: const InputDecoration(labelText: 'Nombre')),
+            DropdownButtonFormField<String>(
+              value: nombresTipo.containsKey(tipo) ? tipo : 'otro',
+              decoration: const InputDecoration(labelText: 'Tipo'),
+              items: [for (final t in nombresTipo.keys) DropdownMenuItem(value: t, child: Text(nombresTipo[t]!))],
+              onChanged: (v) => set(() => tipo = v ?? tipo),
+            ),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Guardar')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await _c.put('/grafo/entidad/${e['id']}', {
+        if (e['es_usuario'] != true && nombre.text.trim() != '${e['nombre']}') 'nombre': nombre.text.trim(),
+        'tipo': tipo,
+      });
+      await _cargar();
+      _irA(e['id'] as int);
+    } catch (err) {
+      _aviso('$err');
+    }
+  }
+
+  Future<void> _combinar(Map<String, dynamic> queda) async {
+    Map<String, dynamic>? otra;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) => AlertDialog(
+          title: Text('Combinar con «${queda['nombre']}»'),
+          content: SizedBox(
+            width: 360,
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Elige el nodo duplicado. Sus relaciones y recuerdos pasan a este y el duplicado se quita.'),
+              const SizedBox(height: 8),
+              _autocompletar('Nodo duplicado', (e) => set(() => otra = e)),
+              if (otra != null) Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text('Se combina «${otra!['nombre']}» dentro de «${queda['nombre']}».'),
+              ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+            FilledButton(
+                onPressed: otra == null || otra!['id'] == queda['id'] ? null : () => Navigator.pop(ctx, true),
+                child: const Text('Combinar')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || otra == null) return;
+    try {
+      await _c.post('/grafo/unir', {'queda': queda['id'], 'otras': [otra!['id']]});
+      await _cargar();
+      _irA(queda['id'] as int);
+      _aviso('Combinados.');
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  Future<void> _accionRelacion(Map<String, dynamic> r, String accion) async {
+    try {
+      if (accion == 'tipo') {
+        final t = await _pedirTexto('Cambiar la relación', inicial: '${r['tipo']}', etiqueta: 'por ejemplo pediatra_de');
+        if (t == null) return;
+        await _c.put('/grafo/relacion/${r['id']}', {'tipo': t});
+      } else if (accion == 'vigencia') {
+        final hoy = DateTime.now().toIso8601String().substring(0, 10);
+        await _c.put('/grafo/relacion/${r['id']}',
+            r['vigente'] == 0 ? {'vigente': true, 'hasta': ''} : {'vigente': false, 'hasta': hoy});
+      } else if (accion == 'borrar') {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Borrar relación'),
+            content: Text('¿Borrar «${r['de']} ${'${r['tipo']}'.replaceAll('_', ' ')} ${r['a']}»? El recuerdo no se borra.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Borrar')),
+            ],
+          ),
+        );
+        if (ok != true) return;
+        await _c.delete('/grafo/relacion/${r['id']}');
+      }
+      final id = _elegido == null ? null : _ents[_elegido!]['id'] as int;
+      await _cargar();
+      if (id != null) _irA(id);
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  // ---------------------------------------------------------------- bandeja "por enlazar"
+  Future<void> _bandeja() async {
+    List<Map<String, dynamic>> pend = [];
+    try {
+      pend = _lista((await _c.get('/grafo/por-enlazar'))['recuerdos']);
+    } catch (e) {
+      _aviso('$e');
+      return;
+    }
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, set) {
+        Future<void> resolver(Map<String, dynamic> r, Map<String, dynamic> datos) async {
+          try {
+            await _c.post('/grafo/por-enlazar/${r['id']}', datos);
+            set(() => pend.remove(r));
+          } catch (e) {
+            _aviso('$e');
+          }
+        }
+
+        return SafeArea(
+          child: SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.75,
+            child: pend.isEmpty
+                ? const Center(child: Text('No hay recuerdos por enlazar.'))
+                : ListView(padding: const EdgeInsets.all(12), children: [
+                    Text('Recuerdos por enlazar', style: Theme.of(ctx).textTheme.titleMedium),
+                    for (final r in List<Map<String, dynamic>>.from(pend))
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text('${r['texto']}'),
+                            const SizedBox(height: 6),
+                            Wrap(spacing: 6, runSpacing: 4, children: [
+                              for (final s in _lista(r['sugerencias']))
+                                ActionChip(
+                                  avatar: const Icon(Icons.link, size: 16),
+                                  label: Text('Enlazar a ${s['nombre']}'),
+                                  onPressed: () => resolver(r, {'accion': 'enlazar', 'entidad': s['id']}),
+                                ),
+                              ActionChip(
+                                avatar: const Icon(Icons.add, size: 16),
+                                label: const Text('Crear nodo nuevo'),
+                                onPressed: () async {
+                                  final n = await _pedirTexto('Nombre del nodo nuevo', etiqueta: 'Nombre');
+                                  if (n != null) await resolver(r, {'accion': 'nuevo', 'nombre': n, 'tipo': 'otro'});
+                                },
+                              ),
+                              ActionChip(
+                                avatar: const Icon(Icons.delete_outline, size: 16),
+                                label: const Text('Descartar (ruido)'),
+                                onPressed: () async {
+                                  final ok = await showDialog<bool>(
+                                    context: ctx,
+                                    builder: (c2) => AlertDialog(
+                                      title: const Text('Descartar recuerdo'),
+                                      content: const Text('Se borra este recuerdo de tu memoria (queda en la bitácora).'),
+                                      actions: [
+                                        TextButton(onPressed: () => Navigator.pop(c2, false), child: const Text('Cancelar')),
+                                        FilledButton(onPressed: () => Navigator.pop(c2, true), child: const Text('Descartar')),
+                                      ],
+                                    ),
+                                  );
+                                  if (ok == true) await resolver(r, {'accion': 'descartar'});
+                                },
+                              ),
+                            ]),
+                          ]),
+                        ),
+                      ),
+                  ]),
+          ),
+        );
+      }),
+    );
+    await _cargar();
+  }
+
+  // ---------------------------------------------------------------- pantalla
   @override
   Widget build(BuildContext context) {
     final tipos = <String>{for (final e in _ents) e['tipo'] as String};
-    final st = _stats;
+    final vis = _visibles();
+    final rels = _soloVigentes ? _rels.where((r) => r['vigente'] != 0).toList() : _rels;
+    final chicos = Theme.of(context).textTheme.bodySmall;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Grafo de conocimiento'),
-        actions: [IconButton(onPressed: _cargar, icon: const Icon(Icons.refresh))],
+        actions: [
+          IconButton(
+            tooltip: 'Recuerdos por enlazar',
+            onPressed: _bandeja,
+            icon: Badge(
+              isLabelVisible: _porEnlazar > 0,
+              label: Text('$_porEnlazar'),
+              child: const Icon(Icons.inbox_outlined),
+            ),
+          ),
+          IconButton(onPressed: _cargar, icon: const Icon(Icons.refresh)),
+        ],
       ),
       body: _cargando
           ? const Center(child: CircularProgressIndicator())
           : _error != null
               ? Center(child: Text(_error!))
               : Column(children: [
-                  if (st != null)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
-                      child: Row(children: [
-                        Expanded(
-                          child: Text(
-                            '${st['entidades']} entidades · ${st['relaciones']} relaciones'
-                            '${(st['por_enlazar'] as num? ?? 0) > 0 ? ' · ${st['por_enlazar']} recuerdos por enlazar' : ''}',
-                            style: Theme.of(context).textTheme.bodySmall,
+                  // buscador: por nombre, por significado o camino entre dos nodos
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+                    child: Row(children: [
+                      SegmentedButton<String>(
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment(value: 'nombre', label: Text('Nombre')),
+                          ButtonSegment(value: 'significado', label: Text('Significado')),
+                          ButtonSegment(value: 'camino', label: Text('Camino')),
+                        ],
+                        selected: {_modo},
+                        onSelectionChanged: (v) => setState(() {
+                          _modo = v.first;
+                          _limpiarBusqueda();
+                        }),
+                      ),
+                      if (_resaltados.isNotEmpty)
+                        IconButton(tooltip: 'Quitar resaltado', onPressed: _limpiarBusqueda, icon: const Icon(Icons.clear)),
+                    ]),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+                    child: switch (_modo) {
+                      'significado' => TextField(
+                          controller: _consulta,
+                          textInputAction: TextInputAction.search,
+                          onSubmitted: (_) => _buscarSignificado(),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            hintText: 'Ej.: pruebas médicas o de salud',
+                            prefixIcon: const Icon(Icons.auto_awesome),
+                            suffixIcon: IconButton(onPressed: _buscarSignificado, icon: const Icon(Icons.search)),
                           ),
                         ),
-                        if ((st['por_enlazar'] as num? ?? 0) > 0)
-                          TextButton(onPressed: _enlazarYa, child: const Text('Enlazar ya')),
+                      'camino' => Row(children: [
+                          Expanded(child: _autocompletar('Origen', (e) => setState(() => _desde = e))),
+                          const Icon(Icons.arrow_forward, size: 18),
+                          Expanded(child: _autocompletar('Destino', (e) => setState(() => _hasta = e))),
+                          IconButton(onPressed: _buscarCamino, icon: const Icon(Icons.route)),
+                        ]),
+                      _ => _autocompletar('Buscar un nodo (ej. I-485)', (e) => _irA(e['id'] as int)),
+                    },
+                  ),
+                  if (_resultados.isNotEmpty)
+                    SizedBox(
+                      height: 40,
+                      child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 8), children: [
+                        for (final r in _resultados)
+                          Padding(
+                            padding: const EdgeInsets.all(3),
+                            child: ActionChip(label: Text('${r['nombre']}'), onPressed: () => _irA(r['id'] as int)),
+                          ),
                       ]),
                     ),
+                  // filtros: tipo, estado, fechas, vigencia
                   SizedBox(
                     height: 44,
                     child: ListView(
@@ -184,9 +591,7 @@ class _GrafoPantallaState extends State<GrafoPantalla> {
                       children: [
                         Padding(
                           padding: const EdgeInsets.all(4),
-                          child: ChoiceChip(
-                              label: const Text('Todo'),
-                              selected: _tipo == null,
+                          child: ChoiceChip(label: const Text('Todo'), selected: _tipo == null,
                               onSelected: (_) => setState(() => _tipo = null)),
                         ),
                         for (final t in tipos)
@@ -196,10 +601,67 @@ class _GrafoPantallaState extends State<GrafoPantalla> {
                               avatar: CircleAvatar(backgroundColor: coloresTipo[t] ?? Colors.grey, radius: 6),
                               label: Text(nombresTipo[t] ?? t),
                               selected: _tipo == t,
-                              onSelected: (_) => setState(() => _tipo = t),
+                              onSelected: (_) => setState(() => _tipo = _tipo == t ? null : t),
                             ),
                           ),
                       ],
+                    ),
+                  ),
+                  SizedBox(
+                    height: 44,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      children: [
+                        for (final f in const [('proximo', 'Fecha próxima'), ('pasado', 'Fecha pasada'), ('por_confirmar', 'Por confirmar')])
+                          Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: FilterChip(
+                              label: Text(f.$2),
+                              selected: _estados.contains(f.$1),
+                              onSelected: (v) => setState(() {
+                                v ? _estados.add(f.$1) : _estados.remove(f.$1);
+                                if (f.$1 == 'proximo' && v) _estados.remove('pasado');
+                                if (f.$1 == 'pasado' && v) _estados.remove('proximo');
+                              }),
+                            ),
+                          ),
+                        Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: FilterChip(
+                            avatar: const Icon(Icons.date_range, size: 16),
+                            label: Text(_rango == null
+                                ? 'Fechas'
+                                : '${_rango!.start.toIso8601String().substring(0, 10)} → ${_rango!.end.toIso8601String().substring(0, 10)}'),
+                            selected: _rango != null,
+                            onSelected: (_) async {
+                              if (_rango != null) {
+                                setState(() => _rango = null);
+                                return;
+                              }
+                              final r = await showDateRangePicker(
+                                  context: context, firstDate: DateTime(2000), lastDate: DateTime(2040));
+                              if (r != null) setState(() => _rango = r);
+                            },
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: FilterChip(
+                            label: const Text('Solo lo vigente'),
+                            selected: _soloVigentes,
+                            onSelected: (v) => setState(() => _soloVigentes = v),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 2),
+                    child: Text(
+                      '${vis?.length ?? _ents.length} de ${_ents.length} nodos · ${rels.length} relaciones'
+                      '${_porEnlazar > 0 ? ' · $_porEnlazar por enlazar' : ''}',
+                      style: chicos,
                     ),
                   ),
                   Expanded(
@@ -214,59 +676,108 @@ class _GrafoPantallaState extends State<GrafoPantalla> {
                               ),
                             ),
                           )
-                        : InteractiveViewer(
-                            transformationController: _vista,
-                            constrained: false,
-                            minScale: 0.2,
-                            maxScale: 6,
-                            boundaryMargin: const EdgeInsets.all(400),
-                            child: GestureDetector(
-                              onTapUp: (d) => _elegir(_masCercano(_ents, d.localPosition, radio: 36)),
-                              child: CustomPaint(
-                                size: const Size(_lado, _lado),
-                                painter: _PintorGrafo(_ents, _rels, _elegido, _tipo),
+                        : LayoutBuilder(builder: (ctx, caja) {
+                            _ventana = Size(caja.maxWidth, caja.maxHeight);
+                            return InteractiveViewer(
+                              transformationController: _vista,
+                              constrained: false,
+                              minScale: 0.2,
+                              maxScale: 6,
+                              boundaryMargin: const EdgeInsets.all(400),
+                              child: GestureDetector(
+                                onTapUp: (d) => _elegir(_masCercano(_ents, d.localPosition, radio: 36)),
+                                child: CustomPaint(
+                                  size: const Size(_lado, _lado),
+                                  painter: _PintorGrafo(_ents, rels, _elegido, vis, _resaltados, _relsCamino),
+                                ),
                               ),
-                            ),
-                          ),
+                            );
+                          }),
                   ),
+                  if (_pasos.isNotEmpty) _panelCamino(context),
                   if (_elegido != null) _panel(context),
                 ]),
     );
   }
 
+  Widget _panelCamino(BuildContext context) => Card(
+        margin: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.25),
+          child: ListView(padding: const EdgeInsets.all(10), shrinkWrap: true, children: [
+            Text('Camino (${_pasos.length} ${_pasos.length == 1 ? 'paso' : 'pasos'})',
+                style: Theme.of(context).textTheme.labelLarge),
+            for (final p in _pasos)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text('${p['de']}  ${'${p['tipo']}'.replaceAll('_', ' ')}  ${p['a']}'),
+                subtitle: Text('Evidencia: ${p['evidencia']}', maxLines: 3, overflow: TextOverflow.ellipsis),
+              ),
+          ]),
+        ),
+      );
+
   Widget _panel(BuildContext context) {
     final e = _ents[_elegido!];
     final d = _detalle;
+    final fechas = d == null ? const [] : List<String>.from((d['entidad'] as Map)['fechas'] as List? ?? []);
     return Card(
       margin: const EdgeInsets.all(10),
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.38),
+        constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.42),
         child: ListView(padding: const EdgeInsets.all(12), shrinkWrap: true, children: [
           Row(children: [
             CircleAvatar(backgroundColor: coloresTipo[e['tipo']] ?? Colors.grey, radius: 8),
             const SizedBox(width: 8),
             Expanded(child: Text('${e['nombre']}', style: Theme.of(context).textTheme.titleMedium)),
-            Text(nombresTipo[e['tipo']] ?? '${e['tipo']}', style: Theme.of(context).textTheme.bodySmall),
+            IconButton(tooltip: 'Corregir', icon: const Icon(Icons.edit_outlined), onPressed: () => _editarEntidad(e)),
+            if (e['es_usuario'] != true)
+              IconButton(tooltip: 'Combinar con…', icon: const Icon(Icons.merge_type), onPressed: () => _combinar(e)),
             IconButton(icon: const Icon(Icons.close), onPressed: () => _elegir(null)),
           ]),
+          // foco: solo lo que esta a 1, 2 o 3 saltos de este nodo
+          Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            Text('Foco:', style: Theme.of(context).textTheme.bodySmall),
+            for (final n in const [0, 1, 2, 3])
+              ChoiceChip(
+                label: Text(n == 0 ? 'Todo' : '$n ${n == 1 ? 'salto' : 'saltos'}'),
+                selected: _saltos == n,
+                onSelected: (_) => setState(() => _saltos = n),
+              ),
+          ]),
+          if (fechas.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text('Fechas: ${fechas.join(', ')}', style: Theme.of(context).textTheme.bodySmall),
+            ),
           if (d == null) const LinearProgressIndicator(),
           if (d != null) ...[
             for (final r in _lista(d['relaciones']))
               ListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.arrow_right_alt, size: 18),
-                title: Text('${r['de']}  ${(r['tipo'] as String).replaceAll('_', ' ')}  ${r['a']}'),
-                trailing: (r['n'] as num) > 1 ? Text('x${r['n']}') : null,
+                leading: Icon(r['vigente'] == 0 ? Icons.history : Icons.arrow_right_alt, size: 18),
+                title: Text('${r['de']}  ${'${r['tipo']}'.replaceAll('_', ' ')}  ${r['a']}'
+                    '${r['vigente'] == 0 ? '  (ya no${(r['hasta'] ?? '').toString().isNotEmpty ? ' desde ${r['hasta']}' : ''})' : ''}'),
+                subtitle: Text('Evidencia: ${r['evidencia']}', maxLines: 2, overflow: TextOverflow.ellipsis),
                 onTap: () => _irA((r['origen'] == e['id'] ? r['destino'] : r['origen']) as int),
+                trailing: PopupMenuButton<String>(
+                  onSelected: (a) => _accionRelacion(r, a),
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(value: 'tipo', child: Text('Cambiar la relación')),
+                    PopupMenuItem(value: 'vigencia', child: Text(r['vigente'] == 0 ? 'Marcar como vigente' : 'Ya no es vigente')),
+                    const PopupMenuItem(value: 'borrar', child: Text('Borrar relación')),
+                  ],
+                ),
               ),
             if (_lista(d['recuerdos']).isNotEmpty) ...[
               const Divider(),
-              Text('Recuerdos que lo mencionan', style: Theme.of(context).textTheme.labelLarge),
+              Text('Recuerdos que lo mencionan (evidencia)', style: Theme.of(context).textTheme.labelLarge),
               for (final r in _lista(d['recuerdos']))
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Text('• ${r['texto']}'),
+                  child: Text('• ${r['texto']}${r['confianza'] == 'por_confirmar' ? '  (por confirmar)' : ''}'),
                 ),
             ],
           ],
@@ -280,13 +791,17 @@ class _PintorGrafo extends CustomPainter {
   final List<Map<String, dynamic>> ents;
   final List<Map<String, dynamic>> rels;
   final int? elegido;
-  final String? tipo;
-  _PintorGrafo(this.ents, this.rels, this.elegido, this.tipo);
+  final Set<int>? visibles; // null = todos
+  final Set<int> resaltados;
+  final Set<int> relsCamino;
+  _PintorGrafo(this.ents, this.rels, this.elegido, this.visibles, this.resaltados, this.relsCamino);
 
   @override
   void paint(Canvas canvas, Size size) {
     final indice = {for (var i = 0; i < ents.length; i++) ents[i]['id'] as int: i};
-    bool visible(int i) => tipo == null || ents[i]['tipo'] == tipo || ents[i]['es_usuario'] == true;
+    bool visible(int i) => visibles == null || visibles!.contains(ents[i]['id']);
+    bool resaltado(int i) => resaltados.contains(ents[i]['id']);
+    final hayResaltado = resaltados.isNotEmpty;
     double radio(int i) =>
         ents[i]['es_usuario'] == true ? 16.0 : 7.0 + math.min(9.0, math.sqrt((ents[i]['grado'] as num).toDouble()) * 2.5);
 
@@ -295,11 +810,15 @@ class _PintorGrafo extends CustomPainter {
     for (final r in rels) {
       final a = indice[r['a']], b = indice[r['b']];
       if (a == null || b == null) continue;
-      final marcada = elegido != null && (a == elegido || b == elegido);
-      final apagada = !visible(a) || !visible(b) || (elegido != null && !marcada);
+      if (!visible(a) || !visible(b)) continue;
+      final enCamino = relsCamino.contains(r['id']);
+      final marcada = enCamino || (elegido != null && (a == elegido || b == elegido));
+      final apagada = (elegido != null && !marcada) || (hayResaltado && !enCamino && !(resaltado(a) && resaltado(b)));
+      final historia = r['vigente'] == 0;
       linea
-        ..color = Colors.white.withValues(alpha: apagada ? 0.07 : (marcada ? 0.9 : 0.35))
-        ..strokeWidth = marcada ? 2.2 : 1.2;
+        ..color = (enCamino ? Colors.amberAccent : Colors.white)
+            .withValues(alpha: apagada ? 0.07 : (marcada ? 0.95 : (historia ? 0.18 : 0.35)))
+        ..strokeWidth = enCamino ? 3.5 : (marcada ? 2.2 : 1.2);
       final pa = _pos(ents[a]), pb = _pos(ents[b]);
       final dir = pb - pa;
       final largo = dir.distance;
@@ -307,7 +826,6 @@ class _PintorGrafo extends CustomPainter {
       final u = dir / largo;
       final fin = pb - u * (radio(b) + 3);
       canvas.drawLine(pa + u * radio(a), fin, linea);
-      // punta de flecha: la relacion va de "a" hacia "b"
       final n = Offset(-u.dy, u.dx);
       final punta = Path()
         ..moveTo(fin.dx, fin.dy)
@@ -316,23 +834,31 @@ class _PintorGrafo extends CustomPainter {
         ..close();
       canvas.drawPath(punta, Paint()..color = linea.color);
       if (marcada || (pocas && !apagada && elegido == null)) {
-        _texto(canvas, (r['tipo'] as String).replaceAll('_', ' '), (pa + pb) / 2,
+        _texto(canvas, '${r['tipo']}'.replaceAll('_', ' ') + (historia ? ' (antes)' : ''), (pa + pb) / 2,
             tam: 11, color: Colors.white70, fondo: true);
       }
     }
     for (var i = 0; i < ents.length; i++) {
+      if (!visible(i)) continue;
       final e = ents[i];
       final p = _pos(e);
-      final vis = visible(i) && (elegido == null || i == elegido || _vecino(i, indice));
+      final cerca = elegido == null || i == elegido || _vecino(i, indice);
+      final vivo = cerca && (!hayResaltado || resaltado(i) || e['es_usuario'] == true);
       final color = coloresTipo[e['tipo']] ?? Colors.grey;
-      canvas.drawCircle(p, radio(i), Paint()..color = color.withValues(alpha: vis ? 1 : 0.18));
+      canvas.drawCircle(p, radio(i), Paint()..color = color.withValues(alpha: vivo ? 1 : 0.18));
+      if (resaltado(i)) {
+        canvas.drawCircle(p, radio(i) + 4, Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..color = Colors.amberAccent);
+      }
       if (i == elegido) {
-        canvas.drawCircle(p, radio(i) + 5, Paint()
+        canvas.drawCircle(p, radio(i) + 6, Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2.5
           ..color = Colors.white);
       }
-      if (vis) {
+      if (vivo) {
         _texto(canvas, '${e['nombre']}', p + Offset(0, radio(i) + 10),
             tam: e['es_usuario'] == true ? 15 : 12.5, fondo: true);
       }
@@ -348,8 +874,7 @@ class _PintorGrafo extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_PintorGrafo old) =>
-      old.elegido != elegido || old.tipo != tipo || old.ents != ents || old.rels != rels;
+  bool shouldRepaint(_PintorGrafo old) => true;
 }
 
 // ======================================================================= VECTORES
