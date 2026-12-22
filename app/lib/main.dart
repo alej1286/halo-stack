@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
 import 'pantallas/barra_lectura.dart';
 import 'pantallas/ajustes_pantalla.dart';
@@ -14,6 +15,7 @@ import 'servicios/actualizador.dart';
 import 'servicios/ajustes.dart';
 import 'servicios/conexion.dart';
 import 'servicios/lector.dart';
+import 'servicios/recargar_web.dart';
 import 'servicios/halo.dart';
 import 'servicios/segundo_plano.dart';
 import 'servicios/telefono.dart';
@@ -102,10 +104,43 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   StreamSubscription<Map<String, dynamic>>? _acciones;
   StreamSubscription<Map<String, dynamic>>? _notificaciones;
   bool _anunciado = false;
+  // version web: huella de la compilacion que esta corriendo; si la PC tiene otra, la pagina se recarga sola
+  String? _huellaWeb;
+  Timer? _relojWeb;
+
+  /// La web se pone al dia sola, igual que la app del telefono: cuando la PC instala una version nueva, la pagina
+  /// abierta se recarga (si no, seguia mostrando la version vieja hasta recargarla a mano).
+  Future<void> _revisarWeb() async {
+    if (!kIsWeb) return;
+    try {
+      final r = await http.get(Uri.base.resolve('.last_build_id'), headers: {'Cache-Control': 'no-cache'})
+          .timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200) return;
+      final huella = r.body.trim().length <= 128 ? r.body.trim() : (r.headers['etag'] ?? '');
+      if (huella.isEmpty) return;
+      if (_huellaWeb == null) {
+        _huellaWeb = huella;
+        return;
+      }
+      if (huella != _huellaWeb && mounted) {
+        _relojWeb?.cancel();
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            duration: Duration(seconds: 3), content: Text('Hay una versión nueva de Halo: se carga sola...')));
+        await Future<void>.delayed(const Duration(seconds: 2));
+        recargarPagina();
+      }
+    } catch (_) {
+      // sin conexion con la PC: se vuelve a mirar en la proxima vuelta
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) {
+      unawaited(_revisarWeb());
+      _relojWeb = Timer.periodic(const Duration(minutes: 2), (_) => _revisarWeb());
+    }
     WidgetsBinding.instance.addObserver(this);
     if (!kIsWeb) _enlaces = AppLinks().uriLinkStream.listen(_abrirEnlace);
     widget.s.halo.addListener(_haloCambio);
@@ -122,6 +157,8 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
     _sync = widget.s.conexion.sincronizar.listen((que) {
       if (que == 'app') {
         widget.s.actualizador.revisar(widget.s.conexion, instalarSola: widget.s.ajustes.actualizarSola);
+        // la PC termina de copiar la web unos segundos despues
+        if (kIsWeb) Future<void>.delayed(const Duration(seconds: 20), _revisarWeb);
       }
     });
     widget.s.actualizador.vigilar(widget.s.conexion, () => widget.s.ajustes.actualizarSola);
@@ -190,6 +227,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState estado) {
     if (estado == AppLifecycleState.resumed) {
       unawaited(widget.s.conexion.comprobar());
+      if (kIsWeb) unawaited(_revisarWeb());
       // al volver a la app se mira si hay version nueva (cada 10 min como mucho): sale arriba para instalarla
       if (!kIsWeb && DateTime.now().difference(_ultimaRevision).inMinutes >= 10 &&
           widget.s.conexion.estado == EstadoConexion.conectado) {
@@ -203,6 +241,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _relojWeb?.cancel();
     _avisos?.cancel();
     _juntarAvisos?.cancel();
     _sync?.cancel();
