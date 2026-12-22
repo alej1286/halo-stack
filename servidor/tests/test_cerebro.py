@@ -389,14 +389,28 @@ def test_grafo_exportar_importar(entorno, tmp_path):
     assert c.post("/memoria/importar", content=b"no soy un zip", headers=h).status_code == 400
 
 
-def test_config_api_keys(entorno):
+def test_config_api_keys(entorno, monkeypatch):
     cfg, est, c, _ = entorno
+    from cerebro import cuentas
+
+    async def falso_mistral(url, clave):  # sin internet: Mistral "dice" de quien es la clave
+        return {"correo": "auto@ejemplo.com", "detalle": "Mi organizacion"}
+    monkeypatch.setattr(cuentas, "_mistral", falso_mistral)
     h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
     r = c.put("/config/proveedor/groq", json={"api_key": "gsk_123456789abcd", "modelo": "llama-x"}, headers=h).json()
     assert r["proveedores"]["groq"]["listo"] and r["proveedores"]["groq"]["api_key_final"] == "abcd"
     assert Config(cfg.ruta)["proveedores"]["groq"]["api_key"] == "gsk_123456789abcd"  # persistido
     assert c.put("/config/principal", json={"nombre": "openai"}, headers=h).status_code == 400
     assert c.put("/config/principal", json={"nombre": "groq"}, headers=h).json()["principal"] == "groq"
+    # cada perfil muestra de que cuenta es la clave (se averigua sola): se ve en Ajustes y en las barras
+    r = c.put("/config/proveedor/mistral_gratis", json={"api_key": "clave-mistral-1234", "confirmo_gratis": True},
+              headers=h).json()
+    assert r["proveedores"]["mistral_gratis"]["listo"]
+    # al guardar la clave se averigua sola de que cuenta es
+    assert r["proveedores"]["mistral_gratis"]["cuenta_detectada"]["correo"] == "auto@ejemplo.com"
+    fila = next(m for m in c.get("/uso-modelos", headers=h).json()["modelos"] if m["id"] == "mistral_gratis")
+    assert fila["correo_cuenta"] == "auto@ejemplo.com" and fila["cuenta_detalle"] == "Mi organizacion"
+    assert "api_key" not in str(r["proveedores"]["mistral_gratis"].get("cuenta_detectada"))
 
 
 def test_migracion_config(tmp_path, monkeypatch):
