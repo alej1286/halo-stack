@@ -365,9 +365,12 @@ def test_grafo_exportar_importar(entorno, tmp_path):
     import gzip
     (cfg.carpeta / "biblioteca").mkdir(exist_ok=True)
     (cfg.carpeta / "biblioteca" / "FOIA.txt.gz").write_bytes(gzip.compress(b"# FOIA.pdf\n--- Pagina 1 ---\nHola"))
+    assert c.get("/memoria/exportar", headers=h).status_code == 409  # sin contrasena de la boveda no se exporta
+    cfg.datos["copias"] = {"google_drive": False}
+    est.boveda.poner_contrasena("contraseña de prueba 1")
     r = c.get("/memoria/exportar", headers=h)
-    assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
-    paquete = r.content
+    assert r.status_code == 200 and r.content.startswith(b"HALOSTACK-COPIA")  # exportar = todo cifrado
+    paquete = m.exportar(tmp_path / "viejo.zip").read_bytes()  # los .zip de antes se siguen importando
     import zipfile
     assert {"manifest.json", "memoria.db", "fotos/f1.webp", "biblioteca/FOIA.txt.gz"} <= set(
         zipfile.ZipFile(io.BytesIO(paquete)).namelist())  # base (con grafo y bitacora) + documentos + fotos

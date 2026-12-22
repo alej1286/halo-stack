@@ -1049,6 +1049,22 @@ class Memoria:
                             self.db.execute("INSERT INTO conversaciones (ts, origen, proveedor, pregunta, respuesta, "
                                             "foto, ms) VALUES (?,?,?,?,?,?,?)", tuple(f))
                             rep["conversaciones_nuevas"] += 1
+                    if {"boveda", "boveda_llaves"} <= tablas:
+                        # datos cifrados: solo si vienen de la MISMA boveda (misma llave); si no, no se podrian abrir
+                        suyo = otra.execute("SELECT datos FROM boveda_llaves WHERE tipo='verificador'").fetchone()
+                        mio = self.db.execute("SELECT datos FROM boveda_llaves WHERE tipo='verificador'").fetchone() \
+                            if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='boveda_llaves'").fetchone() \
+                            else None
+                        rep["boveda_nuevos"] = 0
+                        if suyo and mio and suyo[0] == mio[0]:
+                            for f in otra.execute("SELECT titulo, categoria, nonce, cifrado, huella, origen, creado "
+                                                  "FROM boveda"):
+                                if not self.db.execute("SELECT 1 FROM boveda WHERE huella=?", (f["huella"],)).fetchone():
+                                    self.db.execute("INSERT INTO boveda (titulo, categoria, nonce, cifrado, huella, "
+                                                    "origen, creado) VALUES (?,?,?,?,?,?,?)", tuple(f))
+                                    rep["boveda_nuevos"] += 1
+                        elif otra.execute("SELECT 1 FROM boveda LIMIT 1").fetchone():
+                            rep["boveda_omitida"] = "la bóveda del archivo es de otra llave: usa una copia .halo"
                     if "archivo" in tablas:
                         for f in otra.execute("SELECT dia, n, datos FROM archivo"):
                             if self.db.execute("SELECT 1 FROM archivo WHERE dia=? AND datos=?",

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
+import 'boveda_pantalla.dart';
 
 String tamano(num bytes) {
   if (bytes < 1024) return '$bytes B';
@@ -45,11 +46,18 @@ class _EspacioPantallaState extends State<EspacioPantalla> {
   Future<void> _abrirEnlace(String accion) async {
     setState(() => _ocupado = true);
     try {
+      if (accion == 'exportar') {
+        final b = await widget.s.conexion.get('/boveda');
+        if (b['tiene_contrasena'] != true) {
+          _aviso('Primero pon la contraseña de tu bóveda (Memoria > Bóveda): con ella se abre la copia.');
+          return;
+        }
+      }
       final r = await widget.s.conexion.post('/memoria/enlace?accion=$accion', {});
       final url = Uri.parse('${widget.s.ajustes.servidor}${r['ruta']}');
       await launchUrl(url, mode: LaunchMode.externalApplication);
       if (accion == 'exportar') {
-        _aviso('Descargando la memoria completa (.zip) en tu carpeta Descargas');
+        _aviso('Descargando la copia completa cifrada (.halo) en tu carpeta Descargas');
       }
     } catch (e) {
       _aviso('$e');
@@ -117,13 +125,20 @@ class _EspacioPantallaState extends State<EspacioPantalla> {
                 FilledButton.icon(
                   onPressed: _ocupado ? null : () => _abrirEnlace('exportar'),
                   icon: const Icon(Icons.download),
-                  label: const Text('Exportar memoria completa (.zip)'),
+                  label: const Text('Exportar todo, cifrado (.halo)'),
                 ),
                 const SizedBox(height: 8),
                 OutlinedButton.icon(
                   onPressed: _ocupado ? null : () => _abrirEnlace('importar'),
                   icon: const Icon(Icons.upload),
                   label: const Text('Importar memoria'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context)
+                      .push(MaterialPageRoute<void>(builder: (_) => CopiasPantalla(widget.s))),
+                  icon: const Icon(Icons.cloud_sync_outlined),
+                  label: const Text('Copias de seguridad automáticas'),
                 ),
                 const SizedBox(height: 8),
                 TextButton.icon(
@@ -133,9 +148,10 @@ class _EspacioPantallaState extends State<EspacioPantalla> {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  'El .zip trae la base completa (recuerdos, vectores, conversaciones y archivo) y las fotos. '
-                  'Al importar puedes combinar (sin duplicar) o reemplazar; antes de reemplazar se guarda '
-                  'una copia de lo actual en la PC.',
+                  'El .halo trae TODO el sistema cifrado: memoria, grafo, conversaciones, bóveda, adjuntos, '
+                  'documentos, fotos y ajustes. Se abre con la contraseña de tu bóveda o con la huella de tu '
+                  'celular. No lleva las sesiones de Google, Discord, WhatsApp, bancos ni Claude (quedan solo en '
+                  'la PC). Importar un .halo restaura todo; antes se guarda una copia de lo actual en la PC.',
                   style: tema.textTheme.bodySmall,
                 ),
               ]),
