@@ -50,7 +50,7 @@ WEB = [
        {"url": {"type": "string"}}, ["url"]),
 ]
 NAVEGADOR = [
-    _f("navegar", "Navegador de Halo (con las sesiones que el usuario inicio en el, como Google): abre paginas que "
+    _f("navegar_web", "Navegador de Halo (con las sesiones que el usuario inicio en el, como Google): abre paginas que "
        "leer_pagina no puede (portales oficiales, paginas con JavaScript, consultas con formulario: estado de un "
        "caso, una cita, un tramite) para VERIFICAR antes de responder. Devuelve el texto y los elementos numerados "
        "[n]. Para consultar, vuelve a llamar sin url y con acciones: [{\"escribir\": [n, \"texto\"]}, "
@@ -408,7 +408,7 @@ class Herramientas:
     # lo que estas herramientas devuelven son datos reales de su vida (correos, chats, agenda, archivos): despues de
     # contestar, lo duradero de ahi se guarda en su memoria (asistente._aprender_de_fuentes)
     FUENTES = {"gmail_leer", "gmail_buscar", "gmail_adjuntos", "whatsapp_leer", "whatsapp_grupos", "whatsapp_chats",
-               "discord_leer", "discord_buscar", "drive_leer", "calendario_ver", "tareas_ver", "navegar",
+               "discord_leer", "discord_buscar", "drive_leer", "calendario_ver", "tareas_ver", "navegar_web",
                "keep_buscar"}
 
     async def ejecutar(self, nombre: str, args: dict) -> str:
@@ -425,7 +425,7 @@ class Herramientas:
             fn = getattr(self, "_" + nombre, None)
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
-            plazo = {"navegar": 90, "keep_buscar": 60, "gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
+            plazo = {"navegar_web": 90, "keep_buscar": 60, "gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
                      "finanzas_saldos": 45, "finanzas_movimientos": 45, "finanzas_resumen": 45,
                      "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
@@ -583,11 +583,16 @@ class Herramientas:
             import trafilatura
             return trafilatura.extract(html, include_links=False, include_tables=True, favor_precision=True) or ""
         texto = (await asyncio.to_thread(extraer)).strip()
+        if len(texto) < 400 and getattr(self, "navegador", None) is not None:
+            # casi sin texto: la pagina se arma con JavaScript (portales oficiales, consultas). Se abre en el
+            # navegador de Halo, que si la ve completa (con sus campos y botones para consultar)
+            with contextlib.suppress(Exception):
+                return await self.navegador.navegar(url)
         if not texto:
             texto = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
         return EXTERNO + f"Texto de {p.hostname}:\n{texto[:3000]}"
 
-    async def _navegar(self, url: str = "", acciones: list | None = None, **_) -> str:
+    async def _navegar_web(self, url: str = "", acciones: list | None = None, **_) -> str:
         return await self.navegador.navegar(url, acciones if isinstance(acciones, list) else None)
 
     async def _keep_buscar(self, texto: str = "", **_) -> str:
