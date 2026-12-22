@@ -50,7 +50,17 @@ def test_herramientas_solo_si_hay_navegador(tmp_path):
     from cerebro.herramientas import Herramientas
     cfg = Config(tmp_path / "config.toml")
     h = Herramientas(cfg, CuentaGoogle(tmp_path / "halo"))
-    assert "navegar" not in {e["function"]["name"] for e in h.esquemas()}
+    assert "navegar_web" not in {e["function"]["name"] for e in h.esquemas()}
     h.navegador = nav.Navegador(_WA([]))
     nombres = {e["function"]["name"] for e in h.esquemas()}
-    assert {"navegar", "keep_buscar"} <= nombres and "navegar" in h.FUENTES
+    assert {"navegar_web", "keep_buscar"} <= nombres and "navegar_web" in h.FUENTES
+    h.telefono = type("Tel", (), {"conectado": True})()  # con el celular conectado tambien esta el navegar de Waze
+    todos = [e["function"]["name"] for e in h.esquemas()]
+    assert "navegar" in todos
+    assert len(todos) == len(set(todos))  # ningun nombre repetido (el "navegar" de Waze es otra herramienta)
+
+    class Falso:
+        async def navegar(self, url="", acciones=None):
+            return f"abri {url}"
+    h.navegador = Falso()
+    assert asyncio.run(h.ejecutar("navegar_web", {"url": "https://ejemplo.gov/"})) == "abri https://ejemplo.gov/"
