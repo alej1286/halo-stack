@@ -226,8 +226,9 @@ class WhatsApp:
         return c
 
     # ------------------------------------------------------------------ navegador
-    async def iniciar(self):
-        """Abre el navegador propio (oculto) con la sesion guardada."""
+    async def iniciar(self, visible: bool = False):
+        """Abre el navegador propio (oculto) con la sesion guardada. visible=True: con ventana en la PC, para que
+        el usuario inicie sesion el mismo en una pagina (Google)."""
         if self.pagina is not None and not self.pagina.is_closed():
             return
         async with self._lock:
@@ -243,7 +244,7 @@ class WhatsApp:
             # Se presenta como "Opera": en WhatsApp > Dispositivos vinculados lo distingues de tu Edge y tu Chrome.
             canal = str(self.conf.get("motor", "chrome"))  # "motor": el ajuste viejo "navegador" ya no se usa
             opciones = dict(
-                headless=True, locale="en-US", viewport={"width": 1280, "height": 900},
+                headless=not visible, locale="en-US", viewport={"width": 1280, "height": 900},
                 args=["--lang=en-US", "--disable-blink-features=AutomationControlled",
                       "--disable-gpu"],  # oculto: no necesita la GPU (la memoria de video queda para los modelos)
                 ignore_default_args=["--enable-automation"])

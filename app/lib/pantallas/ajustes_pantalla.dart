@@ -53,6 +53,18 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
   Map<String, dynamic>? _usoModelos;
   // orden en que Halo usa los modelos para una pregunta normal (si uno se agota o no contesta, pasa al siguiente)
   List<Map<String, dynamic>> _orden = [];
+  // navegador de Halo (el mismo oculto de WhatsApp): si tiene la sesion de Google iniciada
+  Map<String, dynamic>? _navegador;
+
+  Future<void> _iniciarSesionGoogle() async {
+    try {
+      final r = await _c.post('/navegador/iniciar-sesion', {});
+      _aviso('${(r as Map)['mensaje'] ?? 'Listo'}');
+      await _leerUso();
+    } catch (e) {
+      _aviso('No se pudo abrir: $e');
+    }
+  }
 
   int? _posicion(String id) {
     final i = _orden.indexWhere((x) => x['id'] == id);
@@ -86,6 +98,10 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     try {
       final r = await _c.get('/uso-modelos');
       if (mounted && r is Map) setState(() => _usoModelos = Map<String, dynamic>.from(r));
+      try {
+        final n = await _c.get('/navegador/estado');
+        if (mounted && n is Map) setState(() => _navegador = Map<String, dynamic>.from(n));
+      } catch (_) {}
       final o = await _c.get('/modelos/orden');
       if (mounted && o is Map && o['general'] is List) {
         setState(() => _orden = [for (final x in o['general'] as List) Map<String, dynamic>.from(x as Map)]);
@@ -1195,6 +1211,36 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
           ]),
         ),
       const SizedBox(height: 12),
+      if (conectado) ...[
+        Text('Navegador de Halo', style: titulo),
+        Card(
+          child: Column(children: [
+            ListTile(
+              leading: const Icon(Icons.travel_explore),
+              title: Text(_navegador?['google'] == true ? 'Google: sesión iniciada' : 'Google: sin sesión'),
+              subtitle: const Text('Halo navega solo cuando hace falta para verificar algo (portales oficiales, '
+                  'consultas) y para leer tus notas de Google Keep. Nunca escribe contraseñas, no resuelve CAPTCHA '
+                  'y no pulsa botones que envían, pagan o borran.'),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.icon(
+                  onPressed: _navegador?['ventana_abierta'] == true ? null : _iniciarSesionGoogle,
+                  icon: const Icon(Icons.login),
+                  label: Text(_navegador?['ventana_abierta'] == true
+                      ? 'Ventana abierta en tu PC…'
+                      : (_navegador?['google'] == true
+                          ? 'Volver a iniciar sesión en Google (en tu PC)'
+                          : 'Iniciar sesión en Google (se abre en tu PC)')),
+                ),
+              ),
+            ),
+          ]),
+        ),
+        const SizedBox(height: 12),
+      ],
       if (conectado) ...[
         Text('Cuentas de Google', style: titulo),
         GoogleTarjeta(_c),

@@ -82,6 +82,10 @@ class Estado:
         self.telefono.al_quitar = self.proactivo.triaje.reaccion_chat  # abres o descartas: aprende que sigues
         self.asistente.whatsapp = self.whatsapp
         self.herramientas.whatsapp = self.whatsapp  # el modelo tambien puede leer chats por su cuenta
+        from .herramientas import _privada
+        from .navegador import Navegador
+        self.navegador = Navegador(self.whatsapp, _privada)  # paginas y Google Keep con las sesiones del usuario
+        self.herramientas.navegador = self.navegador
         self.whatsapp.dia.verificar = self.proactivo.verificar_grupos  # datos de tus grupos: comprobados en internet
         self.finanzas = Finanzas(cfg)  # tus bancos por Plaid (solo lectura; llaves y accesos solo en esta PC)
         self.herramientas.finanzas = self.finanzas
@@ -478,6 +482,24 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         except OSError as e:
             raise HTTPException(500, "No se pudo guardar el límite local") from e
         return uso_modelos.estado(p["url"], p["modelo"])
+
+    # ------------------------------------------------------------------ navegador de Halo
+    @app.get("/navegador/estado")
+    async def navegador_estado():
+        n = estado.navegador
+        return {"google": await n.google_conectado(), "ventana_abierta": n.sesion_en_curso,
+                "ultimo_inicio": n.ultimo_inicio}
+
+    @app.post("/navegador/iniciar-sesion")
+    async def navegador_iniciar_sesion():
+        """Abre en la PC una ventana del navegador de Halo en la pagina de Google: el usuario inicia sesion el mismo
+        (Halo no ve la contrasena). Se cierra sola al terminar o a los 10 minutos."""
+        n = estado.navegador
+        if n.sesion_en_curso:
+            return {"ok": True, "mensaje": "Ya hay una ventana abierta en tu PC."}
+        asyncio.get_running_loop().create_task(n.iniciar_sesion())
+        return {"ok": True, "mensaje": "Se abrió una ventana en tu PC: entra ahí con tu cuenta de Google. "
+                                      "Se cierra sola al terminar (o en 10 minutos)."}
 
     @app.get("/modelos/orden")
     async def modelos_orden():

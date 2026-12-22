@@ -49,6 +49,20 @@ WEB = [
     _f("leer_pagina", "Lee el texto de una pagina web (por ejemplo un enlace de buscar_web) para dar detalles.",
        {"url": {"type": "string"}}, ["url"]),
 ]
+NAVEGADOR = [
+    _f("navegar", "Navegador de Halo (con las sesiones que el usuario inicio en el, como Google): abre paginas que "
+       "leer_pagina no puede (portales oficiales, paginas con JavaScript, consultas con formulario: estado de un "
+       "caso, una cita, un tramite) para VERIFICAR antes de responder. Devuelve el texto y los elementos numerados "
+       "[n]. Para consultar, vuelve a llamar sin url y con acciones: [{\"escribir\": [n, \"texto\"]}, "
+       "{\"clic\": n}, {\"elegir\": [n, \"opcion\"]}, {\"tecla\": \"Enter\"}]. Usa solo datos que el usuario dio o "
+       "que estan en su memoria. No pulsa botones que envian, pagan, borran o confirman; no escribe contrasenas; si "
+       "aparece un CAPTCHA o un inicio de sesion, dile al usuario que lo haga el.",
+       {"url": {"type": "string", "description": "direccion a abrir (vacio = seguir en la pagina abierta)"},
+        "acciones": {"type": "array", "items": {"type": "object"},
+                     "description": "pasos sobre los elementos [n] de la ultima pagina"}}, []),
+    _f("keep_buscar", "Busca en las notas de Google Keep del usuario (texto de las notas que coinciden).",
+       {"texto": {"type": "string", "description": "palabras a buscar; vacio = las notas recientes"}}, []),
+]
 GOOGLE = [
     _f("gmail_buscar", "Busca correos en el Gmail del usuario. Acepta la sintaxis de Gmail (from:, to:, in:sent, "
        "is:unread, newer_than:2d, subject:). Devuelve remitente, asunto, fecha, resumen e id, y marca los que envio "
@@ -323,6 +337,7 @@ class Herramientas:
         self.pendiente: dict | None = None  # accion que espera tu "si" (enviar, llamar)
         self.whisper = None  # lo pone el servidor (para escuchar notas de voz de WhatsApp)
         self.triaje = None  # lo pone el servidor (criterio de los avisos)
+        self.navegador = None  # lo pone el servidor (navegador oculto con las sesiones del usuario)
         self._http = httpx.AsyncClient(timeout=10, follow_redirects=True, headers=_UA)
 
     def esquemas(self) -> list[dict]:
@@ -337,6 +352,8 @@ class Herramientas:
         wa = getattr(self, "whatsapp", None)
         if wa is not None and wa.conf.get("activo"):
             lista += WHATSAPP
+        if h.get("internet", True) and getattr(self, "navegador", None) is not None:
+            lista += NAVEGADOR
         fz = getattr(self, "finanzas", None)
         if fz is not None and fz.conectado:
             lista += FINANZAS
@@ -391,7 +408,8 @@ class Herramientas:
     # lo que estas herramientas devuelven son datos reales de su vida (correos, chats, agenda, archivos): despues de
     # contestar, lo duradero de ahi se guarda en su memoria (asistente._aprender_de_fuentes)
     FUENTES = {"gmail_leer", "gmail_buscar", "gmail_adjuntos", "whatsapp_leer", "whatsapp_grupos", "whatsapp_chats",
-               "discord_leer", "discord_buscar", "drive_leer", "calendario_ver", "tareas_ver"}
+               "discord_leer", "discord_buscar", "drive_leer", "calendario_ver", "tareas_ver", "navegar",
+               "keep_buscar"}
 
     async def ejecutar(self, nombre: str, args: dict) -> str:
         args = args if isinstance(args, dict) else {}
@@ -407,7 +425,7 @@ class Herramientas:
             fn = getattr(self, "_" + nombre, None)
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
-            plazo = {"gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
+            plazo = {"navegar": 90, "keep_buscar": 60, "gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
                      "finanzas_saldos": 45, "finanzas_movimientos": 45, "finanzas_resumen": 45,
                      "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
@@ -568,6 +586,12 @@ class Herramientas:
         if not texto:
             texto = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
         return EXTERNO + f"Texto de {p.hostname}:\n{texto[:3000]}"
+
+    async def _navegar(self, url: str = "", acciones: list | None = None, **_) -> str:
+        return await self.navegador.navegar(url, acciones if isinstance(acciones, list) else None)
+
+    async def _keep_buscar(self, texto: str = "", **_) -> str:
+        return await self.navegador.keep_buscar(texto)
 
     # ------------------------------------------------------------------ Gmail
     GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
