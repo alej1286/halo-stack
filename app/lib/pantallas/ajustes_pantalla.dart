@@ -718,8 +718,24 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         'Necesita saldo positivo y comparte lo que envíes con OpenAI. Pasando la cuota cobra: Halo se detiene en tu '
             'tope diario, sin herramientas y sin tus datos personales.'
       ],
+      'cloudflare_gratis': [
+        'Confirmé que mi cuenta de Cloudflare está en el plan Workers Free',
+        'En el plan Free, al pasar las 10.000 neuronas del día da error y no cobra. En Workers Paid sí cobraría.'
+      ],
+    };
+    const ayuda = {
+      'openrouter_gratis': 'Crea la clave en openrouter.ai (Keys), sin tarjeta. Halo solo usa sus modelos ":free" '
+          '(\$0): 20 por minuto y 50 al día; 1000 al día si alguna vez compras 10 créditos. No recibe tus datos personales.',
+      'zai_gratis': 'Crea la clave en z.ai (API Keys). Halo solo usa los modelos GLM Flash, que cuestan \$0 '
+          '(uno a la vez). No recibe tus datos personales.',
+      'cloudflare_gratis': 'En dash.cloudflare.com: copia el Account ID (32 letras y números) y crea un token de API '
+          'con permiso "Workers AI". 10.000 neuronas al día (unos cientos de preguntas con GLM-4.7-Flash); se renueva a '
+          'las 00:00 UTC (7 pm en Miami en invierno). Cloudflare no entrena con lo que recibe.',
+      'mistral_gratis': 'Mistral quitó la API gratis: en su modo Free toda pregunta da error 402. Solo sirve si pagas '
+          'un plan con API.',
     };
     final esGratis = gratis.containsKey(nombre);
+    final cuentaCf = TextEditingController(text: (p['cuenta_id'] ?? '').toString());
     var sinFacturacion = p['confirmo_gratis'] == true;
     final tope = TextEditingController(text: (p['tope_tokens_dia'] ?? '').toString());
 
@@ -754,6 +770,11 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
           title: Text((p['nombre'] ?? nombre).toString()),
           content: SingleChildScrollView(
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (ayuda[nombre] != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(ayuda[nombre]!, style: Theme.of(ctx).textTheme.bodySmall),
+                ),
               if (necesitaClave)
                 TextField(
                   controller: clave,
@@ -763,6 +784,11 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                     labelText: 'API key',
                     helperText: p['tiene_api_key'] == true ? 'Guardada (termina en ${p['api_key_final']})' : 'Se guarda solo en tu PC',
                   ),
+                ),
+              if (nombre == 'cloudflare_gratis')
+                TextField(
+                  controller: cuentaCf,
+                  decoration: const InputDecoration(labelText: 'Account ID de Cloudflare'),
                 ),
               if (p['cuenta_detectada'] is Map)
                 ListTile(
@@ -857,6 +883,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                     if (!(automatizable && auto)) 'modelo': modelo,
                     if (automatizable) 'modelo_auto': auto,
                     if (esGratis) 'confirmo_gratis': sinFacturacion,
+                    if (nombre == 'cloudflare_gratis' && cuentaCf.text.trim().isNotEmpty)
+                      'cuenta_id': cuentaCf.text.trim(),
                     if (nombre == 'openai_gratis' && int.tryParse(tope.text.trim()) != null)
                       'tope_tokens_dia': int.parse(tope.text.trim()),
                   });

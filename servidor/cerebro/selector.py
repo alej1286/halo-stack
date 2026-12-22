@@ -16,7 +16,7 @@ import unicodedata
 
 from .herramientas import (NECESITA_EXPEDIENTE, NECESITA_FINANZAS, NECESITA_GOOGLE, PIDE_SU_DIA,
                            PREGUNTA_POR_ALGUIEN)
-from .config import ENTRENAN_CON_DATOS, GRATIS
+from .config import ENTRENAN_CON_DATOS, RESPALDOS_GRATIS
 from .herramientas import NECESITA_INTERNET, NECESITA_TELEFONO
 
 
@@ -103,7 +103,7 @@ def alternativas(tipo: str, activos: dict, origen: str = "telefono", local: str 
     # respaldos gratis (si los confirmaste): antes del modelo local, despues de los de siempre. Los que entrenan
     # con lo que reciben no se usan con tus datos (tu vida, tus cuentas, tus fotos, resumenes de tus chats, ni el
     # trabajo de fondo con tus documentos y correos)
-    extra = [n for n in GRATIS if n in activos and n not in salida and n != sin
+    extra = [n for n in RESPALDOS_GRATIS if n in activos and n not in salida and n != sin
              and not (n in ENTRENAN_CON_DATOS and (tipo in PRIVADOS or origen == "fondo"))]
     if extra:
         i = next((k for k, n in enumerate(salida) if activos[n].get("tipo") == "ollama"), len(salida))

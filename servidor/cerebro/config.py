@@ -43,7 +43,7 @@ CARACTER = """Tu forma de ser (es la misma con cualquier modelo que te toque res
 - No inventes su situacion: no supongas donde esta ni que esta haciendo (por ejemplo "en la oficina") si el no lo dijo hoy.
 - Nunca envias, compras, borras ni publicas nada sin que el diga que si: eso es lo unico que siempre le preguntas antes."""
 
-VERSION_CONFIG = 11
+VERSION_CONFIG = 12
 
 # El mejor modelo gratis de Google segun ai.google.dev/gemini-api/docs/pricing (diciembre 2026)
 GEMINI_FLASH = "gemini-3.5-flash"
@@ -76,9 +76,16 @@ Lo que no sepas y necesites para continuar o responder, buscalo en internet ante
 Fuentes validas: los resultados de internet que recibes (cita el sitio), lo que sabes del usuario (di "segun lo que me contaste") y sus cuentas de Google."""
 
 # perfiles que solo cuestan $0 si tu cuenta cumple una condicion que Halo no puede revisar (la confirmas tu)
-GRATIS = ("gemini_gratis", "mistral_gratis", "openai_gratis")
+GRATIS = ("gemini_gratis", "mistral_gratis", "openai_gratis", "cloudflare_gratis")
 # sus planes gratis usan lo que les mandas para entrenar: nunca reciben preguntas de tu vida, tus cuentas ni fotos
-ENTRENAN_CON_DATOS = ("mistral_gratis", "openai_gratis")
+# OpenRouter gratis: cada modelo :free lo sirve otro proveedor, que puede guardar lo que recibe; Z.ai dice que no
+# entrena con la API, pero por precaucion tampoco recibe tu vida
+ENTRENAN_CON_DATOS = ("mistral_gratis", "openai_gratis", "openrouter_gratis", "zai_gratis")
+# gratis por como funcionan (Halo solo usa sus modelos de $0): no hace falta confirmar nada
+SIN_COSTO = ("openrouter_gratis", "zai_gratis")
+# todos los de respaldo gratis, en el orden en que se prueban
+RESPALDOS_GRATIS = ("gemini_gratis", "openrouter_gratis", "cloudflare_gratis", "zai_gratis", "openai_gratis",
+                    "mistral_gratis")
 
 DEFAULTS: dict = {
     "version": VERSION_CONFIG,
@@ -115,14 +122,30 @@ DEFAULTS: dict = {
                           "api_key": "", "modelo": "gemini-3.5-flash-lite",
                           "nombre": "Gemini gratis (proyecto sin facturacion)", "usa_herramientas": True,
                           "confirmo_gratis": False},
-        "mistral_gratis": {"modelo_auto": True, "tipo": "openai", "url": "https://api.mistral.ai/v1", "api_key": "",
-                           "modelo": "mistral-small-latest", "nombre": "Mistral gratis (plan Experiment)",
+        "mistral_gratis": {"modelo_auto": True, "activado": False, "tipo": "openai", "url": "https://api.mistral.ai/v1", "api_key": "",
+                           "modelo": "mistral-small-latest", "nombre": "Mistral (ya no tiene API gratis)",
                            "usa_herramientas": True, "confirmo_gratis": False},
         # los tokens diarios gratis de OpenAI no cubren herramientas: sin herramientas, y con tope diario propio
         # por debajo de la cuota (2.5 M en los niveles 1-2 para el grupo de modelos mini)
         "openai_gratis": {"modelo_auto": True, "tipo": "openai", "url": "https://api.openai.com/v1", "api_key": "",
                           "modelo": "gpt-5.4-mini-2026-03-17", "nombre": "OpenAI gratis (tokens diarios)",
                           "usa_herramientas": False, "tope_tokens_dia": 2000000, "confirmo_gratis": False},
+        # OpenRouter: solo sus modelos que terminan en ":free" ($0). 20 por minuto y 50 al dia (1000 al dia si
+        # alguna vez compraste 10 creditos). openrouter.ai/docs/api-reference/limits
+        "openrouter_gratis": {"modelo_auto": True, "tipo": "openai", "url": "https://openrouter.ai/api/v1",
+                              "api_key": "", "modelo": "", "nombre": "OpenRouter gratis (modelos :free)",
+                              "usa_herramientas": True},
+        # Z.ai: los GLM "Flash" cuestan $0 (docs.z.ai, precios); uno a la vez
+        "zai_gratis": {"modelo_auto": True, "tipo": "openai", "url": "https://api.z.ai/api/paas/v4", "api_key": "",
+                       "modelo": "glm-4.7-flash", "nombre": "Z.ai GLM gratis (modelos Flash)",
+                       "usa_herramientas": True},
+        # Cloudflare Workers AI: 10.000 neuronas al dia en el plan Workers Free; al pasarlas falla, no cobra
+        # (developers.cloudflare.com/workers-ai/platform/pricing). No entrena con lo que recibe. Pide el ID de la cuenta
+        "cloudflare_gratis": {"modelo_auto": True, "tipo": "openai",
+                              "url": "https://api.cloudflare.com/client/v4/accounts/{cuenta}/ai/v1", "api_key": "",
+                              "cuenta_id": "", "modelo": "@cf/zai-org/glm-4.7-flash",
+                              "nombre": "Cloudflare Workers AI gratis (10.000 neuronas al dia)",
+                              "usa_herramientas": True, "confirmo_gratis": False},
         # Gemini gratis (Google AI Studio). Una sola API key sirve para los dos.
         "gemini": {"modelo_auto": True, "tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
                    "api_key": "", "modelo": GEMINI_MEJOR, "nombre": "Google Gemini (gratis, el mas capaz)",
@@ -225,6 +248,13 @@ class Config:
             for nombre in ("local", "rapido"):
                 self.datos["proveedores"][nombre]["contexto"] = 4096
             self.datos["proveedores"]["local"]["nombre"] = DEFAULTS["proveedores"]["local"]["nombre"]
+        if desde < 12:
+            # v12: Mistral quito el plan gratis de la API (en modo Free contesta 402): se apaga, se puede volver a
+            # encender si pagas un plan
+            mi = self.datos["proveedores"].get("mistral_gratis")
+            if mi is not None:
+                mi["activado"] = False
+                mi["nombre"] = "Mistral (ya no tiene API gratis)"
         if desde < 11:
             # v11: los modelos gratis los elige Halo solo (el mejor comprobado de cada servicio); se puede cambiar
             # a mano en Ajustes
@@ -321,6 +351,8 @@ class Config:
                 continue
             if p["tipo"] == "openai" and not p.get("modelo"):
                 continue
+            if "{cuenta}" in (p.get("url") or ""):
+                continue  # Cloudflare sin el ID de la cuenta
             if p.get("motor") == "llamacpp":
                 from . import local_moe
 

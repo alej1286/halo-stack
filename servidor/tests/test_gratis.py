@@ -11,6 +11,7 @@ def _activos(cfg):
 
 def test_gratis_solo_con_confirmacion(tmp_path):
     cfg = Config(tmp_path / "config.toml")
+    cfg["proveedores"]["mistral_gratis"]["activado"] = True  # apagado de fabrica (ya no tiene API gratis)
     for n in ("mistral_gratis", "openai_gratis", "gemini_gratis"):
         cfg["proveedores"][n]["api_key"] = "clave"
     assert not {"mistral_gratis", "openai_gratis", "gemini_gratis"} & set(_activos(cfg))
@@ -22,6 +23,7 @@ def test_gratis_solo_con_confirmacion(tmp_path):
 
 def test_gratis_que_entrenan_no_ven_tus_datos(tmp_path):
     cfg = Config(tmp_path / "config.toml")
+    cfg["proveedores"]["mistral_gratis"]["activado"] = True
     for n in ("mistral_gratis", "openai_gratis", "gemini_gratis", "groq"):
         cfg["proveedores"][n].update(api_key="clave", confirmo_gratis=True)
     act = _activos(cfg)
