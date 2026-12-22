@@ -43,7 +43,7 @@ CARACTER = """Tu forma de ser (es la misma con cualquier modelo que te toque res
 - No inventes su situacion: no supongas donde esta ni que esta haciendo (por ejemplo "en la oficina") si el no lo dijo hoy.
 - Nunca envias, compras, borras ni publicas nada sin que el diga que si: eso es lo unico que siempre le preguntas antes."""
 
-VERSION_CONFIG = 10
+VERSION_CONFIG = 11
 
 # El mejor modelo gratis de Google segun ai.google.dev/gemini-api/docs/pricing (diciembre 2026)
 GEMINI_FLASH = "gemini-3.5-flash"
@@ -111,32 +111,32 @@ DEFAULTS: dict = {
                    "nombre": "OpenAI"},
         # perfiles gratis: solo se usan si confirmas en Ajustes que tu cuenta cumple la condicion (ver GRATIS);
         # son respaldo cuando los demas fallan o se quedan sin cuota
-        "gemini_gratis": {"tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "gemini_gratis": {"modelo_auto": True, "tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
                           "api_key": "", "modelo": "gemini-3.5-flash-lite",
                           "nombre": "Gemini gratis (proyecto sin facturacion)", "usa_herramientas": True,
                           "confirmo_gratis": False},
-        "mistral_gratis": {"tipo": "openai", "url": "https://api.mistral.ai/v1", "api_key": "",
+        "mistral_gratis": {"modelo_auto": True, "tipo": "openai", "url": "https://api.mistral.ai/v1", "api_key": "",
                            "modelo": "mistral-small-latest", "nombre": "Mistral gratis (plan Experiment)",
                            "usa_herramientas": True, "confirmo_gratis": False},
         # los tokens diarios gratis de OpenAI no cubren herramientas: sin herramientas, y con tope diario propio
         # por debajo de la cuota (2.5 M en los niveles 1-2 para el grupo de modelos mini)
-        "openai_gratis": {"tipo": "openai", "url": "https://api.openai.com/v1", "api_key": "",
+        "openai_gratis": {"modelo_auto": True, "tipo": "openai", "url": "https://api.openai.com/v1", "api_key": "",
                           "modelo": "gpt-5.4-mini-2026-03-17", "nombre": "OpenAI gratis (tokens diarios)",
                           "usa_herramientas": False, "tope_tokens_dia": 2000000, "confirmo_gratis": False},
         # Gemini gratis (Google AI Studio). Una sola API key sirve para los dos.
-        "gemini": {"tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
-                   "api_key": "", "modelo": GEMINI_MEJOR, "nombre": "Google Gemini 4 Hydrogen (gratis)",
+        "gemini": {"modelo_auto": True, "tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                   "api_key": "", "modelo": GEMINI_MEJOR, "nombre": "Google Gemini (gratis, el mas capaz)",
                    "usa_herramientas": True, "razonamiento": "low"},
-        "gemini_rapido": {"tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "gemini_rapido": {"modelo_auto": True, "tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
                           "api_key": "", "clave_de": "gemini", "modelo": GEMINI_RAPIDO,
-                          "nombre": "Google Gemini 3.8 Flash (gratis, rapido)", "usa_herramientas": True,
+                          "nombre": "Google Gemini rapido (gratis)", "usa_herramientas": True,
                           "razonamiento": "low"},
-        "gemini_pro": {"tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "gemini_pro": {"modelo_auto": True, "tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
                        "api_key": "", "clave_de": "gemini", "modelo": GEMINI_MEJOR,
-                       "nombre": "Google Gemini 4 Hydrogen pensando a fondo (gratis, mas lento)",
+                       "nombre": "Google Gemini pensando a fondo (gratis, mas lento)",
                        "usa_herramientas": True, "razonamiento": "high"},
-        "groq": {"tipo": "openai", "url": "https://api.groq.com/openai/v1", "api_key": "", "modelo": GROQ_MEJOR,
-                 "nombre": "Groq GPT-OSS 120B (gratis, muy rapido)", "usa_herramientas": True,
+        "groq": {"modelo_auto": True, "tipo": "openai", "url": "https://api.groq.com/openai/v1", "api_key": "", "modelo": GROQ_MEJOR,
+                 "nombre": "Groq (gratis, muy rapido)", "usa_herramientas": True,
                  "razonamiento": "low"},
         "openrouter": {"tipo": "openai", "url": "https://openrouter.ai/api/v1", "api_key": "", "modelo": "",
                        "nombre": "OpenRouter"},
@@ -225,6 +225,16 @@ class Config:
             for nombre in ("local", "rapido"):
                 self.datos["proveedores"][nombre]["contexto"] = 4096
             self.datos["proveedores"]["local"]["nombre"] = DEFAULTS["proveedores"]["local"]["nombre"]
+        if desde < 11:
+            # v11: los modelos gratis los elige Halo solo (el mejor comprobado de cada servicio); se puede cambiar
+            # a mano en Ajustes
+            for nombre in ("gemini", "gemini_rapido", "gemini_pro", "gemini_gratis", "groq", "mistral_gratis",
+                           "openai_gratis"):
+                if nombre in self.datos["proveedores"]:
+                    self.datos["proveedores"][nombre].setdefault("modelo_auto", True)
+                    if nombre in ("gemini", "gemini_rapido", "gemini_pro", "groq"):
+                        # el nombre ya no dice el modelo (cambia solo): el modelo se ve aparte
+                        self.datos["proveedores"][nombre]["nombre"] = DEFAULTS["proveedores"][nombre]["nombre"]
         if desde < 9:
             # v9: voz latina natural (Microsoft); la de Kokoro queda de respaldo
             v = self.datos.setdefault("voz", {})

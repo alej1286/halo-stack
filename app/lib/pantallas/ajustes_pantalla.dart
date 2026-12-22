@@ -50,6 +50,32 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
   }
 
   Map<String, dynamic>? _usoModelos;
+  // orden en que Halo usa los modelos para una pregunta normal (si uno se agota o no contesta, pasa al siguiente)
+  List<Map<String, dynamic>> _orden = [];
+
+  int? _posicion(String id) {
+    final i = _orden.indexWhere((x) => x['id'] == id);
+    return i < 0 ? null : i + 1;
+  }
+
+  static const _estados = {
+    'comprobado': 'comprobado gratis',
+    'en_lista_gratis': 'en la lista gratis de OpenAI',
+    'sin_cupo_gratis': 'sin cupo gratis',
+    'agotado_hoy': 'agotado hoy',
+    'retirado': 'retirado',
+    'contesto_mal': 'contestó mal la prueba',
+    'fallo': 'no contestó',
+  };
+
+  String _lineaModelo(Map p) {
+    final modelo = (p['modelo'] ?? '').toString();
+    final rec = (p['modelo_recomendado'] ?? '').toString();
+    if (p['modelo_auto'] == false) {
+      return 'Elegido por ti: $modelo${rec.isNotEmpty && rec != modelo ? ' · Halo recomienda $rec' : ''}';
+    }
+    return rec.isNotEmpty ? 'Automático: $modelo (el mejor gratis comprobado)' : 'Automático: $modelo (revisando modelos…)';
+  }
   Timer? _relojUso;
   bool _leyendoUso = false;
 
@@ -59,6 +85,10 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     try {
       final r = await _c.get('/uso-modelos');
       if (mounted && r is Map) setState(() => _usoModelos = Map<String, dynamic>.from(r));
+      final o = await _c.get('/modelos/orden');
+      if (mounted && o is Map && o['general'] is List) {
+        setState(() => _orden = [for (final x in o['general'] as List) Map<String, dynamic>.from(x as Map)]);
+      }
     } catch (_) {
       // Se conserva la última lectura disponible.
     } finally {
@@ -666,6 +696,10 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     final clave = TextEditingController();
     String modelo = (p['modelo'] ?? '').toString();
     List<String> modelos = [];
+    var auto = p['modelo_auto'] != false;
+    Map<String, String> estadoDe = {};
+    String recomendado = (p['modelo_recomendado'] ?? '').toString();
+    final automatizable = p.containsKey('modelo_auto');
     String? errorModelos;
     final necesitaClave = p['tipo'] == 'openai' || p['tipo'] == 'anthropic';
     // perfiles gratis: solo se usan si confirmas que tu cuenta cumple la condicion (Halo no la puede revisar)
@@ -692,7 +726,19 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     Future<void> cargarModelos(StateSetter set) async {
       try {
         final r = await _c.get('/modelos/$nombre');
-        set(() => modelos = List<String>.from(r['modelos'] as List));
+        set(() {
+          modelos = List<String>.from(r['modelos'] as List);
+          for (final d in (r['detalle'] as List? ?? [])) {
+            final m = Map<String, dynamic>.from(d as Map);
+            estadoDe[m['id'].toString()] = _estados[m['estado']] ?? (m['estado'] ?? '').toString();
+          }
+          if ((r['recomendado'] ?? '').toString().isNotEmpty) recomendado = r['recomendado'].toString();
+          // la lista trae nombres con y sin "models/": que el elegido coincida
+          if (!modelos.contains(modelo) && modelos.contains('models/$modelo')) modelo = 'models/$modelo';
+          if (!modelos.contains(modelo) && modelo.startsWith('models/') && modelos.contains(modelo.substring(7))) {
+            modelo = modelo.substring(7);
+          }
+        });
       } catch (e) {
         set(() => errorModelos = 'Guarda la API key primero para ver los modelos');
       }
@@ -748,14 +794,36 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                   ),
                 ),
               const SizedBox(height: 12),
-              if (modelos.isNotEmpty)
+              if (automatizable)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Elegir el mejor modelo solo (recomendado)'),
+                  subtitle: Text(recomendado.isNotEmpty
+                      ? 'Halo recomienda: $recomendado. Revisa los modelos nuevos cada 12 horas.'
+                      : 'Halo busca los modelos de este servicio y elige el mejor gratis.'),
+                  value: auto,
+                  onChanged: (v) => set(() => auto = v),
+                ),
+              if (modelos.isNotEmpty && !(automatizable && auto))
                 DropdownButtonFormField<String>(
                   isExpanded: true,
                   value: modelos.contains(modelo) ? modelo : null,
-                  decoration: const InputDecoration(labelText: 'Modelo'),
-                  items: [for (final m in modelos) DropdownMenuItem(value: m, child: Text(m.isEmpty ? '(por defecto)' : m, overflow: TextOverflow.ellipsis))],
+                  decoration: const InputDecoration(labelText: 'Modelo (elegido por ti)'),
+                  items: [
+                    for (final m in modelos)
+                      DropdownMenuItem(
+                          value: m,
+                          child: Text(
+                              m.isEmpty
+                                  ? '(por defecto)'
+                                  : '$m${m == recomendado || m == 'models/$recomendado' ? ' · recomendado' : ''}'
+                                      '${estadoDe[m.replaceFirst('models/', '')] != null ? ' · ${estadoDe[m.replaceFirst('models/', '')]}' : ''}',
+                              overflow: TextOverflow.ellipsis))
+                  ],
                   onChanged: (v) => set(() => modelo = v ?? ''),
                 )
+              else if (automatizable && auto)
+                const SizedBox.shrink()
               else
                 TextFormField(
                   initialValue: modelo,
@@ -786,7 +854,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                 try {
                   final r = await _c.put('/config/proveedor/$nombre', {
                     if (clave.text.trim().isNotEmpty) 'api_key': clave.text.trim(),
-                    'modelo': modelo,
+                    if (!(automatizable && auto)) 'modelo': modelo,
+                    if (automatizable) 'modelo_auto': auto,
                     if (esGratis) 'confirmo_gratis': sinFacturacion,
                     if (nombre == 'openai_gratis' && int.tryParse(tope.text.trim()) != null)
                       'tope_tokens_dia': int.parse(tope.text.trim()),
@@ -1031,7 +1100,30 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                 }
               },
             ),
-            for (final e in _c.proveedores.entries)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: Text('Orden de uso: el 1 contesta primero. Si se agota o no contesta, pasa solo al siguiente. '
+                  'Halo busca cada 12 horas los modelos nuevos de cada servicio y elige el mejor gratis.',
+                  style: Theme.of(context).textTheme.bodySmall),
+            ),
+            ListTile(
+              leading: const Icon(Icons.auto_awesome),
+              title: const Text('Buscar modelos nuevos ahora'),
+              subtitle: const Text('Prueba los más recientes de cada servicio y elige el mejor gratis.'),
+              onTap: () async {
+                _aviso('Buscando y probando modelos (hasta 2 minutos)...');
+                try {
+                  final r = await _c.post('/modelos/actualizar', {}, espera: const Duration(seconds: 180));
+                  _c.actualizarProveedores(Map<String, dynamic>.from(r as Map));
+                  await _leerUso();
+                  _aviso('Modelos revisados.');
+                } catch (e) {
+                  _aviso('No se pudo revisar: $e');
+                }
+              },
+            ),
+            for (final e in (_c.proveedores.entries.toList()
+                  ..sort((a, b) => (_posicion(a.key) ?? 999).compareTo(_posicion(b.key) ?? 999))))
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: _cajaModelo(
@@ -1043,10 +1135,12 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                   groupValue: _c.principal,
                   onChanged: (e.value as Map)['listo'] == true ? (v) => _principal(v!) : null,
                 ),
-                title: Text(((e.value as Map)['nombre'] ?? e.key).toString(),
+                title: Text('${_posicion(e.key) != null ? '${_posicion(e.key)}. ' : ''}${((e.value as Map)['nombre'] ?? e.key)}',
                     style: const TextStyle(fontWeight: FontWeight.bold)),
                 subtitle: Text(((e.value as Map)['listo'] == true
-                        ? 'Listo · ${((e.value as Map)['modelo'] ?? '').toString().isEmpty ? 'modelo por defecto' : (e.value as Map)['modelo']}'
+                        ? ((e.value as Map).containsKey('modelo_auto')
+                            ? 'Listo · ${_lineaModelo(e.value as Map)}'
+                            : 'Listo · ${((e.value as Map)['modelo'] ?? '').toString().isEmpty ? 'modelo por defecto' : (e.value as Map)['modelo']}')
                         : ((e.value as Map)['tipo'] == 'claude_code' ? 'Instala Claude Code en la PC' : 'Falta API key o modelo')) +
                     (() {
                       final d = (e.value as Map)['cuenta_detectada'];

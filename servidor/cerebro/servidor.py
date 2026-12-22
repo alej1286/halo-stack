@@ -24,7 +24,7 @@ from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketD
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import asistente as asistente_mod
-from . import cuentas, documentos, mantenimiento, proveedores, uso_modelos, version_app
+from . import catalogo, cuentas, documentos, mantenimiento, proveedores, uso_modelos, version_app
 from .asistente import Asistente
 from .guardian import Guardian
 from . import local_moe
@@ -241,6 +241,19 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                         log.warning("[cuentas] no pude revisar las cuentas: %s", e)
                     await asyncio.sleep(12 * 3600)
 
+            async def _revisar_catalogo():
+                await asyncio.sleep(90)  # despues del arranque, sin estorbar
+                while True:
+                    try:
+                        r = await catalogo.actualizar(cfg)
+                        if r:
+                            log.info("[catalogo] modelos revisados: %s", {k: v.get("modelo") or v.get("error")
+                                                                         for k, v in r.items()})
+                            await estado.avisar("config", **cfg.publico())
+                    except Exception as e:
+                        log.warning("[catalogo] no pude revisar los modelos: %s", e)
+                    await asyncio.sleep(catalogo.CADA)
+
             tareas = [asyncio.create_task(calentar()),
                       asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente)),
                       asyncio.create_task(estado.proactivo.programar()),
@@ -251,6 +264,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(_vigilar_trabas()),
                       asyncio.create_task(local_moe.vigilar(estado.asistente)),  # modelo local grande: arranca y se cuida solo
                       asyncio.create_task(_revisar_cuentas()),
+                      asyncio.create_task(_revisar_catalogo()),  # el mejor modelo gratis de cada servicio
                       asyncio.create_task(_correcciones())]  # de que cuenta es cada clave (solo lee)
             if estado.whatsapp.conf["activo"] or estado.discord.configurado:
                 # tu WhatsApp y/o tu Discord vinculados: el navegador propio arranca solo
@@ -346,6 +360,19 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 if type(v) is not int or not 10000 <= v <= 10000000:
                     raise HTTPException(400, "El tope debe ser un entero entre 10000 y 10000000")
                 provs[nombre]["tope_tokens_dia"] = v
+        if "modelo_auto" in datos and type(datos["modelo_auto"]) is not bool:
+            raise HTTPException(400, "modelo_auto debe ser verdadero o falso")
+        recomendado = provs[nombre].get("modelo_recomendado") or ""
+        if datos.get("modelo_auto") is True:
+            datos.pop("modelo", None)  # automatico: manda el que eligio Halo
+            provs[nombre]["modelo_auto"] = True
+            if recomendado:
+                provs[nombre]["modelo"] = recomendado
+        elif "modelo" in datos and nombre in catalogo.PERFILES and str(datos["modelo"] or "") != (
+                provs[nombre].get("modelo") or ""):
+            provs[nombre]["modelo_auto"] = False  # lo elegiste tu: se respeta hasta que vuelvas a automatico
+        elif datos.get("modelo_auto") is False:
+            provs[nombre]["modelo_auto"] = False
         for k in ("api_key", "modelo", "activado", "url"):
             if k in datos:
                 provs[nombre][k] = datos[k]
@@ -356,6 +383,10 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 and cfg["proveedores"].get(m.get("principal"), {}).get("tipo") == "ollama"):
             m["principal"] = "gemini"
         cfg.guardar()
+        if ("api_key" in datos or "url" in datos or datos.get("modelo_auto") is True) and nombre in catalogo.PERFILES:
+            # clave nueva o vuelve a automatico: se buscan sus modelos y se elige el mejor gratis (de fondo)
+            hermanos = {n for n, q in provs.items() if n == nombre or q.get("clave_de") == nombre}
+            asyncio.get_running_loop().create_task(catalogo.actualizar(cfg, solo=hermanos))
         if "api_key" in datos or "url" in datos:
             # clave nueva: se averigua de que cuenta es (OpenAI y Mistral lo dicen; Google y Groq no)
             try:
@@ -435,15 +466,45 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             raise HTTPException(500, "No se pudo guardar el límite local") from e
         return uso_modelos.estado(p["url"], p["modelo"])
 
+    @app.get("/modelos/orden")
+    async def modelos_orden():
+        """Orden en que se usan los modelos: si uno se agota o no contesta, pasa solo al siguiente."""
+        a = estado.asistente
+        activos = cfg.proveedores_activos()
+        def nombres(tipo):
+            return [{"id": n, "nombre": activos[n].get("nombre", n), "modelo": activos[n].get("modelo") or "",
+                     "en_pausa": proveedores.en_pausa(n)} for n in a._orden_con_cuota(tipo, "telefono") if n in activos]
+        # con _activos_sin_pausa los pausados no salen: se agregan para mostrar el orden completo
+        general = nombres("normal")
+        vistos = {x["id"] for x in general}
+        from .selector import alternativas
+        for n in alternativas("normal", activos, "telefono", cfg["modelo"].get("local_preferido", "local")):
+            if n not in vistos:
+                general.append({"id": n, "nombre": activos[n].get("nombre", n), "modelo": activos[n].get("modelo") or "",
+                                "en_pausa": proveedores.en_pausa(n)})
+        return {"general": general, "tus_datos": nombres("personal"),
+                "nota": "Si uno se agota o no contesta, Halo pasa solo al siguiente."}
+
+    @app.post("/modelos/actualizar")
+    async def modelos_actualizar():
+        """Busca ya los modelos nuevos de cada servicio y vuelve a elegir el mejor gratis (prueba real)."""
+        r = await asyncio.wait_for(catalogo.actualizar(cfg, forzar=True), 170)
+        return {"resumen": r, **cfg.publico()}
+
     @app.get("/modelos/{nombre}")
     async def modelos(nombre: str):
         p = cfg["proveedores"].get(nombre)
         if not p:
             raise HTTPException(404, "proveedor desconocido")
+        info = catalogo.vista(cfg, nombre) if nombre in catalogo.PERFILES else {}
         try:
-            return {"modelos": await proveedores.modelos(p)}
+            lista = await proveedores.modelos({**p, "api_key": p.get("api_key") or cfg["proveedores"].get(
+                p.get("clave_de") or "", {}).get("api_key", "")})
         except Exception as e:
-            raise HTTPException(502, f"no pude listar modelos: {e}")
+            if not info.get("detectados"):
+                raise HTTPException(502, f"no pude listar modelos: {e}")
+            lista = info["detectados"]
+        return {"modelos": lista, **info}
 
     # ------------------------------------------------------------------ varias cuentas Claude Pro
     def _cuentas_claude() -> list[dict]:
