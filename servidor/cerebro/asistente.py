@@ -1665,7 +1665,8 @@ class Asistente:
         g = self.mem.grafo
         await asyncio.to_thread(self.mem.limpiar_etiquetas)
         rep = {"identidades": await asyncio.to_thread(g.reparar_identidades),
-               "verificadas": await asyncio.to_thread(g.verificar_relaciones)}
+               "verificadas": await asyncio.to_thread(g.verificar_relaciones),
+               "a_familia": await asyncio.to_thread(g.redirigir_a_familia)}
         rep |= {"enlazados": await self.enlazar_pendientes(), "unidas": 0, "borradas": 0, "conectadas": 0}
         rep["unidas"] += await asyncio.to_thread(g.unir_nombre_del_usuario)
         rep["dudas"] = await self.resolver_dudas()

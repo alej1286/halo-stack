@@ -3993,3 +3993,21 @@ def test_precisar_relaciones_solo_con_cita_del_recuerdo(entorno, monkeypatch):
         (r["de"], r["tipo"]) for e in g.lista(50) for r in g.ficha(e["id"])["relaciones"]}
     assert ("Teresa Gil", "pediatra_en") in tipos and ("Banco Azul", "relacionado_con") in tipos
     assert not g.relaciones_genericas()  # las dos quedaron revisadas: no se vuelve a preguntar
+
+
+def test_relacion_del_hijo_va_al_hijo(entorno):
+    import asyncio
+    cfg, est, c, _ = entorno
+    m, g = est.mem, est.mem.grafo
+    asyncio.run(m.agregar("El hijo del usuario se llama Pedro Ruiz Lopez.", "usuario", fijo=True))
+    r = asyncio.run(m.agregar("La pediatra del hijo es Marta Gil, de Clinica Mar.", "usuario"))
+    g.recargar()
+    hijo = g._entidad("Pedro Ruiz Lopez", "persona", 1.0)
+    g.guardar(r, {"entidades": [["Marta Gil", "persona"]], "relaciones": [["Marta Gil", "pediatra_de_hijo", "Usuario"]]})
+    g.recargar()
+    assert g.redirigir_a_familia() == 1
+    rels = g.ficha(hijo)["relaciones"]
+    assert any(x["de"] == "Marta Gil" and x["tipo"] == "pediatra_de" for x in rels), rels
+    # y lo que propone un modelo hacia el hijo vale si el recuerdo dice "el hijo"
+    otra = g._entidad("Clinica Mar", "organizacion", 1.0)
+    assert g.conectar_verificada(otra, "atiende_a", hijo, r)

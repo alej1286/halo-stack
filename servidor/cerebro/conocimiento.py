@@ -796,15 +796,48 @@ class Conocimiento:
             f = db.execute("SELECT texto FROM recuerdos WHERE id=?", (recuerdo,)).fetchone()
             if not f:
                 return False
+            por_rol = self._familia_nombrada(f[0])
             for e in (a, b):
-                if e == yo or db.execute("SELECT 1 FROM menciones WHERE recuerdo=? AND entidad=?",
-                                         (recuerdo, e)).fetchone():
+                if e == yo or e in por_rol or db.execute("SELECT 1 FROM menciones WHERE recuerdo=? AND entidad=?",
+                                                         (recuerdo, e)).fetchone():
                     continue
                 n = db.execute("SELECT nombre FROM entidades WHERE id=?", (e,)).fetchone()
                 if not n or not self.nombre_en(n[0], f[0]):
                     return False
                 db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) VALUES (?,?)", (recuerdo, e))
         return self.conectar(a, tipo, b, recuerdo)
+
+    def _familia_nombrada(self, texto: str) -> set[int]:
+        """Familiares que el texto nombra por su rol ("el hijo", "su esposa"): ids de sus entidades."""
+        ident = self.identidades()
+        palabras = set(normalizar(texto).split())
+        out = set()
+        for rol, f in ident["familia"].items():
+            if rol in palabras and (eid := self._nombres.get(f["clave"])):
+                out.add(eid)
+        return out
+
+    def redirigir_a_familia(self) -> int:
+        """'Lourdes pediatra_de_hijo Tu' -> 'Lourdes pediatra_de <el hijo>': si se sabe quien es el hijo y el
+        recuerdo habla del hijo, la relacion va a el (es lo que dice la evidencia)."""
+        ident = self.identidades()
+        yo = self.id_usuario()
+        n = 0
+        with self.mem._lock:
+            db = self.mem.db
+            for rol, f in ident["familia"].items():
+                fid = self._nombres.get(f["clave"])
+                if not fid:
+                    continue
+                for r in db.execute(
+                        "SELECT r.id, r.tipo, x.texto FROM relaciones r JOIN recuerdos x ON x.id=r.recuerdo "
+                        "WHERE r.destino=? AND r.tipo LIKE ?", (yo, f"%{rol}")).fetchall():
+                    if not re.search(rf"_de_(su_)?{rol}$", r["tipo"]) or rol not in set(normalizar(r["texto"]).split()):
+                        continue
+                    nuevo = re.sub(rf"_de_(su_)?{rol}$", "_de", r["tipo"])
+                    n += db.execute("UPDATE OR IGNORE relaciones SET tipo=?, destino=? WHERE id=?",
+                                    (nuevo, fid, r["id"])).rowcount
+        return n
 
     def relaciones_genericas(self, limite: int = 30) -> list[dict]:
         """"relacionado_con" que todavia no se intentaron precisar, con el texto de su recuerdo (la evidencia)."""
