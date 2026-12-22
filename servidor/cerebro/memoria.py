@@ -322,6 +322,56 @@ class Memoria:
         self._tiempos.append((time.perf_counter() - t0) * 1000)
         return [dict(filas[i], similitud=round(sim_de.get(i, 0.0), 3)) for i in mejores if i in filas], hechos
 
+    async def entidades_por_significado(self, consulta: str, k: int = 25) -> list[dict]:
+        """Busqueda semantica en el grafo: los recuerdos mas parecidos por significado (vectores) y las entidades que
+        mencionan, con la similitud del mejor recuerdo de cada una."""
+        m = await self.emb.vectores([consulta.strip()]) if consulta.strip() else None
+        if m is None:
+            return []
+        with self._lock:
+            sims = [(i, s) for i, s in self._similares(m[0], 60) if s >= MINIMO]
+            if not sims:
+                return []
+            mejor: dict[int, float] = {}
+            de_rec = dict(sims)
+            marcas = ",".join("?" * len(de_rec))
+            for f in self.db.execute(f"SELECT m.recuerdo, m.entidad, e.nombre, e.tipo FROM menciones m JOIN entidades e "
+                                     f"ON e.id=m.entidad WHERE m.recuerdo IN ({marcas}) AND e.clave != 'usuario'",
+                                     list(de_rec)):
+                mejor[f["entidad"]] = max(mejor.get(f["entidad"], 0), de_rec[f["recuerdo"]])
+            nombres = {f["id"]: (f["nombre"], f["tipo"]) for f in self.db.execute(
+                f"SELECT id, nombre, tipo FROM entidades WHERE id IN ({','.join('?' * len(mejor))})", list(mejor))} \
+                if mejor else {}
+        return [{"id": e, "nombre": nombres[e][0], "tipo": nombres[e][1], "similitud": round(s, 3)}
+                for e, s in sorted(mejor.items(), key=lambda x: -x[1])[:k] if e in nombres]
+
+    async def sugerencias_enlace(self, recuerdo: int, k: int = 3) -> list[dict]:
+        """Para la bandeja: las entidades mas probables para un recuerdo suelto (las que nombra y las de los
+        recuerdos que mas se le parecen)."""
+        with self._lock:
+            f = self.db.execute("SELECT texto, vec FROM recuerdos WHERE id=?", (recuerdo,)).fetchone()
+        if not f:
+            return []
+        puntos: dict[int, float] = {e: 1.0 for e in self.grafo.en_texto(f["texto"])}
+        m = await self.emb.vectores([f["texto"]])
+        if m is not None:
+            with self._lock:
+                sims = [(i, s) for i, s in self._similares(m[0], 12) if i != recuerdo and s >= MINIMO]
+                if sims:
+                    de = dict(sims)
+                    for x in self.db.execute(f"SELECT recuerdo, entidad FROM menciones WHERE recuerdo IN "
+                                             f"({','.join('?' * len(de))})", list(de)):
+                        puntos[x[1]] = max(puntos.get(x[1], 0), de[x[0]])
+        yo = self.grafo.id_usuario()
+        orden = [e for e in sorted(puntos, key=lambda e: -puntos[e]) if e != yo][:k]
+        if not orden:
+            return []
+        with self._lock:
+            nombres = {x["id"]: (x["nombre"], x["tipo"]) for x in self.db.execute(
+                f"SELECT id, nombre, tipo FROM entidades WHERE id IN ({','.join('?' * len(orden))})", orden)}
+        return [{"id": e, "nombre": nombres[e][0], "tipo": nombres[e][1], "puntos": round(puntos[e], 3)}
+                for e in orden if e in nombres]
+
     def _palabras(self, consulta: str, k: int) -> list[int]:
         # sin palabras de relleno ("del", "los", "que"...): solo las que distinguen
         palabras = [p for p in "".join(c if c.isalnum() else " " for c in consulta).split()

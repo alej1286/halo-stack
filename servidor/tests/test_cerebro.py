@@ -3894,3 +3894,102 @@ def test_cloudflare_con_id_de_cuenta(entorno):
     # un modelo de pago no se puede elegir a mano en los perfiles gratis
     assert c.put("/config/proveedor/openrouter_gratis", headers=h,
                  json={"modelo": "anthropic/claude-x"}).status_code == 400
+
+
+def test_grafo_todo_con_evidencia_y_camino_al_usuario(entorno):
+    """Cada relacion tiene que estar en su recuerdo; todo nodo llega al usuario; lo que no tiene evidencia se va."""
+    import asyncio
+    cfg, est, c, _ = entorno
+    m, g = est.mem, est.mem.grafo
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+
+    async def flujo():
+        r1 = await m.agregar("La pediatra Ana Diaz atiende en Clinica Sol desde el 03/02/2027.", "usuario")
+        r2 = await m.agregar("El usuario pago la factura de Plomeria Sol el 10/12/2026.", "usuario")
+        r3 = await m.agregar("El usuario usa la aplicacion Banco Uno para pagar.", "usuario")
+        return r1, r2, r3
+    r1, r2, r3 = asyncio.run(flujo())
+    g.guardar(r1, {"entidades": [["Ana Diaz", "persona"], ["Clinica Sol", "organizacion"]],
+                   "relaciones": [["Ana Diaz", "trabaja_en", "Clinica Sol"]]})   # grupo aparte: no llega al usuario
+    g.guardar(r2, {"entidades": [["Plomeria Sol", "organizacion"]], "relaciones": [["Usuario", "pago_a", "Plomeria Sol"]]})
+    with m._lock:  # una relacion sin respaldo: su recuerdo no nombra a "Banco Uno"... ni a la clinica
+        ids = {e["nombre"]: e["id"] for e in g.lista(100)}
+        m.db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)",
+                     (ids["Clinica Sol"], "cliente_de", ids["Plomeria Sol"], r2))
+        sin_nada = m.db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                                "('banco uno','Banco Uno','organizacion',1,1)").lastrowid
+    g.recargar()
+    rep = g.verificar_relaciones()
+    assert rep["quitadas"] == 1  # "Clinica Sol cliente_de Plomeria Sol" no esta en su recuerdo
+    sueltas = {e["nombre"] for e in g.aisladas()}
+    assert {"Ana Diaz", "Clinica Sol", "Banco Uno"} <= sueltas and "Plomeria Sol" not in sueltas
+    for e in g.aisladas():
+        g.conectar_por_menciones(e["id"])  # Banco Uno: se encuentra su recuerdo por el nombre escrito
+    assert not g.aisladas()
+    assert any(x["recuerdo"] == r3 for x in g.ficha(sin_nada)["relaciones"])  # la evidencia es su recuerdo
+    # explorar: fechas de cada nodo, vigencia y si llega al usuario
+    x = c.get("/grafo/explorar", headers=h).json()
+    ana = next(e for e in x["entidades"] if e["nombre"] == "Ana Diaz")
+    assert ana["fechas"] == ["2027-02-03"] and ana["llega"] is True
+    assert all("vigente" in r and "recuerdo" in r for r in x["relaciones"])
+    # autocompletar, camino y ficha con evidencia
+    assert c.get("/grafo/buscar", params={"q": "clini"}, headers=h).json()["entidades"][0]["nombre"] == "Clinica Sol"
+    pasos = c.get("/grafo/camino", params={"a": ids["Ana Diaz"], "b": ids["Plomeria Sol"]}, headers=h).json()["pasos"]
+    assert pasos and pasos[0]["de"] == "Ana Diaz" and pasos[-1]["evidencia"]
+    f = c.get(f"/grafo/entidad/{ids['Ana Diaz']}", headers=h).json()
+    assert f["relaciones"][0]["evidencia"].startswith("La pediatra Ana Diaz")
+    # editar: la relacion pasa a historia y el nombre se corrige
+    rid = next(r["id"] for r in f["relaciones"] if r["tipo"] == "trabaja_en")
+    assert c.put(f"/grafo/relacion/{rid}", json={"vigente": False, "hasta": "2027-06-01"}, headers=h).json()["ok"]
+    assert c.put(f"/grafo/entidad/{ids['Ana Diaz']}", json={"nombre": "Ana Diaz Perez"}, headers=h).status_code == 200
+    f = c.get(f"/grafo/entidad/{ids['Ana Diaz']}", headers=h).json()
+    assert f["entidad"]["nombre"] == "Ana Diaz Perez"
+    assert next(r for r in f["relaciones"] if r["id"] == rid)["vigente"] == 0
+    # combinar dos nodos: las relaciones pasan al que queda
+    r = c.post("/grafo/unir", json={"queda": ids["Plomeria Sol"], "otras": [sin_nada]}, headers=h).json()
+    assert r["unidas"] == 1 and any(x["recuerdo"] == r3 for x in r["ficha"]["relaciones"])
+
+
+def test_bandeja_de_recuerdos_por_enlazar(entorno):
+    import asyncio
+    cfg, est, c, _ = entorno
+    m, g = est.mem, est.mem.grafo
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    r1 = asyncio.run(m.agregar("Rosa Marin es la contadora del usuario.", "usuario"))
+    g.guardar(r1, {"entidades": [["Rosa Marin", "persona"]], "relaciones": [["Rosa Marin", "contadora_de", "Usuario"]]})
+    r2 = asyncio.run(m.agregar("Rosa Marin pidio los papeles de impuestos para el 15/03/2027.", "usuario"))
+    pend = c.get("/grafo/por-enlazar", headers=h).json()["recuerdos"]
+    fila = next(x for x in pend if x["id"] == r2)
+    assert fila["sugerencias"][0]["nombre"] == "Rosa Marin"
+    assert c.post(f"/grafo/por-enlazar/{r2}", json={"accion": "enlazar", "entidad": fila["sugerencias"][0]["id"]},
+                  headers=h).json()["ok"]
+    assert r2 not in [x["id"] for x in c.get("/grafo/por-enlazar", headers=h).json()["recuerdos"]]
+    r3 = asyncio.run(m.agregar("Algo suelto sin valor de prueba.", "usuario"))
+    assert c.post(f"/grafo/por-enlazar/{r3}", json={"accion": "descartar"}, headers=h).json()["ok"]
+    assert r3 not in [x["id"] for x in m.listar(500)]
+
+
+def test_precisar_relaciones_solo_con_cita_del_recuerdo(entorno, monkeypatch):
+    import asyncio
+    import json as _json
+    cfg, est, c, _ = entorno
+    m, g, a = est.mem, est.mem.grafo, est.asistente
+    r1 = asyncio.run(m.agregar("Teresa Gil es la pediatra de Clinica Mar desde 2025.", "usuario"))
+    r2 = asyncio.run(m.agregar("Banco Azul envio un aviso sobre Tienda Roja.", "usuario"))
+    g.guardar(r1, {"entidades": [["Teresa Gil", "persona"], ["Clinica Mar", "organizacion"]],
+                   "relaciones": [["Teresa Gil", "relacionado_con", "Clinica Mar"]]})
+    g.guardar(r2, {"entidades": [["Banco Azul", "organizacion"], ["Tienda Roja", "organizacion"]],
+                   "relaciones": [["Banco Azul", "relacionado_con", "Tienda Roja"]]})
+    filas = g.relaciones_genericas()
+    i_t = next(i for i, f in enumerate(filas) if f["de"] == "Teresa Gil")
+    i_b = 1 - i_t
+
+    async def nube(prompt, *x, **k):
+        return _json.dumps({str(i_t): {"tipo": "pediatra_en", "cita": "es la pediatra de Clinica Mar"},
+                            str(i_b): {"tipo": "dueno_de", "cita": "Banco Azul compro Tienda Roja"}})  # cita inventada
+    monkeypatch.setattr(a, "_completar_nube", nube)
+    assert asyncio.run(a.precisar_relaciones()) == 1
+    tipos = {(r["de"], r["tipo"]) for r in g.ficha(g.lista(50)[0]["id"])["relaciones"]} | {
+        (r["de"], r["tipo"]) for e in g.lista(50) for r in g.ficha(e["id"])["relaciones"]}
+    assert ("Teresa Gil", "pediatra_en") in tipos and ("Banco Azul", "relacionado_con") in tipos
+    assert not g.relaciones_genericas()  # las dos quedaron revisadas: no se vuelve a preguntar

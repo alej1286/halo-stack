@@ -126,6 +126,38 @@ def _tipo_relacion(t: str) -> str:
     return "_".join(normalizar(t).split())[:40] or "relacionado_con"
 
 
+_MESES = {"enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6, "julio": 7, "agosto": 8,
+          "septiembre": 9, "setiembre": 9, "octubre": 10, "noviembre": 11, "diciembre": 12, "january": 1, "february": 2,
+          "march": 3, "april": 4, "may": 5, "june": 6, "july": 7, "august": 8, "september": 9, "october": 10,
+          "november": 11, "december": 12, "jan": 1, "feb": 2, "mar": 3, "apr": 4, "jun": 6, "jul": 7, "aug": 8,
+          "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12}
+
+
+def fechas_en(texto: str) -> list[str]:
+    """Fechas escritas en un texto, como AAAA-MM-DD. La memoria escribe dd/mm/aaaa; si no es valida asi, mm/dd."""
+    import datetime as _dt
+    out = []
+
+    def poner(a, m, d):
+        try:
+            out.append(_dt.date(int(a), int(m), int(d)).isoformat())
+            return True
+        except ValueError:
+            return False
+    for d, m, a in re.findall(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", texto):
+        poner(a, m, d) or poner(a, d, m)
+    for a, m, d in re.findall(r"\b(\d{4})-(\d{2})-(\d{2})\b", texto):
+        poner(a, m, d)
+    plano = normalizar(texto)
+    for d, mes, a in re.findall(r"\b(\d{1,2}) de ([a-z]+) de (\d{4})\b", plano):
+        if mes in _MESES:
+            poner(a, _MESES[mes], d)
+    for mes, d, a in re.findall(r"\b([a-z]+) (\d{1,2}) (\d{4})\b", plano):
+        if mes in _MESES:
+            poner(a, _MESES[mes], d)
+    return sorted(set(out))
+
+
 def leer_json(texto: str) -> dict:
     a, b = texto.find("{"), texto.rfind("}")
     if a == -1 or b <= a:
@@ -151,6 +183,15 @@ class Conocimiento:
         if "enlazado" not in cols:
             db.execute("ALTER TABLE recuerdos ADD COLUMN enlazado INTEGER NOT NULL DEFAULT 0")
         db.executescript(ESQUEMA)
+        rcols = {f[1] for f in db.execute("PRAGMA table_info(relaciones)")}
+        if "vigente" not in rcols:  # una relacion vieja no se borra: queda como historia (vigente=0)
+            db.execute("ALTER TABLE relaciones ADD COLUMN vigente INTEGER NOT NULL DEFAULT 1")
+            marcas = ",".join("?" * len(self.PASADOS))
+            db.execute(f"UPDATE relaciones SET vigente=0 WHERE tipo IN ({marcas})", sorted(self.PASADOS))
+        if "hasta" not in rcols:
+            db.execute("ALTER TABLE relaciones ADD COLUMN hasta TEXT")
+        if "revisada" not in rcols:  # una "relacionado_con" que ya se intento precisar con su evidencia
+            db.execute("ALTER TABLE relaciones ADD COLUMN revisada INTEGER NOT NULL DEFAULT 0")
         ahora = time.time()
         db.execute("INSERT OR IGNORE INTO entidades (clave, nombre, tipo, creado, usado) VALUES (?,?,?,?,?)",
                    (USUARIO, "Tú", "persona", ahora, ahora))
@@ -598,6 +639,9 @@ class Conocimiento:
               "esposa_de": "fue_esposa_de", "esposo_de": "fue_esposo_de", "tiene_carro": "tuvo_carro",
               "estudia_en": "estudio_en"}
 
+    PASADOS = set(UNICAS.values()) | {"fue_abogada_de", "fue_abogado_de", "fue_esposa_de", "fue_esposo_de",
+                                      "fue_paralegal_de", "vivio_en", "trabajo_en", "trabajo_como", "estudio_en"}
+
     # "X abogada_de Tu": varias personas apuntan al mismo (su abogado actual es uno solo; los demas fueron)
     HACIA = {"abogada_de": "abogado", "abogado_de": "abogado", "esposa_de": "pareja", "esposo_de": "pareja"}
 
@@ -640,8 +684,8 @@ class Conocimiento:
             return 0
         with self.mem._lock:
             db = self.mem.db
-            n = db.execute("UPDATE OR IGNORE relaciones SET tipo=? WHERE origen=? AND tipo=? AND destino=?",
-                           (nuevo, origen, tipo, destino)).rowcount
+            n = db.execute("UPDATE OR IGNORE relaciones SET tipo=?, vigente=? WHERE origen=? AND tipo=? AND destino=?",
+                           (nuevo, 0 if nuevo in self.PASADOS else 1, origen, tipo, destino)).rowcount
             db.execute("DELETE FROM relaciones WHERE origen=? AND tipo=? AND destino=?", (origen, tipo, destino))
         return n
 
@@ -658,23 +702,130 @@ class Conocimiento:
             return 0
         with self.mem._lock:
             db = self.mem.db
-            n = db.execute("UPDATE OR IGNORE relaciones SET tipo=? WHERE origen=? AND tipo=? AND destino=?",
+            n = db.execute("UPDATE OR IGNORE relaciones SET tipo=?, vigente=0 WHERE origen=? AND tipo=? AND destino=?",
                            (pasado, origen, tipo, destino)).rowcount
             db.execute("DELETE FROM relaciones WHERE origen=? AND tipo=? AND destino=?", (origen, tipo, destino))
         return n
 
+    def alcanzables(self) -> set[int]:
+        """Entidades que llegan al usuario por algun camino de relaciones (todo lo que esta en su memoria llego por
+        algo que tiene que ver con el, directo o indirecto: eso tiene que verse en el grafo)."""
+        yo = self.id_usuario()
+        with self.mem._lock:
+            filas = self.mem.db.execute("SELECT origen, destino FROM relaciones").fetchall()
+        ady: dict[int, set[int]] = {}
+        for a, b in filas:
+            ady.setdefault(a, set()).add(b)
+            ady.setdefault(b, set()).add(a)
+        vistos, pila = {yo}, [yo]
+        while pila:
+            for y in ady.get(pila.pop(), ()):
+                if y not in vistos:
+                    vistos.add(y)
+                    pila.append(y)
+        return vistos
+
     def aisladas(self, maximo: int = 60) -> list[dict]:
-        """Entidades sin ninguna relacion, con los recuerdos que las mencionan (para conectarlas)."""
+        """Entidades SIN CAMINO al usuario (sueltas o en un grupo aparte), con los recuerdos que las mencionan, para
+        conectarlas con una relacion que digan esos recuerdos."""
+        llegan = self.alcanzables()
         with self.mem._lock:
             db = self.mem.db
-            ents = [dict(f) for f in db.execute(
-                "SELECT e.id, e.nombre, e.tipo FROM entidades e WHERE e.clave != ? AND NOT EXISTS "
-                "(SELECT 1 FROM relaciones r WHERE r.origen=e.id OR r.destino=e.id) LIMIT ?", (USUARIO, int(maximo)))]
+            ents = [dict(f) for f in db.execute("SELECT id, nombre, tipo FROM entidades WHERE clave != ?", (USUARIO,))
+                    if f["id"] not in llegan][:int(maximo)]
             for e in ents:
                 e["recuerdos"] = [dict(f) for f in db.execute(
                     "SELECT r.id, r.texto FROM menciones m JOIN recuerdos r ON r.id=m.recuerdo "
                     "WHERE m.entidad=? ORDER BY r.usado DESC LIMIT 3", (e["id"],))]
         return ents
+
+    @staticmethod
+    def nombre_en(nombre: str, texto: str) -> bool:
+        """El nombre esta escrito en el texto (completo, sin lo de entre parentesis, o solo lo de entre parentesis):
+        asi se comprueba que un recuerdo de verdad habla de esa entidad."""
+        dentro = re.findall(r"\(([^)]*)\)", nombre)
+        variantes = [nombre, re.sub(r"\([^)]*\)", " ", nombre), *dentro]
+        palabras = set(normalizar(texto).split())
+        for v in variantes:
+            toks = [t for t in normalizar(v).split() if len(t) >= 3 and t not in _VACIAS]
+            if toks and all(t in palabras for t in toks):
+                return True
+        return False
+
+    def verificar_relaciones(self) -> dict:
+        """Cada relacion tiene que estar respaldada por su recuerdo: los dos extremos tienen que aparecer en el (el
+        usuario esta implicito: todo recuerdo es de su vida). Si el nombre esta escrito pero faltaba la mencion, se
+        agrega; si no esta, la relacion no se puede comprobar y se quita."""
+        yo = self.id_usuario()
+        rep = {"menciones": 0, "quitadas": 0}
+        with self.mem._lock:
+            db = self.mem.db
+            men = set(map(tuple, db.execute("SELECT recuerdo, entidad FROM menciones").fetchall()))
+            filas = db.execute(
+                "SELECT r.id, r.origen, r.destino, r.recuerdo, a.nombre AS na, b.nombre AS nb, x.texto "
+                "FROM relaciones r JOIN entidades a ON a.id=r.origen JOIN entidades b ON b.id=r.destino "
+                "JOIN recuerdos x ON x.id=r.recuerdo").fetchall()
+            for f in filas:
+                for e, nombre in ((f["origen"], f["na"]), (f["destino"], f["nb"])):
+                    if e == yo or (f["recuerdo"], e) in men:
+                        continue
+                    if self.nombre_en(nombre, f["texto"]):
+                        db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) VALUES (?,?)", (f["recuerdo"], e))
+                        men.add((f["recuerdo"], e))
+                        rep["menciones"] += 1
+                    else:
+                        rep["quitadas"] += db.execute("DELETE FROM relaciones WHERE id=?", (f["id"],)).rowcount
+                        break
+            # un recuerdo ya enlazado que no nombra a nadie es de la vida del usuario: se une a el (asi ningun vector
+            # queda sin relacion con el grafo)
+            rep["recuerdos_al_usuario"] = db.execute(
+                "INSERT OR IGNORE INTO menciones (recuerdo, entidad) SELECT r.id, ? FROM recuerdos r WHERE r.enlazado=1 "
+                "AND NOT EXISTS (SELECT 1 FROM menciones m WHERE m.recuerdo=r.id)", (yo,)).rowcount
+            # relaciones cuyo recuerdo ya no existe (no deberia pasar: el disparador las borra)
+            rep["quitadas"] += db.execute(
+                "DELETE FROM relaciones WHERE recuerdo NOT IN (SELECT id FROM recuerdos)").rowcount
+        return rep
+
+    def conectar_verificada(self, a: int | None, tipo: str, b: int | None, recuerdo: int) -> bool:
+        """Como conectar, pero solo si el recuerdo nombra a los dos (o uno es el usuario)."""
+        if not a or not b:
+            return False
+        yo = self.id_usuario()
+        with self.mem._lock:
+            db = self.mem.db
+            f = db.execute("SELECT texto FROM recuerdos WHERE id=?", (recuerdo,)).fetchone()
+            if not f:
+                return False
+            for e in (a, b):
+                if e == yo or db.execute("SELECT 1 FROM menciones WHERE recuerdo=? AND entidad=?",
+                                         (recuerdo, e)).fetchone():
+                    continue
+                n = db.execute("SELECT nombre FROM entidades WHERE id=?", (e,)).fetchone()
+                if not n or not self.nombre_en(n[0], f[0]):
+                    return False
+                db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) VALUES (?,?)", (recuerdo, e))
+        return self.conectar(a, tipo, b, recuerdo)
+
+    def relaciones_genericas(self, limite: int = 30) -> list[dict]:
+        """"relacionado_con" que todavia no se intentaron precisar, con el texto de su recuerdo (la evidencia)."""
+        with self.mem._lock:
+            return [dict(f) for f in self.mem.db.execute(
+                "SELECT r.id, a.nombre AS de, b.nombre AS a, r.recuerdo, x.texto FROM relaciones r "
+                "JOIN entidades a ON a.id=r.origen JOIN entidades b ON b.id=r.destino JOIN recuerdos x ON x.id=r.recuerdo "
+                "WHERE r.tipo IN ('relacionado_con', 'relacionada_con') AND r.revisada=0 ORDER BY r.id LIMIT ?",
+                (int(limite),))]
+
+    def precisar(self, rid: int, nuevo: str) -> bool:
+        with self.mem._lock:
+            nuevo = _tipo_relacion(nuevo)
+            return self.mem.db.execute(
+                "UPDATE OR IGNORE relaciones SET tipo=?, revisada=1, vigente=? WHERE id=?",
+                (nuevo, 0 if nuevo in self.PASADOS else 1, rid)).rowcount > 0
+
+    def marcar_revisadas(self, ids: list[int]):
+        if ids:
+            with self.mem._lock:
+                self.mem.db.execute(f"UPDATE relaciones SET revisada=1 WHERE id IN ({','.join('?' * len(ids))})", ids)
 
     def conectar(self, a: int, tipo: str, b: int, recuerdo: int) -> bool:
         if not a or not b or a == b:
@@ -687,20 +838,43 @@ class Conocimiento:
                               "VALUES (?,?,?,?,?)", (a, _tipo_relacion(tipo), b, recuerdo, time.time())).rowcount > 0
 
     def conectar_por_menciones(self, entidad: int) -> bool:
-        """Ultimo recurso para no dejarla suelta: se une a la entidad mas conectada que aparece en el mismo
-        recuerdo; si no hay ninguna, al usuario (todo lo que esta en su memoria tiene que ver con el)."""
+        """Ultimo recurso para no dejarla sin camino al usuario: se une, con el recuerdo que las nombra a las dos, a
+        la entidad mas conectada que aparece en el mismo recuerdo Y que ya llega al usuario; si no hay ninguna, al
+        usuario (todo lo que esta en su memoria tiene que ver con el, y el recuerdo es la evidencia)."""
+        llegan = self.alcanzables()
+        self.buscar_evidencia(entidad)
         with self.mem._lock:
             db = self.mem.db
-            f = db.execute(
+            filas = db.execute(
                 "SELECT m2.entidad, m.recuerdo, (SELECT count(*) FROM relaciones r WHERE r.origen=m2.entidad OR "
                 "r.destino=m2.entidad) AS grado FROM menciones m JOIN menciones m2 ON m2.recuerdo=m.recuerdo "
-                "AND m2.entidad<>m.entidad WHERE m.entidad=? ORDER BY grado DESC LIMIT 1", (entidad,)).fetchone()
+                "AND m2.entidad<>m.entidad WHERE m.entidad=? ORDER BY grado DESC", (entidad,)).fetchall()
+            f = next((x for x in filas if x["entidad"] in llegan), None)
             rec = f["recuerdo"] if f else (db.execute(
                 "SELECT recuerdo FROM menciones WHERE entidad=? LIMIT 1", (entidad,)).fetchone() or [None])[0]
         if rec is None:
             return False
         otro = f["entidad"] if f else self.id_usuario()
         return self.conectar(entidad, "relacionado_con", otro, rec)
+
+    def buscar_evidencia(self, entidad: int, maximo: int = 5) -> int:
+        """Una entidad sin ningun recuerdo que la mencione (se edito el recuerdo y quedo por volver a enlazar): se
+        buscan los recuerdos que tienen su nombre escrito y se anotan como evidencia. Sin evidencia no se queda."""
+        with self.mem._lock:
+            db = self.mem.db
+            if db.execute("SELECT 1 FROM menciones WHERE entidad=?", (entidad,)).fetchone():
+                return 0
+            f = db.execute("SELECT nombre FROM entidades WHERE id=?", (entidad,)).fetchone()
+            if not f:
+                return 0
+            n = 0
+            for r in db.execute("SELECT id, texto FROM recuerdos ORDER BY fijo DESC, usado DESC").fetchall():
+                if self.nombre_en(f[0], r["texto"]):
+                    n += db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) VALUES (?,?)",
+                                    (r["id"], entidad)).rowcount
+                    if n >= maximo:
+                        break
+        return n
 
     def limpiar_huerfanas(self) -> int:
         with self.mem._lock:
@@ -744,7 +918,7 @@ class Conocimiento:
         palabras = [p for p in normalizar(consulta).split() if len(p) > 3 and p not in _VACIAS][:8]
         db = self.mem.db
         usuario = self.id_usuario()
-        sel = ("SELECT r.id, r.origen, r.tipo, r.destino, r.recuerdo, a.nombre AS na, b.nombre AS nb "
+        sel = ("SELECT r.id, r.origen, r.tipo, r.destino, r.recuerdo, r.vigente, a.nombre AS na, b.nombre AS nb "
                "FROM relaciones r JOIN entidades a ON a.id=r.origen JOIN entidades b ON b.id=r.destino ")
         with self.mem._lock:
             de_vectores = [f[0] for f in db.execute(
@@ -790,7 +964,8 @@ class Conocimiento:
             orden = sorted(relaciones.values(), key=lambda x: (x[0], -x[1]["recuerdo"]))
             hechos, recuerdos, vistos = [], [], set()
             for _, f in orden:
-                texto = f"{f['na']} {f['tipo'].replace('_', ' ')} {f['nb']}"
+                # lo que ya no es actual se dice como historia (asi el modelo no lo da por vigente)
+                texto = f"{f['na']} {f['tipo'].replace('_', ' ')} {f['nb']}" + ("" if f["vigente"] else " (ya no es actual)")
                 if texto not in vistos and len(hechos) < limite:
                     vistos.add(texto)
                     hechos.append(texto)
@@ -851,6 +1026,169 @@ class Conocimiento:
                 "SELECT r.id, r.texto, r.tipo, r.creado FROM menciones m JOIN recuerdos r ON r.id=m.recuerdo "
                 "WHERE m.entidad=? ORDER BY r.usado DESC LIMIT 50", (entidad,))]
         return {"entidad": dict(e), "relaciones": rels, "recuerdos": recs}
+
+    # ------------------------------------------------------------ explorar (pantalla del grafo)
+    def explorar(self, maximo: int = 400) -> dict:
+        """Todo el grafo para filtrar en la app: entidades con sus fechas (de su nombre o de sus recuerdos), si
+        tienen evidencia por confirmar y si llegan al usuario; relaciones con id, vigencia y recuerdo."""
+        llegan = self.alcanzables()
+        hoy = time.strftime("%Y-%m-%d")
+        base = self.mapa(maximo)
+        ids = [e["id"] for e in base["entidades"]]
+        if not ids:
+            return base | {"hoy": hoy}
+        marcas = ",".join("?" * len(ids))
+        with self.mem._lock:
+            db = self.mem.db
+            textos: dict[int, list[tuple[str, str]]] = {}
+            for f in db.execute(f"SELECT m.entidad, r.texto, r.confianza FROM menciones m JOIN recuerdos r "
+                                f"ON r.id=m.recuerdo WHERE m.entidad IN ({marcas})", ids):
+                textos.setdefault(f[0], []).append((f[1], f[2]))
+            rels = [dict(f) for f in db.execute(
+                f"SELECT id, origen AS a, tipo, destino AS b, vigente, hasta, recuerdo FROM relaciones "
+                f"WHERE origen IN ({marcas}) AND destino IN ({marcas})", [*ids, *ids])]
+        for e in base["entidades"]:
+            propias = fechas_en(e["nombre"])
+            e["fechas"] = sorted({d for d in propias} if propias else
+                                 {d for t, _ in textos.get(e["id"], []) for d in fechas_en(t)})[:20]
+            e["por_confirmar"] = any(c == "por_confirmar" for _, c in textos.get(e["id"], []))
+            e["llega"] = e["id"] in llegan
+        return {"entidades": base["entidades"], "relaciones": rels, "hoy": hoy,
+                "por_enlazar": self.estadisticas()["por_enlazar"]}
+
+    def ficha(self, entidad: int) -> dict | None:
+        """Inspector: la entidad, cada relacion con el texto exacto de su recuerdo (la evidencia) y los recuerdos."""
+        with self.mem._lock:
+            db = self.mem.db
+            e = db.execute("SELECT id, nombre, tipo, creado FROM entidades WHERE id=?", (entidad,)).fetchone()
+            if not e:
+                return None
+            rels = [dict(f) for f in db.execute(
+                "SELECT r.id, r.origen, a.nombre AS de, r.tipo, r.destino, b.nombre AS a, r.vigente, r.hasta, "
+                "r.recuerdo, x.texto AS evidencia, x.origen AS fuente, x.confianza, x.creado AS fecha "
+                "FROM relaciones r JOIN entidades a ON a.id=r.origen JOIN entidades b ON b.id=r.destino "
+                "JOIN recuerdos x ON x.id=r.recuerdo WHERE r.origen=? OR r.destino=? ORDER BY r.vigente DESC, r.id DESC "
+                "LIMIT 200", (entidad, entidad))]
+            recs = [dict(f) for f in db.execute(
+                "SELECT r.id, r.texto, r.tipo, r.origen, r.confianza, r.creado FROM menciones m JOIN recuerdos r "
+                "ON r.id=m.recuerdo WHERE m.entidad=? ORDER BY r.usado DESC LIMIT 60", (entidad,))]
+        d = dict(e)
+        d["fechas"] = sorted(set(fechas_en(d["nombre"])) or {x for r in recs for x in fechas_en(r["texto"])})
+        d["llega"] = entidad in self.alcanzables()
+        return {"entidad": d, "relaciones": rels, "recuerdos": recs}
+
+    def buscar_nombre(self, texto: str, limite: int = 12) -> list[dict]:
+        """Autocompletar: entidades cuyo nombre empieza o contiene lo escrito (sin acentos ni mayusculas)."""
+        q = normalizar(texto)
+        if not q:
+            return []
+        with self.mem._lock:
+            filas = self.mem.db.execute("SELECT id, nombre, tipo, clave FROM entidades").fetchall()
+        hall = [(0 if f["clave"].startswith(q) else 1 if f" {q}" in f" {f['clave']}" else 2, len(f["clave"]), dict(f))
+                for f in filas if q in f["clave"]]
+        return [x[2] | {"clave": None} for x in sorted(hall, key=lambda x: (x[0], x[1]))[:limite]]
+
+    def camino(self, a: int, b: int, max_saltos: int = 6) -> list[dict]:
+        """El camino mas corto entre dos entidades (sin pasar por el usuario, que conecta con todo, salvo que sea
+        uno de los extremos o no haya otro), con cada relacion y su recuerdo."""
+        yo = self.id_usuario()
+        with self.mem._lock:
+            filas = [dict(f) for f in self.mem.db.execute(
+                "SELECT r.id, r.origen, r.tipo, r.destino, r.recuerdo, r.vigente, x.texto AS evidencia, "
+                "ea.nombre AS de, eb.nombre AS a FROM relaciones r JOIN recuerdos x ON x.id=r.recuerdo "
+                "JOIN entidades ea ON ea.id=r.origen JOIN entidades eb ON eb.id=r.destino")]
+
+        def bfs(evitar_usuario: bool):
+            ady: dict[int, list[dict]] = {}
+            for f in filas:
+                ady.setdefault(f["origen"], []).append(f)
+                ady.setdefault(f["destino"], []).append(f)
+            previo: dict[int, tuple[int, dict] | None] = {a: None}
+            frontera = [a]
+            for _ in range(max_saltos):
+                nueva = []
+                for x in frontera:
+                    if evitar_usuario and x == yo and x != a:
+                        continue
+                    for f in ady.get(x, ()):
+                        y = f["destino"] if f["origen"] == x else f["origen"]
+                        if y not in previo:
+                            previo[y] = (x, f)
+                            if y == b:
+                                pasos, z = [], b
+                                while previo[z] is not None:
+                                    z0, rel = previo[z]
+                                    pasos.append(rel)
+                                    z = z0
+                                return list(reversed(pasos))
+                            nueva.append(y)
+                frontera = nueva
+            return None
+        return bfs(True) or bfs(False) or []
+
+    def editar_entidad(self, entidad: int, nombre: str | None = None, tipo: str | None = None) -> bool:
+        if entidad == self.id_usuario() and nombre:
+            return False  # "Tú" no se renombra (es el centro del grafo)
+        with self.mem._lock:
+            db = self.mem.db
+            if nombre and nombre.strip():
+                clave = normalizar(nombre)
+                otro = db.execute("SELECT id FROM entidades WHERE clave=? AND id<>?", (clave, entidad)).fetchone()
+                if otro:
+                    raise ValueError("Ya hay otra entidad con ese nombre: usa Combinar")
+                db.execute("UPDATE entidades SET nombre=?, clave=? WHERE id=?", (nombre.strip()[:120], clave, entidad))
+            if tipo and tipo in TIPOS:
+                db.execute("UPDATE entidades SET tipo=? WHERE id=?", (tipo, entidad))
+        self.recargar()
+        return True
+
+    def editar_relacion(self, rid: int, tipo: str | None = None, vigente: bool | None = None,
+                        hasta: str | None = None) -> bool:
+        with self.mem._lock:
+            db = self.mem.db
+            if not db.execute("SELECT 1 FROM relaciones WHERE id=?", (rid,)).fetchone():
+                return False
+            if tipo:
+                db.execute("UPDATE OR IGNORE relaciones SET tipo=?, revisada=1 WHERE id=?", (_tipo_relacion(tipo), rid))
+            if vigente is not None:
+                db.execute("UPDATE relaciones SET vigente=? WHERE id=?", (int(bool(vigente)), rid))
+            if hasta is not None:
+                db.execute("UPDATE relaciones SET hasta=? WHERE id=?", (hasta[:10] or None, rid))
+        return True
+
+    def borrar_relacion(self, rid: int) -> bool:
+        with self.mem._lock:
+            return self.mem.db.execute("DELETE FROM relaciones WHERE id=?", (rid,)).rowcount > 0
+
+    def por_enlazar(self, limite: int = 30) -> list[dict]:
+        with self.mem._lock:
+            return [dict(f) for f in self.mem.db.execute(
+                "SELECT id, texto, origen, confianza, creado FROM recuerdos WHERE enlazado=0 ORDER BY id DESC LIMIT ?",
+                (int(limite),))]
+
+    def enlazar_a(self, recuerdo: int, entidad: int) -> bool:
+        """Bandeja: el usuario dice que este recuerdo habla de esta entidad. Queda mencionada y, si la entidad no
+        tenia camino hasta el usuario, se une por este recuerdo."""
+        with self.mem._lock:
+            db = self.mem.db
+            if not db.execute("SELECT 1 FROM recuerdos WHERE id=?", (recuerdo,)).fetchone() or \
+                    not db.execute("SELECT 1 FROM entidades WHERE id=?", (entidad,)).fetchone():
+                return False
+            db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) VALUES (?,?)", (recuerdo, entidad))
+            db.execute("UPDATE recuerdos SET enlazado=1 WHERE id=?", (recuerdo,))
+        if entidad != self.id_usuario() and entidad not in self.alcanzables():
+            self.conectar(entidad, "relacionado_con", self.id_usuario(), recuerdo)
+        return True
+
+    def crear_y_enlazar(self, recuerdo: int, nombre: str, tipo: str) -> int | None:
+        with self.mem._lock:
+            if not self.mem.db.execute("SELECT 1 FROM recuerdos WHERE id=?", (recuerdo,)).fetchone():
+                return None
+        eid = self._entidad(nombre.strip()[:120], tipo if tipo in TIPOS else "otro", time.time())
+        if eid:
+            self.recargar()
+            self.enlazar_a(recuerdo, eid)
+        return eid
 
     def quien_es(self, relacion: str) -> str | None:
         """'esposa' -> el nombre de la persona que es tu esposa (segun lo que sabe el grafo)."""
