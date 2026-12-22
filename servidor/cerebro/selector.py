@@ -16,6 +16,7 @@ import unicodedata
 
 from .herramientas import (NECESITA_EXPEDIENTE, NECESITA_FINANZAS, NECESITA_GOOGLE, PIDE_SU_DIA,
                            PREGUNTA_POR_ALGUIEN)
+from .config import ENTRENAN_CON_DATOS, GRATIS
 from .herramientas import NECESITA_INTERNET, NECESITA_TELEFONO
 
 
@@ -79,6 +80,7 @@ RUTAS_LLAMADA = {
     # transcribiendo y hablando)
     "charla": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
 }
+PRIVADOS = {"personal", "resumen", "google", "foto"}
 # Claude Pro: modelo segun la dificultad (Haiku rapido; Sonnet para lo pesado)
 MODELO_CLAUDE = {"complejo": "sonnet", "pesado": "sonnet", "google": "sonnet", "resumen": "sonnet"}
 
@@ -94,8 +96,18 @@ def alternativas(tipo: str, activos: dict, origen: str = "telefono", local: str 
     salida = []
     for nombre in ruta(tipo, origen):
         nombre = elegido_local if nombre == "LOCAL" else nombre
+        if nombre in ("gemini", "gemini_rapido", "gemini_pro") and nombre not in activos:
+            nombre = "gemini_gratis"
         if nombre and nombre in activos and nombre not in salida and nombre != sin:
             salida.append(nombre)
+    # respaldos gratis (si los confirmaste): antes del modelo local, despues de los de siempre. Los que entrenan
+    # con lo que reciben no se usan con tus datos (tu vida, tus cuentas, tus fotos, resumenes de tus chats, ni el
+    # trabajo de fondo con tus documentos y correos)
+    extra = [n for n in GRATIS if n in activos and n not in salida and n != sin
+             and not (n in ENTRENAN_CON_DATOS and (tipo in PRIVADOS or origen == "fondo"))]
+    if extra:
+        i = next((k for k, n in enumerate(salida) if activos[n].get("tipo") == "ollama"), len(salida))
+        salida[i:i] = extra
     return salida
 
 

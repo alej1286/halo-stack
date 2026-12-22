@@ -16,6 +16,8 @@ from typing import AsyncIterator
 
 import httpx
 
+from . import uso_modelos
+
 _http = httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10))
 # APIs en la nube: si no llega nada (ni el primer trozo) en `read` s, se pasa al siguiente modelo.
 # El asistente lo acorta con p["_espera"] (en llamada, pocos segundos: la voz no se puede quedar callada).
@@ -307,6 +309,8 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
             cuerpo["format"] = p["_formato"]
         if esquemas and ronda < 3:
             cuerpo["tools"] = esquemas
+        if p.get("tope_tokens_dia") and "api.openai.com" in url:
+            cuerpo["stream_options"] = {"include_usage": True}  # para contar los tokens gratis del dia
         limpiar = _SinPensamiento()
         sin_repetir = _SinRepetir(ya_dicho)
         llamadas: list[dict] = []
@@ -389,6 +393,8 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
             cuerpo["reasoning_effort"] = razonamiento  # Gemini: piensa poco = responde antes
         if esquemas and ronda < 3:
             cuerpo["tools"] = esquemas
+        if p.get("tope_tokens_dia") and "api.openai.com" in url:
+            cuerpo["stream_options"] = {"include_usage": True}  # para contar los tokens gratis del dia
         clave = f"{url}|{p['modelo']}"
         tope = int(p.get("max_pedido") or (7500 if "groq.com" in url else 0))
         if tope and _tokens_aprox(cuerpo) > tope and ronda == 0:
@@ -408,8 +414,13 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
         texto: list[str] = []
         llamadas: dict[int, dict] = {}
         firma_suelta = None  # Gemini a veces manda la firma en el trozo de texto, no en la llamada
+        try:
+            uso_modelos.intentar(p["url"], p["modelo"], p.get("tope_tokens_dia"), _tokens_aprox(cuerpo))
+        except uso_modelos.LimiteLocal as e:
+            raise ErrorProveedor(f"{p.get('nombre', 'API')}: {e}") from e
         async with _http.stream("POST", url, json=cuerpo, headers=headers, timeout=_plazo(p)) as r:
             anotar_cupo(clave, r.headers)
+            uso_modelos.observar(p["url"], p["modelo"], r.headers)
             if r.status_code >= 400:
                 error = (await r.aread()).decode()[:300]
                 if razonamiento and r.status_code == 400 and "reasoning" in error.lower():
@@ -426,6 +437,10 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
                     d = json.loads(dato)
                 except json.JSONDecodeError:
                     continue
+                if isinstance(d.get("usage"), dict):  # el proveedor dice cuanto se gasto (llega al final)
+                    u = d["usage"]
+                    uso_modelos.sumar_tokens(p["url"], p["modelo"], int(u.get("total_tokens") or 0) or
+                                             int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0))
                 for ch in d.get("choices") or []:
                     delta = ch.get("delta") or {}
                     if delta.get("extra_content"):
