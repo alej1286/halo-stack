@@ -86,6 +86,14 @@ class Estado:
         from .navegador import Navegador
         self.navegador = Navegador(self.whatsapp, _privada)  # paginas y Google Keep con las sesiones del usuario
         self.herramientas.navegador = self.navegador
+        self.boveda = None
+        try:  # datos confidenciales cifrados (notas de Keep, claves, cuentas): los modelos solo ven marcadores
+            from .boveda import Boveda
+            self.boveda = Boveda(self.mem, cfg.carpeta)
+            self.mem.boveda = self.asistente.boveda = self.herramientas.boveda = self.boveda
+        except Exception as e:
+            log.warning("[boveda] no disponible: %s: %s", e.__class__.__name__, str(e)[:120])
+        self.herramientas.importar_keep = self._importar_keep
         self.whatsapp.dia.verificar = self.proactivo.verificar_grupos  # datos de tus grupos: comprobados en internet
         self.finanzas = Finanzas(cfg)  # tus bancos por Plaid (solo lectura; llaves y accesos solo en esta PC)
         self.herramientas.finanzas = self.finanzas
@@ -98,6 +106,27 @@ class Estado:
         self.telefono.al_nota_voz = self._nota_de_voz
         self.inicio = time.time()
         self.clientes: set = set()  # telefono, web... (funcion para mandarle mensajes a cada uno)
+
+    def _importar_keep(self) -> str:
+        """Lo pide el usuario en el chat ("revisa mis notas de Keep"): corre en segundo plano."""
+        from . import importar_keep
+        if importar_keep.ESTADO.get("estado") in ("leyendo", "clasificando"):
+            return "Ya estoy revisando tus notas de Keep; te aviso al terminar."
+
+        async def correr():
+            try:
+                r = await importar_keep.importar(self)
+                texto = (f"Revisé tus notas de Keep: {r.get('nuevas', 0)} nuevas guardadas cifradas, "
+                         f"{r.get('secretos', 0)} datos confidenciales protegidos y {r.get('datos', 0)} datos "
+                         "útiles agregados a tu memoria.") if r.get("estado") == "listo" else \
+                    f"No terminé de revisar tus notas de Keep: {r.get('error', 'algo falló')}"
+            except Exception as e:
+                texto = f"No pude revisar tus notas de Keep: {str(e)[:150]}"
+            with contextlib.suppress(Exception):
+                await self.proactivo.avisar(texto, "🗒️ Notas de Keep")
+        asyncio.get_running_loop().create_task(correr())
+        return ("Empecé a revisar tus notas de Keep en segundo plano. Lo confidencial queda cifrado y ningún modelo "
+                "ve esos valores; solo el modelo local de tu PC clasifica el resto. Te aviso al terminar.")
 
     async def _nota_de_voz(self, m: dict, datos_b64: str, ruta: str):
         """Nota de voz de un chat personal de WhatsApp: se escribe (Whisper, en la PC) y te llega como notificacion
@@ -259,6 +288,14 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                     # si alguno estaba ocupado (Google en horas pico) se vuelve a mirar en una hora
                     await asyncio.sleep(3600 if catalogo.hay_ocupados else catalogo.CADA)
 
+            async def _proteger_viejos():
+                await asyncio.sleep(60)
+                if estado.boveda is not None:
+                    try:
+                        await estado.boveda.proteger_existentes()
+                    except Exception as e:
+                        log.warning("[boveda] no pude proteger lo viejo: %s", e.__class__.__name__)
+
             tareas = [asyncio.create_task(calentar()),
                       asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente)),
                       asyncio.create_task(estado.proactivo.programar()),
@@ -270,7 +307,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(local_moe.vigilar(estado.asistente)),  # modelo local grande: arranca y se cuida solo
                       asyncio.create_task(_revisar_cuentas()),
                       asyncio.create_task(_revisar_catalogo()),  # el mejor modelo gratis de cada servicio
-                      asyncio.create_task(_correcciones())]  # de que cuenta es cada clave (solo lee)
+                      asyncio.create_task(_correcciones()),
+                      asyncio.create_task(_proteger_viejos())]  # secretos guardados antes de la boveda: cifrados  # de que cuenta es cada clave (solo lee)
             if estado.whatsapp.conf["activo"] or estado.discord.configurado:
                 # tu WhatsApp y/o tu Discord vinculados: el navegador propio arranca solo
                 tareas.append(asyncio.create_task(_whatsapp_arrancar()))
@@ -500,6 +538,56 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         asyncio.get_running_loop().create_task(n.iniciar_sesion())
         return {"ok": True, "mensaje": "Se abrió una ventana en tu PC: entra ahí con tu cuenta de Google. "
                                       "Se cierra sola al terminar (o en 10 minutos)."}
+
+    # ------------------------------------------------------------------ boveda (datos confidenciales cifrados)
+    def _boveda():
+        if estado.boveda is None:
+            raise HTTPException(503, "La bóveda no está disponible en esta PC")
+        return estado.boveda
+
+    @app.get("/boveda")
+    async def boveda_lista():
+        from . import importar_keep
+        b = estado.boveda
+        return {"disponible": b is not None, "datos": b.lista() if b else [],
+                "keep": dict(importar_keep.ESTADO)}
+
+    @app.get("/boveda/{id_}/valor")
+    async def boveda_valor(id_: int):
+        """Solo para mostrarselo al usuario en su app (despues de que confirma). Nunca va a un modelo."""
+        v = _boveda().valor(id_)
+        if v is None:
+            raise HTTPException(404, "No existe")
+        log.info("[boveda] se mostro el dato %d en la app", id_)
+        return {"valor": v}
+
+    @app.post("/boveda")
+    async def boveda_agregar(datos: dict = Body(...)):
+        valor, titulo = str(datos.get("valor") or "").strip(), str(datos.get("titulo") or "").strip()
+        if not valor or not titulo:
+            raise HTTPException(400, "Falta el dato o el título")
+        if valor in titulo:
+            raise HTTPException(400, "El título no puede llevar el dato")
+        return {"id": _boveda().guardar(valor, titulo, str(datos.get("categoria") or "otro"), "usuario")}
+
+    @app.put("/boveda/{id_}")
+    async def boveda_renombrar(id_: int, datos: dict = Body(...)):
+        if not _boveda().renombrar(id_, str(datos.get("titulo") or "").strip() or "Dato protegido"):
+            raise HTTPException(404, "No existe")
+        return {"ok": True}
+
+    @app.delete("/boveda/{id_}")
+    async def boveda_borrar(id_: int):
+        if not _boveda().borrar(id_):
+            raise HTTPException(404, "No existe")
+        return {"ok": True}
+
+    @app.post("/boveda/importar-keep")
+    async def boveda_importar_keep():
+        _boveda()
+        if not await estado.navegador.google_conectado():
+            raise HTTPException(409, "Primero inicia sesión de Google en el navegador de Halo (Ajustes).")
+        return {"ok": True, "mensaje": estado._importar_keep()}
 
     @app.get("/modelos/orden")
     async def modelos_orden():

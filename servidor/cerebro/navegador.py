@@ -167,7 +167,19 @@ class Navegador:
                     el = pag.locator(f'[data-halo-ref="{int(n)}"]')
                     if (await el.get_attribute("type") or "").lower() == "password":
                         return "No escribo contrasenas: el usuario tiene que iniciar sesion el mismo."
-                    await el.fill(str(texto), timeout=10000)
+                    await el.fill("", timeout=10000)
+                    # tecla por tecla, como una persona: los buscadores con lista (nacionalidad, pais...) solo
+                    # muestran sus opciones si se escribe asi
+                    await el.press_sequentially(str(texto), delay=40, timeout=20000)
+                    await asyncio.sleep(0.6)
+                elif "escribir_digitos" in a:
+                    # un numero repartido en varias casillas (A-Number, codigos): un caracter en cada una
+                    refs, texto = (list(a["escribir_digitos"]) + [[], ""])[:2]
+                    chars = [c for c in str(texto) if c.isalnum()]
+                    for n, ch in zip(list(refs), chars):
+                        el = pag.locator(f'[data-halo-ref="{int(n)}"]')
+                        await el.fill("", timeout=10000)
+                        await el.press_sequentially(ch, delay=30, timeout=10000)
                 elif "elegir" in a:
                     n, opcion = (list(a["elegir"]) + ["", ""])[:2]
                     await pag.locator(f'[data-halo-ref="{int(n)}"]').select_option(label=str(opcion), timeout=10000)
@@ -186,7 +198,13 @@ class Navegador:
                     href = await el.get_attribute("href")
                     if href and (no := await self._permitida(urllib.parse.urljoin(pag.url, href))):
                         return no
-                    await el.click(timeout=10000)
+                    try:
+                        await el.click(timeout=8000)
+                    except Exception:
+                        # algo lo tapa (un aviso, una ventana de terminos): se cuenta que hay encima
+                        return (f"No pude pulsar '{texto.strip()[:60]}': algo lo tapa (un aviso o una ventana encima). "
+                                "Mira los elementos: si hay que aceptar algo, pulsalo (se le pedira permiso al "
+                                "usuario) y vuelve a intentarlo.\n" + await self.mirar(pag))
                     await self._esperar(pag)
                 elif "tecla" in a and str(a["tecla"]) in ("Enter", "Tab", "Escape"):
                     await pag.keyboard.press(str(a["tecla"]))
@@ -210,6 +228,56 @@ class Navegador:
             notas = re.sub(r"\n{3,}", "\n\n", d["texto"]).strip()
             return EXTERNO + f"Notas de Google Keep{' que coinciden con ' + repr(texto) if texto else ''}:\n" + \
                 (notas[:9000] or "(no aparece ninguna nota)")
+
+    async def keep_notas(self, maximo: int = 300) -> list[dict]:
+        """Todas las notas de Google Keep que se ven (desplazando la pagina), cada una con su texto. Se buscan las
+        tarjetas como el grupo mas grande de elementos hermanos parecidos con texto (no depende de nombres internos
+        de la pagina, que Google cambia)."""
+        js = r"""
+        () => {
+          const candidatos = new Map();
+          for (const el of document.querySelectorAll('main div, div[role=main] div, body div')) {
+            const hijos = [...el.children].filter(h => (h.innerText || '').trim().length > 0);
+            if (hijos.length < 2) continue;
+            const clases = new Map();
+            for (const h of hijos) { const k = h.tagName + '.' + (h.className || ''); clases.set(k, (clases.get(k) || 0) + 1); }
+            for (const [k, n] of clases) if (n >= 2 && (!candidatos.has(el) || candidatos.get(el)[1] < n)) candidatos.set(el, [k, n]);
+          }
+          let mejor = null, max = 1;
+          for (const [el, [k, n]] of candidatos) {
+            const r = el.getBoundingClientRect();
+            if (n > max && r.width > 300) { mejor = [el, k]; max = n; }
+          }
+          if (!mejor) return [];
+          const [el, k] = mejor;
+          return [...el.children].filter(h => h.tagName + '.' + (h.className || '') === k)
+            .map(h => (h.innerText || '').trim()).filter(t => t.length > 0);
+        }"""
+        if not await self.google_conectado():
+            raise RuntimeError("El navegador de Halo no tiene iniciada la sesion de Google")
+        async with self._lock:
+            pag = await self._pestana()
+            await pag.goto("https://keep.google.com/u/0/", wait_until="domcontentloaded", timeout=45000)
+            await self._esperar(pag, 8)
+            await asyncio.sleep(2)
+            if "accounts.google.com" in pag.url:
+                raise RuntimeError("Google Keep pide iniciar sesion")
+            vistas: dict[str, None] = {}
+            for _ in range(30):  # Keep carga mas notas al bajar
+                for t in await pag.evaluate(js):
+                    vistas.setdefault(t, None)
+                antes = len(vistas)
+                await pag.mouse.wheel(0, 4000)
+                await asyncio.sleep(1.2)
+                for t in await pag.evaluate(js):
+                    vistas.setdefault(t, None)
+                if len(vistas) == antes or len(vistas) >= maximo:
+                    break
+            notas = []
+            for t in list(vistas)[:maximo]:
+                lineas = [x for x in t.split("\n") if x.strip()]
+                notas.append({"titulo": lineas[0][:80] if lineas else "", "texto": t})
+            return notas
 
     async def google_conectado(self) -> bool:
         """Hay sesion de Google en el navegador de Halo (galletas de sesion de google.com)."""

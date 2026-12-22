@@ -50,12 +50,16 @@ WEB = [
        {"url": {"type": "string"}}, ["url"]),
 ]
 NAVEGADOR = [
+    _f("keep_revisar", "Revisa TODAS las notas de Google Keep del usuario y las guarda en su boveda cifrada: lo "
+       "confidencial queda protegido y solo el modelo local saca datos utiles para su memoria. Usalo solo cuando el "
+       "usuario pida revisar, clasificar o importar sus notas de Keep. Corre en segundo plano.", {}, []),
     _f("navegar_web", "Navegador de Halo (con las sesiones que el usuario inicio en el, como Google): abre paginas que "
        "leer_pagina no puede (portales oficiales, paginas con JavaScript, consultas con formulario: estado de un "
        "caso, una cita, un tramite) para VERIFICAR antes de responder. Devuelve el texto y los elementos numerados "
        "[n]. Para consultar, vuelve a llamar sin url y con acciones: [{\"escribir\": [n, \"texto\"]}, "
-       "{\"clic\": n}, {\"elegir\": [n, \"opcion\"]}, {\"tecla\": \"Enter\"}]. Usa solo datos que el usuario dio o "
-       "que estan en su memoria. No pulsa botones que envian, pagan, borran o confirman; no escribe contrasenas; si "
+       "{\"clic\": n}, {\"elegir\": [n, \"opcion\"]}, {\"tecla\": \"Enter\"}, {\"escribir_digitos\": [[n1, n2, ...], \"texto\"]} (un caracter por "
+       "casilla)]. Usa solo datos que el usuario dio o que estan en su memoria; un dato protegido se escribe con su "
+       "marcador (‹B3›) y Halo pone el valor. No pulsa botones que envian, pagan, borran o confirman; no escribe contrasenas; si "
        "aparece un CAPTCHA o un inicio de sesion, dile al usuario que lo haga el.",
        {"url": {"type": "string", "description": "direccion a abrir (vacio = seguir en la pagina abierta)"},
         "acciones": {"type": "array", "items": {"type": "object"},
@@ -338,6 +342,8 @@ class Herramientas:
         self.whisper = None  # lo pone el servidor (para escuchar notas de voz de WhatsApp)
         self.triaje = None  # lo pone el servidor (criterio de los avisos)
         self.navegador = None  # lo pone el servidor (navegador oculto con las sesiones del usuario)
+        self.importar_keep = None  # lo pone el servidor
+        self.boveda = None  # datos confidenciales cifrados (los modelos solo ven marcadores)
         self._http = httpx.AsyncClient(timeout=10, follow_redirects=True, headers=_UA)
 
     def esquemas(self) -> list[dict]:
@@ -413,7 +419,13 @@ class Herramientas:
 
     async def ejecutar(self, nombre: str, args: dict) -> str:
         args = args if isinstance(args, dict) else {}
+        b = getattr(self, "boveda", None)
+        if b is not None and nombre == "navegar_web" and "‹B" in json.dumps(args, ensure_ascii=False):
+            # solo aqui se pone el valor real: lo escribe Halo en la pagina que pediste, el modelo no lo ve
+            args = json.loads(b.destapar(json.dumps(args, ensure_ascii=False)))
         resultado = await self._ejecutar(nombre, args)
+        if b is not None and isinstance(resultado, str):
+            resultado = b.tapar(resultado)  # lo que vuelve de paginas, correos o chats: los valores protegidos tapados
         if nombre in self.FUENTES and not resultado.startswith(("La herramienta", "No pude", "Error")):
             registro = getattr(self, "registro", None)
             if registro is not None and len(registro) < 20:
@@ -425,7 +437,7 @@ class Herramientas:
             fn = getattr(self, "_" + nombre, None)
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
-            plazo = {"navegar_web": 90, "keep_buscar": 60, "gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
+            plazo = {"navegar_web": 90, "keep_buscar": 60, "keep_revisar": 30, "gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
                      "finanzas_saldos": 45, "finanzas_movimientos": 45, "finanzas_resumen": 45,
                      "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
@@ -605,7 +617,18 @@ class Herramientas:
         return r
 
     async def _keep_buscar(self, texto: str = "", **_) -> str:
-        return await self.navegador.keep_buscar(texto)
+        r = await self.navegador.keep_buscar(texto)
+        if self.boveda is not None:  # lo confidencial de sus notas se guarda cifrado antes de que lo vea un modelo
+            r = self.boveda.tapar_nuevos(r, "nota de Keep", "keep")[0]
+        return r
+
+    async def _keep_revisar(self, **_) -> str:
+        if self.importar_keep is None or self.boveda is None:
+            return "La herramienta keep_revisar no esta disponible (falta la boveda)."
+        if not await self.navegador.google_conectado():
+            return ("No pude: el navegador de Halo no tiene iniciada tu sesion de Google. Iniciala en Ajustes > "
+                    "Navegador de Halo y vuelve a pedirmelo.")
+        return self.importar_keep()
 
     # ------------------------------------------------------------------ Gmail
     GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"

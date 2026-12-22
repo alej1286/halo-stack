@@ -215,6 +215,9 @@ class Memoria:
         """fuente: de donde lo saco un modelo (el correo, el documento, la conversacion). Si el dato trae un nombre,
         una fecha o una cifra que no esta en la fuente, el modelo lo invento: no se guarda (queda en cuarentena)."""
         from . import reglas, verdad
+        if (b := getattr(self, "boveda", None)) is not None:  # un valor de la boveda nunca queda en claro
+            texto = b.tapar(texto)
+            fuente = b.tapar(fuente) if fuente else fuente
         if fuente is not None:
             raros = verdad.sin_respaldo(reglas.sin_etiqueta(texto), fuente)
             if raros:
@@ -459,6 +462,8 @@ class Memoria:
     def a_cuarentena(self, texto: str, origen: str, motivo: str):
         """Lo que tus reglas no dejaron guardar: se anota con el motivo (se puede revisar y rescatar)."""
         import logging
+        if (b := getattr(self, "boveda", None)) is not None:
+            texto, motivo = b.tapar(texto or ""), b.tapar(motivo or "")
         with self._lock:
             self.db.execute("INSERT INTO cuarentena (ts, texto, origen, motivo) VALUES (?,?,?,?)",
                             (time.time(), (texto or "")[:2000], origen, motivo))
@@ -653,6 +658,8 @@ class Memoria:
 
     def guardar_intercambio(self, pregunta: str, respuesta: str, origen: str, proveedor: str,
                             foto: str | None = None, ms: int | None = None) -> int:
+        if (b := getattr(self, "boveda", None)) is not None:
+            pregunta, respuesta = b.tapar(pregunta), b.tapar(respuesta)
         with self._lock:
             return self.db.execute(
                 "INSERT INTO conversaciones (ts, origen, proveedor, pregunta, respuesta, foto, ms) VALUES (?,?,?,?,?,?,?)",

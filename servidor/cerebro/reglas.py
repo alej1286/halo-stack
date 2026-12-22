@@ -64,7 +64,8 @@ def revisar(texto: str, origen: str) -> tuple[str | None, str, str]:
 def etiqueta(origen: str, confianza: str, texto: str = "") -> str:
     """Como se le presenta el dato al modelo que contesta (para que diga de donde sale y no lo de por seguro)."""
     de = {"usuario": "lo dijiste tu", "archivo": "documento tuyo", "fuente": "correo/chat/agenda",
-          "auto": "de tus conversaciones", "investigacion": "buscado por el sistema", "habitos": "deducido"}.get(
+          "auto": "de tus conversaciones", "investigacion": "buscado por el sistema", "habitos": "deducido",
+          "keep": "nota tuya de Google Keep"}.get(
         origen, origen or "?")
     if DE_GRUPO.search(_plano(texto)):
         de = "grupo de WhatsApp/Discord"
