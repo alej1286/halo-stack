@@ -20,17 +20,23 @@ import httpx
 
 log = logging.getLogger("cerebro")
 
-SIN_IDENTIDAD = "Este servicio no dice de qué cuenta es una clave"
+SIN_IDENTIDAD = "el servicio no informa de qué cuenta es la clave"
 
 
 def _claude(carpeta: Path) -> dict:
+    if (carpeta / "oauth_token.txt").exists() and (carpeta / "oauth_token.txt").read_text(errors="ignore").strip():
+        # conectada con token (claude setup-token): el .claude.json de la carpeta puede ser de una sesion vieja de
+        # OTRA cuenta, y el token no puede leer el perfil. Mejor no decir un correo que puede estar mal
+        return {"correo": "", "detalle": "conectada con token: Claude no informa el correo de un token"}
+    if not (carpeta / ".credentials.json").exists():
+        return {"correo": "", "detalle": "sin sesión de Claude iniciada"}
     try:
         datos = json.loads((carpeta / ".claude.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {"correo": "", "detalle": "Sin sesión de Claude en esta carpeta"}
+        return {"correo": "", "detalle": "sin sesión de Claude en esta carpeta"}
     o = datos.get("oauthAccount") or {}
     if not o.get("emailAddress"):
-        return {"correo": "", "detalle": "Sin sesión de Claude iniciada"}
+        return {"correo": "", "detalle": "sin sesión de Claude iniciada"}
     org = o.get("organizationName") or ""
     return {"correo": o["emailAddress"], "detalle": org}
 

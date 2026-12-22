@@ -63,10 +63,15 @@ def test_sin_datos_personales():
 
 def test_cuenta_de_claude_y_servicios_sin_identidad(tmp_path):
     from cerebro import cuentas
+    (tmp_path / ".credentials.json").write_text("{}")
     (tmp_path / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "pro@ejemplo.com",
                                                                         "organizationName": "Org"}}))
     r = asyncio.run(cuentas.identificar({"tipo": "claude_code"}, "", tmp_path))
     assert r["correo"] == "pro@ejemplo.com" and r["detalle"] == "Org"
+    # con token, el .claude.json puede ser de una sesion vieja de otra cuenta: no se dice un correo que puede estar mal
+    (tmp_path / "oauth_token.txt").write_text("sk-ant-oat-prueba")
+    r = asyncio.run(cuentas.identificar({"tipo": "claude_code"}, "", tmp_path))
+    assert r["correo"] == "" and "token" in r["detalle"]
     r = asyncio.run(cuentas.identificar({"tipo": "openai", "url": "https://api.groq.com/openai/v1"}, "k", None))
     assert r["correo"] == "" and r["detalle"] == cuentas.SIN_IDENTIDAD
     assert asyncio.run(cuentas.identificar({"tipo": "ollama", "url": "http://127.0.0.1:11434"}, "", None)) is None

@@ -444,7 +444,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                     misma = vistas[firma]
                 vistas.setdefault(firma, i + 1)
             out.append({"proveedor": k, "cuenta": cuenta, "numero": i + 1, "nombre": p.get("nombre", k),
-                        "con_sesion": sesion, "misma_que": misma,
+                        "con_sesion": sesion, "misma_que": misma, "correo": cuentas.nombre_cuenta(p),
+                        "cuenta_detalle": (p.get("cuenta_detectada") or {}).get("detalle") or "",
                         "rol": p.get("rol") or "", "horario": p.get("horario") or asistente_mod.HORARIO_TRABAJO,
                         "reserva": p.get("reserva") or asistente_mod.RESERVA_PERSONAL,
                         "plan": estado_cuota.plan(cuenta), "disponible": estado_cuota.cuenta_disponible(cuenta),
