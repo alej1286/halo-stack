@@ -81,6 +81,9 @@ _NO_CHAT = re.compile(
 _SIN_CUPO = re.compile(r"\b429\b|quota|rate.?limit|resource.?exhausted|limit: ?0|free.?tier", re.I)
 _OCUPADO = re.compile(r"\b50[0234]\b|high demand|overloaded|unavailable|try again later|timeout|no contesto a tiempo|"
                       r"sin conexion", re.I)
+# el modelo existe pero se paga (Z.ai "Insufficient balance", Cloudflare "not available on the Workers Free plan")
+_DE_PAGO = re.compile(r"insufficient balance|recharge|no resource package|not available on the .{0,20}free plan",
+                      re.I)
 _SIN_PLAN = re.compile(r"\b402\b|subscription|billing_no|payment required", re.I)
 _SIN_HERRAMIENTAS = re.compile(r"function calling is not enabled|does not support tools|tool.{0,20}not supported|"
                                r"tools? (are|is) not supported", re.I)
@@ -271,7 +274,11 @@ async def listar(servicio: str, p: dict) -> list[dict]:
             if servicio != "zai":
                 raise
             # Z.ai puede no dar la lista: los Flash gratis que publica en su pagina de precios (docs.z.ai)
-            datos = [{"id": "glm-4.7-flash"}, {"id": "glm-4.5-flash"}]
+            datos = []
+        if servicio == "zai":
+            # la lista de Z.ai no siempre trae los Flash gratis: se agregan los que su pagina de precios da a $0
+            vistos = {m.get("id") for m in datos}
+            datos += [{"id": m} for m in ("glm-4.7-flash", "glm-4.5-flash") if m not in vistos]
     if servicio == "mistral":
         latest = {a for m in datos for a in (m.get("aliases") or []) if a.endswith("-latest")}
         return [{"id": m["id"], "chat": bool((m.get("capabilities") or {}).get("completion_chat", True))
@@ -312,7 +319,7 @@ async def probar(p: dict, modelo: str) -> dict:
                 partes.append(t)
     except Exception as e:
         texto = str(e)
-        estado = ("sin_plan" if _SIN_PLAN.search(texto) else "sin_herramientas" if _SIN_HERRAMIENTAS.search(texto)
+        estado = ("de_pago" if _DE_PAGO.search(texto) else "sin_plan" if _SIN_PLAN.search(texto) else "sin_herramientas" if _SIN_HERRAMIENTAS.search(texto)
                   else "ocupado" if re.search(r"temporarily|upstream|try again", texto, re.I)
                   else "sin_cupo_gratis" if _SIN_CUPO.search(texto) else "retirado" if _RETIRADO.search(texto)
                   else "ocupado" if _OCUPADO.search(texto) else "fallo")
