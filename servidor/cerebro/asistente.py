@@ -685,6 +685,17 @@ class Asistente:
         return {k: v for k, v in listos.items() if v["tipo"] != "claude_code"} | {k: listos[k] for k in orden}
 
     def _orden_con_cuota(self, tipo: str, origen: str) -> list[str]:
+        """El orden de abajo, y si el usuario eligio su propio orden en Ajustes (a mano, por credito o por
+        inteligencia), ese manda. Solo cambia el orden: los que no sirven para esta pregunta (tus datos no van a
+        los que entrenan con lo que reciben), los que estan sin cupo o en pausa siguen fuera."""
+        lista = self._orden_base(tipo, origen)
+        suyo = self.cfg["modelo"].get("orden_usuario") or []
+        if suyo:
+            pos = {n: i for i, n in enumerate(suyo)}
+            lista = sorted(lista, key=lambda n: (pos.get(n, len(pos)), lista.index(n)))
+        return lista
+
+    def _orden_base(self, tipo: str, origen: str) -> list[str]:
         """Los modelos para este tipo de pregunta, con tu Claude Pro donde lo pone el modo de cuota:
         primero (lo que vale la pena) o de respaldo justo antes del local."""
         local = self.cfg["modelo"].get("local_preferido", "local")

@@ -66,6 +66,39 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     }
   }
 
+  String _criterio = 'auto'; // auto | manual | credito | inteligencia
+  bool _moviendo = false; // modo "cambiar el orden a mano"
+
+  void _ponerOrden(Map o) => setState(() {
+        _orden = [for (final x in o['general'] as List) Map<String, dynamic>.from(x as Map)];
+        _criterio = '${o['criterio'] ?? 'auto'}';
+      });
+
+  Future<void> _cambiarOrden(Map<String, dynamic> datos) async {
+    try {
+      final r = await _c.put('/modelos/orden', datos);
+      if (mounted && r is Map) _ponerOrden(r);
+    } catch (e) {
+      _aviso('No se pudo cambiar el orden: $e');
+    }
+  }
+
+  Future<void> _mover(String id, int paso) async {
+    final ids = [for (final x in _orden) '${x['id']}'];
+    final i = ids.indexOf(id), j = i + paso;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    ids[i] = ids[j];
+    ids[j] = id;
+    await _cambiarOrden({'orden': ids});
+  }
+
+  Map<String, dynamic>? _datoOrden(String id) {
+    for (final x in _orden) {
+      if (x['id'] == id) return x;
+    }
+    return null;
+  }
+
   int? _posicion(String id) {
     final i = _orden.indexWhere((x) => x['id'] == id);
     return i < 0 ? null : i + 1;
@@ -107,9 +140,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         if (mounted && n is Map) setState(() => _navegador = Map<String, dynamic>.from(n));
       } catch (_) {}
       final o = await _c.get('/modelos/orden');
-      if (mounted && o is Map && o['general'] is List) {
-        setState(() => _orden = [for (final x in o['general'] as List) Map<String, dynamic>.from(x as Map)]);
-      }
+      if (mounted && o is Map && o['general'] is List) _ponerOrden(o);
     } catch (_) {
       // Se conserva la última lectura disponible.
     } finally {
@@ -1165,8 +1196,38 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
               child: Text('Orden de uso: el 1 contesta primero. Si se agota o no contesta, pasa solo al siguiente. '
-                  'Halo busca cada 12 horas los modelos nuevos de cada servicio y elige el mejor gratis.',
+                  'Halo busca cada 12 horas los modelos nuevos de cada servicio y elige el mejor gratis. Puedes '
+                  'ordenarlos por crédito gratis que queda hoy, por inteligencia o a mano (tus datos personales '
+                  'nunca van a los modelos que entrenan con lo que reciben, aunque estén arriba).',
                   style: Theme.of(context).textTheme.bodySmall),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Wrap(spacing: 6, runSpacing: 4, children: [
+                ChoiceChip(
+                  label: const Text('Automático'),
+                  selected: _criterio == 'auto',
+                  onSelected: (_) => _cambiarOrden({'criterio': 'auto'}),
+                ),
+                ChoiceChip(
+                  avatar: const Icon(Icons.savings_outlined, size: 16),
+                  label: const Text('Por crédito gratis'),
+                  selected: _criterio == 'credito',
+                  onSelected: (_) => _cambiarOrden({'criterio': 'credito'}),
+                ),
+                ChoiceChip(
+                  avatar: const Icon(Icons.psychology_outlined, size: 16),
+                  label: const Text('Por inteligencia'),
+                  selected: _criterio == 'inteligencia',
+                  onSelected: (_) => _cambiarOrden({'criterio': 'inteligencia'}),
+                ),
+                FilterChip(
+                  avatar: const Icon(Icons.swap_vert, size: 16),
+                  label: Text(_criterio == 'manual' ? 'A mano (tuyo)' : 'Cambiar a mano'),
+                  selected: _moviendo || _criterio == 'manual',
+                  onSelected: (v) => setState(() => _moviendo = v),
+                ),
+              ]),
             ),
             ListTile(
               leading: const Icon(Icons.auto_awesome),
@@ -1207,8 +1268,24 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                     (() {
                       final d = (e.value as Map)['cuenta_detectada'];
                       return d is Map ? '\n${_lineaCuenta(d['correo'], d['detalle'])}' : '';
+                    })() +
+                    (() {
+                      final o = _datoOrden(e.key);
+                      if (o == null || o['credito_texto'] == null) return '';
+                      return '\nCrédito: ${o['credito_texto']} · Inteligencia ~${o['inteligencia']}/100';
                     })()),
-                trailing: const Icon(Icons.chevron_right),
+                trailing: _moviendo && _posicion(e.key) != null
+                    ? Row(mainAxisSize: MainAxisSize.min, children: [
+                        IconButton(
+                            tooltip: 'Subir',
+                            icon: const Icon(Icons.arrow_upward),
+                            onPressed: _posicion(e.key) == 1 ? null : () => _mover(e.key, -1)),
+                        IconButton(
+                            tooltip: 'Bajar',
+                            icon: const Icon(Icons.arrow_downward),
+                            onPressed: _posicion(e.key) == _orden.length ? null : () => _mover(e.key, 1)),
+                      ])
+                    : const Icon(Icons.chevron_right),
                 onTap: () => _configurarProveedor(e.key, e.value as Map),
               ))),
             const SizedBox(height: 10),
