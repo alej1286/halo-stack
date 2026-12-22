@@ -8,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../main.dart';
 import '../servicios/conexion.dart';
+import '../servicios/recargar_web.dart';
 import '../servicios/halo.dart';
 import 'celular_tarjeta.dart';
 import 'reloj_tarjeta.dart';
@@ -941,6 +942,19 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     final conectado = _c.estado == EstadoConexion.conectado;
     final titulo = Theme.of(context).textTheme.titleMedium;
     return ListView(padding: const EdgeInsets.all(12), children: [
+      if (kIsWeb) ...[
+        Text('Version web', style: titulo),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.system_update_alt),
+            title: const Text('Se actualiza sola'),
+            subtitle: const Text('Cuando la PC instala una versión nueva, esta página se vuelve a cargar sola '
+                '(igual que la app del teléfono). Los ajustes son los mismos en la web y en el teléfono: se guardan en tu PC.'),
+            trailing: TextButton(onPressed: recargarPagina, child: const Text('Recargar')),
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
       if (!kIsWeb) ...[
         Text('Version de la app', style: titulo),
         Card(
