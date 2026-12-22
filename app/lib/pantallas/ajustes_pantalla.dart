@@ -79,6 +79,10 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     'retirado': 'retirado',
     'contesto_mal': 'contestó mal la prueba',
     'fallo': 'no contestó',
+    'de_pago': 'de pago (no se usa)',
+    'sin_plan': 'la cuenta no tiene plan de API',
+    'sin_herramientas': 'no acepta herramientas',
+    'ocupado': 'ocupado ahora',
   };
 
   String _lineaModelo(Map p) {

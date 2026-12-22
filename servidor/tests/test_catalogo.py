@@ -177,3 +177,25 @@ def test_cloudflare_pide_cuenta_y_elige_el_que_rinde_mas(tmp_path):
                                                          "google/gemma-4-31b-it:free"]))
     assert o == ["z-ai/glm-5.3:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-super-vl:free",
                  "google/gemma-4-31b-it:free"]
+
+
+def test_modelo_de_pago_no_corta_la_busqueda(tmp_path, monkeypatch):
+    """Z.ai lista un Flash nuevo que en realidad se paga: queda marcado y se sigue con los gratis de siempre."""
+    from cerebro import proveedores
+    cfg = Config(tmp_path / "config.toml")
+    cfg["proveedores"]["zai_gratis"]["api_key"] = "clave"
+
+    async def listar(servicio, p):
+        return [{"id": "glm-5.3-flash"}, {"id": "glm-4.7-flash"}]
+
+    async def responder(p, mensajes, foto, max_tokens, temperatura, herramientas=None):
+        if p["modelo"] == "glm-5.3-flash":
+            raise proveedores.ErrorProveedor('429: {"error":{"code":"1113","message":"Insufficient balance or no '
+                                             'resource package. Please recharge."}}')
+        yield "391"
+
+    monkeypatch.setattr(catalogo, "listar", listar)
+    monkeypatch.setattr(proveedores, "responder", responder)
+    r = asyncio.run(catalogo.actualizar(cfg, solo={"zai_gratis"}))
+    assert r["zai_gratis"]["detalle"][0]["estado"] == "de_pago"
+    assert cfg["proveedores"]["zai_gratis"]["modelo"] == "glm-4.7-flash"
