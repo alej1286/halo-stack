@@ -179,7 +179,8 @@ class _GrafoPantallaState extends State<GrafoPantalla> {
     final p = _pos(_ents[i]);
     const escala = 1.4;
     _vista.value = Matrix4.identity()
-      ..translate(_ventana.width / 2 - p.dx * escala, _ventana.height / 2 - p.dy * escala)
+      // arriba del centro: abajo se abre la ficha del nodo y lo taparia
+      ..translate(_ventana.width / 2 - p.dx * escala, _ventana.height * 0.3 - p.dy * escala)
       ..scale(escala);
   }
 
@@ -505,6 +506,7 @@ class _GrafoPantallaState extends State<GrafoPantalla> {
     final tipos = <String>{for (final e in _ents) e['tipo'] as String};
     final vis = _visibles();
     final rels = _soloVigentes ? _rels.where((r) => r['vigente'] != 0).toList() : _rels;
+    final relsVistas = vis == null ? rels.length : rels.where((r) => vis.contains(r['a']) && vis.contains(r['b'])).length;
     final chicos = Theme.of(context).textTheme.bodySmall;
     return Scaffold(
       appBar: AppBar(
@@ -659,7 +661,7 @@ class _GrafoPantallaState extends State<GrafoPantalla> {
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 2),
                     child: Text(
-                      '${vis?.length ?? _ents.length} de ${_ents.length} nodos · ${rels.length} relaciones'
+                      '${vis?.length ?? _ents.length} de ${_ents.length} nodos · $relsVistas relaciones'
                       '${_porEnlazar > 0 ? ' · $_porEnlazar por enlazar' : ''}',
                       style: chicos,
                     ),
@@ -743,7 +745,10 @@ class _GrafoPantallaState extends State<GrafoPantalla> {
               ChoiceChip(
                 label: Text(n == 0 ? 'Todo' : '$n ${n == 1 ? 'salto' : 'saltos'}'),
                 selected: _saltos == n,
-                onSelected: (_) => setState(() => _saltos = n),
+                onSelected: (_) {
+                  setState(() => _saltos = n);
+                  _centrar(_elegido!);
+                },
               ),
           ]),
           if (fechas.isNotEmpty)
