@@ -403,7 +403,7 @@ def test_config_api_keys(entorno, monkeypatch):
     assert c.put("/config/principal", json={"nombre": "openai"}, headers=h).status_code == 400
     assert c.put("/config/principal", json={"nombre": "groq"}, headers=h).json()["principal"] == "groq"
     # cada perfil muestra de que cuenta es la clave (se averigua sola): se ve en Ajustes y en las barras
-    r = c.put("/config/proveedor/mistral_gratis", json={"api_key": "clave-mistral-1234", "confirmo_gratis": True},
+    r = c.put("/config/proveedor/mistral_gratis", json={"api_key": "clave-mistral-1234", "confirmo_gratis": True, "activado": True},
               headers=h).json()
     assert r["proveedores"]["mistral_gratis"]["listo"]
     # al guardar la clave se averigua sola de que cuenta es
@@ -422,7 +422,7 @@ def test_migracion_config(tmp_path, monkeypatch):
     assert cfg["modelo"]["principal"] == "auto"  # v7: automatico
     assert cfg["proveedores"]["local"]["contexto"] == 4096
     assert cfg["proveedores"]["rapido"]["modelo"] == "qwen3.5:4b"
-    assert Config()["version"] == 11
+    assert Config()["version"] == 12
     assert cfg["voz"]["whisper"] == "large-v3-turbo" and cfg["voz"]["dispositivo"] == "auto"
 
 
@@ -1230,7 +1230,7 @@ def test_migracion_se_guarda_una_vez(tmp_path):
     ruta = tmp_path / "config.toml"
     ruta.write_text('version = 6\n[modelo]\nprincipal = "rapido"\n[servidor]\ntoken = "abc"\n', encoding="utf-8")
     c = Config(ruta)
-    assert c["modelo"]["principal"] == "auto" and c["version"] == 11
+    assert c["modelo"]["principal"] == "auto" and c["version"] == 12
     c["modelo"]["principal"] = "gemini"
     c.guardar()
     assert Config(ruta)["modelo"]["principal"] == "gemini"  # tu eleccion no se pisa al reiniciar
@@ -3880,3 +3880,17 @@ def test_modelo_automatico_y_manual_desde_la_app(entorno):
     o = c.get("/modelos/orden", headers=h).json()
     assert o["general"] and [x["id"] for x in o["general"]] == list(dict.fromkeys(x["id"] for x in o["general"]))
     assert "siguiente" in o["nota"]
+
+
+def test_cloudflare_con_id_de_cuenta(entorno):
+    cfg, est, c, _ = entorno
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    assert c.put("/config/proveedor/cloudflare_gratis", headers=h, json={"cuenta_id": "no-es-un-id"}).status_code == 400
+    r = c.put("/config/proveedor/cloudflare_gratis", headers=h,
+              json={"api_key": "tok", "cuenta_id": "0123456789abcdef0123456789ABCDEF", "confirmo_gratis": True}).json()
+    p = cfg["proveedores"]["cloudflare_gratis"]
+    assert p["url"] == "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1"
+    assert r["proveedores"]["cloudflare_gratis"]["listo"]
+    # un modelo de pago no se puede elegir a mano en los perfiles gratis
+    assert c.put("/config/proveedor/openrouter_gratis", headers=h,
+                 json={"modelo": "anthropic/claude-x"}).status_code == 400

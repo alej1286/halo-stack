@@ -34,7 +34,10 @@ log = logging.getLogger("cerebro")
 
 CADA = 12 * 3600          # cada cuanto se revisa el catalogo
 VIGENCIA_PRUEBA = 20 * 3600  # una prueba buena vale este tiempo (no se repite en cada revision)
-PROBAR_HASTA = 3          # modelos que se prueban por perfil (los primeros de la lista)
+PROBAR_HASTA = 3          # modelos buenos que se buscan por perfil (los primeros de la lista que contesten)
+PROBAR_MAXIMO = 10        # pruebas como mucho por perfil en cada revision
+VIGENCIA_OCUPADO = 3600   # "ocupado" (503, demora) es pasajero: se vuelve a probar en una hora
+CONFIANZA_OCUPADO = 3 * 86400  # un modelo que funciono hace poco y ahora esta ocupado no se cambia por eso
 
 # perfil -> (servicio, papel). Los perfiles del mismo servicio comparten la lista y las pruebas
 PERFILES = {
@@ -45,7 +48,23 @@ PERFILES = {
     "groq": ("groq", "mejor"),
     "mistral_gratis": ("mistral", "mejor"),
     "openai_gratis": ("openai_gratis", "mini"),
+    "openrouter_gratis": ("openrouter", "mejor"),
+    "zai_gratis": ("zai", "mejor"),
+    "cloudflare_gratis": ("cloudflare", "mejor"),
 }
+# OpenRouter gratis da 50 pedidos al dia (1000 con 10 creditos comprados): las pruebas se gastan con cuidado
+LIMITES_PRUEBA = {"openrouter": (2, 5)}   # servicio -> (buenos que se buscan, pruebas como mucho)
+# Z.ai: los GLM "Flash" cuestan $0; los "FlashX" y los demas se pagan
+_ZAI_GRATIS = re.compile(r"glm-[\d.]+v?-flash", re.I)
+# familias de modelos abiertos, de mas a menos capaz para conversar y usar herramientas (lo conocido a diciembre
+# de 2026); dentro de cada una manda la version mas nueva. Una familia que no esta aqui va al final.
+FAMILIAS_ABIERTAS = ("glm", "nemotron", "deepseek", "kimi", "qwen", "gpt-oss", "gemma", "llama", "mistral")
+# Cloudflare reparte 10.000 neuronas al dia entre todos sus modelos: primero los que rinden mas por neurona
+# (GLM-4.7-Flash gasta 5.500 por millon de tokens de entrada; Nemotron 120B, 45.455)
+FAMILIAS_CLOUDFLARE = ("glm", "gemma", "gpt-oss", "qwen", "kimi", "nemotron", "llama", "mistral")
+# los que Cloudflare publica en su pagina de precios, por si la busqueda de modelos no contesta
+MODELOS_CLOUDFLARE = ("@cf/zai-org/glm-4.7-flash", "@cf/google/gemma-4-26b-a4b-it", "@cf/openai/gpt-oss-120b",
+                      "@cf/openai/gpt-oss-20b", "@cf/nvidia/nemotron-3-120b-a12b")
 
 # Lista publicada por OpenAI de los modelos con tokens diarios gratis (grupo grande, de 2.5 o 10 millones):
 # help.openai.com/en/articles/10306912 (revisada 22/12/2026). Fuera de esta lista se cobra.
@@ -55,11 +74,16 @@ MODELOS_OPENAI_GRATIS = ("gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.1-codex-mini", "
 # lo que no es para conversar: voz, imagen, video, embeddings, moderacion, agentes de busqueda, codigo puro...
 _NO_CHAT = re.compile(
     r"embed|aqa|tts|speech|audio|image|imagen|veo|video|live|realtime|transcri|whisper|guard|moderation|ocr|"
-    r"learnlm|gemma|robotics|computer-use|deep-research|search|codestral|devstral|codex|voxtral|pixtral|"
+    r"learnlm|robotics|computer-use|deep-research|search|codestral|devstral|codex|voxtral|pixtral|"
     r"compound|allam|playai|orpheus|distil|saba|vision|lyria|native|exp-\d{4}|-tuning|"
     r"dall-e|sora|davinci|babbage|realtime|transcribe|omni-moderation|chatgpt-4o|gpt-3\.5|"
-    r"magistral|ocr|classif|\bft:", re.I)
+    r"magistral|ocr|classif|\bft:|antigravity|nano-banana|genie|-fim|mistral-code|vibe-cli", re.I)
 _SIN_CUPO = re.compile(r"\b429\b|quota|rate.?limit|resource.?exhausted|limit: ?0|free.?tier", re.I)
+_OCUPADO = re.compile(r"\b50[0234]\b|high demand|overloaded|unavailable|try again later|timeout|no contesto a tiempo|"
+                      r"sin conexion", re.I)
+_SIN_PLAN = re.compile(r"\b402\b|subscription|billing_no|payment required", re.I)
+_SIN_HERRAMIENTAS = re.compile(r"function calling is not enabled|does not support tools|tool.{0,20}not supported|"
+                               r"tools? (are|is) not supported", re.I)
 _RETIRADO = re.compile(r"\b404\b|not.?found|does not exist|decommission|deprecat|no longer|retired|unsupported model|"
                        r"model_not_found|invalid model", re.I)
 
@@ -92,7 +116,8 @@ def version(m: str) -> tuple:
     m = _sin_prefijo(m).lower()
     m = re.sub(r"\d{4}-\d{2}-\d{2}|\d{8}|-\d{4}\b|\d+(\.\d+)?b-\d+e\b|\b\d+(\.\d+)?[bm]\b", " ", m)
     v = re.search(r"(\d+(?:\.\d+)*)", m)
-    return tuple(int(x) for x in v.group(1).split(".")[:3]) if v else (0,)
+    partes = [int(x) for x in v.group(1).split(".")[:3]] if v else []
+    return tuple(partes + [0] * (3 - len(partes)))  # 3 == 3.0.0: se comparan bien con 3.8
 
 
 # Groq sirve modelos de muchos fabricantes y el nombre no dice cual es mejor: familias en orden de calidad para
@@ -104,6 +129,20 @@ FAMILIAS_GROQ = ("gpt-oss", "kimi", "qwen", "deepseek", "llama")
 def _familia_groq(m: str) -> int:
     m = m.lower()
     return next((i for i, f in enumerate(FAMILIAS_GROQ) if f in m), len(FAMILIAS_GROQ))
+
+
+def _familia_abierta(m: str, familias: tuple = FAMILIAS_ABIERTAS) -> int:
+    m = m.lower()
+    return next((i for i, f in enumerate(familias) if f in m), len(familias))
+
+
+def es_gratis(servicio: str, mid: str, d: dict | None = None) -> bool:
+    """Solo para los servicios donde Halo sabe por el nombre o el precio que el modelo cuesta $0."""
+    if servicio == "openrouter":
+        return mid.endswith(":free") and not mid.startswith("openrouter/") and (d or {}).get("gratis", True)
+    if servicio == "zai":
+        return bool(_ZAI_GRATIS.fullmatch(mid))
+    return True
 
 
 def _tamano(m: str) -> float:
@@ -119,6 +158,8 @@ def _nivel(servicio: str, papel: str, m: str) -> int:
     """Que tan bien encaja el modelo en el papel del perfil (mas alto = mejor)."""
     m = _sin_prefijo(m).lower()
     lite = "lite" in m or "nano" in m or "ministral" in m or re.search(r"\b(mini|tiny|small)\b", m.replace("-", " "))
+    if servicio == "gemini" and "gemma" in m:
+        return 0  # Gemma en AI Studio: respaldo de ultimo recurso
     if servicio == "gemini":
         if papel == "rapido":
             return 3 if "flash" in m and "lite" not in m else 2 if "flash" in m else 1 if "pro" not in m else 0
@@ -139,8 +180,10 @@ def candidatos(servicio: str, papel: str, modelos: list[dict]) -> list[str]:
     vistos, lista = set(), []
     for d in modelos:
         mid = _sin_prefijo(d["id"])
-        if mid in vistos or _NO_CHAT.search(mid) or d.get("chat") is False:
+        if mid in vistos or _NO_CHAT.search(mid) or d.get("chat") is False or d.get("herramientas") is False:
             continue
+        if not es_gratis(servicio, mid, d):
+            continue  # cuesta dinero: nunca se elige solo
         if servicio == "openai_gratis" and not any(re.fullmatch(re.escape(b) + r"(-\d{4}-\d{2}-\d{2})?", mid)
                                                    for b in MODELOS_OPENAI_GRATIS):
             continue  # fuera de la lista publicada: podria cobrar
@@ -154,9 +197,14 @@ def candidatos(servicio: str, papel: str, modelos: list[dict]) -> list[str]:
         if servicio == "groq":
             return (-_nivel(servicio, papel, mid), _preliminar(mid), _familia_groq(mid), [-x for x in v],
                     -_tamano(mid))
+        if servicio in ("openrouter", "zai", "cloudflare"):
+            base = mid.removesuffix(":free")
+            fam = _familia_abierta(base, FAMILIAS_CLOUDFLARE if servicio == "cloudflare" else FAMILIAS_ABIERTAS)
+            # dentro de la familia, el mas grande (Nemotron Ultra 550B antes que los chicos) y luego el mas nuevo
+            return (fam, _preliminar(base), -_tamano(base), [-x for x in version(base.split("/")[-1])], mid)
         if servicio == "mistral":  # los "-latest" ya apuntan a la version mas nueva de cada nivel
             return (-_nivel(servicio, papel, mid), not mid.endswith("-latest"), [-x for x in v], mid)
-        return ([-x for x in v], -_nivel(servicio, papel, mid), _preliminar(mid), mid)
+        return ("gemma" in mid.lower(), [-x for x in v], -_nivel(servicio, papel, mid), _preliminar(mid), mid)
 
     lista.sort(key=clave)
     if servicio == "gemini" and papel == "rapido":
@@ -185,9 +233,45 @@ async def listar(servicio: str, p: dict) -> list[dict]:
                 if not pagina:
                     break
             return out
-        r = await c.get(f"{p['url'].rstrip('/')}/models", headers={"Authorization": f"Bearer {clave}"})
-        r.raise_for_status()
-        datos = r.json().get("data", [])
+        if servicio == "cloudflare":
+            base = p["url"].rstrip("/").removesuffix("/ai/v1")
+            try:
+                r = await c.get(f"{base}/ai/models/search", params={"task": "Text Generation", "per_page": 200},
+                                headers={"Authorization": f"Bearer {clave}"})
+                r.raise_for_status()
+                out = []
+                for m in r.json().get("result") or []:
+                    props = {str(x.get("property_id")): str(x.get("value")) for x in m.get("properties") or []}
+                    out.append({"id": m.get("name") or "", "chat": "text generation" in str(
+                        (m.get("task") or {}).get("name", "text generation")).lower(),
+                        "herramientas": None if "function_calling" not in props else props["function_calling"] == "true"})
+                if out:
+                    return [x for x in out if x["id"]]
+            except Exception as e:
+                log.info("[catalogo] Cloudflare no dio la lista de modelos (%s): uso los de su pagina de precios",
+                         str(e)[:100])
+            return [{"id": m} for m in MODELOS_CLOUDFLARE]
+        if servicio == "openrouter":  # la lista con precios es publica
+            r = await c.get("https://openrouter.ai/api/v1/models")
+            r.raise_for_status()
+            out = []
+            for m in r.json().get("data", []):
+                precio = m.get("pricing") or {}
+                salida = (m.get("architecture") or {}).get("output_modalities") or ["text"]
+                out.append({"id": m["id"], "chat": "text" in salida, "contexto": m.get("context_length"),
+                            "herramientas": "tools" in (m.get("supported_parameters") or ["tools"]),
+                            "gratis": str(precio.get("prompt", "0")) in ("0", "0.0") and
+                            str(precio.get("completion", "0")) in ("0", "0.0")})
+            return out
+        try:
+            r = await c.get(f"{p['url'].rstrip('/')}/models", headers={"Authorization": f"Bearer {clave}"})
+            r.raise_for_status()
+            datos = r.json().get("data", [])
+        except Exception:
+            if servicio != "zai":
+                raise
+            # Z.ai puede no dar la lista: los Flash gratis que publica en su pagina de precios (docs.z.ai)
+            datos = [{"id": "glm-4.7-flash"}, {"id": "glm-4.5-flash"}]
     if servicio == "mistral":
         latest = {a for m in datos for a in (m.get("aliases") or []) if a.endswith("-latest")}
         return [{"id": m["id"], "chat": bool((m.get("capabilities") or {}).get("completion_chat", True))
@@ -228,7 +312,10 @@ async def probar(p: dict, modelo: str) -> dict:
                 partes.append(t)
     except Exception as e:
         texto = str(e)
-        estado = "sin_cupo_gratis" if _SIN_CUPO.search(texto) else "retirado" if _RETIRADO.search(texto) else "fallo"
+        estado = ("sin_plan" if _SIN_PLAN.search(texto) else "sin_herramientas" if _SIN_HERRAMIENTAS.search(texto)
+                  else "ocupado" if re.search(r"temporarily|upstream|try again", texto, re.I)
+                  else "sin_cupo_gratis" if _SIN_CUPO.search(texto) else "retirado" if _RETIRADO.search(texto)
+                  else "ocupado" if _OCUPADO.search(texto) else "fallo")
         return {"ok": False, "estado": estado, "error": texto[:200], "segundos": round(time.perf_counter() - t0, 2)}
     respuesta = "".join(partes)
     bien = "391" in respuesta.replace(".", "").replace(",", "")
@@ -259,12 +346,15 @@ def _perfil_listo(cfg, nombre: str) -> dict | None:
 
 
 _bloqueo = asyncio.Lock()
+hay_ocupados = False  # algun modelo estaba ocupado en la ultima revision: la proxima va antes (en una hora)
 
 
 async def actualizar(cfg, forzar: bool = False, solo: set[str] | None = None) -> dict:
     """Revisa las listas, prueba y elige. Devuelve un resumen {perfil: {...}}."""
     async with _bloqueo:
         cat = leer(cfg)
+        if cat.get("formato") != 2:  # pruebas de la version anterior (no distinguia "ocupado"): se repiten
+            cat["pruebas"], cat["formato"] = {}, 2
         pruebas: dict = cat.setdefault("pruebas", {})        # "servicio|modelo|h" -> resultado
         agotados: dict = cat.setdefault("agotados", {})      # "servicio|modelo" -> hasta (epoch)
         servicios: dict = cat.setdefault("servicios", {})
@@ -273,6 +363,7 @@ async def actualizar(cfg, forzar: bool = False, solo: set[str] | None = None) ->
             del agotados[k]
         resumen, listas = {}, {}
         cambios = False
+        ocupados: set[str] = set()
         for nombre, (servicio, papel) in PERFILES.items():
             if solo and nombre not in solo:
                 continue
@@ -293,15 +384,18 @@ async def actualizar(cfg, forzar: bool = False, solo: set[str] | None = None) ->
             orden = candidatos(servicio, papel, listas[cuenta])
             buenos: list[tuple[str, dict]] = []
             detalle = []
+            actual = _sin_prefijo(cfg.datos["proveedores"][nombre].get("modelo") or "")
+            hasta, maximo = LIMITES_PRUEBA.get(servicio, (PROBAR_HASTA, PROBAR_MAXIMO))
             for mid in orden:
-                if len(buenos) >= PROBAR_HASTA or len(detalle) >= PROBAR_HASTA + 3:
+                if len(buenos) >= hasta or len(detalle) >= maximo:
                     break
                 k = f"{cuenta}|{mid}|{'h' if p.get('usa_herramientas') else '-'}"
                 previa = pruebas.get(k)
                 if f"{cuenta}|{mid}" in agotados:
                     detalle.append({"id": mid, "estado": "agotado_hoy"})
                     continue
-                if not forzar and previa and ahora - previa.get("cuando", 0) < VIGENCIA_PRUEBA:
+                vigencia = VIGENCIA_OCUPADO if (previa or {}).get("estado") == "ocupado" else VIGENCIA_PRUEBA
+                if not forzar and previa and ahora - previa.get("cuando", 0) < vigencia:
                     r = previa
                 else:
                     if servicio == "openai_gratis":
@@ -311,21 +405,28 @@ async def actualizar(cfg, forzar: bool = False, solo: set[str] | None = None) ->
                         r["cuando"] = ahora
                         if servicio == "mistral":
                             await asyncio.sleep(1.2)  # plan gratis: 1 pedido por segundo
+                    if r.get("ok") and r.get("bien", True):
+                        r["ultimo_ok"] = ahora
+                    elif previa and previa.get("ultimo_ok"):
+                        r["ultimo_ok"] = previa["ultimo_ok"]
                     pruebas[k] = r
                 detalle.append({"id": mid, **{x: r[x] for x in ("estado", "segundos") if r.get(x) is not None}})
+                if r.get("estado") == "sin_plan":
+                    break  # la cuenta no tiene plan de API (402): los demas modelos contestan lo mismo
                 if r.get("ok") and r.get("bien", True):
                     buenos.append((mid, r))
+                elif r.get("estado") == "ocupado" and (mid == actual or ahora - r.get("ultimo_ok", 0) < CONFIANZA_OCUPADO):
+                    # ocupado un rato (Google en horas pico): no se cambia por un modelo peor por eso
+                    buenos.append((mid, r))
+                    ocupados.add(nombre)
             if not buenos:
-                resumen[nombre] = {"error": "ningun modelo contesto bien en el plan gratis", "detalle": detalle}
+                sin_plan = any(d.get("estado") == "sin_plan" for d in detalle)
+                resumen[nombre] = {"error": "la cuenta no tiene un plan de API activo (el servicio pide suscripcion)"
+                                   if sin_plan else "ningun modelo contesto bien en el plan gratis", "detalle": detalle}
                 cat.setdefault("perfiles", {})[nombre] = {"detalle": detalle, "revisado": ahora}
                 continue
-            if papel == "rapido":
-                # el mas rapido entre los del mejor nivel que contestaron
-                nivel = _nivel(servicio, papel, buenos[0][0])
-                mismos = [b for b in buenos if _nivel(servicio, papel, b[0]) == nivel]
-                elegido = min(mismos, key=lambda b: b[1].get("segundos") or 99)[0]
-            else:
-                elegido = buenos[0][0]
+            # el primero de la lista que sirve: por papel (rapido: flash antes que pro) y luego lo mas nuevo
+            elegido = buenos[0][0]
             prov = cfg.datos["proveedores"][nombre]
             alternos = [elegido] + [b[0] for b in buenos if b[0] != elegido]
             prov["modelo_recomendado"] = elegido
@@ -340,6 +441,8 @@ async def actualizar(cfg, forzar: bool = False, solo: set[str] | None = None) ->
             resumen[nombre] = {"recomendado": elegido, "modelo": prov["modelo"], "auto": prov.get("modelo_auto"),
                                "detalle": detalle}
         cat["revisado"] = ahora
+        global hay_ocupados
+        hay_ocupados = bool(ocupados)
         _guardar(cfg, cat)
         if cambios:
             cfg.guardar()

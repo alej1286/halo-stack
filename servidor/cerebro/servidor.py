@@ -252,7 +252,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                             await estado.avisar("config", **cfg.publico())
                     except Exception as e:
                         log.warning("[catalogo] no pude revisar los modelos: %s", e)
-                    await asyncio.sleep(catalogo.CADA)
+                    # si alguno estaba ocupado (Google en horas pico) se vuelve a mirar en una hora
+                    await asyncio.sleep(3600 if catalogo.hay_ocupados else catalogo.CADA)
 
             tareas = [asyncio.create_task(calentar()),
                       asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente)),
@@ -360,6 +361,18 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 if type(v) is not int or not 10000 <= v <= 10000000:
                     raise HTTPException(400, "El tope debe ser un entero entre 10000 y 10000000")
                 provs[nombre]["tope_tokens_dia"] = v
+        if nombre == "cloudflare_gratis" and "cuenta_id" in datos:
+            cuenta = str(datos.pop("cuenta_id") or "").strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{32}", cuenta):
+                raise HTTPException(400, "El ID de la cuenta de Cloudflare son 32 letras y números (está en el panel)")
+            if cuenta != provs[nombre].get("cuenta_id") and "confirmo_gratis" not in datos:
+                provs[nombre]["confirmo_gratis"] = False  # otra cuenta: hay que volver a confirmar el plan Free
+            provs[nombre]["cuenta_id"] = cuenta
+            provs[nombre]["url"] = f"https://api.cloudflare.com/client/v4/accounts/{cuenta}/ai/v1"
+            datos["url"] = provs[nombre]["url"]  # para que se busquen sus modelos
+        if nombre in catalogo.PERFILES and datos.get("modelo") and not catalogo.es_gratis(
+                catalogo.PERFILES[nombre][0], catalogo._sin_prefijo(str(datos["modelo"]))):
+            raise HTTPException(400, "Ese modelo no es gratis en este servicio: elige uno de $0")
         if "modelo_auto" in datos and type(datos["modelo_auto"]) is not bool:
             raise HTTPException(400, "modelo_auto debe ser verdadero o falso")
         recomendado = provs[nombre].get("modelo_recomendado") or ""
@@ -504,6 +517,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             if not info.get("detectados"):
                 raise HTTPException(502, f"no pude listar modelos: {e}")
             lista = info["detectados"]
+        if nombre in catalogo.PERFILES:  # en los perfiles gratis solo se ofrecen los modelos de $0
+            lista = [m for m in lista if catalogo.es_gratis(catalogo.PERFILES[nombre][0], catalogo._sin_prefijo(m))]
         return {"modelos": lista, **info}
 
     # ------------------------------------------------------------------ varias cuentas Claude Pro
