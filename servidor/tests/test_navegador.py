@@ -1,3 +1,4 @@
+import time
 import asyncio
 
 from cerebro import navegador as nav
@@ -87,12 +88,35 @@ def test_pide_permiso_y_con_si_pulsa(tmp_path):
             self.pendiente = {"url": "https://portal.ejemplo.gov/x", "ref": 3, "texto": "I ACCEPT"}
             return nav.PERMISO + "I ACCEPT"
 
+        siempre: set = set()
+
+        def clave_siempre(self):
+            return "portal.ejemplo.gov|i accept"
+
         async def pulsar_permitido(self):
             self.pulsado = True
             return "Listo, pulse «I ACCEPT»."
     cfg = Config(tmp_path / "config.toml")
     h = Herramientas(cfg, CuentaGoogle(tmp_path / "halo"))
     h.navegador = Falso()
+    h.pregunta = "¿me pusieron en corte hoy?"
     r = asyncio.run(h.ejecutar("navegar_web", {"acciones": [{"clic": 3}]}))
     assert "TODAVIA NO SE HIZO" in r and "Pulso «I ACCEPT» en portal.ejemplo.gov" in r and not h.navegador.pulsado
+    assert r.index("EMPIEZA") < r.index("Pulso")  # la pregunta va primero, no escondida al final
+    assert h.pendiente["hasta"] - time.time() > 600  # tiempo de sobra para contestar
     assert asyncio.run(h.confirmar("sí")) == "Listo, pulse «I ACCEPT»." and h.navegador.pulsado
+    assert h.seguir[0] == "¿me pusieron en corte hoy?"  # con el si se termina la consulta original
+    # "si, siempre": ese boton de ese sitio queda permitido (se guarda en los ajustes)
+    asyncio.run(h.ejecutar("navegar_web", {"acciones": [{"clic": 3}]}))
+    asyncio.run(h.confirmar("sí, siempre"))
+    assert cfg.datos["navegador"]["siempre"] == ["portal.ejemplo.gov|i accept"]
+    assert h.navegador.siempre == {"portal.ejemplo.gov|i accept"}
+
+
+def test_avisos_legales_que_acepta_por_el_usuario():
+    for t in ("I ACCEPT", "Accept", "I agree", "Acepto", "De acuerdo", "I understand", "Entendido", "Continue"):
+        assert nav.AVISO.match(t), t
+    for t in ("Accept all cookies", "Aceptar todo", "Allow all"):  # cookies: siempre aceptadas (lo pidio el)
+        assert nav.AVISO.match(t), t
+    for t in ("Accept and pay", "Agree and sign", "Submit application", "Send", "Delete", "Accept all and buy"):
+        assert not nav.AVISO.match(t), t

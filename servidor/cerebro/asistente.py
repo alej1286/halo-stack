@@ -919,8 +919,22 @@ class Asistente:
 
         # "si" / "no" a algo que quedo pendiente (enviar un mensaje, llamar...): lo resuelve el codigo, al instante
         if self.herramientas is not None and self.herramientas.pendiente:
+            self.herramientas.seguir = None
             hecho = await self.herramientas.confirmar(pregunta)
-            if hecho is not None:
+            seguir, self.herramientas.seguir = self.herramientas.seguir, None
+            if hecho is not None and seguir and seguir[0] and hecho.startswith("Listo, pul"):
+                # dijo que si a un boton de una pagina: no se queda en "listo", se termina la consulta original
+                yield {"t": "delta", "texto": "Listo, sigo con la consulta… "}
+                original = seguir[0]
+                pregunta = (f"{original}\n\n(Con mi permiso ya se pulso el boton. {seguir[1][:1500]}\nSigue la consulta "
+                            "con navegar_web SOBRE LA PAGINA ABIERTA (sin url, sin volver a abrir la direccion) hasta "
+                            "tener la respuesta, y contestame lo que dice la pagina.)")
+                self.herramientas.registro = []
+                hecho = None
+                continuar_consulta = True
+            else:
+                continuar_consulta = False
+            if hecho is not None and not continuar_consulta:
                 self.mem.guardar_intercambio(pregunta, hecho, origen, "celular", ruta_foto, 0)
                 yield {"t": "delta", "texto": hecho}
                 yield {"t": "fin", "texto": hecho, "proveedor": "celular",
@@ -1126,8 +1140,11 @@ class Asistente:
 
         if origen != "investigacion":  # lo que busca solo no ensucia tu historial (te llega como aviso)
             self.mem.guardar_intercambio(guardada, respuesta, origen, nombre, ruta_foto, ms)
+        espera = (self.herramientas.pendiente or {}) if self.herramientas is not None else {}
         yield {"t": "fin", "texto": respuesta, "proveedor": nombre, "auto": tipo, "ms": ms, "ms_primer": primer,
-               "ms_contexto": ms_contexto, "ms_busqueda": getattr(self, "ms_busqueda", 0), "archivos": archivos}
+               "ms_contexto": ms_contexto, "ms_busqueda": getattr(self, "ms_busqueda", 0), "archivos": archivos,
+               # algo espera su "si": la app muestra los botones Si / Si, siempre / No
+               "confirmar": espera.get("resumen"), "siempre": bool(espera.get("siempre"))}
 
         if origen == "investigacion":
             return

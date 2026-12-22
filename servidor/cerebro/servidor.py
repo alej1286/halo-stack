@@ -87,6 +87,8 @@ class Estado:
         from .navegador import Navegador
         self.navegador = Navegador(self.whatsapp, _privada)  # paginas y Google Keep con las sesiones del usuario
         self.herramientas.navegador = self.navegador
+        self.navegador.siempre = set((cfg.datos.get("navegador") or {}).get("siempre", []))
+        self.navegador.aceptar_avisos = bool((cfg.datos.get("navegador") or {}).get("aceptar_avisos", True))
         self.boveda = None
         try:  # datos confidenciales cifrados (notas de Keep, claves, cuentas): los modelos solo ven marcadores
             from .boveda import Boveda
@@ -534,7 +536,22 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     async def navegador_estado():
         n = estado.navegador
         return {"google": await n.google_conectado(), "ventana_abierta": n.sesion_en_curso,
-                "ultimo_inicio": n.ultimo_inicio}
+                "ultimo_inicio": n.ultimo_inicio, "aceptar_avisos": n.aceptar_avisos,
+                "siempre": sorted(n.siempre)}
+
+    @app.put("/navegador/ajustes")
+    async def navegador_ajustes(datos: dict = Body(...)):
+        """Aceptar avisos legales por el usuario (lo autorizo) y los botones que dejo pulsar siempre."""
+        nav = cfg.datos.setdefault("navegador", {})
+        if "aceptar_avisos" in datos:
+            nav["aceptar_avisos"] = bool(datos["aceptar_avisos"])
+            estado.navegador.aceptar_avisos = nav["aceptar_avisos"]
+        if "quitar_siempre" in datos:
+            nav["siempre"] = [x for x in nav.get("siempre", []) if x != str(datos["quitar_siempre"])]
+            estado.navegador.siempre = set(nav["siempre"])
+        cfg.guardar()
+        await estado.avisar("config")
+        return {"ok": True}
 
     @app.post("/navegador/iniciar-sesion")
     async def navegador_iniciar_sesion():

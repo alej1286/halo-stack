@@ -21,6 +21,8 @@ class Mensaje {
   String? detalle;
   bool cargando;
   bool error;
+  String? confirmar; // algo espera tu "si" (pulsar un boton en una pagina, mandar un mensaje...)
+  bool siempre = false; // se puede dejar permitido para siempre (ese boton de ese sitio)
   Mensaje(this.usuario, this.texto,
       {this.foto, this.fotoUrl, this.detalle, this.cargando = false, this.error = false});
 }
@@ -179,6 +181,8 @@ class _ChatPantallaState extends State<ChatPantalla> {
             respuesta.cargando = false;
             final ms = ev.datos['ms'];
             respuesta.detalle = '${ev.datos['proveedor'] ?? ''}${ms != null && ms > 0 ? ' · ${(ms / 1000).toStringAsFixed(1)} s' : ''}';
+            respuesta.confirmar = ev.datos['confirmar'] as String?;
+            respuesta.siempre = ev.datos['siempre'] == true;
             break;
           case 'error':
             respuesta.texto = ev.texto;
@@ -386,6 +390,11 @@ class _ChatPantallaState extends State<ChatPantalla> {
     );
   }
 
+  void _responderPermiso(Mensaje m, String respuesta) {
+    setState(() => m.confirmar = null);
+    _enviar(respuesta);
+  }
+
   Widget _burbuja(Mensaje m) {
     final tema = Theme.of(context).colorScheme;
     return Align(
@@ -424,6 +433,17 @@ class _ChatPantallaState extends State<ChatPantalla> {
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(m.detalle!, style: Theme.of(context).textTheme.labelSmall),
+            ),
+          if (!m.usuario && m.confirmar != null && !m.cargando)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Wrap(spacing: 8, runSpacing: 4, children: [
+                FilledButton(onPressed: () => _responderPermiso(m, 'sí'), child: const Text('Sí')),
+                if (m.siempre)
+                  OutlinedButton(
+                      onPressed: () => _responderPermiso(m, 'sí, siempre'), child: const Text('Sí, siempre en este sitio')),
+                TextButton(onPressed: () => _responderPermiso(m, 'no'), child: const Text('No')),
+              ]),
             ),
           if (!m.usuario && !m.cargando && m.texto.trim().isNotEmpty)
             Align(

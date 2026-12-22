@@ -271,3 +271,22 @@ def test_protege_lo_que_ya_estaba(entorno):
     todo = json.dumps([m["texto"] for m in est.mem.listar()] + est.mem.historial(5), ensure_ascii=False)
     assert "123-456-789" not in todo and "K1234567" not in todo and "‹B" in todo
     assert est.boveda.destapar(todo).count("123-456-789") >= 1
+
+
+def test_con_el_si_termina_la_consulta_de_la_pagina(entorno):
+    import time as _t
+    cfg, est, c, _ = entorno
+    h = est.herramientas
+
+    async def pulsar():
+        return "Listo, pulse «I ACCEPT». Ahora la pagina dice: Enter your A-Number"
+    h.pendiente = {"resumen": "Pulso «I ACCEPT» en acis.eoir.justice.gov", "hacer": pulsar, "hasta": _t.time() + 900,
+                   "seguir": "¿me pusieron en corte hoy?"}
+    with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
+        ws.receive_text()
+        ws.send_text(json.dumps({"t": "pregunta", "id": "1", "texto": "sí"}))
+        ev = recibir_hasta_fin(ws)
+    assert ev[0]["texto"].startswith("Listo, sigo con la consulta")
+    ultimo = PEDIDOS[-1]["messages"][-1]["content"]
+    assert "me pusieron en corte hoy" in ultimo and "PAGINA ABIERTA" in ultimo and "Enter your A-Number" in ultimo
+    assert ev[-1]["t"] == "fin" and ev[-1]["confirmar"] is None
