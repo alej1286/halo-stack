@@ -140,6 +140,16 @@ class OllamaFalso(BaseHTTPRequestHandler):
             texto = "Revise tus archivos: " + ", ".join(marcas) + "."
         elif "te adjunto el archivo" in ultimo:
             texto = "Es una factura de Acme por $120 que vence el 20 de diciembre." if "Factura" in ultimo else "?"
+        elif "Esta es una nota del usuario (de su Google Keep)" in ultimo:
+            import re as _re
+            m = _re.search(r"(‹B\d+›)", ultimo)
+            texto = json.dumps({"datos": ["El usuario tiene una cuenta en Banco Caribe"] +
+                                ([f"La cuenta del usuario en Banco Caribe es {m.group(1)}"] if m else []) +
+                                ["El usuario tiene una cuenta en Banco Inventado de Marte"]})
+        elif "Datos protegidos del usuario (boveda cifrada)" in ultimo and "cuenta" in ultimo.split("NOTA")[0][-300:]:
+            import re as _re
+            m = _re.search(r"- (‹B\d+›) = cuenta", ultimo)
+            texto = f"Tu numero de cuenta es {m.group(1) if m else '?'}."
         elif cuerpo["messages"][-1].get("images"):
             texto = "<think>mirando</think>Veo una taza roja."
         else:

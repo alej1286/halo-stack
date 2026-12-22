@@ -15,6 +15,7 @@ from .conocimiento import normalizar as g_normal
 from datetime import datetime, timedelta
 from typing import AsyncIterator
 
+from . import boveda as boveda_mod
 from . import agente as agente_mod
 from . import calculo, catalogo, documentos, proveedores, selector
 from .config import CARACTER, ENTRENAN_CON_DATOS
@@ -656,6 +657,7 @@ class Asistente:
         self.cfg = cfg
         self.mem = memoria
         self.herramientas = herramientas
+        self.boveda = None  # lo pone el servidor (datos confidenciales cifrados)
         self._tareas: set[asyncio.Task] = set()
         self._pendientes: list[tuple[str, str]] = []
         self._ultima = 0.0
@@ -739,7 +741,36 @@ class Asistente:
 
     async def responder(self, pregunta: str, foto: bytes | None = None, origen: str = "telefono",
                         proveedor: str | None = None, adjunto: dict | None = None) -> AsyncIterator[dict]:
-        """Genera eventos: {"t":"delta","texto"} ... {"t":"fin","texto","proveedor","ms"}"""
+        """Genera eventos: {"t":"delta","texto"} ... {"t":"fin","texto","proveedor","ms"}
+        Boveda: lo que dices que es secreto (contrasena, cuenta, tarjeta, numero de identidad) se guarda cifrado y
+        ningun modelo lo ve (ni Claude ni el local): ven un marcador. El valor real solo aparece en lo que te
+        llega a ti; el historial y la memoria guardan el marcador."""
+        b = getattr(self, "boveda", None)
+        if b is None:
+            async for ev in self._responder(pregunta, foto, origen, proveedor, adjunto):
+                yield ev
+            return
+        try:
+            pregunta, _ = b.tapar_nuevos(unicodedata.normalize("NFC", pregunta or ""), "dicho en el chat", "chat")
+            if adjunto and adjunto.get("texto"):
+                adjunto = {**adjunto, "texto": b.tapar_nuevos(adjunto["texto"], adjunto.get("nombre") or "archivo",
+                                                               "documento")[0]}
+        except Exception as e:
+            log.warning("[boveda] no pude proteger la pregunta: %s", e.__class__.__name__)
+        destapar = boveda_mod.Destapador(b)
+        async for ev in self._responder(pregunta, foto, origen, proveedor, adjunto):
+            if ev.get("t") == "delta":
+                ev = {**ev, "texto": destapar(ev.get("texto", ""))}
+                if not ev["texto"]:
+                    continue
+            elif ev.get("t") == "fin":
+                if cola := destapar.final():
+                    yield {"t": "delta", "texto": cola}
+                ev = {**ev, "texto": b.destapar(ev.get("texto", ""))}
+            yield ev
+
+    async def _responder(self, pregunta: str, foto: bytes | None = None, origen: str = "telefono",
+                         proveedor: str | None = None, adjunto: dict | None = None) -> AsyncIterator[dict]:
         t0 = time.perf_counter()
         self.ocupado(origen)  # tu pregunta tiene prioridad sobre aprender
         pregunta = unicodedata.normalize("NFC", pregunta.strip())
@@ -2361,6 +2392,11 @@ class Asistente:
                 f"{r['texto']}"
                 + (f" ({datetime.fromtimestamp(r['creado']):%d/%m/%Y})" if r["tipo"] == "diario" else "")
                 for r in recuerdos))
+        if (b := getattr(self, "boveda", None)) is not None:
+            try:
+                contexto += b.para_el_modelo(pregunta)
+            except Exception as e:
+                log.warning("[boveda] contexto: %s", e.__class__.__name__)
         if hechos:  # del grafo: relaciones exactas (Tu = el usuario)
             contexto += "\nRelaciones que conoces (Tu = el usuario):\n" + "\n".join(f"- {h}" for h in hechos[:10])
         if cuenta:

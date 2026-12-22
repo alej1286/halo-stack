@@ -31,6 +31,7 @@ dependencies = [
     "playwright>=1.49",
     "edge-tts>=7.4.2",
     "miniaudio>=1.73",
+    "cryptography>=43",          # boveda: datos confidenciales cifrados (AES-GCM)
 ]
 
 [project.optional-dependencies]
