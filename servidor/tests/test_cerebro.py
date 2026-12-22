@@ -422,7 +422,7 @@ def test_migracion_config(tmp_path, monkeypatch):
     assert cfg["modelo"]["principal"] == "auto"  # v7: automatico
     assert cfg["proveedores"]["local"]["contexto"] == 4096
     assert cfg["proveedores"]["rapido"]["modelo"] == "qwen3.5:4b"
-    assert Config()["version"] == 10
+    assert Config()["version"] == 11
     assert cfg["voz"]["whisper"] == "large-v3-turbo" and cfg["voz"]["dispositivo"] == "auto"
 
 
@@ -1230,7 +1230,7 @@ def test_migracion_se_guarda_una_vez(tmp_path):
     ruta = tmp_path / "config.toml"
     ruta.write_text('version = 6\n[modelo]\nprincipal = "rapido"\n[servidor]\ntoken = "abc"\n', encoding="utf-8")
     c = Config(ruta)
-    assert c["modelo"]["principal"] == "auto" and c["version"] == 10
+    assert c["modelo"]["principal"] == "auto" and c["version"] == 11
     c["modelo"]["principal"] = "gemini"
     c.guardar()
     assert Config(ruta)["modelo"]["principal"] == "gemini"  # tu eleccion no se pisa al reiniciar
@@ -3775,7 +3775,8 @@ def test_quien_es_quien_usuario_e_hijo_con_el_mismo_nombre(entorno):
         pid = m.db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
                            "('pedro ruiz','Pedro Ruiz','persona',?,?)", (ahora, ahora)).lastrowid
         m.db.execute("INSERT INTO menciones (recuerdo, entidad) VALUES (?,?)", (r_yo, pid))
-        for n in ("Grupo de WhatsApp Vecinos Unidos", "Vecinos Unidos"):
+        for n in ("Grupo de WhatsApp Vecinos Unidos", "Vecinos Unidos", "Asistente Nube (Nubi)", "Nubi",
+                  "Seguro A (HMO)", "Seguro B (HMO)", "HMO"):
             e = m.db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES (?,?,?,?,?)",
                              (n.lower(), n, "organizacion", ahora, ahora)).lastrowid
             m.db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,?)",
@@ -3784,7 +3785,9 @@ def test_quien_es_quien_usuario_e_hijo_con_el_mismo_nombre(entorno):
     rep = g.reparar_identidades()
     nombres = {e["nombre"] for e in g.lista(200)}
     assert "Hijo" not in nombres and "Pedro Ruiz" not in nombres, (rep, nombres)
-    assert rep["duplicados"] == 1 and "Grupo de WhatsApp Vecinos Unidos" in nombres and "Vecinos Unidos" not in nombres
+    assert rep["duplicados"] == 2 and "Grupo de WhatsApp Vecinos Unidos" in nombres and "Vecinos Unidos" not in nombres
+    assert "Asistente Nube (Nubi)" in nombres and "Nubi" not in nombres  # el alias entre parentesis es la misma
+    assert {"Seguro A (HMO)", "Seguro B (HMO)", "HMO"} <= nombres  # dos lo reclaman: no se adivina
     hijo = next(e for e in g.lista(200) if e["nombre"] == "Pedro Ruiz Lopez")
     rels = g.detalle(hijo["id"])["relaciones"]
     assert not any(r["tipo"] == "padre_de" and r["de"] == "Pedro Ruiz Lopez" for r in rels), rels
@@ -3821,3 +3824,59 @@ def test_etiqueta_pegada_se_quita(entorno):
     # y un modelo que la copie al corregir no la deja pegada
     asyncio.run(m.editar(rid, "[POR CONFIRMAR · documento tuyo] Dato de prueba corregido", "auto"))
     assert next(x for x in m.listar() if x["id"] == rid)["texto"] == "Dato de prueba corregido"
+
+
+def test_investiga_a_quien_no_conoce(entorno, monkeypatch):
+    """Alguien llego a la memoria y casi no se sabe nada: se busca en sus correos quien es y que relacion tiene con
+    el usuario. Solo se guarda lo que dicen las pruebas; lo inventado va a cuarentena y no se repite cada dia."""
+    import asyncio
+    import json as _json
+    cfg, est, c, _ = entorno
+    m, g, a = est.mem, est.mem.grafo, est.asistente
+    rid = asyncio.run(m.agregar("Laura Mendez escribio sobre la factura pendiente.", "fuente"))
+    g.guardar(rid, {"entidades": [["Laura Mendez", "persona"]], "relaciones": []})
+    correo = ("- id abc123: de Laura Mendez <laura@ejemplo.com> | Factura 4471 | 03 Mar 2026\n"
+              "  Hola, le escribo de Plomeria Sol por la factura 4471 del arreglo del 28/02/2026.")
+    pedidos = []
+
+    async def herramienta(nombre, args):
+        pedidos.append(nombre)
+        if nombre == "gmail_buscar":
+            return correo
+        if nombre == "gmail_leer":
+            return "Laura Mendez, Plomeria Sol. La factura 4471 por $180.50 del arreglo del 28/02/2026 sigue pendiente."
+        return "La herramienta no esta disponible."
+    monkeypatch.setattr(a.herramientas, "_ejecutar", herramienta)
+
+    async def nube(prompt, *x, **k):
+        assert "Plomeria Sol" in prompt and "Laura Mendez" in prompt
+        return _json.dumps({"es": "otra", "quien": "Laura Mendez es de Plomeria Sol, que le cobra al usuario la factura 4471.",
+                            "hechos": ["La factura 4471 de Plomeria Sol por $180.50 del arreglo del 28/02/2026 sigue pendiente.",
+                                       "Laura Mendez vive en Orlando con su esposo Carlos."],
+                            "fuentes": ["correo de Laura Mendez del 03 Mar 2026"]})
+    monkeypatch.setattr(a, "_completar_nube", nube)
+    rep = asyncio.run(a.investigar_desconocidos())
+    assert rep == {"investigadas": 1, "datos": 2}, rep
+    textos = [x["texto"] for x in m.listar(200)]
+    assert any("factura 4471" in t and "$180.50" in t for t in textos)
+    assert not any("Orlando" in t for t in textos)  # no estaba en las pruebas: no se guarda como cierto
+    assert any("Orlando" in x["texto"] for x in m.cuarentena()), m.cuarentena()
+    assert "gmail_leer" in pedidos  # leyo el correo entero, no solo el asunto
+    # ya investigada: no se vuelve a buscar hasta dentro de 30 dias
+    assert asyncio.run(a.investigar_desconocidos()) == {"investigadas": 0, "datos": 0}
+
+
+def test_modelo_automatico_y_manual_desde_la_app(entorno):
+    """Por defecto Halo elige el modelo; si eliges uno a mano se respeta, y puedes volver a automatico."""
+    cfg, est, c, _ = entorno
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    p = cfg["proveedores"]["groq"]
+    p.update(modelo="openai/gpt-oss-120b", modelo_recomendado="openai/gpt-oss-120b")
+    assert p["modelo_auto"] is True
+    r = c.put("/config/proveedor/groq", headers=h, json={"modelo": "llama-3.3-70b-versatile"}).json()
+    assert r["proveedores"]["groq"]["modelo_auto"] is False and p["modelo"] == "llama-3.3-70b-versatile"
+    r = c.put("/config/proveedor/groq", headers=h, json={"modelo_auto": True, "modelo": "otro"}).json()
+    assert r["proveedores"]["groq"]["modelo_auto"] is True and p["modelo"] == "openai/gpt-oss-120b"
+    o = c.get("/modelos/orden", headers=h).json()
+    assert o["general"] and [x["id"] for x in o["general"]] == list(dict.fromkeys(x["id"] for x in o["general"]))
+    assert "siguiente" in o["nota"]

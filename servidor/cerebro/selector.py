@@ -47,8 +47,8 @@ PESADO = re.compile(r"\b(codigo|programa|script|ecuacion|demuestra|analiza|anali
                     r"detallado|estrategia)\b")
 
 # preferencias por tipo de pregunta, de mejor a peor (se usa el primero listo; si falla, el siguiente).
-# Diciembre 2026, gratis: Gemini 4 Hydrogen ("gemini"), Gemini 3.8 Flash ("gemini_rapido"),
-# Groq GPT-OSS 120B ("groq", el mas rapido); Claude Pro (tu suscripcion) para lo dificil.
+# Gratis: "gemini" (el mas capaz), "gemini_rapido", "groq" (el mas rapido); el modelo de cada uno lo elige
+# catalogo.py (el mejor gratis comprobado, revisado cada 12 horas). Claude Pro (tu suscripcion) para lo dificil.
 # "LOCAL" = el modelo de tu PC: instantaneo, privado y sin limites (charla y cosas tuyas).
 # Uno solo local porque la GPU (8 GB) no tiene lugar para dos y cambiar tarda 5-8 s.
 RUTAS = {

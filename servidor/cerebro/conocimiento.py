@@ -530,8 +530,27 @@ class Conocimiento:
             b = base(normalizar(e["nombre"]))
             if len(b) >= 4:
                 grupos.setdefault(b, []).append(e)
+        # "Asistente Nube (Nubi)" y "Nubi": el nombre entre parentesis es el mismo. Solo si una sola entidad lo dice entre
+        # parentesis (dos seguros "(HMO)" no se unen con "HMO") y el parentesis no es una fecha o un numero
+        todas = {e["id"]: e for e in self.lista(5000)}
+        por_nombre = {normalizar(e["nombre"]): e for e in todas.values()}
+        reclamos: dict[str, list[dict]] = {}
+        for e in todas.values():
+            m = re.search(r"\(([^)]+)\)\s*$", e["nombre"])
+            # solo nombres de algo o alguien ("Asistente Nube (Nubi)"); en un evento el parentesis es un lugar o una fecha
+            # ("Amenazas (Cuba)" no es otro nombre de Cuba)
+            if (m and e["tipo"] in ("persona", "organizacion", "mascota")
+                    and re.search(r"[A-Za-zÁÉÍÓÚÑáéíóúñ]", m.group(1)) and not re.search(r"\d", m.group(1))):
+                reclamos.setdefault(normalizar(m.group(1)), []).append(e)
         n = 0
+        for alias, duenos in reclamos.items():
+            otra = por_nombre.get(alias)
+            if (len(duenos) == 1 and otra and otra["id"] != duenos[0]["id"] and otra["id"] != self.id_usuario()
+                    and otra["tipo"] not in ("lugar", "evento")):
+                n += self.unir(duenos[0]["id"], [otra["id"]])
+        vivos = {x["id"] for x in self.lista(5000)} if n else set(todas)
         for g in grupos.values():
+            g = [e for e in g if e["id"] in vivos]
             if len(g) < 2:
                 continue
             g.sort(key=lambda e: (e["grado"] + e["menciones"], len(e["nombre"])), reverse=True)

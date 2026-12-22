@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import AsyncIterator
 
 from . import agente as agente_mod
-from . import calculo, documentos, proveedores, selector
+from . import calculo, catalogo, documentos, proveedores, selector
 from .config import CARACTER, ENTRENAN_CON_DATOS
 from .cuota import Cuota
 from .celular_agente import PIDE_CELULAR
@@ -422,6 +422,22 @@ Dudas:
 {dudas}
 ("otra" = es otra persona distinta, si esa opcion aparece.)
 Responde solo el JSON: {{"<numero de duda>": "usuario" | "<rol>" | "otra" | "no_se"}}"""
+
+PROMPT_INVESTIGAR = """Averigua quien es una persona que aparece en la memoria del usuario y que tiene que ver con el.
+Solo vale lo que dicen las PRUEBAS (sus correos, su Discord, sus contactos, sus documentos y su memoria): nada de
+adivinar ni de completar con lo que suele pasar.
+Quien es quien:
+{quien}
+Persona: "{nombre}"{candidatos}
+PRUEBAS:
+{pruebas}
+Responde solo el JSON:
+{{"es": {opciones},
+  "quien": "una frase con quien es y que relacion tiene con el usuario, tal como lo dicen las pruebas (vacio si no lo dicen)",
+  "hechos": ["hechos utiles para el usuario sobre esta persona y su relacion con el: que paso, cuando, por que esta en su vida (cada uno con la fecha y la fuente si las pruebas la dan)"],
+  "fuentes": ["de donde sale: correo de ... del <fecha>, contacto, documento ..."]}}
+Reglas: cada nombre, fecha y cifra tiene que estar escrito en las pruebas. Si las pruebas no aclaran quien es,
+"es": "no_se" y listas vacias. Nunca confundas al usuario con alguien de su familia aunque se llamen igual."""
 
 PROMPT_CONECTAR = """Estas entidades del grafo del usuario quedaron sueltas. Con lo que dicen sus recuerdos, unelas con la
 relacion correcta a otra entidad conocida o al "Usuario". Entidades conocidas: {conocidas}
@@ -1245,6 +1261,8 @@ class Asistente:
                 await asyncio.wait_for(leer(), espera)
             except Exception as e:
                 log.info("[documentos] %s no pudo: %s", nombre, str(e)[:120])
+                if catalogo.cambiar_por_agotado(self.cfg, nombre, e):
+                    continue  # paso solo al siguiente modelo de ese servicio; la proxima tarea ya lo usa
                 proveedores.pausar_si_toca(nombre, e)  # el trabajo de fondo no insiste con uno que esta fallando
                 continue
             texto = re.sub(r"<think>.*?</think>", "", "".join(partes), flags=re.S).strip()
@@ -1458,6 +1476,103 @@ class Asistente:
                 break  # el modelo no dio nada util: se sigue en la proxima pasada
         return hechos
 
+    async def _pruebas_de(self, nombre: str) -> str:
+        """Todo lo que sus fuentes dicen de un nombre: memoria, correos (solo se leen, no se marcan), contactos,
+        Discord y documentos guardados. WhatsApp no: abrir un chat lo marca como leido."""
+        h = self.herramientas
+        partes: list[str] = []
+        toks = [t for t in re.findall(r"\w{3,}", g_normal(nombre))]
+        with self.mem._lock:
+            filas = [f[0] for f in self.mem.db.execute(
+                "SELECT texto FROM recuerdos WHERE " + " AND ".join("texto LIKE ?" for _ in toks) +
+                " ORDER BY fijo DESC, usado DESC LIMIT 8", [f"%{t}%" for t in toks])] if toks else []
+        if filas:
+            partes.append("MEMORIA:\n" + "\n".join(f"- {t[:400]}" for t in filas))
+
+        async def herramienta(n, args):
+            with contextlib.suppress(Exception):
+                r = await h._ejecutar(n, args)
+                if r and not r.startswith(("La herramienta", "No pude", "Error", "No hay", "No encontre")):
+                    return r
+            return ""
+        correos = await herramienta("gmail_buscar", {"consulta": f'"{nombre}"', "cantidad": 6})
+        if correos:
+            partes.append("CORREOS ENCONTRADOS:\n" + correos[:3000])
+            for cid in re.findall(r"- id (\w+)", correos)[:2]:
+                if cuerpo := await herramienta("gmail_leer", {"id": cid}):
+                    partes.append(f"CORREO {cid}:\n" + cuerpo[:2500])
+        if contacto := await herramienta("contactos_buscar", {"nombre": nombre}):
+            partes.append("CONTACTOS:\n" + contacto[:800])
+        if (d := getattr(h, "discord", None)) is not None and getattr(d, "configurado", False):
+            if dis := await herramienta("discord_buscar", {"texto": nombre, "cantidad": 15}):
+                partes.append("DISCORD:\n" + dis[:2500])
+        with contextlib.suppress(Exception):
+            doc = await asyncio.to_thread(self.buscar_en_biblioteca, nombre, 12_000)
+            paginas = [x for x in re.split(r"(?=--- Pagina \d+)", doc or "")
+                       if all(t in g_normal(x) for t in toks)]
+            if paginas:
+                partes.append("DOCUMENTOS:\n" + "\n".join(x[:1500] for x in paginas[:3]))
+        return "\n\n".join(partes)
+
+    async def investigar(self, nombre: str, candidatos: list[str] | None = None, contexto: str = "") -> dict:
+        """Busca en las fuentes del usuario quien es alguien y guarda lo util (solo lo que dicen las pruebas: lo
+        demas va a cuarentena). Devuelve {"es", "guardados", "con_pruebas"}."""
+        pruebas = await self._pruebas_de(nombre)
+        rep = {"es": "no_se", "guardados": 0, "con_pruebas": bool(pruebas)}
+        if pruebas and contexto:
+            pruebas = f"RECUERDO QUE HAY QUE ACLARAR:\n{contexto[:600]}\n\n{pruebas}"
+        if not pruebas:
+            return rep
+        g = self.mem.grafo
+        ident = await asyncio.to_thread(g.identidades)
+        opciones = " | ".join(f'"{c}"' for c in (candidatos or [])) + (" | " if candidatos else "") + \
+            '"otra" | "no_se"' if candidatos else '"otra" | "no_se"'
+        r = _leer_objeto(await self._completar_nube(PROMPT_INVESTIGAR.format(
+            quien=g.quien_es_quien(ident) or "-", nombre=nombre, pruebas=pruebas[:14000], opciones=opciones,
+            candidatos=f" (puede ser: {', '.join(candidatos)})" if candidatos else ""), 1500))
+        es = str(r.get("es") or "no_se").strip().lower()
+        fuentes = [str(x) for x in r.get("fuentes") or [] if str(x).strip()]
+        quien = str(r.get("quien") or "").strip()
+        respaldo = f"{nombre}\n{pruebas}"
+        if not fuentes or (quien and sin_respaldo(quien, respaldo)):
+            es = "no_se"  # sin de donde sale, o con algo que no esta en las pruebas: no se da por sabido
+        rep["es"] = es if (es in (candidatos or []) or es == "otra") else "no_se"
+        for h in ([quien] if quien else []) + [str(x) for x in r.get("hechos") or []][:6]:
+            if len(h) >= 12 and await self.mem.agregar(h, "fuente", "hecho", fuente=respaldo) is not None:
+                rep["guardados"] += 1
+        log.info("[investigar] %s: es %s, %d datos guardados (%s)", nombre, rep["es"], rep["guardados"],
+                 "; ".join(fuentes)[:200])
+        return rep
+
+    async def investigar_desconocidos(self, maximo: int = 4) -> dict:
+        """Personas del grafo de las que casi no se sabe nada (llegaron por un correo, un chat o un documento):
+        se averigua quienes son y que relacion tienen con el usuario. Cada una se revisa de nuevo cada 30 dias."""
+        g = self.mem.grafo
+        ident = await asyncio.to_thread(g.identidades)
+        familia = {f["clave"] for f in ident["familia"].values()}
+        yo = g.id_usuario()
+        try:
+            hechos = json.loads(self.mem.meta("investigados") or "{}")
+        except ValueError:
+            hechos = {}
+        ahora = time.time()
+        with self.mem._lock:
+            filas = self.mem.db.execute(
+                "SELECT e.id, e.nombre, e.clave, COUNT(m.recuerdo) n FROM entidades e LEFT JOIN menciones m "
+                "ON m.entidad=e.id WHERE e.tipo='persona' GROUP BY e.id HAVING n <= 2 ORDER BY e.creado DESC").fetchall()
+        rep = {"investigadas": 0, "datos": 0}
+        for f in filas:
+            if rep["investigadas"] >= maximo:
+                break
+            if f["id"] == yo or f["clave"] in familia or ahora - hechos.get(f["clave"], 0) < 30 * 86400:
+                continue
+            r = await self.investigar(f["nombre"])
+            hechos[f["clave"]] = ahora
+            rep["investigadas"] += 1
+            rep["datos"] += r["guardados"]
+        self.mem.meta("investigados", json.dumps(hechos))
+        return rep
+
     async def resolver_dudas(self) -> dict:
         """Nombres que pueden ser de dos personas (el usuario y su hijo): se averigua con lo que se sabe de cada
         uno. Lo que sigue sin saberse no entra al grafo, y si no lo dijo el usuario queda en "Por confirmar" con la
@@ -1489,6 +1604,14 @@ class Asistente:
                 rep["resueltas"] += 1
                 log.info("[grafo] duda: \"%s\" del recuerdo %s es %s", d["nombre"], d["recuerdo"], decision)
                 continue
+            # antes de preguntar se investiga en sus fuentes (correos, contactos, Discord, documentos)
+            inv = await self.investigar(d["nombre"], [c for c in d["candidatos"] if c != "otra"], d["texto"])
+            if inv["es"] != "no_se" and inv["es"] in d["candidatos"]:
+                await asyncio.to_thread(g.decidir_duda, d["recuerdo"], d["nombre"], inv["es"])
+                rep["resueltas"] += 1
+                log.info("[grafo] duda: \"%s\" del recuerdo %s es %s (investigado)", d["nombre"], d["recuerdo"],
+                         inv["es"])
+                continue
             if d["origen"] != "usuario":  # que lo aclare el usuario: aparece en Por confirmar con la pregunta
                 quienes = " o ".join("tú" if c == "usuario" else "otra persona" if c == "otra" else
                                      f"tu {c} ({ident['familia'][c]['nombre']})"
@@ -1507,6 +1630,7 @@ class Asistente:
         rep |= {"enlazados": await self.enlazar_pendientes(), "unidas": 0, "borradas": 0, "conectadas": 0}
         rep["unidas"] += await asyncio.to_thread(g.unir_nombre_del_usuario)
         rep["dudas"] = await self.resolver_dudas()
+        rep["investigadas"] = await self.investigar_desconocidos()
         if not self.mem.meta("grafo_rehecho_v1"):
             # una sola vez: lo que armo el modelo local se rehace con el mejor modelo (relaciones mas fiables)
             with self.mem._lock:
@@ -2011,6 +2135,13 @@ class Asistente:
                 if prov["tipo"] == "claude_code" and self.cuota.limite_del_plan(str(e), prov.get("cuenta") or "claude-pro"):
                     log.warning("[cuota] la cuenta %s de Claude Pro llego al limite del plan: sigo con la siguiente",
                                 prov.get("cuenta") or "claude-pro")
+                if (not dijo and prov["tipo"] != "ollama" and f"cambio:{actual}" not in reintentado
+                        and (nuevo := catalogo.cambiar_por_agotado(self.cfg, actual, e))):
+                    # ese modelo se quedo sin cupo del dia (o lo retiraron): el mismo servicio sigue con el siguiente
+                    # modelo comprobado, sin bajar a otro proveedor
+                    reintentado.add(f"cambio:{actual}")
+                    prov = _tuyo({**prov, "modelo": nuevo, "_espera": prov.get("_espera")})
+                    continue
                 seg = 0
                 if prov["tipo"] != "ollama" and (seg := proveedores.pausar_si_toca(actual, e)):
                     log.info("[asistente] %s en pausa %d s", actual, seg)
