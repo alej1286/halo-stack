@@ -24,7 +24,7 @@ from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketD
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import asistente as asistente_mod
-from . import documentos, mantenimiento, proveedores, uso_modelos, version_app
+from . import cuentas, documentos, mantenimiento, proveedores, uso_modelos, version_app
 from .asistente import Asistente
 from .guardian import Guardian
 from . import local_moe
@@ -209,6 +209,16 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 except Exception as e:
                     print(f"[cerebro] aviso al calentar: {e!r}")
 
+            async def _revisar_cuentas():
+                await asyncio.sleep(30)  # despues del arranque, sin estorbar
+                while True:
+                    try:
+                        if await cuentas.identificar_todos(cfg):
+                            await estado.avisar("config", **cfg.publico())
+                    except Exception as e:
+                        log.warning("[cuentas] no pude revisar las cuentas: %s", e)
+                    await asyncio.sleep(12 * 3600)
+
             tareas = [asyncio.create_task(calentar()),
                       asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente)),
                       asyncio.create_task(estado.proactivo.programar()),
@@ -217,7 +227,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(estado.asistente.programar_archivero()),
                       asyncio.create_task(estado.asistente.programar_optimizacion()),
                       asyncio.create_task(_vigilar_trabas()),
-                      asyncio.create_task(local_moe.vigilar(estado.asistente))]  # modelo local grande: arranca y se cuida solo
+                      asyncio.create_task(local_moe.vigilar(estado.asistente)),  # modelo local grande: arranca y se cuida solo
+                      asyncio.create_task(_revisar_cuentas())]  # de que cuenta es cada clave (solo lee)
             if estado.whatsapp.conf["activo"] or estado.discord.configurado:
                 # tu WhatsApp y/o tu Discord vinculados: el navegador propio arranca solo
                 tareas.append(asyncio.create_task(_whatsapp_arrancar()))
@@ -322,6 +333,12 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 and cfg["proveedores"].get(m.get("principal"), {}).get("tipo") == "ollama"):
             m["principal"] = "gemini"
         cfg.guardar()
+        if "api_key" in datos or "url" in datos:
+            # clave nueva: se averigua de que cuenta es (OpenAI y Mistral lo dicen; Google y Groq no)
+            try:
+                await asyncio.wait_for(cuentas.identificar_todos(cfg), 12)
+            except Exception as e:
+                log.warning("[cuentas] no pude revisar la cuenta de %s: %s", nombre, e)
         if provs[nombre]["tipo"] == "claude_code" and nombre in cfg.proveedores_activos():
             asyncio.get_running_loop().create_task(proveedores.precalentar(provs[nombre]))
         return cfg.publico()
@@ -346,6 +363,12 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         cfg.guardar()
         return cfg.publico()
 
+    @app.post("/config/cuentas/identificar")
+    async def identificar_cuentas():
+        """Vuelve a averiguar de que cuenta es cada clave y cada sesion de Claude Pro."""
+        await asyncio.wait_for(cuentas.identificar_todos(cfg), 60)
+        return cfg.publico()
+
     def modelo_con_uso(nombre):
         p = estado.cfg["proveedores"].get(nombre)
         if not p or p.get("tipo") != "openai" or not p.get("modelo") or not uso_modelos.nube(p.get("url")):
@@ -362,6 +385,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 continue
             filas.append({"id": nombre, "nombre": p.get("nombre", nombre), "modelo": p.get("modelo") or "",
                           "listo": nombre in activos, "gratis": nombre in GRATIS,
+                          "correo_cuenta": cuentas.nombre_cuenta(p),
+                          "cuenta_detalle": (p.get("cuenta_detectada") or {}).get("detalle") or "",
                           "tope_tokens_dia": p.get("tope_tokens_dia"),
                           **uso_modelos.estado(p["url"], p.get("modelo") or "")})
         # el interruptor de Ajustes enciende o apaga el agente (investiga en tus cuentas antes de responder)
@@ -1669,8 +1694,10 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                     foto = foto or foto_a
                 async for ev in estado.asistente.responder(pregunta, foto, origen, prov, adjunto):
                     if ev.get("t") == "fin":
-                        log.info("[respuesta] %s %s %s ms (primera palabra %s ms)", ev.get("proveedor"),
-                                 ev.get("auto") or "", ev.get("ms"), ev.get("ms_primer"))
+                        quien = cuentas.nombre_cuenta(cfg["proveedores"].get(ev.get("proveedor") or "", {}))
+                        log.info("[respuesta] %s%s %s %s ms (primera palabra %s ms)", ev.get("proveedor"),
+                                 f" [{quien}]" if quien else "", ev.get("auto") or "", ev.get("ms"),
+                                 ev.get("ms_primer"))
                     await enviar({**ev, "id": id_})
                     if ev.get("t") == "fin":  # el chat de los otros dispositivos se actualiza
                         asyncio.create_task(estado.avisar("chat", excepto=enviar, origen=origen))

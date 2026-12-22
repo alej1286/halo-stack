@@ -143,7 +143,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
               final h = m['tokens_proveedor'];
               return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
-                  Expanded(child: Text('${m['nombre']} · ${m['modelo']}${m['listo'] == true ? '' : ' · inactivo'}')),
+                  Expanded(child: Text('${m['nombre']} · ${m['modelo']}${m['listo'] == true ? '' : ' · inactivo'}'
+                      '${(m['correo_cuenta'] ?? '').toString().isEmpty ? '' : '\n${m['correo_cuenta']}'}')),
                   IconButton(onPressed: (m['modelo'] ?? '').toString().isEmpty ? null : () => _limiteUso(m), icon: const Icon(Icons.tune), tooltip: 'Ajustar límite local'),
                 ]),
                 LinearProgressIndicator(value: (usados / referencia).clamp(0.0, 1.0).toDouble()),
@@ -663,6 +664,18 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                     helperText: p['tiene_api_key'] == true ? 'Guardada (termina en ${p['api_key_final']})' : 'Se guarda solo en tu PC',
                   ),
                 ),
+              if (p['cuenta_detectada'] is Map)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.account_circle_outlined),
+                  title: Text(((p['cuenta_detectada'] as Map)['correo'] ?? '').toString().isNotEmpty
+                      ? 'Cuenta: ${(p['cuenta_detectada'] as Map)['correo']}'
+                      : 'Cuenta no detectada'),
+                  subtitle: ((p['cuenta_detectada'] as Map)['detalle'] ?? '').toString().isEmpty
+                      ? null
+                      : Text('${(p['cuenta_detectada'] as Map)['detalle']}'),
+                ),
+
               if (esGratis)
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
@@ -949,6 +962,21 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                   '(rapido y privado); correo, Drive, noticias y preguntas dificiles con Gemini.'),
               onTap: () => _principal('auto'),
             ),
+            ListTile(
+              leading: const Icon(Icons.manage_search),
+              title: const Text('Revisar de qué cuenta es cada clave'),
+              subtitle: const Text('Claude Pro, OpenAI y Mistral lo dicen solos; Google y Groq no.'),
+              onTap: () async {
+                try {
+                  final r = await _c.post('/config/cuentas/identificar', {}, espera: const Duration(seconds: 70));
+                  _c.actualizarProveedores(r as Map<String, dynamic>);
+                  if (mounted) setState(() {});
+                  _aviso('Cuentas revisadas.');
+                } catch (e) {
+                  _aviso('No se pudo revisar: $e');
+                }
+              },
+            ),
             for (final e in _c.proveedores.entries)
               ListTile(
                 leading: Radio<String>(
@@ -957,9 +985,14 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                   onChanged: (e.value as Map)['listo'] == true ? (v) => _principal(v!) : null,
                 ),
                 title: Text(((e.value as Map)['nombre'] ?? e.key).toString()),
-                subtitle: Text((e.value as Map)['listo'] == true
-                    ? 'Listo · ${((e.value as Map)['modelo'] ?? '').toString().isEmpty ? 'modelo por defecto' : (e.value as Map)['modelo']}'
-                    : ((e.value as Map)['tipo'] == 'claude_code' ? 'Instala Claude Code en la PC' : 'Falta API key o modelo')),
+                subtitle: Text(((e.value as Map)['listo'] == true
+                        ? 'Listo · ${((e.value as Map)['modelo'] ?? '').toString().isEmpty ? 'modelo por defecto' : (e.value as Map)['modelo']}'
+                        : ((e.value as Map)['tipo'] == 'claude_code' ? 'Instala Claude Code en la PC' : 'Falta API key o modelo')) +
+                    (() {
+                      final d = (e.value as Map)['cuenta_detectada'];
+                      final c = d is Map ? (d['correo'] ?? '').toString() : '';
+                      return c.isEmpty ? '' : '\nCuenta: $c';
+                    })()),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _configurarProveedor(e.key, e.value as Map),
               ),

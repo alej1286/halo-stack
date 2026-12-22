@@ -59,3 +59,15 @@ def test_sin_datos_personales():
     limpio = a._sin_datos_personales(msgs)
     texto = json.dumps(limpio, ensure_ascii=False)
     assert "fotosintesis" in texto and "Pedro" not in texto and "Toby" not in texto and "calle 8" not in texto
+
+
+def test_cuenta_de_claude_y_servicios_sin_identidad(tmp_path):
+    from cerebro import cuentas
+    (tmp_path / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "pro@ejemplo.com",
+                                                                        "organizationName": "Org"}}))
+    r = asyncio.run(cuentas.identificar({"tipo": "claude_code"}, "", tmp_path))
+    assert r["correo"] == "pro@ejemplo.com" and r["detalle"] == "Org"
+    r = asyncio.run(cuentas.identificar({"tipo": "openai", "url": "https://api.groq.com/openai/v1"}, "k", None))
+    assert r["correo"] == "" and r["detalle"] == cuentas.SIN_IDENTIDAD
+    assert asyncio.run(cuentas.identificar({"tipo": "ollama", "url": "http://127.0.0.1:11434"}, "", None)) is None
+    assert cuentas.nombre_cuenta({"cuenta_detectada": {"correo": ""}}) == ""
