@@ -75,6 +75,11 @@ PASO FINAL DE SEGURIDAD (ANTES DE RESPONDER): "¿Cada afirmacion en mi respuesta
 Lo que no sepas y necesites para continuar o responder, buscalo en internet antes de seguir al siguiente paso.
 Fuentes validas: los resultados de internet que recibes (cita el sitio), lo que sabes del usuario (di "segun lo que me contaste") y sus cuentas de Google."""
 
+# perfiles que solo cuestan $0 si tu cuenta cumple una condicion que Halo no puede revisar (la confirmas tu)
+GRATIS = ("gemini_gratis", "mistral_gratis", "openai_gratis")
+# sus planes gratis usan lo que les mandas para entrenar: nunca reciben preguntas de tu vida, tus cuentas ni fotos
+ENTRENAN_CON_DATOS = ("mistral_gratis", "openai_gratis")
+
 DEFAULTS: dict = {
     "version": VERSION_CONFIG,
     "servidor": {
@@ -104,6 +109,20 @@ DEFAULTS: dict = {
                       "nombre": "Claude API"},
         "openai": {"tipo": "openai", "url": "https://api.openai.com/v1", "api_key": "", "modelo": "",
                    "nombre": "OpenAI"},
+        # perfiles gratis: solo se usan si confirmas en Ajustes que tu cuenta cumple la condicion (ver GRATIS);
+        # son respaldo cuando los demas fallan o se quedan sin cuota
+        "gemini_gratis": {"tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                          "api_key": "", "modelo": "gemini-3.5-flash-lite",
+                          "nombre": "Gemini gratis (proyecto sin facturacion)", "usa_herramientas": True,
+                          "confirmo_gratis": False},
+        "mistral_gratis": {"tipo": "openai", "url": "https://api.mistral.ai/v1", "api_key": "",
+                           "modelo": "mistral-small-latest", "nombre": "Mistral gratis (plan Experiment)",
+                           "usa_herramientas": True, "confirmo_gratis": False},
+        # los tokens diarios gratis de OpenAI no cubren herramientas: sin herramientas, y con tope diario propio
+        # por debajo de la cuota (2.5 M en los niveles 1-2 para el grupo de modelos mini)
+        "openai_gratis": {"tipo": "openai", "url": "https://api.openai.com/v1", "api_key": "",
+                          "modelo": "gpt-5.4-mini-2026-03-17", "nombre": "OpenAI gratis (tokens diarios)",
+                          "usa_herramientas": False, "tope_tokens_dia": 2000000, "confirmo_gratis": False},
         # Gemini gratis (Google AI Studio). Una sola API key sirve para los dos.
         "gemini": {"tipo": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
                    "api_key": "", "modelo": GEMINI_MEJOR, "nombre": "Google Gemini 4 Hydrogen (gratis)",
@@ -284,6 +303,8 @@ class Config:
         for nombre, p in self.datos["proveedores"].items():
             if p.get("activado") is False:
                 continue
+            if nombre in GRATIS and p.get("confirmo_gratis") is not True:
+                continue  # sin tu confirmacion de que es gratis en tu cuenta, no se usa
             if p.get("clave_de") and not p.get("api_key"):  # usa la API key de otro (gemini_pro -> gemini)
                 p = {**p, "api_key": self.datos["proveedores"].get(p["clave_de"], {}).get("api_key", "")}
             if p["tipo"] in ("anthropic", "openai") and not p.get("api_key"):

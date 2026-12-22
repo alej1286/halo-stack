@@ -24,7 +24,7 @@ from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketD
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import asistente as asistente_mod
-from . import documentos, mantenimiento, proveedores, version_app
+from . import documentos, mantenimiento, proveedores, uso_modelos, version_app
 from .asistente import Asistente
 from .guardian import Guardian
 from . import local_moe
@@ -37,7 +37,7 @@ from .telefono import Telefono
 from .discord_web import DiscordWeb
 from .finanzas import ErrorPlaid, Finanzas
 from .whatsapp import ErrorWhatsApp, WhatsApp
-from .config import Config
+from .config import GRATIS, Config
 from .embeddings import Embeddings
 from .memoria import Memoria
 from .voz import Whisper
@@ -66,6 +66,7 @@ def ip_permitida(ip: str, acceso: str) -> bool:
 class Estado:
     def __init__(self, cfg: Config, emb: Embeddings | None = None, whisper=None, habla=None):
         self.cfg = cfg
+        uso_modelos.configurar(cfg.carpeta)
         self.emb = emb or Embeddings(cfg["memoria"]["embeddings"])
         self.mem = Memoria(cfg.carpeta, self.emb, int(cfg["memoria"].get("lado_foto", 1024)))
         self.google = CuentaGoogle(cfg.carpeta)
@@ -297,6 +298,20 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         provs = cfg["proveedores"]
         if nombre not in provs:
             raise HTTPException(404, "proveedor desconocido")
+        if nombre in GRATIS:
+            # perfil gratis: solo se usa si confirmaste la condicion de tu cuenta; cambiar la clave o la URL la
+            # desconfirma (puede ser otra cuenta)
+            if "confirmo_gratis" in datos and type(datos["confirmo_gratis"]) is not bool:
+                raise HTTPException(400, "Confirmación inválida")
+            if any(k in datos and datos[k] != provs[nombre].get(k) for k in ("api_key", "url")):
+                provs[nombre]["confirmo_gratis"] = False
+            if "confirmo_gratis" in datos:
+                provs[nombre]["confirmo_gratis"] = datos["confirmo_gratis"]
+            if "tope_tokens_dia" in datos and nombre == "openai_gratis":
+                v = datos["tope_tokens_dia"]
+                if type(v) is not int or not 10000 <= v <= 10000000:
+                    raise HTTPException(400, "El tope debe ser un entero entre 10000 y 10000000")
+                provs[nombre]["tope_tokens_dia"] = v
         for k in ("api_key", "modelo", "activado", "url"):
             if k in datos:
                 provs[nombre][k] = datos[k]
@@ -330,6 +345,47 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         cfg["modelo"]["principal"] = datos["nombre"]
         cfg.guardar()
         return cfg.publico()
+
+    def modelo_con_uso(nombre):
+        p = estado.cfg["proveedores"].get(nombre)
+        if not p or p.get("tipo") != "openai" or not p.get("modelo") or not uso_modelos.nube(p.get("url")):
+            raise HTTPException(404, "Modelo de nube desconocido")
+        return p
+
+    @app.get("/uso-modelos")
+    async def ver_uso_modelos():
+        """Intentos de chat de Halo por modelo de nube hoy (dia UTC) y el limite local opcional. No es la factura."""
+        filas = []
+        activos = estado.cfg.proveedores_activos()
+        for nombre, p in estado.cfg["proveedores"].items():
+            if p.get("tipo") != "openai" or not uso_modelos.nube(p.get("url")):
+                continue
+            filas.append({"id": nombre, "nombre": p.get("nombre", nombre), "modelo": p.get("modelo") or "",
+                          "listo": nombre in activos, "gratis": nombre in GRATIS,
+                          "tope_tokens_dia": p.get("tope_tokens_dia"),
+                          **uso_modelos.estado(p["url"], p.get("modelo") or "")})
+        # el interruptor de Ajustes enciende o apaga el agente (investiga en tus cuentas antes de responder)
+        return {"modelos": filas, "dia": "UTC", "planificar_consultas": bool(cfg["modelo"].get("agente", True))}
+
+    @app.put("/funciones/planificar-consultas")
+    async def configurar_planificacion(datos: dict = Body(...)):
+        valor = datos.get("activo")
+        if type(valor) is not bool:
+            raise HTTPException(400, "Se requiere un valor booleano")
+        cfg["modelo"]["agente"] = valor
+        cfg.guardar()
+        return {"activo": valor}
+
+    @app.put("/uso-modelos/{nombre}")
+    async def cambiar_uso_modelos(nombre: str, datos: dict = Body(...)):
+        p = modelo_con_uso(nombre)
+        try:
+            uso_modelos.limite(p["url"], p["modelo"], datos.get("limite_local"))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except OSError as e:
+            raise HTTPException(500, "No se pudo guardar el límite local") from e
+        return uso_modelos.estado(p["url"], p["modelo"])
 
     @app.get("/modelos/{nombre}")
     async def modelos(nombre: str):
@@ -506,6 +562,26 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         return {"reglas": t.reglas(), "remitentes": len(t.datos["remitentes"]),
                 "aprendido": t.datos.get("actualizado", 0), "reacciones": t.datos.get("reacciones", {}),
                 "en_resumen": len(t.datos["resumen"])}
+
+    @app.post("/agente/probar")
+    async def agente_probar(datos: dict = Body(default={})):
+        """Como investigaria una pregunta (pasos, hechos y tiempo), sin contestarla ni guardarla (diagnostico)."""
+        from . import agente as agente_mod
+        pregunta = str(datos.get("pregunta") or "").strip()
+        if not pregunta:
+            return JSONResponse({"error": "falta la pregunta"}, status_code=400)
+        a = estado.asistente
+        recuerdos, hechos = await a.mem.buscar_hibrido(pregunta, k=8)
+        memoria = "\n".join([f"- {r['texto']}" for r in recuerdos] + [f"- {x}" for x in hechos[:6]])
+        t0, pasos, informe = time.perf_counter(), [], ""
+        async for ev in agente_mod.Agente(a).investigar(pregunta, str(datos.get("origen") or "telefono"), memoria):
+            if ev["t"] == "informe":
+                informe = ev["texto"]
+            else:
+                pasos.append(f"{ev['nombre']}: {ev.get('para', '')}")
+        mejor = max((r.get("similitud", 0) for r in recuerdos), default=0)
+        return {"vale": agente_mod.vale_investigar(pregunta, mejor), "pasos": pasos, "informe": informe,
+                "segundos": round(time.perf_counter() - t0, 1)}
 
     @app.post("/avisos/probar")
     async def avisos_probar(datos: dict = Body(default={})):

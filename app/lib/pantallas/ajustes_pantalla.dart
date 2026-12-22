@@ -31,10 +31,13 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     widget.s.halo.addListener(_cambio);
     widget.s.ajustes.addListener(_cambio);
     if (_c.estado == EstadoConexion.conectado) unawaited(_leerCuota());
+    unawaited(_leerUso());
+    _relojUso = Timer.periodic(const Duration(seconds: 20), (_) => _leerUso());
   }
 
   @override
   void dispose() {
+    _relojUso?.cancel();
     _c.removeListener(_cambio);
     widget.s.halo.removeListener(_cambio);
     widget.s.ajustes.removeListener(_cambio);
@@ -44,6 +47,127 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
   void _cambio() {
     if (mounted) setState(() {});
     if (_cuota == null && _c.estado == EstadoConexion.conectado) unawaited(_leerCuota());
+  }
+
+  Map<String, dynamic>? _usoModelos;
+  Timer? _relojUso;
+  bool _leyendoUso = false;
+
+  Future<void> _leerUso() async {
+    if (_leyendoUso || _c.estado != EstadoConexion.conectado) return;
+    _leyendoUso = true;
+    try {
+      final r = await _c.get('/uso-modelos');
+      if (mounted && r is Map) setState(() => _usoModelos = Map<String, dynamic>.from(r));
+    } catch (_) {
+      // Se conserva la última lectura disponible.
+    } finally {
+      _leyendoUso = false;
+    }
+  }
+
+  Future<void> _limiteUso(Map m) async {
+    final entrada = TextEditingController(text: m['limite_local']?.toString() ?? '');
+    final valor = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Límite diario local'),
+        content: TextField(
+          controller: entrada,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'Solicitudes por día',
+            helperText: 'Vacío para quitar el límite. Reinicia a las 00:00 UTC.',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, entrada.text.trim()), child: const Text('Guardar')),
+        ],
+      ),
+    );
+    entrada.dispose();
+    if (valor == null || !mounted) return;
+    final n = valor.isEmpty ? null : int.tryParse(valor);
+    if (valor.isNotEmpty && (n == null || n < 1 || n > 1000000)) {
+      _aviso('Escribe un número entre 1 y 1000000.');
+      return;
+    }
+    try {
+      await _c.put('/uso-modelos/${m['id']}', {'limite_local': n});
+      await _leerUso();
+    } catch (e) {
+      _aviso('No se pudo guardar el límite: $e');
+    }
+  }
+
+  Future<void> _planificacion(bool activo) async {
+    try {
+      await _c.put('/funciones/planificar-consultas', {'activo': activo});
+      await _leerUso();
+    } catch (e) {
+      _aviso('No se pudo cambiar: $e');
+    }
+  }
+
+  Widget _tarjetaUsoModelos() {
+    final filas = _usoModelos?['modelos'];
+    if (filas is! List) {
+      return Card(child: ListTile(
+        title: const Text('Uso de modelos'),
+        subtitle: const Text('Sin lectura del servidor'),
+        trailing: IconButton(onPressed: _leerUso, icon: const Icon(Icons.refresh)),
+      ));
+    }
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Investigar antes de responder'),
+            subtitle: const Text('En preguntas de tu vida (pedidos, pagos, citas, casos) busca a la vez en tu correo, '
+                'agenda, chats y documentos. Solo lee; planea el modelo de tu PC.'),
+            value: _usoModelos?['planificar_consultas'] == true,
+            onChanged: _planificacion,
+          ),
+          const Text('Uso de modelos en la nube', style: TextStyle(fontWeight: FontWeight.bold)),
+          const Text('Consultas de chat de Halo por día UTC. Los límites locales no garantizan costo cero.',
+              style: TextStyle(fontSize: 12)),
+          for (final m in filas.whereType<Map>()) ...[
+            const SizedBox(height: 12),
+            Builder(builder: (context) {
+              final usados = (m['solicitudes'] as num?)?.toInt() ?? 0;
+              final limite = (m['limite_local'] as num?)?.toInt();
+              final referencia = limite ?? 100;
+              final h = m['tokens_proveedor'];
+              return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(child: Text('${m['nombre']} · ${m['modelo']}${m['listo'] == true ? '' : ' · inactivo'}')),
+                  IconButton(onPressed: (m['modelo'] ?? '').toString().isEmpty ? null : () => _limiteUso(m), icon: const Icon(Icons.tune), tooltip: 'Ajustar límite local'),
+                ]),
+                LinearProgressIndicator(value: (usados / referencia).clamp(0.0, 1.0).toDouble()),
+                Text(limite == null
+                    ? '$usados intentos · referencia visual 100, sin límite local'
+                    : '$usados de $limite intentos · límite local',
+                    style: const TextStyle(fontSize: 12)),
+                if (m['tope_tokens_dia'] is num && (m['tope_tokens_dia'] as num) > 0) ...[
+                  LinearProgressIndicator(value: (((m['tokens_hoy'] as num?) ?? 0) / (m['tope_tokens_dia'] as num))
+                      .clamp(0.0, 1.0).toDouble()),
+                  Text('${m['tokens_hoy'] ?? 0} de ${m['tope_tokens_dia']} tokens gratis hoy · tope de Halo',
+                      style: const TextStyle(fontSize: 12)),
+                ],
+                if (h is Map && h['total'] is num && h['restantes'] is num && h['total'] > 0)
+                  LinearProgressIndicator(value: (1 - (h['restantes'] as num) / (h['total'] as num)).clamp(0.0, 1.0).toDouble()),
+                if (h is Map && h['total'] is num && h['restantes'] is num && h['total'] > 0)
+                  Text('Última lectura del proveedor · ${h['restantes']} de ${h['total']} tokens por ventana',
+                      style: const TextStyle(fontSize: 12)),
+              ]);
+            }),
+          ],
+        ]),
+      ),
+    );
   }
 
   // ------------------------------------------------------------------ cuota de tu Claude Pro
@@ -489,6 +613,26 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     List<String> modelos = [];
     String? errorModelos;
     final necesitaClave = p['tipo'] == 'openai' || p['tipo'] == 'anthropic';
+    // perfiles gratis: solo se usan si confirmas que tu cuenta cumple la condicion (Halo no la puede revisar)
+    const gratis = {
+      'gemini_gratis': [
+        'Confirmé que el proyecto de esta clave no tiene facturación vinculada',
+        'Revísalo en Google AI Studio. Gratis con límites; Google puede usar lo que envíes para mejorar sus productos.'
+      ],
+      'mistral_gratis': [
+        'Confirmé que mi organización de Mistral está en el plan gratis (Experiment)',
+        'Pide verificar tu teléfono y Mistral puede entrenar con lo que envíes. Halo nunca le manda tu memoria, '
+            'tus cuentas, tus chats ni tus fotos.'
+      ],
+      'openai_gratis': [
+        'Confirmé que OpenAI me muestra "enrolled for complimentary daily tokens"',
+        'Necesita saldo positivo y comparte lo que envíes con OpenAI. Pasando la cuota cobra: Halo se detiene en tu '
+            'tope diario, sin herramientas y sin tus datos personales.'
+      ],
+    };
+    final esGratis = gratis.containsKey(nombre);
+    var sinFacturacion = p['confirmo_gratis'] == true;
+    final tope = TextEditingController(text: (p['tope_tokens_dia'] ?? '').toString());
 
     Future<void> cargarModelos(StateSetter set) async {
       try {
@@ -512,10 +656,28 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
               if (necesitaClave)
                 TextField(
                   controller: clave,
+                  onChanged: (_) { if (esGratis) set(() => sinFacturacion = false); },
                   obscureText: true,
                   decoration: InputDecoration(
                     labelText: 'API key',
                     helperText: p['tiene_api_key'] == true ? 'Guardada (termina en ${p['api_key_final']})' : 'Se guarda solo en tu PC',
+                  ),
+                ),
+              if (esGratis)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(gratis[nombre]![0]),
+                  subtitle: Text(gratis[nombre]![1]),
+                  value: sinFacturacion,
+                  onChanged: (v) => set(() => sinFacturacion = v ?? false),
+                ),
+              if (nombre == 'openai_gratis')
+                TextField(
+                  controller: tope,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Tope de tokens por día',
+                    helperText: 'Debajo de tu cuota gratis (2.5 millones en los niveles 1 y 2). Reinicia 00:00 UTC.',
                   ),
                 ),
               const SizedBox(height: 12),
@@ -558,6 +720,9 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                   final r = await _c.put('/config/proveedor/$nombre', {
                     if (clave.text.trim().isNotEmpty) 'api_key': clave.text.trim(),
                     'modelo': modelo,
+                    if (esGratis) 'confirmo_gratis': sinFacturacion,
+                    if (nombre == 'openai_gratis' && int.tryParse(tope.text.trim()) != null)
+                      'tope_tokens_dia': int.parse(tope.text.trim()),
                   });
                   _c.actualizarProveedores(r as Map<String, dynamic>);
                   if (clave.text.trim().isNotEmpty && modelos.isEmpty) {
@@ -769,6 +934,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       Text('Modelos', style: titulo),
       if (!conectado) const Card(child: ListTile(title: Text('Conecta con tu PC para configurar los modelos'))),
       if (conectado) _tarjetaCuota(),
+      if (conectado) _tarjetaUsoModelos(),
       if (conectado)
         Card(
           child: Column(children: [
