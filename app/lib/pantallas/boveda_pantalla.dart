@@ -226,32 +226,60 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
     return valor;
   }
 
+  /// Los campos van marcados para el gestor de contraseñas de Google: en una contraseña nueva ofrece «Sugerir
+  /// contraseña segura» y al terminar ofrece guardarla (con el nombre «Halo Stack - Bóveda»); para abrir, la rellena.
   Future<String?> _pedirContrasena(String titulo, {bool nueva = false, String ayuda = ''}) async {
     final ctl = TextEditingController();
     final otra = TextEditingController();
+    final usuario = TextEditingController(text: 'Halo Stack - Bóveda');
     final r = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(titulo),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (ayuda.isNotEmpty) Text(ayuda, style: Theme.of(ctx).textTheme.bodySmall),
-          TextField(
-            controller: ctl,
-            obscureText: true,
-            autofocus: true,
-            decoration: InputDecoration(labelText: nueva ? 'Contraseña nueva (10+ caracteres)' : 'Contraseña'),
-          ),
-          if (nueva)
-            TextField(controller: otra, obscureText: true, decoration: const InputDecoration(labelText: 'Repítela')),
-        ]),
+        content: AutofillGroup(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            if (ayuda.isNotEmpty) Text(ayuda, style: Theme.of(ctx).textTheme.bodySmall),
+            // el gestor de contraseñas necesita un "usuario" para guardar la contraseña con un nombre
+            TextField(
+              controller: usuario,
+              readOnly: true,
+              autofillHints: [nueva ? AutofillHints.newUsername : AutofillHints.username],
+              decoration: const InputDecoration(labelText: 'Nombre con que se guarda'),
+            ),
+            TextField(
+              controller: ctl,
+              obscureText: true,
+              autofocus: true,
+              autofillHints: [nueva ? AutofillHints.newPassword : AutofillHints.password],
+              decoration: InputDecoration(
+                labelText: nueva ? 'Contraseña nueva (10+ caracteres)' : 'Contraseña',
+                helperText: nueva ? 'Toca el campo: Google te puede sugerir una contraseña segura' : null,
+              ),
+            ),
+            if (nueva)
+              TextField(
+                controller: otra,
+                obscureText: true,
+                autofillHints: const [AutofillHints.newPassword],
+                decoration: const InputDecoration(labelText: 'Repítela'),
+              ),
+          ]),
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          TextButton(
+            onPressed: () {
+              TextInput.finishAutofillContext(shouldSave: false);
+              Navigator.pop(ctx);
+            },
+            child: const Text('Cancelar'),
+          ),
           FilledButton(
             onPressed: () {
               if (nueva && ctl.text != otra.text) {
                 ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No coinciden')));
                 return;
               }
+              TextInput.finishAutofillContext(); // aqui Google ofrece guardarla
               Navigator.pop(ctx, ctl.text);
             },
             child: const Text('Seguir'),
@@ -765,7 +793,22 @@ class _CopiasPantallaState extends State<CopiasPantalla> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Contraseña de la bóveda'),
-        content: TextField(controller: ctl, obscureText: true, autofocus: true),
+        content: AutofillGroup(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(
+              controller: TextEditingController(text: 'Halo Stack - Bóveda'),
+              readOnly: true,
+              autofillHints: const [AutofillHints.username],
+              decoration: const InputDecoration(labelText: 'Nombre con que se guardó'),
+            ),
+            TextField(
+                controller: ctl,
+                obscureText: true,
+                autofocus: true,
+                autofillHints: const [AutofillHints.password],
+                decoration: const InputDecoration(labelText: 'Contraseña')),
+          ]),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
           FilledButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: const Text('Abrir')),

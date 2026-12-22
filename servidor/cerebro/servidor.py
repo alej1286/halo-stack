@@ -166,6 +166,7 @@ PAGINA_IMPORTAR = """<!doctype html><html lang="es"><meta charset="utf-8">
 <p>Elige la copia <b>.halo</b> que exportaste (o un <b>.zip</b> / <b>.db</b> viejo).</p>
 <input id="f" type="file" accept=".halo,.zip,.db,application/zip,application/octet-stream" style="margin:12px 0">
 <p>Si la copia es de otra PC, escribe la contraseña de tu bóveda (una copia .halo siempre restaura todo):<br>
+<input type="text" name="username" autocomplete="username" value="Halo Stack - Bóveda" hidden>
 <input id="k" type="password" autocomplete="current-password" style="font-size:16px;margin-top:6px;width:100%"></p>
 <p><label><input type="radio" name="m" value="combinar" checked> <b>Combinar</b>: sumar a lo que ya hay
 (sin duplicar)</label><br><br>
