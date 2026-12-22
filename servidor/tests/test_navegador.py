@@ -36,6 +36,14 @@ def test_no_abre_la_red_de_la_casa():
     assert asyncio.run(n._permitida("https://acis.eoir.justice.gov/en/")) is None
 
 
+def test_desafio_visible_y_dinero():
+    assert nav.DESAFIO.search("Please verify you are human")
+    assert not nav.DESAFIO.search("hCaptcha Privacy Policy hCaptcha Terms of Service")  # el pie no es un desafio
+    for t in ("Pay now", "Buy", "Checkout", "Transfer money", "Donate"):
+        assert nav.DINERO.search(t), t
+    assert not nav.DINERO.search("I ACCEPT") and nav.RIESGO.search("I ACCEPT")  # se pide permiso, no se niega
+
+
 def test_botones_que_hacen_cambios():
     for t in ("Pay now", "Enviar", "Place order", "Delete", "Confirmar", "Firmar", "Transfer money"):
         assert nav.RIESGO.search(t), t
@@ -64,3 +72,27 @@ def test_herramientas_solo_si_hay_navegador(tmp_path):
             return f"abri {url}"
     h.navegador = Falso()
     assert asyncio.run(h.ejecutar("navegar_web", {"url": "https://ejemplo.gov/"})) == "abri https://ejemplo.gov/"
+
+
+def test_pide_permiso_y_con_si_pulsa(tmp_path):
+    from cerebro.config import Config
+    from cerebro.google_cuenta import CuentaGoogle
+    from cerebro.herramientas import Herramientas
+
+    class Falso:
+        pendiente = None
+        pulsado = False
+
+        async def navegar(self, url="", acciones=None):
+            self.pendiente = {"url": "https://portal.ejemplo.gov/x", "ref": 3, "texto": "I ACCEPT"}
+            return nav.PERMISO + "I ACCEPT"
+
+        async def pulsar_permitido(self):
+            self.pulsado = True
+            return "Listo, pulse «I ACCEPT»."
+    cfg = Config(tmp_path / "config.toml")
+    h = Herramientas(cfg, CuentaGoogle(tmp_path / "halo"))
+    h.navegador = Falso()
+    r = asyncio.run(h.ejecutar("navegar_web", {"acciones": [{"clic": 3}]}))
+    assert "TODAVIA NO SE HIZO" in r and "Pulso «I ACCEPT» en portal.ejemplo.gov" in r and not h.navegador.pulsado
+    assert asyncio.run(h.confirmar("sí")) == "Listo, pulse «I ACCEPT»." and h.navegador.pulsado

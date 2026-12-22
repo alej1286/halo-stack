@@ -4011,3 +4011,31 @@ def test_relacion_del_hijo_va_al_hijo(entorno):
     # y lo que propone un modelo hacia el hijo vale si el recuerdo dice "el hijo"
     otra = g._entidad("Clinica Mar", "organizacion", 1.0)
     assert g.conectar_verificada(otra, "atiende_a", hijo, r)
+
+
+def test_orden_de_modelos_a_mano_por_credito_y_por_inteligencia(entorno):
+    cfg, est, c, _ = entorno
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    p = cfg["proveedores"]
+    p["groq"].update(api_key="g", modelo="openai/gpt-oss-120b")
+    p["gemini"].update(api_key="k", modelo="gemini-3.6-flash")
+    a = est.asistente
+    base = a._orden_con_cuota("normal", "telefono")
+    assert base.index("groq") < base.index("gemini")
+    # a mano: el usuario pone Gemini primero
+    r = c.put("/modelos/orden", json={"orden": ["gemini", "groq"]}, headers=h).json()
+    assert r["manual"] and r["criterio"] == "manual" and [x["id"] for x in r["general"]][:2] == ["gemini", "groq"]
+    assert a._orden_con_cuota("normal", "telefono")[:2] == ["gemini", "groq"]
+    # tus datos siguen sin ir a los que entrenan (el orden no cambia quien puede verlos)
+    assert all(x not in a._orden_con_cuota("personal", "telefono") for x in ("mistral_gratis", "openai_gratis"))
+    # por credito: el local (sin limite) primero
+    r = c.put("/modelos/orden", json={"criterio": "credito"}, headers=h).json()
+    primero = r["general"][0]
+    assert cfg["proveedores"][primero["id"]]["tipo"] == "ollama" and primero["credito_texto"] == "local: sin limite"
+    # por inteligencia: el modelo grande de la nube antes que el local
+    r = c.put("/modelos/orden", json={"criterio": "inteligencia"}, headers=h).json()
+    ids = [x["id"] for x in r["general"]]
+    assert ids.index("groq") < ids.index("local") and r["general"][0]["inteligencia"] >= r["general"][-1]["inteligencia"]
+    # automatico otra vez
+    r = c.put("/modelos/orden", json={"criterio": "auto"}, headers=h).json()
+    assert not r["manual"] and a._orden_con_cuota("normal", "telefono") == base

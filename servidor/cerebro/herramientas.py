@@ -593,7 +593,16 @@ class Herramientas:
         return EXTERNO + f"Texto de {p.hostname}:\n{texto[:3000]}"
 
     async def _navegar_web(self, url: str = "", acciones: list | None = None, **_) -> str:
-        return await self.navegador.navegar(url, acciones if isinstance(acciones, list) else None)
+        from .navegador import PERMISO
+        r = await self.navegador.navegar(url, acciones if isinstance(acciones, list) else None)
+        if r.startswith(PERMISO):
+            # un boton que cambia algo: se le pregunta al usuario; con su "si" se pulsa y se le cuenta el resultado
+            boton = r[len(PERMISO):]
+            host = urllib.parse.urlparse((self.navegador.pendiente or {}).get("url", "")).hostname or "la pagina"
+            texto = self._pedir_confirmacion(f"Pulso «{boton}» en {host}", self.navegador.pulsar_permitido)
+            self.pendiente["plazo"] = 90  # pulsar y esperar que cargue puede tardar
+            return texto
+        return r
 
     async def _keep_buscar(self, texto: str = "", **_) -> str:
         return await self.navegador.keep_buscar(texto)

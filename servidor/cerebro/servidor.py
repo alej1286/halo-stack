@@ -517,8 +517,38 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             if n not in vistos:
                 general.append({"id": n, "nombre": activos[n].get("nombre", n), "modelo": activos[n].get("modelo") or "",
                                 "en_pausa": proveedores.en_pausa(n)})
+        from . import ranking
+        _, detalle = await ranking.ordenar("inteligencia", activos, a.cuota)
+        for x in general:
+            x |= detalle.get(x["id"], {})
         return {"general": general, "tus_datos": nombres("personal"),
+                "manual": bool(cfg["modelo"].get("orden_usuario")),
+                "criterio": cfg["modelo"].get("orden_criterio") or ("manual" if cfg["modelo"].get("orden_usuario") else "auto"),
                 "nota": "Si uno se agota o no contesta, Halo pasa solo al siguiente."}
+
+    @app.put("/modelos/orden")
+    async def modelos_cambiar_orden(datos: dict = Body(...)):
+        """El orden de uso: a mano (lista de ids), por credito gratis que queda hoy, por inteligencia, o el
+        automatico de Halo."""
+        from . import ranking
+        criterio = str(datos.get("criterio") or "")
+        activos = cfg.proveedores_activos()
+        m = cfg["modelo"]
+        if criterio == "auto":
+            m.pop("orden_usuario", None)
+            m.pop("orden_criterio", None)
+        elif criterio in ("credito", "inteligencia"):
+            orden, _ = await ranking.ordenar(criterio, activos, estado.asistente.cuota)
+            m["orden_usuario"], m["orden_criterio"] = orden, criterio
+        elif isinstance(datos.get("orden"), list):
+            orden = [str(x) for x in datos["orden"] if str(x) in cfg["proveedores"]]
+            if not orden:
+                raise HTTPException(400, "El orden esta vacio")
+            m["orden_usuario"], m["orden_criterio"] = list(dict.fromkeys(orden)), "manual"
+        else:
+            raise HTTPException(400, "Manda criterio (auto, credito, inteligencia) u orden (lista de modelos)")
+        cfg.guardar()
+        return await modelos_orden()
 
     @app.post("/modelos/actualizar")
     async def modelos_actualizar():
