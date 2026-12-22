@@ -143,10 +143,11 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
               final h = m['tokens_proveedor'];
               return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
-                  Expanded(child: Text('${m['nombre']} · ${m['modelo']}${m['listo'] == true ? '' : ' · inactivo'}'
-                      '${(m['correo_cuenta'] ?? '').toString().isEmpty ? '' : '\n${m['correo_cuenta']}'}')),
+                  Expanded(child: Text('${m['nombre']} · ${m['modelo']}${m['listo'] == true ? '' : ' · inactivo'}')),
                   IconButton(onPressed: (m['modelo'] ?? '').toString().isEmpty ? null : () => _limiteUso(m), icon: const Icon(Icons.tune), tooltip: 'Ajustar límite local'),
                 ]),
+                Text(_lineaCuenta(m['correo_cuenta'], m['cuenta_detalle']),
+                    style: const TextStyle(fontSize: 12, color: Colors.white70)),
                 LinearProgressIndicator(value: (usados / referencia).clamp(0.0, 1.0).toDouble()),
                 Text(limite == null
                     ? '$usados intentos · referencia visual 100, sin límite local'
@@ -383,9 +384,20 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     }
   }
 
+  /// "Cuenta: correo", o por que no se sabe (Google y Groq no lo dicen, una cuenta con token tampoco)
+  String _lineaCuenta(dynamic correo, dynamic detalle) {
+    final c = (correo ?? '').toString();
+    if (c.isNotEmpty) return 'Cuenta: $c';
+    final d = (detalle ?? '').toString();
+    return d.isEmpty ? 'Cuenta: todavía sin revisar' : 'Cuenta: no se sabe ($d)';
+  }
+
   List<Widget> _listaCuentas(Map q) {
     if (_cuentas.length <= 1) {
       return [
+        if (_cuentas.isNotEmpty)
+          Text(_lineaCuenta(_cuentas.first['correo'], _cuentas.first['cuenta_detalle']),
+              style: const TextStyle(fontSize: 12, color: Colors.white70)),
         ..._barrasPlan(q['plan']),
         const SizedBox(height: 6),
         TextButton.icon(
@@ -399,6 +411,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       out.add(Text('${cu['nombre']}'
           '${!sesion ? ' · falta conectarla' : cu['misma_que'] != null ? ' · es la misma cuenta que "${cu['misma_que']}"' : cu['disponible'] == false ? ' · sin cupo ahora' : ' · conectada'}',
           style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)));
+      out.add(Text(_lineaCuenta(cu['correo'], cu['cuenta_detalle']),
+          style: const TextStyle(fontSize: 12, color: Colors.white70)));
       out.add(Text(_textoRol(cu), style: const TextStyle(fontSize: 11, color: Colors.white60)));
       // botones con texto (no solo iconos): se ven y se entienden en cualquier telefono
       final personal = cu['rol'] == 'personal';
@@ -990,8 +1004,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                         : ((e.value as Map)['tipo'] == 'claude_code' ? 'Instala Claude Code en la PC' : 'Falta API key o modelo')) +
                     (() {
                       final d = (e.value as Map)['cuenta_detectada'];
-                      final c = d is Map ? (d['correo'] ?? '').toString() : '';
-                      return c.isEmpty ? '' : '\nCuenta: $c';
+                      return d is Map ? '\n${_lineaCuenta(d['correo'], d['detalle'])}' : '';
                     })()),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _configurarProveedor(e.key, e.value as Map),
