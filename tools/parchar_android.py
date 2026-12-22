@@ -463,6 +463,10 @@ class MainActivity : FlutterActivity(), SensorEventListener {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // boveda: la llave queda en el chip seguro del celular y solo se usa con tu huella
+        val huella = BovedaHuella(this)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/boveda")
+            .setMethodCallHandler { c, r -> huella.manejar(c, r) }
         canal = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/audio")
         canal!!.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -1019,6 +1023,162 @@ class EscucharNota : BroadcastReceiver() {
     }
 }
 ''' % ns
+BOVEDA_KT = r'''package PAQUETE
+
+import android.app.Activity
+import android.content.Context
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
+import android.os.CancellationSignal
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.Mac
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Boveda de Halo en el celular. La llave maestra se guarda cifrada con una llave del chip seguro (Android Keystore)
+ * que SOLO se puede usar despues de tu huella (biometria fuerte). Si cambian las huellas del celular, esa llave se
+ * invalida y hay que volver a activar la huella con tu contrasena.
+ * - firmar: con tu huella firma un reto de la PC (asi la PC sabe que pusiste el dedo) sin que la llave salga.
+ * - leer: con tu huella entrega la llave (solo para abrir la boveda en una PC nueva o restaurar una copia).
+ */
+class BovedaHuella(private val act: Activity) {
+    private val alias = "halo_boveda"
+    private fun prefs() = act.getSharedPreferences("halo_boveda", Context.MODE_PRIVATE)
+
+    private fun estado(): String {
+        if (Build.VERSION.SDK_INT < 30) return "android_viejo"
+        val bm = act.getSystemService(BiometricManager::class.java) ?: return "sin_huella"
+        return when (bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)) {
+            BiometricManager.BIOMETRIC_SUCCESS -> "si"
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "sin_huella_registrada"
+            else -> "sin_huella"
+        }
+    }
+
+    private fun almacen(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun llaveNueva(): SecretKey {
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+            .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+            .setInvalidatedByBiometricEnrollment(true)
+            .build())
+        return gen.generateKey()
+    }
+
+    private fun borrar() {
+        try { almacen().deleteEntry(alias) } catch (e: Exception) { }
+        prefs().edit().clear().apply()
+    }
+
+    private fun pedir(cipher: Cipher, subtitulo: String, alTerminar: (Cipher?, String?) -> Unit) {
+        var listo = false
+        fun fin(c: Cipher?, e: String?) { if (!listo) { listo = true; alTerminar(c, e) } }
+        val prompt = BiometricPrompt.Builder(act)
+            .setTitle("Halo · Bóveda")
+            .setSubtitle(subtitulo)
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .setNegativeButton("Cancelar", act.mainExecutor) { _, _ -> fin(null, "cancelado") }
+            .build()
+        prompt.authenticate(BiometricPrompt.CryptoObject(cipher), CancellationSignal(), act.mainExecutor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(r: BiometricPrompt.AuthenticationResult) {
+                    fin(r.cryptoObject?.cipher, null)
+                }
+                override fun onAuthenticationError(codigo: Int, msg: CharSequence) {
+                    fin(null, msg.toString())
+                }
+            })
+    }
+
+    /** Prepara el descifrado (o null si no hay llave / se invalido). */
+    private fun descifrador(): Pair<Cipher?, String?> {
+        val iv = prefs().getString("iv", null) ?: return Pair(null, "sin_llave")
+        val llave = almacen().getKey(alias, null) as? SecretKey ?: return Pair(null, "sin_llave")
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        return try {
+            c.init(Cipher.DECRYPT_MODE, llave, GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
+            Pair(c, null)
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            borrar()
+            Pair(null, "invalidada")
+        }
+    }
+
+    fun manejar(call: MethodCall, result: MethodChannel.Result) {
+        var respondido = false
+        fun ok(v: Any?) { if (!respondido) { respondido = true; result.success(v) } }
+        fun mal(c: String, m: String) { if (!respondido) { respondido = true; result.error(c, m, null) } }
+        try {
+            if (call.method == "estado") {
+                ok(mapOf("estado" to estado(), "guardada" to prefs().contains("datos")))
+                return
+            }
+            if (call.method == "borrar") { borrar(); ok(true); return }
+            if (estado() != "si") { mal("sin_huella", "Este celular no tiene huella disponible"); return }
+            when (call.method) {
+                "guardar" -> {
+                    val datos = Base64.decode(call.argument<String>("llave") ?: "", Base64.NO_WRAP)
+                    borrar()
+                    val c = Cipher.getInstance("AES/GCM/NoPadding")
+                    c.init(Cipher.ENCRYPT_MODE, llaveNueva())
+                    pedir(c, "Pon tu huella para guardar la llave de tu bóveda en este celular") { cc, err ->
+                        if (cc == null) { borrar(); mal("cancelado", err ?: "cancelado"); return@pedir }
+                        try {
+                            val ct = cc.doFinal(datos)
+                            prefs().edit().putString("iv", Base64.encodeToString(cc.iv, Base64.NO_WRAP))
+                                .putString("datos", Base64.encodeToString(ct, Base64.NO_WRAP)).apply()
+                            ok(true)
+                        } catch (e: Exception) { borrar(); mal("error", e.toString()) }
+                    }
+                }
+                "firmar", "leer" -> {
+                    val (c, err) = descifrador()
+                    if (c == null) {
+                        mal(err ?: "sin_llave", if (err == "invalidada")
+                            "Cambiaron las huellas del celular: vuelve a activar la huella en la Bóveda"
+                        else "La huella no está activada en este celular")
+                        return
+                    }
+                    val datos = Base64.decode(prefs().getString("datos", "") ?: "", Base64.NO_WRAP)
+                    pedir(c, call.argument<String>("motivo") ?: "Pon tu huella") { cc, e ->
+                        if (cc == null) { mal("cancelado", e ?: "cancelado"); return@pedir }
+                        try {
+                            val llave = cc.doFinal(datos)
+                            if (call.method == "leer") {
+                                ok(Base64.encodeToString(llave, Base64.NO_WRAP))
+                            } else {
+                                val mac = Mac.getInstance("HmacSHA256")
+                                mac.init(SecretKeySpec(llave, "HmacSHA256"))
+                                val firma = mac.doFinal((call.argument<String>("texto") ?: "").toByteArray(Charsets.UTF_8))
+                                java.util.Arrays.fill(llave, 0.toByte())
+                                ok(Base64.encodeToString(firma, Base64.NO_WRAP))
+                            }
+                        } catch (x: Exception) { mal("error", x.toString()) }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        } catch (e: Exception) { mal("error", e.toString()) }
+    }
+}
+'''
+
 principal = app / "android" / "app" / "src" / "main"
 destinos = list(principal.rglob("MainActivity.kt")) + list(principal.rglob("MainActivity.java"))
 for d in destinos:
@@ -1028,4 +1188,5 @@ carpeta.mkdir(parents=True, exist_ok=True)
 (carpeta / "MainActivity.kt").write_text(actividad)
 (carpeta / "Actualizada.kt").write_text(actualizada)
 (carpeta / "Notificaciones.kt").write_text(notificaciones)
+(carpeta / "Boveda.kt").write_text(BOVEDA_KT.replace("PAQUETE", ns))
 print("MainActivity escrita en", carpeta)

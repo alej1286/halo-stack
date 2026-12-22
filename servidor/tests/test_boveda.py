@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import sqlite3
 
@@ -114,12 +115,147 @@ def test_api_boveda(entorno):
                  headers=h).json()["id"]
     lista = c.get("/boveda", headers=h).json()
     assert lista["disponible"] and "Pin4455" not in json.dumps(lista)
-    assert c.get(f"/boveda/{rid}/valor", headers=h).json()["valor"] == "Pin4455"
-    assert c.get(f"/boveda/{rid}/valor").status_code == 401
+    assert c.get(f"/boveda/{rid}/valor", headers=h).status_code == 403  # sin huella no se ve
+    assert c.post(f"/boveda/{rid}/valor", json={"reto": "x", "firma": "y"}, headers=h).status_code == 403
+    assert _ver(c, h, est, rid) == "Pin4455"
+    reto = c.post("/boveda/reto", headers=h).json()["reto"]
+    firma = bv.prueba(est.boveda._clave, f"mostrar|{reto}")
+    assert c.post(f"/boveda/{rid}/valor", json={"reto": reto, "firma": firma}, headers=h).status_code == 200
+    assert c.post(f"/boveda/{rid}/valor", json={"reto": reto, "firma": firma}, headers=h).status_code == 403  # 1 vez
     assert c.put(f"/boveda/{rid}", json={"titulo": "PIN de la tarjeta"}, headers=h).json()["ok"]
-    assert c.get(f"/boveda/{rid}/valor", headers=h).json()["valor"] == "Pin4455"
+    assert _ver(c, h, est, rid) == "Pin4455"
     assert c.delete(f"/boveda/{rid}", headers=h).json()["ok"]
-    assert c.get(f"/boveda/{rid}/valor", headers=h).status_code == 404
+    reto = c.post("/boveda/reto", headers=h).json()["reto"]
+    assert c.post(f"/boveda/{rid}/valor", json={"reto": reto, "firma": bv.prueba(est.boveda._clave, f"mostrar|{reto}")},
+                  headers=h).status_code == 404
+
+
+def _ver(c, h, est, rid):
+    """Lo que hace el celular: pide un reto, tu huella abre la llave y firma; la PC devuelve el valor."""
+    reto = c.post("/boveda/reto", headers=h).json()["reto"]
+    return c.post(f"/boveda/{rid}/valor", json={"reto": reto, "firma": bv.prueba(est.boveda._clave, f"mostrar|{reto}")},
+                  headers=h).json()["valor"]
+
+
+def test_contrasena_huella_y_pedido_de_la_web(entorno):
+    cfg, est, c, _ = entorno
+    h = _h(cfg)
+    b = est.boveda
+    rid = b.guardar("Secreto-991", "codigo del portón", "otro")
+    assert c.post("/boveda/celular", json={"contrasena": "lo-que-sea-1"}, headers=h).status_code == 403  # sin contrasena
+    assert c.post("/boveda/contrasena", json={"nueva": "corta"}, headers=h).status_code == 400
+    assert c.post("/boveda/contrasena", json={"nueva": "mi contraseña larga 1"}, headers=h).json()["ok"]
+    assert c.post("/boveda/contrasena", json={"nueva": "otra contraseña 22"}, headers=h).status_code == 403  # falta actual
+    assert c.post("/boveda/celular", json={"contrasena": "mala mala mala"}, headers=h).status_code == 403
+    llave = base64.b64decode(c.post("/boveda/celular", json={"contrasena": "mi contraseña larga 1", "nombre": "S23"},
+                                    headers=h).json()["llave"])
+    assert llave == b._clave and c.get("/boveda", headers=h).json()["celular"]["nombre"] == "S23"
+    # la web pide ver el dato; el celular lo aprueba con la huella (firma con la llave)
+    pid = c.post(f"/boveda/{rid}/pedir", headers=h).json()["pedido"]
+    assert c.get(f"/boveda/pedido/{pid}", headers=h).json() == {"estado": "esperando"}
+    p = c.get("/boveda/pedidos", headers=h).json()["pedidos"][0]
+    assert c.post(f"/boveda/pedido/{pid}", json={"aprobar": True, "firma": "falsa"}, headers=h).status_code == 403
+    assert c.post(f"/boveda/pedido/{pid}", json={"aprobar": True, "firma": bv.prueba(llave, f"aprobar|{p['reto']}")},
+                  headers=h).json()["ok"]
+    assert c.get(f"/boveda/pedido/{pid}", headers=h).json()["valor"] == "Secreto-991"
+    assert c.get(f"/boveda/pedido/{pid}", headers=h).json()["estado"] == "vencido"  # se entrega una sola vez
+
+
+def test_llave_en_la_base_bloqueo_y_desbloqueo(entorno, tmp_path):
+    _, est, _, _ = entorno
+    b = est.boveda
+    rid = b.guardar("Clave-Vieja-77", "clave vieja", "contrasena")
+    b.poner_contrasena("contraseña de prueba 1")
+    assert not (est.cfg.carpeta / "boveda.clave").exists()  # un solo lugar: la base
+    # la base llega a otra PC: Windows no abre su llave -> bloqueada
+    with est.mem._lock:
+        est.mem.db.execute("UPDATE boveda_llaves SET datos=? WHERE tipo='windows'", (b"otra-pc",))
+    b.cargar()
+    assert b.bloqueada and b.destapar(b.marcador(rid)) == b.marcador(rid)
+    assert "‹oculto" in b.tapar_nuevos("clave: Nueva-123", "x")[0]  # nada en claro aunque este bloqueada
+    assert not b.desbloquear(contrasena="mala")
+    assert b.desbloquear(contrasena="contraseña de prueba 1") and b.valor(rid) == "Clave-Vieja-77"
+    b.cargar()
+    assert not b.bloqueada  # ya quedo protegida por "Windows" de esta PC
+
+
+def test_migra_la_llave_del_archivo(tmp_path):
+    import sqlite3 as _s
+    import threading
+
+    class M:
+        _lock = threading.RLock()
+        db = _s.connect(":memory:", check_same_thread=False)
+    M.db.row_factory = _s.Row
+    viejo = bv.Boveda(M, tmp_path, clave=b"k" * 32)
+    rid = viejo.guardar("Dato-123", "dato")
+    with M._lock:
+        M.db.execute("DELETE FROM boveda_llaves")
+    (tmp_path / "boveda.clave").write_bytes(base64.b64encode(b"k" * 32))
+    nueva = bv.Boveda(M, tmp_path)
+    assert nueva.valor(rid) == "Dato-123" and not (tmp_path / "boveda.clave").exists()
+
+
+def test_copia_completa_cifrada_y_restaurar_en_otra_pc(entorno, tmp_path):
+    from cerebro import copias
+    cfg, est, c, _ = entorno
+    h = _h(cfg)
+    b = est.boveda
+    rid = b.guardar("004512345678", "cuenta de Banco Caribe", "cuenta")
+    asyncio.run(est.mem.agregar("El perro del usuario se llama Rex", origen="usuario"))
+    (cfg.carpeta / "adjuntos").mkdir(exist_ok=True)
+    (cfg.carpeta / "adjuntos" / "carta.txt").write_text("hola carta")
+    cfg.datos.setdefault("discord", {})["token"] = "token-discord-secreto"
+    cfg.datos["copias"] = {"google_drive": False}
+    assert c.post("/copias/hacer", headers=h).status_code == 409  # sin contrasena no: no se podria recuperar
+    b.poner_contrasena("contraseña de prueba 1")
+    r = c.post("/copias/hacer", headers=h).json()
+    archivo = cfg.carpeta / "respaldos" / "copias" / r["nombre"]
+    crudo = archivo.read_bytes()
+    for claro in (b"Rex", b"004512345678", b"hola carta", b"token-discord", b"SQLite format"):
+        assert claro not in crudo  # todo cifrado
+    lista = c.get("/copias", headers=h).json()["lista"]
+    assert lista and lista[0]["nombre"] == r["nombre"]
+    # archivo cortado o cambiado: no se abre
+    roto = tmp_path / "roto.halo"
+    roto.write_bytes(crudo[:-40])
+    import pytest
+    with pytest.raises(copias.ErrorCopia):
+        asyncio.run(copias.restaurar(est, roto))
+    # "otra PC": se pierde todo y la boveda tiene otra llave
+    copia = tmp_path / "copia.halo"
+    copia.write_bytes(crudo)
+    with est.mem._lock:
+        est.mem.db.execute("DELETE FROM recuerdos")
+        est.mem.db.execute("DELETE FROM boveda")
+        est.mem.db.execute("DELETE FROM boveda_llaves")
+    (cfg.carpeta / "adjuntos" / "carta.txt").unlink()
+    b.cargar(b"z" * 32)
+    with pytest.raises(copias.ErrorCopia):
+        asyncio.run(copias.restaurar(est, copia))  # sin contrasena ni huella no abre
+    with pytest.raises(copias.ErrorCopia):
+        asyncio.run(copias.restaurar(est, copia, contrasena="mala"))
+    asyncio.run(copias.restaurar(est, copia, contrasena="contraseña de prueba 1"))
+    assert any("Rex" in m["texto"] for m in est.mem.listar())
+    assert (cfg.carpeta / "adjuntos" / "carta.txt").read_text() == "hola carta"
+    assert b.valor(rid) == "004512345678" and not b.bloqueada
+    # con la llave del celular (huella) tambien abre
+    llave = b._clave
+    b.cargar(b"y" * 32)
+    asyncio.run(copias.restaurar(est, copia, llave=llave))
+    assert b.valor(rid) == "004512345678"
+
+
+def test_exportar_es_la_copia_cifrada(entorno):
+    cfg, est, c, _ = entorno
+    h = _h(cfg)
+    cfg.datos["copias"] = {"google_drive": False}
+    est.boveda.poner_contrasena("contraseña de prueba 1")
+    r = c.get("/memoria/exportar", headers=h)
+    assert r.status_code == 200 and r.content.startswith(b"HALOSTACK-COPIA")
+    rep = c.post("/memoria/importar?modo=combinar", content=r.content,
+                 headers={**h, "X-Clave-Boveda-B64": base64.b64encode("contraseña de prueba 1".encode()).decode()}).json()
+    assert rep.get("restaurado")
 
 
 def test_protege_lo_que_ya_estaba(entorno):

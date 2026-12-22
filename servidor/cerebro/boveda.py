@@ -14,6 +14,7 @@ import base64
 import ctypes
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -100,33 +101,216 @@ def _dpapi(datos: bytes, proteger: bool) -> bytes:
         kernel32.LocalFree(salida.pbData)
 
 
-def cargar_clave(carpeta: Path) -> bytes:
-    """La clave de 32 bytes de la boveda. En Windows queda protegida por la cuenta del usuario (DPAPI)."""
-    ruta = Path(carpeta) / "boveda.clave"
-    windows = sys.platform == "win32"
-    if ruta.is_file():
-        datos = ruta.read_bytes()
-        return _dpapi(datos, False) if windows else base64.b64decode(datos)
-    clave = os.urandom(32)
-    ruta.write_bytes(_dpapi(clave, True) if windows else base64.b64encode(clave))
-    if not windows:
-        os.chmod(ruta, 0o600)
-        log.warning("[boveda] fuera de Windows la clave no queda protegida por el sistema (solo pruebas)")
-    return clave
+def _envolver_windows(clave: bytes) -> bytes:
+    return _dpapi(clave, True) if sys.platform == "win32" else b"PRUEBA:" + base64.b64encode(clave)
+
+
+def _abrir_windows(datos: bytes) -> bytes:
+    if sys.platform == "win32":
+        return _dpapi(datos, False)
+    if not datos.startswith(b"PRUEBA:"):
+        raise OSError("llave de otra PC")
+    return base64.b64decode(datos[7:])
+
+
+# contrasena de recuperacion: scrypt (lento a proposito: probar contrasenas al azar cuesta mucho)
+SCRYPT = {"n": 2 ** 17, "r": 8, "p": 1}
+
+
+def derivar(contrasena: str, sal: bytes, params: dict | None = None) -> bytes:
+    q = params or SCRYPT
+    return hashlib.scrypt(contrasena.encode("utf-8"), salt=sal, n=int(q["n"]), r=int(q["r"]), p=int(q["p"]),
+                          maxmem=2 ** 29, dklen=32)
+
+
+def envolver_con_clave(llave: bytes, contrasena: str) -> dict:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    sal, nonce = os.urandom(16), os.urandom(12)
+    ct = AESGCM(derivar(contrasena, sal)).encrypt(nonce, llave, b"halo-boveda")
+    return {"kdf": "scrypt", **SCRYPT, "sal": base64.b64encode(sal).decode(), "nonce": base64.b64encode(nonce).decode(),
+            "llave": base64.b64encode(ct).decode()}
+
+
+def abrir_con_clave(sobre: dict, contrasena: str) -> bytes | None:
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    try:
+        k = derivar(contrasena, base64.b64decode(sobre["sal"]), sobre)
+        return AESGCM(k).decrypt(base64.b64decode(sobre["nonce"]), base64.b64decode(sobre["llave"]), b"halo-boveda")
+    except (InvalidTag, KeyError, ValueError):
+        return None
+
+
+def verificador(llave: bytes) -> str:
+    """Huella publica de la llave: sirve para saber si una llave es la correcta sin guardarla."""
+    return hmac.new(llave, b"halo-boveda-verificador", hashlib.sha256).hexdigest()
+
+
+def prueba(llave: bytes, texto: str) -> str:
+    """Lo que calcula el celular despues de tu huella (sin mandar la llave): demuestra que pusiste el dedo."""
+    return base64.b64encode(hmac.new(llave, texto.encode("utf-8"), hashlib.sha256).digest()).decode()
+
+
+class Bloqueada(RuntimeError):
+    pass
+
+
+ESQUEMA_LLAVES = """
+CREATE TABLE IF NOT EXISTS boveda_llaves (
+    tipo TEXT PRIMARY KEY,   -- windows | clave | verificador | celular
+    datos BLOB NOT NULL,
+    creado REAL NOT NULL
+);
+"""
 
 
 class Boveda:
+    """Una sola llave maestra, guardada DENTRO de la base y cifrada de tres formas:
+    - por Windows (DPAPI): asi Halo la usa solo, en esta PC;
+    - por tu contrasena de recuperacion (scrypt): para abrirla en otra PC o tras reinstalar Windows;
+    - tu celular guarda una copia en su chip seguro que solo se abre con tu huella.
+    Exportar la base (o una copia de seguridad) se lleva todo; se abre con la contrasena o con la huella."""
+
     def __init__(self, mem, carpeta: Path, clave: bytes | None = None):
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         self.mem = mem
-        self._clave = clave or cargar_clave(carpeta)
-        self._aes = AESGCM(self._clave)
-        with mem._lock:
-            mem.db.executescript(ESQUEMA)
+        self.carpeta = Path(carpeta)
+        self._clave: bytes | None = None
+        self._aes = None
         self._cache: dict[int, str] | None = None  # valores en RAM (para tapar y destapar rapido)
+        self._retos: dict[str, float] = {}
+        with mem._lock:
+            mem.db.executescript(ESQUEMA + ESQUEMA_LLAVES)
+        self.cargar(clave)
+
+    # ------------------------------------------------------------------ la llave
+    def _llave_db(self, tipo: str):
+        with self.mem._lock:
+            self.mem.db.executescript(ESQUEMA + ESQUEMA_LLAVES)  # por si la base se reemplazo al importar
+            f = self.mem.db.execute("SELECT datos FROM boveda_llaves WHERE tipo=?", (tipo,)).fetchone()
+        return f[0] if f else None
+
+    def _poner_llave_db(self, tipo: str, datos):
+        with self.mem._lock:
+            self.mem.db.execute("INSERT OR REPLACE INTO boveda_llaves (tipo, datos, creado) VALUES (?,?,?)",
+                                (tipo, datos, time.time()))
+
+    def cargar(self, clave: bytes | None = None):
+        """Abre la llave de la base con Windows. Si la base viene de otra PC queda BLOQUEADA hasta la huella o la
+        contrasena. Si no hay llave (primera vez), se crea; una llave vieja en archivo se pasa a la base."""
+        self._clave, self._aes, self._cache = None, None, None
+        ver = self._llave_db("verificador")
+        if clave is None:
+            win = self._llave_db("windows")
+            if win is not None:
+                try:
+                    clave = _abrir_windows(bytes(win))
+                except Exception:
+                    clave = None
+            if clave is None and ver is None:
+                viejo = self.carpeta / "boveda.clave"
+                if viejo.is_file():  # bovedas de la version anterior: la llave estaba en un archivo
+                    datos = viejo.read_bytes()
+                    clave = _dpapi(datos, False) if sys.platform == "win32" else base64.b64decode(datos)
+                elif not self._hay_datos():
+                    clave = os.urandom(32)
+        if clave is None:
+            log.warning("[boveda] bloqueada: la base viene de otra PC; se abre con tu huella o tu contrasena")
+            return
+        if ver is not None and verificador(clave) != (ver.decode() if isinstance(ver, bytes) else ver):
+            log.warning("[boveda] bloqueada: la llave de esta PC no es la de esta base")
+            return
+        self._activar(clave)
+
+    def _hay_datos(self) -> bool:
+        with self.mem._lock:
+            return self.mem.db.execute("SELECT 1 FROM boveda LIMIT 1").fetchone() is not None
+
+    def _activar(self, clave: bytes):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        self._clave, self._aes, self._cache = clave, AESGCM(clave), None
+        self._poner_llave_db("verificador", verificador(clave))
+        self._poner_llave_db("windows", _envolver_windows(clave))
+        viejo = self.carpeta / "boveda.clave"
+        if viejo.is_file():
+            viejo.unlink()  # ya esta en la base, protegida por Windows: no queda una copia suelta
+            log.info("[boveda] la llave paso a la base de datos (un solo lugar)")
+
+    @property
+    def bloqueada(self) -> bool:
+        return self._aes is None
+
+    def _abierta(self):
+        if self._aes is None:
+            raise Bloqueada("La bóveda está bloqueada: ábrela con tu huella o tu contraseña")
+        return self._aes
+
+    def desbloquear(self, llave: bytes | None = None, contrasena: str | None = None) -> bool:
+        if llave is None and contrasena:
+            sobre = self._llave_db("clave")
+            llave = abrir_con_clave(json.loads(sobre), contrasena) if sobre else None
+        if not llave or len(llave) != 32:
+            return False
+        ver = self._llave_db("verificador")
+        if ver is not None and verificador(llave) != (ver.decode() if isinstance(ver, bytes) else ver):
+            return False
+        self._activar(llave)
+        return True
+
+    def estado(self) -> dict:
+        cel = self._llave_db("celular")
+        return {"bloqueada": self.bloqueada, "tiene_contrasena": self._llave_db("clave") is not None,
+                "celular": json.loads(cel) if cel else None}
+
+    def poner_contrasena(self, nueva: str, actual: str | None = None) -> None:
+        if len(nueva) < 10:
+            raise ValueError("La contraseña debe tener al menos 10 caracteres")
+        clave = bytes(self._clave) if self._clave else None
+        if clave is None:
+            raise Bloqueada("Primero abre la bóveda")
+        sobre = self._llave_db("clave")
+        if sobre is not None and (not actual or abrir_con_clave(json.loads(sobre), actual) is None):
+            raise PermissionError("La contraseña actual no es correcta")
+        self._poner_llave_db("clave", json.dumps(envolver_con_clave(clave, nueva)))
+
+    def sobre_contrasena(self) -> dict | None:
+        s = self._llave_db("clave")
+        return json.loads(s) if s else None
+
+    def llave_para_celular(self, contrasena: str, nombre: str = "celular") -> bytes:
+        """Activar la huella: con tu contrasena (prueba que eres tu) el celular recibe la llave y la guarda en su
+        chip seguro, atada a tu huella."""
+        sobre = self._llave_db("clave")
+        if sobre is None:
+            raise PermissionError("Primero pon tu contraseña de la bóveda")
+        llave = abrir_con_clave(json.loads(sobre), contrasena)
+        if llave is None:
+            raise PermissionError("La contraseña no es correcta")
+        self._poner_llave_db("celular", json.dumps({"nombre": nombre[:60], "desde": time.time()}))
+        return llave
+
+    def olvidar_celular(self):
+        with self.mem._lock:
+            self.mem.db.execute("DELETE FROM boveda_llaves WHERE tipo='celular'")
+
+    def reto(self) -> str:
+        ahora = time.time()
+        self._retos = {k: v for k, v in self._retos.items() if v > ahora}
+        r = base64.urlsafe_b64encode(os.urandom(18)).decode()
+        self._retos[r] = ahora + 120
+        return r
+
+    def comprobar(self, reto: str, firma: str, accion: str = "mostrar") -> bool:
+        """El celular firmo el reto con la llave que solo sale con tu huella. Cada reto sirve una vez."""
+        if self._clave is None or self._retos.get(reto, 0) < time.time():
+            return False
+        if not hmac.compare_digest(prueba(self._clave, f"{accion}|{reto}"), firma or ""):
+            return False
+        self._retos.pop(reto, None)
+        return True
 
     # ------------------------------------------------------------------ guardar y leer (solo el cerebro)
     def _huella(self, valor: str) -> str:
+        self._abierta()
         return hmac.new(self._clave, valor.strip().encode("utf-8"), hashlib.sha256).hexdigest()
 
     def guardar(self, valor: str, titulo: str, categoria: str = "otro", origen: str = "usuario") -> int:
@@ -140,7 +324,7 @@ class Boveda:
             if f:
                 return f[0]
             nonce = os.urandom(12)
-            cif = self._aes.encrypt(nonce, valor.encode("utf-8"), titulo.encode("utf-8"))
+            cif = self._abierta().encrypt(nonce, valor.encode("utf-8"), titulo.encode("utf-8"))
             rid = self.mem.db.execute(
                 "INSERT INTO boveda (titulo, categoria, nonce, cifrado, huella, origen, creado) VALUES (?,?,?,?,?,?,?)",
                 (titulo.strip()[:120] or categoria, categoria, nonce, cif, huella, origen, time.time())).lastrowid
@@ -157,7 +341,7 @@ class Boveda:
             f = self.mem.db.execute("SELECT titulo, nonce, cifrado FROM boveda WHERE id=?", (id_,)).fetchone()
         if not f:
             return None
-        return self._aes.decrypt(f["nonce"], f["cifrado"], f["titulo"].encode("utf-8")).decode("utf-8")
+        return self._abierta().decrypt(f["nonce"], f["cifrado"], f["titulo"].encode("utf-8")).decode("utf-8")
 
     def lista(self) -> list[dict]:
         """Titulos y categorias (sin valores): lo que puede ver un modelo o la app sin abrir nada."""
@@ -177,13 +361,15 @@ class Boveda:
         if v is None:
             return False
         nonce = os.urandom(12)
-        cif = self._aes.encrypt(nonce, v.encode("utf-8"), titulo.strip()[:120].encode("utf-8"))
+        cif = self._abierta().encrypt(nonce, v.encode("utf-8"), titulo.strip()[:120].encode("utf-8"))
         with self.mem._lock:
             self.mem.db.execute("UPDATE boveda SET titulo=?, nonce=?, cifrado=? WHERE id=?",
                                 (titulo.strip()[:120], nonce, cif, id_))
         return True
 
     def _valores(self) -> dict[int, str]:
+        if self.bloqueada:
+            return {}
         if self._cache is None:
             with self.mem._lock:
                 ids = [f[0] for f in self.mem.db.execute("SELECT id FROM boveda WHERE categoria != 'nota'")]
@@ -201,7 +387,10 @@ class Boveda:
             return texto
 
         def poner(m):
-            v = self.valor(int(m.group(1)))
+            try:
+                v = self.valor(int(m.group(1)))
+            except Bloqueada:
+                return m.group(0)
             return v if v is not None else m.group(0)
         return MARCA.sub(poner, texto)
 
@@ -217,6 +406,10 @@ class Boveda:
     def tapar_nuevos(self, texto: str, titulo_base: str, origen: str = "keep") -> tuple[str, list[int]]:
         """Busca secretos en un texto, los guarda cifrados y devuelve el texto con marcadores."""
         ids = []
+        if self.bloqueada:  # no se puede guardar: se oculta igual, nunca llega en claro a un modelo
+            for ini, fin, *_ in reversed(detectar(texto)):
+                texto = texto[:ini] + "‹oculto: bóveda bloqueada›" + texto[fin:]
+            return texto, ids
         for ini, fin, cat, etiqueta in reversed(detectar(texto)):
             rid = self.guardar(texto[ini:fin], f"{etiqueta} ({titulo_base})"[:120], cat, origen)
             ids.append(rid)

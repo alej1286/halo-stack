@@ -8,6 +8,7 @@ import base64
 import contextlib
 import hmac
 import secrets
+import tempfile
 import ipaddress
 import json
 import os
@@ -162,8 +163,10 @@ PAGINA_IMPORTAR = """<!doctype html><html lang="es"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Importar memoria</title>
 <body style="font-family:system-ui;max-width:520px;margin:24px auto;padding:0 16px;background:#111;color:#eee">
 <h2>Importar memoria a Halo Stack</h2>
-<p>Elige el archivo <b>.zip</b> que exportaste (o un <b>.db</b>).</p>
-<input id="f" type="file" accept=".zip,.db,application/zip,application/octet-stream" style="margin:12px 0">
+<p>Elige la copia <b>.halo</b> que exportaste (o un <b>.zip</b> / <b>.db</b> viejo).</p>
+<input id="f" type="file" accept=".halo,.zip,.db,application/zip,application/octet-stream" style="margin:12px 0">
+<p>Si la copia es de otra PC, escribe la contraseña de tu bóveda (una copia .halo siempre restaura todo):<br>
+<input id="k" type="password" autocomplete="current-password" style="font-size:16px;margin-top:6px;width:100%"></p>
 <p><label><input type="radio" name="m" value="combinar" checked> <b>Combinar</b>: sumar a lo que ya hay
 (sin duplicar)</label><br><br>
 <label><input type="radio" name="m" value="reemplazar"> <b>Reemplazar</b>: dejar solo lo importado
@@ -177,7 +180,8 @@ b.onclick = async () => {
   if (modo === 'reemplazar' && !confirm('Se reemplaza toda la memoria actual. ¿Seguir?')) return;
   b.disabled = true; r.textContent = 'Subiendo ' + (f.files[0].size / 1e6).toFixed(1) + ' MB...';
   try {
-    const res = await fetch(location.pathname + '?modo=' + modo, {method: 'POST', body: f.files[0]});
+    const h = k.value ? {'X-Clave-Boveda-B64': btoa(String.fromCharCode(...new TextEncoder().encode(k.value)))} : {};
+    const res = await fetch(location.pathname + '?modo=' + modo, {method: 'POST', body: f.files[0], headers: h});
     const d = await res.json();
     r.textContent = res.ok ? 'Listo. Ya puedes volver a la app.\n\n' + JSON.stringify(d, null, 1)
                            : 'No se pudo: ' + (d.detail || JSON.stringify(d));
@@ -288,6 +292,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                     # si alguno estaba ocupado (Google en horas pico) se vuelve a mirar en una hora
                     await asyncio.sleep(3600 if catalogo.hay_ocupados else catalogo.CADA)
 
+            from . import copias
+
             async def _proteger_viejos():
                 await asyncio.sleep(60)
                 if estado.boveda is not None:
@@ -308,7 +314,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(_revisar_cuentas()),
                       asyncio.create_task(_revisar_catalogo()),  # el mejor modelo gratis de cada servicio
                       asyncio.create_task(_correcciones()),
-                      asyncio.create_task(_proteger_viejos())]  # secretos guardados antes de la boveda: cifrados  # de que cuenta es cada clave (solo lee)
+                      asyncio.create_task(_proteger_viejos()),
+                      asyncio.create_task(copias.programar(estado))]  # copia cifrada automatica (Drive y/o carpeta)  # secretos guardados antes de la boveda: cifrados  # de que cuenta es cada clave (solo lee)
             if estado.whatsapp.conf["activo"] or estado.discord.configurado:
                 # tu WhatsApp y/o tu Discord vinculados: el navegador propio arranca solo
                 tareas.append(asyncio.create_task(_whatsapp_arrancar()))
@@ -550,16 +557,165 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         from . import importar_keep
         b = estado.boveda
         return {"disponible": b is not None, "datos": b.lista() if b else [],
-                "keep": dict(importar_keep.ESTADO)}
+                "keep": dict(importar_keep.ESTADO), **(b.estado() if b else {})}
+
+    pedidos: dict[str, dict] = {}  # la web pide ver un dato; el celular lo aprueba con tu huella
+
+    def _pedidos_vigentes():
+        ahora = time.time()
+        for k in [k for k, p in pedidos.items() if p["vence"] < ahora]:
+            pedidos.pop(k, None)
+        return pedidos
+
+    @app.post("/boveda/reto")
+    async def boveda_reto():
+        """Para mostrar un dato: el celular firma este reto con la llave que solo se abre con tu huella."""
+        return {"reto": _boveda().reto()}
 
     @app.get("/boveda/{id_}/valor")
-    async def boveda_valor(id_: int):
-        """Solo para mostrarselo al usuario en su app (despues de que confirma). Nunca va a un modelo."""
-        v = _boveda().valor(id_)
+    async def boveda_valor_sin_huella(id_: int):
+        raise HTTPException(403, "Para ver un dato secreto hace falta tu huella en el celular")
+
+    @app.post("/boveda/{id_}/valor")
+    async def boveda_valor(id_: int, datos: dict = Body(...)):
+        """Solo con la prueba de tu huella (el celular firma el reto). Nunca va a un modelo."""
+        b = _boveda()
+        if not b.comprobar(str(datos.get("reto") or ""), str(datos.get("firma") or "")):
+            raise HTTPException(403, "La huella no se pudo comprobar; vuelve a intentarlo")
+        v = b.valor(id_)
         if v is None:
             raise HTTPException(404, "No existe")
-        log.info("[boveda] se mostro el dato %d en la app", id_)
+        log.info("[boveda] se mostro el dato %d en el celular (con huella)", id_)
         return {"valor": v}
+
+    @app.post("/boveda/{id_}/pedir")
+    async def boveda_pedir(id_: int):
+        """La web (sin huella) pide ver un dato: tu celular te avisa y lo apruebas con la huella."""
+        b = _boveda()
+        dato = next((x for x in b.lista() if x["id"] == id_), None)
+        if dato is None:
+            raise HTTPException(404, "No existe")
+        pid = secrets.token_urlsafe(12)
+        _pedidos_vigentes()[pid] = {"id": pid, "dato": id_, "titulo": dato["titulo"], "reto": b.reto(),
+                                    "estado": "esperando", "vence": time.time() + 120}
+        await estado.avisar("boveda")
+        with contextlib.suppress(Exception):
+            await estado.proactivo.avisar(f"La versión web pide ver «{dato['titulo']}». Abre Halo > Memoria > "
+                                          "Bóveda y apruébalo con tu huella (vence en 2 minutos).", "🔐 Bóveda")
+        return {"pedido": pid}
+
+    @app.get("/boveda/pedidos")
+    async def boveda_pedidos():
+        return {"pedidos": [{k: p[k] for k in ("id", "titulo", "reto", "vence")}
+                            for p in _pedidos_vigentes().values() if p["estado"] == "esperando"]}
+
+    @app.post("/boveda/pedido/{pid}")
+    async def boveda_pedido_responder(pid: str, datos: dict = Body(...)):
+        p = _pedidos_vigentes().get(pid)
+        if p is None or p["estado"] != "esperando":
+            raise HTTPException(404, "El pedido ya venció")
+        if not datos.get("aprobar"):
+            p["estado"] = "negado"
+            return {"ok": True}
+        if not _boveda().comprobar(p["reto"], str(datos.get("firma") or ""), "aprobar"):
+            raise HTTPException(403, "La huella no se pudo comprobar")
+        p["estado"] = "aprobado"
+        return {"ok": True}
+
+    @app.get("/boveda/pedido/{pid}")
+    async def boveda_pedido_ver(pid: str):
+        p = _pedidos_vigentes().get(pid)
+        if p is None:
+            return {"estado": "vencido"}
+        if p["estado"] != "aprobado":
+            return {"estado": p["estado"]}
+        pedidos.pop(pid, None)  # se entrega una sola vez
+        log.info("[boveda] se mostro el dato %d en la web (aprobado con huella)", p["dato"])
+        return {"estado": "aprobado", "valor": _boveda().valor(p["dato"])}
+
+    @app.post("/boveda/contrasena")
+    async def boveda_contrasena(datos: dict = Body(...)):
+        """Tu contrasena de recuperacion: la escribes tu; no se guarda, solo envuelve la llave."""
+        try:
+            await asyncio.to_thread(_boveda().poner_contrasena, str(datos.get("nueva") or ""),
+                                    str(datos.get("actual") or "") or None)
+        except PermissionError as e:
+            raise HTTPException(403, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True}
+
+    @app.post("/boveda/celular")
+    async def boveda_celular(datos: dict = Body(...)):
+        """Activar la huella: con tu contrasena el celular recibe la llave y la guarda atada a tu huella."""
+        try:
+            llave = await asyncio.to_thread(_boveda().llave_para_celular, str(datos.get("contrasena") or ""),
+                                            str(datos.get("nombre") or "celular"))
+        except PermissionError as e:
+            raise HTTPException(403, str(e))
+        import base64 as _b64
+        return {"llave": _b64.b64encode(llave).decode()}
+
+    @app.delete("/boveda/celular")
+    async def boveda_celular_quitar():
+        _boveda().olvidar_celular()
+        return {"ok": True}
+
+    @app.post("/boveda/desbloquear")
+    async def boveda_desbloquear(datos: dict = Body(...)):
+        """Base traida de otra PC: se abre con tu contrasena o con la llave que manda el celular (huella)."""
+        import base64 as _b64
+        llave = _b64.b64decode(datos["llave"]) if datos.get("llave") else None
+        ok = await asyncio.to_thread(_boveda().desbloquear, llave, str(datos.get("contrasena") or "") or None)
+        if not ok:
+            raise HTTPException(403, "No abre: la contraseña o la llave no son de esta bóveda")
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ copias de seguridad (todo, cifrado)
+    @app.get("/copias")
+    async def copias_ver():
+        from . import copias
+        return {"ajustes": copias.ajustes(cfg), "estado": dict(copias.ESTADO), "lista": await copias.lista(estado),
+                "sugeridas": copias.carpetas_sugeridas(), "google": estado.google.conectada,
+                "boveda": estado.boveda.estado() if estado.boveda else None}
+
+    @app.put("/copias/ajustes")
+    async def copias_ajustes(datos: dict = Body(...)):
+        c = cfg.datos.setdefault("copias", {})
+        for k, tipo in (("automatica", bool), ("google_drive", bool), ("cada_horas", float), ("guardar", int),
+                        ("carpeta", str)):
+            if k in datos:
+                c[k] = tipo(datos[k])
+        c["guardar"] = max(1, min(int(c.get("guardar", 10)), 60))
+        c["cada_horas"] = max(1.0, float(c.get("cada_horas", 24)))
+        cfg.guardar()
+        await estado.avisar("config")
+        return {"ok": True}
+
+    @app.post("/copias/hacer")
+    async def copias_hacer():
+        from . import copias
+        try:
+            return await copias.hacer(estado)
+        except copias.ErrorCopia as e:
+            raise HTTPException(409, str(e))
+
+    @app.post("/copias/restaurar")
+    async def copias_restaurar(datos: dict = Body(...)):
+        """Deja todo como en la copia. Se abre con tu contrasena o con la llave del celular (huella)."""
+        import base64 as _b64
+        from . import copias
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                f = await copias.traer(estado, str(datos.get("nombre") or ""), str(datos.get("donde") or ""),
+                                       Path(tmp) / "copia.halo")
+                rep = await copias.restaurar(estado, f, str(datos.get("contrasena") or "") or None,
+                                             _b64.b64decode(datos["llave"]) if datos.get("llave") else None)
+            except copias.ErrorCopia as e:
+                raise HTTPException(409, str(e))
+        estado.asistente.despertar()
+        await estado.avisar("memoria")
+        return rep
 
     @app.post("/boveda")
     async def boveda_agregar(datos: dict = Body(...)):
@@ -1479,13 +1635,14 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
 
     @app.get("/memoria/exportar")
     async def memoria_exportar(fotos: bool = True):
-        carpeta = cfg.carpeta / "exportados"
-        carpeta.mkdir(exist_ok=True)
-        for viejo in carpeta.glob("*.zip"):  # solo se guarda el ultimo
-            viejo.unlink(missing_ok=True)
-        nombre = f"HaloStack-memoria-{datetime.now():%Y%m%d-%H%M}.zip"
-        ruta = await asyncio.to_thread(estado.mem.exportar, carpeta / nombre, fotos)
-        return FileResponse(ruta, media_type="application/zip", filename=nombre)
+        """Exportar = copia de TODO el sistema cifrada (.halo): se abre con tu contrasena o tu huella."""
+        from . import copias
+        try:
+            r = await copias.hacer(estado, "exportar")
+        except copias.ErrorCopia as e:
+            raise HTTPException(409, str(e))
+        ruta = Path(cfg.carpeta) / "respaldos" / "copias" / r["nombre"]
+        return FileResponse(ruta, media_type="application/octet-stream", filename=r["nombre"])
 
     @app.post("/memoria/importar")
     async def memoria_importar(request: Request, modo: str = "combinar"):
@@ -1498,6 +1655,19 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
                     f.write(trozo)
             if ruta.stat().st_size == 0:
                 raise HTTPException(400, "archivo vacio")
+            from . import copias
+            with open(ruta, "rb") as f:
+                cifrada = f.read(len(copias.MAGIA)) == copias.MAGIA
+            if cifrada:  # copia completa cifrada: se restaura todo (la contrasena llega en una cabecera, no en la URL)
+                try:
+                    import base64 as _b64
+                    cod = request.headers.get("x-clave-boveda-b64") or ""  # en base64: una cabecera no lleva ñ
+                    clave = _b64.b64decode(cod).decode("utf-8") if cod else None
+                    rep = await copias.restaurar(estado, ruta, clave)
+                except copias.ErrorCopia as e:
+                    raise HTTPException(409, str(e))
+                estado.asistente.despertar()
+                return rep
             try:
                 rep = await estado.mem.importar(ruta, modo)
                 estado.asistente.despertar()

@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../main.dart';
 import '../servicios/conexion.dart';
+import '../servicios/huella.dart';
 
 /// Boveda: tus datos confidenciales (notas de Keep, claves, cuentas, numeros de identidad) guardados cifrados
 /// en tu PC. Los modelos (Claude o el local) nunca ven el valor: ven un marcador. Aqui solo se ve el titulo;
@@ -21,6 +23,11 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
   List<Map<String, dynamic>> _datos = [];
   Map<String, dynamic> _keep = {};
   bool _disponible = true;
+  bool _bloqueada = false;
+  bool _tieneContrasena = false;
+  Map<String, dynamic>? _celular;
+  Map<String, dynamic> _huella = {'estado': 'web', 'guardada': false};
+  StreamSubscription<String>? _sync;
   bool _cargando = true;
   String? _error;
   String _filtro = 'todos';
@@ -49,12 +56,14 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
   @override
   void initState() {
     super.initState();
+    _sync = _c.sincronizar.where((q) => q == 'boveda').listen((_) => _cargar());
     _cargar();
   }
 
   @override
   void dispose() {
     _vigia?.cancel();
+    _sync?.cancel();
     super.dispose();
   }
 
@@ -66,8 +75,13 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
         _disponible = r['disponible'] == true;
         _datos = ((r['datos'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
         _keep = Map<String, dynamic>.from((r['keep'] as Map?) ?? {});
+        _bloqueada = r['bloqueada'] == true;
+        _tieneContrasena = r['tiene_contrasena'] == true;
+        _celular = r['celular'] == null ? null : Map<String, dynamic>.from(r['celular'] as Map);
         _error = null;
       });
+      final h = await Huella.estado();
+      if (mounted) setState(() => _huella = h);
       final corriendo = ['leyendo', 'clasificando'].contains(_keep['estado']);
       _vigia?.cancel();
       if (corriendo) _vigia = Timer(const Duration(seconds: 3), _cargar);
@@ -116,7 +130,8 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('¿Mostrar el dato?'),
-        content: Text('Se va a ver en pantalla: ${it['titulo']}. Asegúrate de que nadie más lo esté viendo.'),
+        content: Text('Se va a ver en pantalla: ${it['titulo']}. Asegúrate de que nadie más lo esté viendo.'
+            '${kIsWeb ? '\n\nTu celular te pedirá la huella para aprobarlo.' : ''}'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('No')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Mostrar')),
@@ -124,13 +139,15 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
       ),
     );
     if (ok != true || !mounted) return;
-    String valor;
+    String? valor;
     try {
-      valor = '${(await _c.get('/boveda/${it['id']}/valor'))['valor']}';
+      valor = kIsWeb ? await _pedirAlCelular(it) : await _verConHuella(it);
     } catch (e) {
-      _aviso('$e');
+      _aviso(Huella.error(e));
       return;
     }
+    if (valor == null) return;
+    final v = valor;
     if (!mounted) return;
     await showDialog<void>(
       context: context,
@@ -138,12 +155,12 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
         title: Text('${it['titulo']}'),
         content: ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 420),
-          child: SingleChildScrollView(child: SelectableText(valor)),
+          child: SingleChildScrollView(child: SelectableText(v)),
         ),
         actions: [
           TextButton(
             onPressed: () {
-              Clipboard.setData(ClipboardData(text: valor));
+              Clipboard.setData(ClipboardData(text: v));
               Navigator.pop(ctx);
               _aviso('Copiado. Bórralo del portapapeles cuando termines.');
             },
@@ -151,6 +168,230 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
           ),
           FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar')),
         ],
+      ),
+    );
+  }
+
+  /// En el celular: la PC manda un reto, tu huella abre la llave y la firma; con esa prueba la PC da el valor.
+  Future<String?> _verConHuella(Map<String, dynamic> it) async {
+    if (_huella['guardada'] != true) {
+      _aviso('Primero activa la huella en este celular (arriba, en Seguridad).');
+      return null;
+    }
+    final reto = '${(await _c.post('/boveda/reto', {}))['reto']}';
+    final firma = await Huella.firmar('mostrar|$reto', 'Pon tu huella para ver: ${it['titulo']}');
+    return '${(await _c.post('/boveda/${it['id']}/valor', {'reto': reto, 'firma': firma}))['valor']}';
+  }
+
+  /// En la web (sin huella): la PC le avisa al celular y lo apruebas con tu huella; aqui se espera.
+  Future<String?> _pedirAlCelular(Map<String, dynamic> it) async {
+    final pid = '${(await _c.post('/boveda/${it['id']}/pedir', {}))['pedido']}';
+    if (!mounted) return null;
+    var cancelado = false;
+    final espera = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Aprueba en tu celular'),
+        content: const Text('Abre Halo en tu celular (te llegó un aviso) y pon tu huella. Vence en 2 minutos.'),
+        actions: [
+          TextButton(
+            onPressed: () {
+              cancelado = true;
+              Navigator.pop(ctx);
+            },
+            child: const Text('Cancelar'),
+          ),
+        ],
+      ),
+    );
+    String? valor;
+    try {
+      for (var i = 0; i < 80 && !cancelado; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        final r = await _c.get('/boveda/pedido/$pid');
+        if (r['estado'] == 'aprobado') {
+          valor = '${r['valor']}';
+          break;
+        }
+        if (r['estado'] == 'negado' || r['estado'] == 'vencido') {
+          _aviso(r['estado'] == 'negado' ? 'Lo negaste en el celular.' : 'Venció sin aprobarse.');
+          break;
+        }
+      }
+    } finally {
+      if (!cancelado && mounted) Navigator.of(context).pop();
+      await espera;
+    }
+    return valor;
+  }
+
+  Future<String?> _pedirContrasena(String titulo, {bool nueva = false, String ayuda = ''}) async {
+    final ctl = TextEditingController();
+    final otra = TextEditingController();
+    final r = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(titulo),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (ayuda.isNotEmpty) Text(ayuda, style: Theme.of(ctx).textTheme.bodySmall),
+          TextField(
+            controller: ctl,
+            obscureText: true,
+            autofocus: true,
+            decoration: InputDecoration(labelText: nueva ? 'Contraseña nueva (10+ caracteres)' : 'Contraseña'),
+          ),
+          if (nueva)
+            TextField(controller: otra, obscureText: true, decoration: const InputDecoration(labelText: 'Repítela')),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          FilledButton(
+            onPressed: () {
+              if (nueva && ctl.text != otra.text) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No coinciden')));
+                return;
+              }
+              Navigator.pop(ctx, ctl.text);
+            },
+            child: const Text('Seguir'),
+          ),
+        ],
+      ),
+    );
+    ctl.clear();
+    otra.clear();
+    return (r == null || r.isEmpty) ? null : r;
+  }
+
+  Future<void> _ponerContrasena() async {
+    String? actual;
+    if (_tieneContrasena) {
+      actual = await _pedirContrasena('Contraseña actual');
+      if (actual == null) return;
+    }
+    final nueva = await _pedirContrasena(_tieneContrasena ? 'Cambiar contraseña' : 'Contraseña de la bóveda',
+        nueva: true,
+        ayuda: 'Con ella abres tu bóveda y tus copias si pierdes el celular o cambias de PC. Halo no la guarda: '
+            'si la olvidas y pierdes el celular, no se puede recuperar. Anótala en un lugar seguro.');
+    if (nueva == null) return;
+    try {
+      await _c.post('/boveda/contrasena', {'nueva': nueva, if (actual != null) 'actual': actual});
+      _aviso('Contraseña guardada');
+      _cargar();
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  Future<void> _activarHuella() async {
+    if (!_tieneContrasena) {
+      _aviso('Primero pon la contraseña de la bóveda.');
+      return;
+    }
+    final clave = await _pedirContrasena('Activar huella en este celular',
+        ayuda: 'Tu contraseña prueba que eres tú; luego el celular guarda la llave en su chip seguro, atada a tu '
+            'huella.');
+    if (clave == null) return;
+    try {
+      final r = await _c.post('/boveda/celular', {'contrasena': clave, 'nombre': 'Android'});
+      await Huella.guardar('${r['llave']}');
+      _aviso('Huella activada en este celular');
+    } catch (e) {
+      _aviso(Huella.error(e));
+    }
+    _cargar();
+  }
+
+  Future<void> _quitarHuella() async {
+    await Huella.borrar();
+    try {
+      await _c.delete('/boveda/celular');
+    } catch (_) {}
+    _aviso('La huella ya no abre la bóveda en este celular');
+    _cargar();
+  }
+
+  Future<void> _desbloquear({required bool conHuella}) async {
+    try {
+      if (conHuella) {
+        final llave = await Huella.leer('Pon tu huella para abrir la bóveda en esta PC');
+        await _c.post('/boveda/desbloquear', {'llave': llave});
+      } else {
+        final clave = await _pedirContrasena('Abrir la bóveda');
+        if (clave == null) return;
+        await _c.post('/boveda/desbloquear', {'contrasena': clave});
+      }
+      _aviso('Bóveda abierta');
+    } catch (e) {
+      _aviso(Huella.error(e));
+    }
+    _cargar();
+  }
+
+  Widget _seguridad(BuildContext context) {
+    final tema = Theme.of(context);
+    final movil = !kIsWeb;
+    final huellaOk = _huella['estado'] == 'si';
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Seguridad', style: tema.textTheme.titleMedium),
+          const SizedBox(height: 6),
+          if (_bloqueada) ...[
+            const Text('La bóveda está bloqueada (la base viene de otra PC). Ábrela con tu huella o tu contraseña.'),
+            const SizedBox(height: 6),
+            Wrap(spacing: 8, children: [
+              if (movil && _huella['guardada'] == true)
+                FilledButton.icon(
+                    onPressed: () => _desbloquear(conHuella: true),
+                    icon: const Icon(Icons.fingerprint),
+                    label: const Text('Abrir con huella')),
+              OutlinedButton(onPressed: () => _desbloquear(conHuella: false), child: const Text('Con contraseña')),
+            ]),
+          ],
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(_tieneContrasena ? Icons.password : Icons.warning_amber_outlined),
+            title: Text(_tieneContrasena ? 'Contraseña de recuperación puesta' : 'Falta la contraseña de recuperación'),
+            subtitle: const Text('Abre la bóveda y las copias en otra PC o si pierdes el celular'),
+            trailing: TextButton(onPressed: _ponerContrasena, child: Text(_tieneContrasena ? 'Cambiar' : 'Poner')),
+          ),
+          if (movil)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.fingerprint),
+              title: Text(_huella['guardada'] == true
+                  ? 'Huella activada en este celular'
+                  : huellaOk
+                      ? 'Huella sin activar'
+                      : _huella['estado'] == 'sin_huella_registrada'
+                          ? 'Registra una huella en Ajustes de Android'
+                          : 'Este celular no tiene huella disponible'),
+              subtitle: const Text('Para ver un dato secreto, abrir la bóveda o restaurar una copia'),
+              trailing: _huella['guardada'] == true
+                  ? TextButton(onPressed: _quitarHuella, child: const Text('Quitar'))
+                  : TextButton(onPressed: huellaOk ? _activarHuella : null, child: const Text('Activar')),
+            )
+          else
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.phone_android),
+              title: Text(_celular == null ? 'Sin celular con huella' : 'Se aprueba con la huella del celular'),
+              subtitle: const Text('Aquí no hay huella: para ver un dato, lo apruebas en tu celular'),
+            ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.cloud_sync_outlined),
+            title: const Text('Copias de seguridad'),
+            subtitle: const Text('Todo el sistema cifrado en Google Drive y/o una carpeta'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context)
+                .push(MaterialPageRoute<void>(builder: (_) => CopiasPantalla(widget.s))),
+          ),
+        ]),
       ),
     );
   }
@@ -285,6 +526,7 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
                     padding: EdgeInsets.all(12),
                     child: Text('La bóveda no está disponible en tu PC (falta actualizar el cerebro).'),
                   ),
+                _seguridad(context),
                 Card(
                   margin: const EdgeInsets.all(12),
                   child: Padding(
@@ -348,6 +590,304 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
                   ),
               ],
             ),
+    );
+  }
+}
+
+bool _aprobando = false;
+
+/// En el celular: la versión web pidió ver un dato secreto. Se pregunta y se aprueba con la huella.
+Future<void> aprobarPedidosBoveda(BuildContext context, Servicios s) async {
+  if (kIsWeb || _aprobando) return;
+  _aprobando = true;
+  try {
+    final r = await s.conexion.get('/boveda/pedidos');
+    final pedidos = ((r['pedidos'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    for (final p in pedidos) {
+      if (!context.mounted) return;
+      final si = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('¿Aprobar en la web?'),
+          content: Text('La versión web de Halo pide ver: ${p['titulo']}.\n\nSi no fuiste tú, niégalo.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Negar')),
+            FilledButton.icon(
+                onPressed: () => Navigator.pop(ctx, true),
+                icon: const Icon(Icons.fingerprint),
+                label: const Text('Aprobar')),
+          ],
+        ),
+      );
+      if (si == null) continue;
+      try {
+        if (si) {
+          final firma = await Huella.firmar('aprobar|${p['reto']}', 'Pon tu huella para mostrarlo en la web');
+          await s.conexion.post('/boveda/pedido/${p['id']}', {'aprobar': true, 'firma': firma});
+        } else {
+          await s.conexion.post('/boveda/pedido/${p['id']}', {'aprobar': false});
+        }
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(Huella.error(e))));
+        }
+      }
+    }
+  } catch (_) {
+    // sin conexion o la PC sin boveda: nada que aprobar
+  } finally {
+    _aprobando = false;
+  }
+}
+
+/// Copias de seguridad de TODO el sistema, cifradas: Google Drive y/o una carpeta (por ejemplo sincronizada con
+/// la nube). Se abren con la contraseña de la bóveda o con la huella del celular.
+class CopiasPantalla extends StatefulWidget {
+  final Servicios s;
+  const CopiasPantalla(this.s, {super.key});
+
+  @override
+  State<CopiasPantalla> createState() => _CopiasPantallaState();
+}
+
+class _CopiasPantallaState extends State<CopiasPantalla> {
+  Map<String, dynamic> _a = {};
+  Map<String, dynamic> _estado = {};
+  List<Map<String, dynamic>> _lista = [];
+  List<Map<String, dynamic>> _sugeridas = [];
+  bool _google = false;
+  bool _tieneContrasena = false;
+  bool _cargando = true;
+  bool _ocupado = false;
+  String? _error;
+  final _carpeta = TextEditingController();
+
+  Conexion get _c => widget.s.conexion;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    try {
+      final r = await _c.get('/copias');
+      if (!mounted) return;
+      setState(() {
+        _a = Map<String, dynamic>.from(r['ajustes'] as Map);
+        _estado = Map<String, dynamic>.from((r['estado'] as Map?) ?? {});
+        _lista = ((r['lista'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        _sugeridas = ((r['sugeridas'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        _google = r['google'] == true;
+        _tieneContrasena = (r['boveda'] as Map?)?['tiene_contrasena'] == true;
+        _carpeta.text = '${_a['carpeta'] ?? ''}';
+        _error = null;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _cargando = false);
+    }
+  }
+
+  void _aviso(String t) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
+  }
+
+  Future<void> _guardar(Map<String, dynamic> cambios) async {
+    try {
+      await _c.put('/copias/ajustes', cambios);
+      await _cargar();
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  Future<void> _hacer() async {
+    setState(() => _ocupado = true);
+    try {
+      final r = await _c.post('/copias/hacer', {}, espera: const Duration(minutes: 15));
+      final errores = (r['errores'] as List?) ?? [];
+      _aviso('Copia lista en: ${(r['donde'] as List).join(', ')}${errores.isEmpty ? '' : ' · Falló: ${errores.join('; ')}'}');
+    } catch (e) {
+      _aviso('$e');
+    } finally {
+      if (mounted) setState(() => _ocupado = false);
+      _cargar();
+    }
+  }
+
+  Future<void> _restaurar(Map<String, dynamic> it) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('¿Restaurar esta copia?'),
+        content: Text('Todo el sistema vuelve a como estaba el ${_fecha(it)}: memoria, bóveda, adjuntos, documentos '
+            'y ajustes. Antes se guarda una copia de lo actual en la PC.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Restaurar')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final base = {'nombre': it['nombre'], 'donde': it['donde']};
+    setState(() => _ocupado = true);
+    try {
+      try {
+        await _c.post('/copias/restaurar', base, espera: const Duration(minutes: 15));
+      } catch (e) {
+        if (!'$e'.contains('otra bóveda')) rethrow;
+        // la copia es de otra boveda: se abre con la huella o con la contrasena
+        final h = await Huella.estado();
+        if (h['guardada'] == true) {
+          final llave = await Huella.leer('Pon tu huella para abrir la copia');
+          await _c.post('/copias/restaurar', {...base, 'llave': llave}, espera: const Duration(minutes: 15));
+        } else {
+          final clave = await _pedirClave();
+          if (clave == null) return;
+          await _c.post('/copias/restaurar', {...base, 'contrasena': clave}, espera: const Duration(minutes: 15));
+        }
+      }
+      _aviso('Copia restaurada');
+    } catch (e) {
+      _aviso(Huella.error(e));
+    } finally {
+      if (mounted) setState(() => _ocupado = false);
+      _cargar();
+    }
+  }
+
+  Future<String?> _pedirClave() async {
+    final ctl = TextEditingController();
+    final r = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Contraseña de la bóveda'),
+        content: TextField(controller: ctl, obscureText: true, autofocus: true),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: const Text('Abrir')),
+        ],
+      ),
+    );
+    ctl.clear();
+    return (r == null || r.isEmpty) ? null : r;
+  }
+
+  String _fecha(Map<String, dynamic> it) {
+    final m = RegExp(r'(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})').firstMatch('${it['nombre']}');
+    return m == null ? '${it['fecha']}' : '${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}';
+  }
+
+  String _tam(num b) => b > 1e6 ? '${(b / 1e6).toStringAsFixed(1)} MB' : '${(b / 1e3).round()} KB';
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final ultima = _a['ultima'] == null
+        ? 'todavía ninguna'
+        : DateTime.fromMillisecondsSinceEpoch(((_a['ultima'] as num) * 1000).round()).toLocal().toString().substring(0, 16);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Copias de seguridad')),
+      body: _cargando
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(padding: const EdgeInsets.all(12), children: [
+              if (_error != null) Text(_error!),
+              if (!_tieneContrasena)
+                Card(
+                  color: tema.colorScheme.errorContainer,
+                  child: const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: Text('Pon primero la contraseña de tu bóveda (Memoria > Bóveda > Seguridad). Sin ella no '
+                        'se hacen copias: si pierdes el celular no podrías abrirlas.'),
+                  ),
+                ),
+              Text('Todo el sistema cifrado: memoria, grafo, conversaciones, bóveda, adjuntos, documentos, fotos y '
+                  'ajustes. No lleva las sesiones de Google, Discord, WhatsApp, bancos ni Claude (quedan solo en la '
+                  'PC). Última copia: $ultima.', style: tema.textTheme.bodySmall),
+              if (_estado['estado'] == 'error')
+                Padding(padding: const EdgeInsets.only(top: 6), child: Text('Último error: ${_estado['error']}')),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Copia automática'),
+                value: _a['automatica'] != false,
+                onChanged: (v) => _guardar({'automatica': v}),
+              ),
+              Row(children: [
+                const Expanded(child: Text('Cada')),
+                DropdownButton<double>(
+                  value: [12.0, 24.0, 48.0, 168.0].contains((_a['cada_horas'] as num?)?.toDouble())
+                      ? (_a['cada_horas'] as num).toDouble()
+                      : 24.0,
+                  items: const [
+                    DropdownMenuItem(value: 12.0, child: Text('12 horas')),
+                    DropdownMenuItem(value: 24.0, child: Text('día')),
+                    DropdownMenuItem(value: 48.0, child: Text('2 días')),
+                    DropdownMenuItem(value: 168.0, child: Text('semana')),
+                  ],
+                  onChanged: (v) => _guardar({'cada_horas': v}),
+                ),
+              ]),
+              Row(children: [
+                const Expanded(child: Text('Guardar las últimas')),
+                DropdownButton<int>(
+                  value: [5, 10, 20, 30].contains(_a['guardar']) ? _a['guardar'] as int : 10,
+                  items: const [
+                    DropdownMenuItem(value: 5, child: Text('5')),
+                    DropdownMenuItem(value: 10, child: Text('10')),
+                    DropdownMenuItem(value: 20, child: Text('20')),
+                    DropdownMenuItem(value: 30, child: Text('30')),
+                  ],
+                  onChanged: (v) => _guardar({'guardar': v}),
+                ),
+              ]),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('En mi Google Drive'),
+                subtitle: Text(_google
+                    ? 'Carpeta «Halo Stack - Copias» en tu Drive'
+                    : 'Conecta tu cuenta de Google en Ajustes para usarlo'),
+                value: _a['google_drive'] != false && _google,
+                onChanged: _google ? (v) => _guardar({'google_drive': v}) : null,
+              ),
+              TextField(
+                controller: _carpeta,
+                decoration: const InputDecoration(
+                  labelText: 'Y/o en esta carpeta de la PC',
+                  helperText: 'Por ejemplo una carpeta que tu PC sincroniza con la nube. Vacío = no usar.',
+                ),
+                onSubmitted: (v) => _guardar({'carpeta': v.trim()}),
+              ),
+              Wrap(spacing: 6, children: [
+                for (final c in _sugeridas)
+                  ActionChip(label: Text(c['nombre'] as String), onPressed: () => _guardar({'carpeta': c['ruta']})),
+                TextButton(onPressed: () => _guardar({'carpeta': _carpeta.text.trim()}), child: const Text('Guardar carpeta')),
+              ]),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: _ocupado || !_tieneContrasena ? null : _hacer,
+                icon: const Icon(Icons.backup_outlined),
+                label: Text(_ocupado ? 'Trabajando…' : 'Hacer copia ahora'),
+              ),
+              if (_ocupado) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),
+              const SizedBox(height: 16),
+              Text('Copias (toca una para restaurarla)', style: tema.textTheme.titleMedium),
+              if (_lista.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('Todavía no hay copias.')),
+              for (final it in _lista)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(it['donde'] == 'drive'
+                      ? Icons.cloud_outlined
+                      : it['donde'] == 'carpeta'
+                          ? Icons.folder_outlined
+                          : Icons.computer),
+                  title: Text(_fecha(it)),
+                  subtitle: Text('${it['donde'] == 'drive' ? 'Google Drive' : it['donde']} · ${_tam(it['tam'] as num? ?? 0)}'),
+                  onTap: _ocupado ? null : () => _restaurar(it),
+                ),
+            ]),
     );
   }
 }

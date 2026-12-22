@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'pantallas/barra_lectura.dart';
 import 'pantallas/ajustes_pantalla.dart';
 import 'pantallas/bitacora_pantalla.dart';
+import 'pantallas/boveda_pantalla.dart';
 import 'pantallas/chat.dart';
 import 'pantallas/llamada_pantalla.dart';
 import 'pantallas/memoria_pantalla.dart';
@@ -155,6 +156,8 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
         .listen((n) => widget.s.conexion.mandar({'t': 'notificacion', ...n}));
     // la PC bajo una version nueva de GitHub: se instala sola
     _sync = widget.s.conexion.sincronizar.listen((que) {
+      // la web pidio ver un dato secreto: aqui se aprueba con tu huella
+      if (que == 'boveda' && !kIsWeb && mounted) unawaited(aprobarPedidosBoveda(context, widget.s));
       if (que == 'app') {
         widget.s.actualizador.revisar(widget.s.conexion, instalarSola: widget.s.ajustes.actualizarSola);
         // la PC termina de copiar la web unos segundos despues
@@ -235,6 +238,9 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
         unawaited(widget.s.actualizador.revisar(widget.s.conexion, instalarSola: widget.s.ajustes.actualizarSola));
       }
       if (widget.s.conexion.estado == EstadoConexion.conectado) unawaited(_cambiosDeMemoria());
+      if (!kIsWeb && widget.s.conexion.estado == EstadoConexion.conectado) {
+        unawaited(aprobarPedidosBoveda(context, widget.s));
+      }
     }
   }
 
