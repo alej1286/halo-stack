@@ -1301,8 +1301,41 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
               title: Text(_navegador?['google'] == true ? 'Google: sesión iniciada' : 'Google: sin sesión'),
               subtitle: const Text('Halo navega solo cuando hace falta para verificar algo (portales oficiales, '
                   'consultas) y para leer tus notas de Google Keep. Nunca escribe contraseñas, no resuelve CAPTCHA '
-                  'y no pulsa botones que envían, pagan o borran.'),
+                  'y no pulsa botones que pagan; para enviar o borrar algo te pide permiso.'),
             ),
+            SwitchListTile(
+              secondary: const Icon(Icons.gavel_outlined),
+              title: const Text('Aceptar avisos legales por mí'),
+              subtitle: const Text('Ej. «I ACCEPT» en la consulta de la corte y los avisos de cookies. Halo te '
+                  'cuenta cuál aceptó. Con tus datos (país, nombre, número de caso) llena las consultas que los pidan.'),
+              value: _navegador?['aceptar_avisos'] != false,
+              onChanged: (v) async {
+                try {
+                  await _c.put('/navegador/ajustes', {'aceptar_avisos': v});
+                  setState(() => _navegador = {...?_navegador, 'aceptar_avisos': v});
+                } catch (e) {
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                }
+              },
+            ),
+            for (final x in ((_navegador?['siempre'] as List?) ?? const []))
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.done_all),
+                title: Text('Siempre: «${'$x'.split('|').last}»'),
+                subtitle: Text('$x'.split('|').first),
+                trailing: IconButton(
+                  tooltip: 'Quitar',
+                  icon: const Icon(Icons.close),
+                  onPressed: () async {
+                    await _c.put('/navegador/ajustes', {'quitar_siempre': '$x'});
+                    setState(() => _navegador = {
+                          ...?_navegador,
+                          'siempre': [...((_navegador?['siempre'] as List?) ?? const [])]..remove(x),
+                        });
+                  },
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
               child: Align(

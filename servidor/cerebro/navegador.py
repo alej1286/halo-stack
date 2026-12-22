@@ -33,6 +33,14 @@ RIESGO = re.compile(
     r"post|transfer|transferir|withdraw|retirar|book|reservar|subscribe|suscrib|apply|solicitar|unsubscribe|"
     r"place order|log ?out|sign ?out|cerrar sesi[oó]n|share|compartir|reply|responder|save|guardar|update|actualizar)\b",
     re.I)
+# avisos legales para poder consultar ("I ACCEPT" en ACIS, "Acepto", "I understand"...): el usuario autorizo por
+# escrito que Halo los acepte por el (22/12/2026). Solo el boton exacto; nada que envie, firme, pague o solicite.
+AVISO = re.compile(r"^\s*(i\s+accept|accept|i\s+agree|agree|i\s+understand|understood|acepto|aceptar|de\s+acuerdo|"
+                   r"estoy\s+de\s+acuerdo|entendido|lo\s+entiendo|continue|continuar|proceed|ok|got\s+it|"
+                   # cookies: el usuario pidio aceptarlas siempre (22/12/2026)
+                   r"accept\s+all(\s+cookies)?|accept\s+cookies|allow\s+all(\s+cookies)?|allow\s+cookies|"
+                   r"aceptar\s+(todo|todas|todas\s+las\s+cookies|cookies)|acepto\s+(todo|las\s+cookies)|"
+                   r"permitir\s+(todo|todas|cookies))\s*[.!]?\s*$", re.I)
 # textos de un desafio a la vista (no basta con que la pagina nombre al proveedor en su pie)
 DESAFIO = re.compile(r"verify you are human|no soy un robot|i'?m not a robot|select all images|selecciona todas las "
                      r"imagenes|confirma que eres humano", re.I)
@@ -92,10 +100,14 @@ class Navegador:
         self.sesion_en_curso = False
         self.ultimo_inicio = ""
         self.pendiente: dict | None = None  # boton que espera el permiso del usuario
+        self.siempre: set[str] = set()      # "sitio|boton" que el usuario dejo pulsar siempre ("si, siempre")
+        self.aceptar_avisos = True          # el usuario autorizo aceptar avisos legales por el (se puede apagar)
+        self.aceptados: list[str] = []      # avisos que acepto en esta consulta (se le cuenta al usuario)
 
     async def _pestana(self):
         ctx = await self.wa.contexto()
-        if self.pagina is None or self.pagina.is_closed() or time.time() - self.usada > 600:
+        vida = 1200 if self.pendiente else 600  # con un boton esperando tu "si", la pestana dura mas
+        if self.pagina is None or self.pagina.is_closed() or time.time() - self.usada > vida:
             with contextlib.suppress(Exception):
                 if self.pagina is not None and not self.pagina.is_closed():
                     await self.pagina.close()
@@ -137,12 +149,33 @@ class Navegador:
                     lineas.append(f"[{it['n']}] boton '{it['texto']}'")
         return EXTERNO + "\n".join(lineas)[:12000]
 
+    def clave_siempre(self) -> str | None:
+        p = self.pendiente
+        if not p:
+            return None
+        host = (urllib.parse.urlparse(p["url"]).hostname or "").lower()
+        return f"{host}|{' '.join(p['texto'].lower().split())[:60]}"
+
     async def pulsar_permitido(self) -> str:
         """El usuario dijo que si: se pulsa el boton que estaba esperando y se cuenta lo que se ve despues."""
         p, self.pendiente = self.pendiente, None
         if not p:
             return "No habia nada esperando."
-        r = await self.navegar("", [{"clic": p["ref"]}], permitidos={p["ref"]})
+        ref = p["ref"]
+        async with self._lock:
+            pag = await self._pestana()
+            if pag.url != p["url"]:  # la pestana se cerro o se uso para otra cosa mientras contestabas
+                await pag.goto(p["url"], wait_until="domcontentloaded", timeout=45000)
+                await self._esperar(pag)
+                await self.mirar(pag)
+            with contextlib.suppress(Exception):  # el mismo boton (por su texto), aunque cambie su numero
+                ref = await pag.evaluate(
+                    """(t) => { for (const el of document.querySelectorAll('[data-halo-ref]')) {
+                         const s = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' +
+                                    (el.value || '')).replace(/\\s+/g, ' ').trim().toLowerCase();
+                         if (s && s.includes(t)) return +el.getAttribute('data-halo-ref'); } return null; }""",
+                    " ".join(p["texto"].lower().split())[:40]) or ref
+        r = await self.navegar("", [{"clic": ref}], permitidos={ref})
         texto = r.split("Texto:\n", 1)[-1].split("\nElementos", 1)[0].strip()
         return f"Listo, pulse «{p['texto']}». Ahora la pagina dice: {texto[:700]}"
 
@@ -191,7 +224,13 @@ class Navegador:
                     if DINERO.search(texto) or await pag.locator('input[autocomplete^="cc-"]').count():
                         return (f"No pulso '{texto.strip()[:60]}': mueve dinero o pide una tarjeta, y eso lo hace "
                                 "solo el usuario. Diselo.")
-                    if RIESGO.search(texto) and int(a["clic"]) not in permitidos:
+                    host = (urllib.parse.urlparse(pag.url).hostname or "").lower()
+                    ya = f"{host}|{' '.join(texto.lower().split())[:60]}" in self.siempre  # "si, siempre"
+                    if self.aceptar_avisos and AVISO.match(texto) and not DINERO.search(texto):
+                        ya = True  # aviso legal: lo acepta por el usuario (lo autorizo); se le cuenta
+                        self.aceptados.append(f"«{texto.strip()[:40]}» en {host}")
+                        log.info("[navegador] acepte por el usuario el aviso «%s» en %s", texto.strip()[:40], host)
+                    if RIESGO.search(texto) and int(a["clic"]) not in permitidos and not ya:
                         # se pide permiso: si dice que si, se repite esta accion
                         self.pendiente = {"url": pag.url, "ref": int(a["clic"]), "texto": texto.strip()[:60]}
                         return PERMISO + texto.strip()[:60]
@@ -203,13 +242,18 @@ class Navegador:
                     except Exception:
                         # algo lo tapa (un aviso, una ventana de terminos): se cuenta que hay encima
                         return (f"No pude pulsar '{texto.strip()[:60]}': algo lo tapa (un aviso o una ventana encima). "
-                                "Mira los elementos: si hay que aceptar algo, pulsalo (se le pedira permiso al "
-                                "usuario) y vuelve a intentarlo.\n" + await self.mirar(pag))
+                                "Mira los elementos: si es un aviso legal, pulsalo (Halo lo acepta por el usuario; "
+                                "otros botones piden su permiso) y vuelve a intentarlo.\n" + await self.mirar(pag))
                     await self._esperar(pag)
                 elif "tecla" in a and str(a["tecla"]) in ("Enter", "Tab", "Escape"):
                     await pag.keyboard.press(str(a["tecla"]))
                     await self._esperar(pag)
-            return await self.mirar(pag)
+            vista = await self.mirar(pag)
+            if self.aceptados:
+                vista = (f"(El usuario autorizo aceptar avisos legales por el: acepte {', '.join(self.aceptados)}. "
+                         "Diselo en una linea.)\n" + vista)
+                self.aceptados = []
+            return vista
 
     async def keep_buscar(self, texto: str) -> str:
         """Busca en las notas de Google Keep del usuario (con la sesion de Google del navegador de Halo)."""

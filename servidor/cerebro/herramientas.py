@@ -58,8 +58,11 @@ NAVEGADOR = [
        "caso, una cita, un tramite) para VERIFICAR antes de responder. Devuelve el texto y los elementos numerados "
        "[n]. Para consultar, vuelve a llamar sin url y con acciones: [{\"escribir\": [n, \"texto\"]}, "
        "{\"clic\": n}, {\"elegir\": [n, \"opcion\"]}, {\"tecla\": \"Enter\"}, {\"escribir_digitos\": [[n1, n2, ...], \"texto\"]} (un caracter por "
-       "casilla)]. Usa solo datos que el usuario dio o que estan en su memoria; un dato protegido se escribe con su "
-       "marcador (‹B3›) y Halo pone el valor. No pulsa botones que envian, pagan, borran o confirman; no escribe contrasenas; si "
+       "casilla)]. El usuario te AUTORIZO a llenar estas consultas con sus datos personales cuando la pagina los pida "
+       "(su nacionalidad o pais, nombre, fecha de nacimiento, direccion, numeros de caso): usa solo los que el dio o "
+       "estan en su memoria, nunca inventes; un dato protegido se escribe con su marcador (‹B3›) y Halo pone el "
+       "valor. Los avisos legales para consultar (I ACCEPT, Acepto, I understand) y los de cookies (Aceptar todo) "
+       "los acepta Halo por el. No pulsa botones que envian, pagan, borran o confirman; no escribe contrasenas; si "
        "aparece un CAPTCHA o un inicio de sesion, dile al usuario que lo haga el.",
        {"url": {"type": "string", "description": "direccion a abrir (vacio = seguir en la pagina abierta)"},
         "acciones": {"type": "array", "items": {"type": "object"},
@@ -343,6 +346,7 @@ class Herramientas:
         self.triaje = None  # lo pone el servidor (criterio de los avisos)
         self.navegador = None  # lo pone el servidor (navegador oculto con las sesiones del usuario)
         self.importar_keep = None  # lo pone el servidor
+        self.seguir: tuple[str, str] | None = None  # (pregunta original, lo que paso al pulsar) tras un "si"
         self.boveda = None  # datos confidenciales cifrados (los modelos solo ven marcadores)
         self._http = httpx.AsyncClient(timeout=10, follow_redirects=True, headers=_UA)
 
@@ -402,8 +406,17 @@ class Herramientas:
         if NO.match(t) and palabras <= 4:
             return "Listo, no lo hago."
         if SI.match(t) and palabras <= 6 and not NO.search(t.split(" ", 1)[-1] if palabras > 1 else ""):
+            if p.get("siempre") and "siempre" in t and self.navegador is not None:
+                # "si, siempre": ese boton de ese sitio se pulsa solo la proxima vez (nunca algo de dinero)
+                nav = self.cfg.datos.setdefault("navegador", {})
+                nav["siempre"] = sorted(set(nav.get("siempre", [])) | {p["siempre"]})
+                self.cfg.guardar()
+                self.navegador.siempre = set(nav["siempre"])
             try:
-                return await asyncio.wait_for(p["hacer"](), p.get("plazo", 25))
+                hecho = await asyncio.wait_for(p["hacer"](), p.get("plazo", 25))
+                if p.get("seguir"):
+                    self.seguir = (p["seguir"], hecho)  # el asistente termina la consulta original
+                return hecho
             except asyncio.TimeoutError:
                 return "Se demoró más de la cuenta y no sé si se hizo. Déjame revisarlo y te digo."
             except Exception as e:
@@ -611,9 +624,15 @@ class Herramientas:
             # un boton que cambia algo: se le pregunta al usuario; con su "si" se pulsa y se le cuenta el resultado
             boton = r[len(PERMISO):]
             host = urllib.parse.urlparse((self.navegador.pendiente or {}).get("url", "")).hostname or "la pagina"
-            texto = self._pedir_confirmacion(f"Pulso «{boton}» en {host}", self.navegador.pulsar_permitido)
-            self.pendiente["plazo"] = 90  # pulsar y esperar que cargue puede tardar
-            return texto
+            self._pedir_confirmacion(f"Pulso «{boton}» en {host}", self.navegador.pulsar_permitido)
+            self.pendiente.update(plazo=90,  # pulsar y esperar que cargue puede tardar
+                                  hasta=time.time() + 900,  # 15 min para contestar (la pestana sigue abierta)
+                                  seguir=getattr(self, "pregunta", "") or "",  # con su si, se termina la consulta
+                                  siempre=self.navegador.clave_siempre())
+            return (f"TODAVIA NO SE HIZO. Para seguir necesitas su permiso. EMPIEZA tu respuesta con esta pregunta, "
+                    f"en su propio parrafo: \"Para terminar de revisarlo necesito tu permiso: ¿{self.pendiente['resumen']}?\" "
+                    "y explica en una linea que es (por ejemplo, aceptar el aviso legal para consultar). Despues "
+                    "puedes dar lo que ya sepas de otras fuentes. No digas que ya se hizo.")
         return r
 
     async def _keep_buscar(self, texto: str = "", **_) -> str:
