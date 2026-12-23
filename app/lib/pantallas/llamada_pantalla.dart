@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../main.dart';
+import 'consulta_asistida.dart';
 import '../servicios/conexion.dart';
 import '../servicios/microfono.dart';
 import '../servicios/auricular.dart';
@@ -150,7 +151,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     Auricular.alCambiar = null;
     Auricular.alAudio = null;
     unawaited(Auricular.llamada(false));
-    WakelockPlus.disable().catchError((_) {});
+    if (!widget.s.ajustes.pantallaEncendida) WakelockPlus.disable().catchError((_) {});
     unawaited(SegundoPlano.terminarLlamada(seguir: widget.s.halo.conectado && widget.s.ajustes.segundoPlano));
     widget.s.actualizador.enLlamada = false;
     super.dispose();
@@ -364,6 +365,11 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       _c.audio(Uint8List.sublistView(audio, i, i + 32000 > audio.length ? audio.length : i + 32000));
     }
     _c.audioFin(id);
+    _escuchar(id, eventos, conVoz);
+  }
+
+  /// Lo que contesta Halo (a tu voz o a un resultado de consulta): texto en pantalla, voz y lo que sigue.
+  void _escuchar(String id, Stream<Evento> eventos, bool conVoz) {
     final voz = widget.s.voz;
     unawaited(_sub?.cancel());
     _sub = eventos.listen((ev) {
@@ -402,6 +408,11 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
           if (!conVoz) voz.terminarFrases();
           _respuestaTerminada = true;
           _turnoHalo = null;
+          final asis = ev.datos['asistida'];
+          if (asis is List && asis.isNotEmpty) {
+            // Halo pidio una consulta oficial en vivo: el celular la hace detras de la pantalla mientras hablas
+            unawaited(_consultaFondo(asis.map((e) => '$e').toList()));
+          }
           if (ev.texto.isEmpty) {
             _diag('fin_sin_texto');
             // no se oyo nada claro: a seguir escuchando
@@ -422,6 +433,47 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
           break;
       }
     });
+  }
+
+  bool _consultando = false;
+
+  Future<void> _consultaFondo(List<String> recetas) async {
+    if (_consultando) return;
+    _consultando = true;
+    try {
+      final (q, problema) = await consultaEnFondo(widget.s, recetas);
+      if (!mounted || !_activa) return;
+      // espera a que Halo termine de hablar antes de seguir
+      for (var i = 0; i < 120 && (!_respuestaTerminada || _fase == _Fase.hablando); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      if (!mounted || !_activa) return;
+      if (q == null) {
+        _decir('No pude terminar la consulta en vivo: ${problema ?? 'no salió el resultado'}.');
+      } else {
+        _enviarTexto(q, 'Resultado de la consulta en vivo');
+      }
+    } finally {
+      _consultando = false;
+    }
+  }
+
+  /// Le manda a Halo un texto (no tu voz) dentro de la llamada; la respuesta se oye igual.
+  void _enviarTexto(String texto, String etiqueta) {
+    if (_c.estado != EstadoConexion.conectado) return;
+    _respuestaTerminada = false;
+    _set(() {
+      _fase = _Fase.pensando;
+      _turnoUsuario = _Turno(true, etiqueta);
+      _turnos.add(_turnoUsuario!);
+      _turnoUsuario = null;
+    });
+    _abajo();
+    final conVoz = _usaPc;
+    if (conVoz) _turnoRep = _rep.empezar();
+    final (id, eventos) = _c.preguntar(texto, origen: 'llamada', proveedor: _modelo(), voz: conVoz);
+    _idActual = id;
+    _escuchar(id, eventos, conVoz);
   }
 
   void _cancelarRespuesta() {

@@ -129,27 +129,8 @@ class Navegador:
             await pag.wait_for_load_state("networkidle", timeout=segundos * 1000)
 
     async def mirar(self, pag) -> str:
-        d = await pag.evaluate(_MIRAR_JS)
-        lineas = [f"Pagina: {d['titulo']} ({d['url']})"]
-        if d.get("clave") or re.search(r"accounts\.google\.com/.*(signin|ServiceLogin)", d["url"]):
-            lineas.append("AVISO: esta pagina pide iniciar sesion. Halo no escribe contrasenas: dile al usuario que "
-                          "inicie sesion (Ajustes > Navegador de Halo) y vuelve a intentarlo.")
-        if CAPTCHA.search(d.get("marcos", "")) or DESAFIO.search(d["texto"][:3000]):
-            lineas.append("AVISO: hay una verificacion de \"no soy un robot\" (CAPTCHA). Halo no la resuelve. Dile "
-                          "exactamente eso (la pagina pidio la verificacion al consultar), sin suponer otras causas y sin "
-                          "decir que no hay resultado.")
-        lineas.append("Texto:\n" + re.sub(r"\n{3,}", "\n\n", d["texto"]).strip())
-        if d["items"]:
-            lineas.append("Elementos (usa el numero [n] en acciones):")
-            for it in d["items"]:
-                if it["clase"] == "campo":
-                    extra = f" = \"{it['valor']}\"" if it.get("valor") else ""
-                    lineas.append(f"[{it['n']}] campo {it['tipo']} '{it['texto']}'{extra}")
-                elif it["clase"] == "enlace":
-                    lineas.append(f"[{it['n']}] enlace '{it['texto']}' -> {it.get('href', '')}")
-                else:
-                    lineas.append(f"[{it['n']}] boton '{it['texto']}'")
-        return EXTERNO + "\n".join(lineas)[:12000]
+        return formatear(await pag.evaluate(_MIRAR_JS))
+
 
     def clave_siempre(self) -> str | None:
         p = self.pendiente
@@ -395,3 +376,28 @@ class Navegador:
                 with contextlib.suppress(Exception):
                     await self.wa.iniciar()  # otra vez oculto
             self.sesion_en_curso = False
+
+
+def formatear(d: dict) -> str:
+    """Lo que se ve en una pagina, para el modelo (el mismo formato en la PC y en el celular)."""
+    if True:
+        lineas = [f"Pagina: {d['titulo']} ({d['url']})"]
+        if d.get("clave") or re.search(r"accounts\.google\.com/.*(signin|ServiceLogin)", d["url"]):
+            lineas.append("AVISO: esta pagina pide iniciar sesion. Halo no escribe contrasenas: dile al usuario que "
+                          "inicie sesion (Ajustes > Navegador de Halo) y vuelve a intentarlo.")
+        if CAPTCHA.search(d.get("marcos", "")) or DESAFIO.search(d["texto"][:3000]):
+            lineas.append("AVISO: hay una verificacion de \"no soy un robot\" (CAPTCHA). Halo no la resuelve. Dile "
+                          "exactamente eso (la pagina pidio la verificacion al consultar), sin suponer otras causas y sin "
+                          "decir que no hay resultado.")
+        lineas.append("Texto:\n" + re.sub(r"\n{3,}", "\n\n", d["texto"]).strip())
+        if d["items"]:
+            lineas.append("Elementos (usa el numero [n] en acciones):")
+            for it in d["items"]:
+                if it["clase"] == "campo":
+                    extra = f" = \"{it['valor']}\"" if it.get("valor") else ""
+                    lineas.append(f"[{it['n']}] campo {it['tipo']} '{it['texto']}'{extra}")
+                elif it["clase"] == "enlace":
+                    lineas.append(f"[{it['n']}] enlace '{it['texto']}' -> {it.get('href', '')}")
+                else:
+                    lineas.append(f"[{it['n']}] boton '{it['texto']}'")
+        return EXTERNO + "\n".join(lineas)[:12000]

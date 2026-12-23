@@ -120,3 +120,50 @@ def test_avisos_legales_que_acepta_por_el_usuario():
         assert nav.AVISO.match(t), t
     for t in ("Accept and pay", "Agree and sign", "Submit application", "Send", "Delete", "Accept all and buy"):
         assert not nav.AVISO.match(t), t
+
+
+def test_si_la_pc_queda_bloqueada_sigue_en_el_celular(tmp_path):
+    import json as _json
+    from cerebro import navegador_celular as nc
+    from cerebro.config import Config
+    from cerebro.google_cuenta import CuentaGoogle
+    from cerebro.herramientas import Herramientas
+
+    class Tel:
+        conectado = True
+        llamadas = []
+
+        def _elegir(self, cap):
+            return object() if cap == "web" else None
+
+        async def accion(self, tipo, espera=12, **d):
+            self.llamadas.append(d)
+            items = [{"n": 1, "clase": "campo", "tipo": "text", "texto": "Receipt"},
+                     {"n": 2, "clase": "boton", "texto": "Check Status"},
+                     {"n": 3, "clase": "boton", "texto": "Pay now"},
+                     {"n": 4, "clase": "boton", "texto": "Delete my case"}]
+            return {"ok": True, "datos": _json.dumps({"titulo": "Case Status", "url": "https://egov.uscis.gov/",
+                                                      "texto": "Case Was Received", "items": items, "marcos": ""})}
+
+    class NavPC:
+        pendiente = None
+        siempre: set = set()
+
+        async def navegar(self, url="", acciones=None, permitidos=None):
+            return "Pagina: Just a moment (https://egov.uscis.gov/)\nAVISO: hay una verificacion de robot"
+
+    cfg = Config(tmp_path / "config.toml")
+    h = Herramientas(cfg, CuentaGoogle(tmp_path / "halo"))
+    h.navegador = NavPC()
+    tel = Tel()
+    h.navegador_cel = nc.NavegadorCelular(tel)
+    r = asyncio.run(h._navegar_web("https://egov.uscis.gov/"))
+    assert "navegador del celular" in r and "No le pidas" in r  # la traba se resuelve sola, sin el usuario
+    assert "egov.uscis.gov" in cfg.datos["navegador"]["con_robot"]
+    r = asyncio.run(h._navegar_web("https://egov.uscis.gov/"))
+    assert r.startswith("[Contenido externo") is False and "(Navegador del celular)" in r and "Case Was Received" in r
+    r = asyncio.run(h._navegar_web("", [{"escribir": [1, "MSC1234567890"]}, {"clic": 2}]))
+    assert "Case Was Received" in r and '"escribir": [1, "MSC1234567890"]' in tel.llamadas[-1]["js"]
+    assert "mueve dinero" in asyncio.run(h._navegar_web("", [{"clic": 3}]))
+    r = asyncio.run(h._navegar_web("", [{"clic": 4}]))
+    assert "TODAVIA NO SE HIZO" in r and "Delete my case" in r  # borrar algo pide su si

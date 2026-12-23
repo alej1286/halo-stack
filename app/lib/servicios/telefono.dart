@@ -29,7 +29,8 @@ class TelefonoNativo {
     if (!disponible) return const [];
     try {
       final r = await _canal.invokeMethod<List<dynamic>>('capacidades');
-      return (r ?? const []).map((e) => e.toString()).toList();
+      // 'web': el navegador del celular que Halo maneja cuando una pagina bloquea el de la PC
+      return [...(r ?? const []).map((e) => e.toString()), 'web'];
     } catch (_) {
       return const [];
     }

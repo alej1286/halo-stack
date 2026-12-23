@@ -419,6 +419,8 @@ class Herramientas:
                 nav["siempre"] = sorted(set(nav.get("siempre", [])) | {p["siempre"]})
                 self.cfg.guardar()
                 self.navegador.siempre = set(nav["siempre"])
+                if getattr(self, "navegador_cel", None) is not None:
+                    self.navegador_cel.siempre = set(nav["siempre"])
             try:
                 hecho = await asyncio.wait_for(p["hacer"](), p.get("plazo", 25))
                 if p.get("seguir"):
@@ -630,49 +632,62 @@ class Herramientas:
     async def _navegar_web(self, url: str = "", acciones: list | None = None, **_) -> str:
         from . import consultas
         from .navegador import PERMISO
+        acciones = acciones if isinstance(acciones, list) else None
         host0 = (urllib.parse.urlparse(url or "").hostname or "").lower()
         if (getattr(self, "pregunta", "") or "").startswith("Resultado de la consulta") and consultas.para_host(host0):
             return ("El resultado de esa pagina YA esta en la pregunta del usuario (lo acaba de consultar su "
                     "celular). Usalo; no vuelvas a abrir la pagina.")
-        receta0 = consultas.para_host(host0) if host0 else None
-        if receta0 and host0 in set((self.cfg.datos.get("navegador") or {}).get("con_robot", [])):
-            # esta pagina siempre le pide "no soy un robot" a Halo: no se pierde tiempo, la hace el celular solo
-            self._pedir_consulta(receta0)
-            return ("NOTA PARA TI: esta pagina le pide la verificacion de robot al navegador de Halo, asi que la "
-                    "consulta la esta haciendo el celular del usuario automaticamente (Halo llena y consulta; el "
-                    "resultado te llega en un momento). Dile en una frase que la estas haciendo en su celular y que "
-                    "te llega el resultado; no digas que no hay resultado ni supongas nada.")
-        r = await self.navegador.navegar(url, acciones if isinstance(acciones, list) else None)
+        con_robot = set((self.cfg.datos.get("navegador") or {}).get("con_robot", []))
+        cel = getattr(self, "navegador_cel", None)
+        cel_listo = cel is not None and cel.disponible
+        # que navegador: el de la PC; el del celular si esta pagina bloquea a la PC (o ya se siguio alli)
+        if url:
+            self._en_celular = bool(cel_listo and host0 in con_robot)
+        usar_cel = bool(getattr(self, "_en_celular", False) and cel_listo)
+        if url and host0 in con_robot and not cel_listo:
+            receta0 = consultas.para_host(host0)
+            if receta0:  # sin el celular conectado: la consulta preparada la hara el celular en cuanto pueda
+                self._pedir_consulta(receta0)
+                return ("NOTA PARA TI: esta pagina le pide la verificacion de robot al navegador de la PC y el "
+                        "celular no esta conectado ahora. La consulta la hara el celular automaticamente en cuanto se "
+                        "conecte; dilo en una frase. No digas que no hay resultado ni supongas nada.")
+        nav = cel if usar_cel else self.navegador
+        r = await nav.navegar(url, acciones)
         if r.startswith(PERMISO):
             # un boton que cambia algo: se le pregunta al usuario; con su "si" se pulsa y se le cuenta el resultado
             boton = r[len(PERMISO):]
-            host = urllib.parse.urlparse((self.navegador.pendiente or {}).get("url", "")).hostname or "la pagina"
-            self._pedir_confirmacion(f"Pulso «{boton}» en {host}", self.navegador.pulsar_permitido)
+            host = urllib.parse.urlparse((nav.pendiente or {}).get("url", "")).hostname or "la pagina"
+            self._pedir_confirmacion(f"Pulso «{boton}» en {host}", nav.pulsar_permitido)
             self.pendiente.update(plazo=90,  # pulsar y esperar que cargue puede tardar
                                   hasta=time.time() + 900,  # 15 min para contestar (la pestana sigue abierta)
                                   seguir=getattr(self, "pregunta", "") or "",  # con su si, se termina la consulta
-                                  siempre=self.navegador.clave_siempre())
+                                  siempre=nav.clave_siempre())
             return (f"TODAVIA NO SE HIZO. Para seguir necesitas su permiso. EMPIEZA tu respuesta con esta pregunta, "
                     f"en su propio parrafo: \"Para terminar de revisarlo necesito tu permiso: ¿{self.pendiente['resumen']}?\" "
-                    "y explica en una linea que es (por ejemplo, aceptar el aviso legal para consultar). Despues "
-                    "puedes dar lo que ya sepas de otras fuentes. No digas que ya se hizo.")
-        if "AVISO: hay una verificacion" in r:
-            from . import consultas
-            host = urllib.parse.urlparse(url or "").hostname or ""
+                    "y explica en una linea que es. Despues puedes dar lo que ya sepas de otras fuentes. No digas "
+                    "que ya se hizo.")
+        if "AVISO: hay una verificacion" in r and not usar_cel:
+            host = host0
             if not host:
                 m = re.search(r"Pagina: .*?\((https?://[^)]+)\)", r)
-                host = urllib.parse.urlparse(m.group(1)).hostname if m else ""
-            receta = consultas.para_host(host or "")
+                host = (urllib.parse.urlparse(m.group(1)).hostname or "").lower() if m else ""
+            navc = self.cfg.datos.setdefault("navegador", {})
+            if host and host not in navc.get("con_robot", []):  # la proxima vez se va directo al celular
+                navc["con_robot"] = sorted(set(navc.get("con_robot", [])) | {host})
+                self.cfg.guardar()
+            if cel_listo:
+                # la traba se resuelve sola: se sigue en el navegador del celular (una pagina de verdad)
+                self._en_celular = True
+                return ("NOTA PARA TI: esta pagina bloqueo el navegador de la PC con una verificacion de robot. Desde "
+                        "ahora navegar_web usa el navegador del celular del usuario, que no tiene esa traba: vuelve a "
+                        "abrir la direccion (url) y repite los pasos (los numeros [n] pueden cambiar). No le pidas "
+                        "nada al usuario.")
+            receta = consultas.para_host(host)
             if receta:
                 self._pedir_consulta(receta)
-                nav = self.cfg.datos.setdefault("navegador", {})
-                if host and host not in nav.get("con_robot", []):  # la proxima vez se va directo al celular
-                    nav["con_robot"] = sorted(set(nav.get("con_robot", [])) | {host.lower()})
-                    self.cfg.guardar()
-                r += ("\nNOTA PARA TI: esta pagina le pide la verificacion de robot al navegador de Halo, asi que la "
-                      "consulta la hace ahora el celular del usuario automaticamente (Halo llena y consulta; si alli "
-                      "sale la verificacion, la hace el). Dile en una frase que la estas haciendo en su celular y que "
-                      "el resultado te llega en un momento. No digas que no hay resultado ni supongas nada mas.")
+                r += ("\nNOTA PARA TI: esta pagina le pide la verificacion de robot al navegador de Halo y el celular "
+                      "no esta conectado; la consulta la hara el celular en cuanto se conecte. Dilo en una frase. No "
+                      "digas que no hay resultado ni supongas nada mas.")
         return r
 
     async def _keep_buscar(self, texto: str = "", **_) -> str:

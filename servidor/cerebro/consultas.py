@@ -183,3 +183,31 @@ def candidatos_a_number(boveda) -> list[dict]:
         if len(d) == 9 and d not in {c["valor"] for c in salida}:
             salida.append({"id": x["id"], "titulo": x["titulo"], "valor": d})
     return salida
+
+
+# ------------------------------------------------------------------ revision automatica (sin que el usuario pida)
+def ajustes_auto(cfg) -> dict:
+    c = cfg.datos.get("consultas") or {}
+    # apagada por defecto: el usuario quiere que se revise solo cuando el lo pida (23/12/2026)
+    return {"vigilar": c.get("vigilar", []), "cada_horas": float(c.get("cada_horas_auto", 24)),
+            "ultima": float(c.get("ultima_auto") or 0), "pedida": float(c.get("pedida_auto") or 0)}
+
+
+def toca(cfg, ahora: float) -> bool:
+    a = ajustes_auto(cfg)
+    return bool(a["vigilar"]) and ahora - a["ultima"] >= a["cada_horas"] * 3600 and ahora - a["pedida"] >= 2 * 3600
+
+
+def comparar(cfg, resultados: list[dict]) -> tuple[list[dict], bool]:
+    """Guarda lo ultimo visto de cada tramite y devuelve (lo que cambio, si es la primera vez)."""
+    c = cfg.datos.setdefault("consultas", {})
+    previos = c.setdefault("ultimos", {})
+    primera = not previos
+    cambios = []
+    for r in resultados:
+        clave = r.get("etiqueta") or r.get("id")
+        resumen = resumen_resultado(r.get("id"), r.get("texto", ""))
+        if previos.get(clave) != resumen:
+            cambios.append(r)
+        previos[clave] = resumen
+    return cambios, primera
