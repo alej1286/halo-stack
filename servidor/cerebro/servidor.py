@@ -1688,6 +1688,17 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         texto = await estado.navegador.probar_receta(r["url"], js)
         return {"texto": _boveda().tapar(texto)}
 
+    @app.post("/interno/memoria/consolidar")
+    async def interno_memoria_consolidar(request: Request):
+        """Une ya los recuerdos repetidos o partidos en pedazos (sin perder datos). Solo desde esta PC."""
+        _solo_esta_pc(request)
+        from . import consolidar
+        rep = {"duplicados": await asyncio.to_thread(estado.mem.fusionar_duplicados)}
+        rep.update(await consolidar.consolidar(estado.asistente, maximo=60))
+        with contextlib.suppress(Exception):
+            rep["grafo"] = await asyncio.to_thread(estado.mem.grafo.depurar)
+        return rep
+
     @app.get("/interno/boveda/revision")
     async def interno_boveda_revision(request: Request):
         """Como esta cada dato de la boveda (titulo, forma, si cuadra), sin ningun valor. Solo desde esta PC."""
