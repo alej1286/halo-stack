@@ -586,3 +586,13 @@ def test_boveda_dueno_por_cercania():
     assert bv.Boveda._duenio("‹B9›", textos, fam) == "tu hijo"
     assert bv.Boveda._duenio("‹B8›", textos, fam) == "tú"
     assert bv.Boveda._duenio("‹B5›", ["Mi numero ‹B5›."], fam) == "tú"
+
+
+def test_boveda_dueno_en_formularios_y_sin_pistas():
+    fam = [({"carla"}, "tu esposa")]
+    t = ["Totales Pedro A ‹B66› Carla ‹B87› PO BOX"]
+    assert bv.Boveda._duenio("‹B87›", t, fam, {"pedro"}, 0) == "tu esposa"
+    assert bv.Boveda._duenio("‹B66›", t, fam, {"pedro"}, 0) == "tú"
+    assert bv.Boveda._duenio("‹B5›", ["Lista: ‹B5› XXX"], fam, set(), 0) == "sin confirmar"
+    assert bv.Boveda._duenio("‹B3›", ["Cárla Pérez tiene A-Number ‹B3›."], [({"cárla"}, "tu esposa")]) == "tu esposa"
+    assert not bv.detectar("8 CFR sections 003.38.1003.39(d)") and not bv.Boveda.forma_ssn("123.45.6789")

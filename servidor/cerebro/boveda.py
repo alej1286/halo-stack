@@ -56,7 +56,8 @@ _DETECTORES = [
     # Seguro Social con su etiqueta, escrito como sea (591123456, 591 12 3456, 591.12.3456)
     ("identidad", re.compile(r"(?i)\b(ssn|ss ?#|social security(?: number| no\.?| #)?|seguro social|soc\.? ?sec\.?)"
                              r"(?!\w)[^\n\d‹]{0,20}?(\d{3}[-.\s]?\d{2}[-.\s]?\d{4})(?!\d)")),
-    ("identidad", re.compile(r"\b(\d{3}[-. ]\d{2}[-. ]\d{4})\b")),  # SSN (3-2-4: un telefono es 3-3-4)
+    # SSN sin etiqueta (3-2-4 con guiones; un telefono es 3-3-4 y con puntos son secciones de leyes: 8 CFR 1003.38)
+    ("identidad", re.compile(r"(?<![\d.§-])(\d{3}-\d{2}-\d{4})(?![\d-]|\.\d)")),
     # A-Number por su forma, sin etiqueta: la letra A y 8 o 9 digitos (A123456789, A-123-456-789, A 123 456 789)
     ("identidad", re.compile(r"(?<![\w-])(A[- ]?\d{3}[- ]?\d{3}[- ]?\d{3}|A[- ]?\d{8})(?![\w-])")),
     # numero de socio o de ruta del banco o cooperativa
@@ -117,6 +118,11 @@ def _frases_y_codigos(texto: str) -> list[tuple[int, int, str, str]]:
             continue
         i += 1
     return out
+
+
+def _sin_acentos(t: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c))
 
 
 def detectar(texto: str) -> list[tuple[int, int, str, str]]:
@@ -632,7 +638,7 @@ class Boveda:
     @staticmethod
     def forma_ssn(valor: str) -> bool:
         """Un SSN por su forma: 3-2-4 digitos (123-45-6789) y que pueda existir."""
-        return bool(re.fullmatch(r"\d{3}[-. ]\d{2}[-. ]\d{4}", (valor or "").strip())) and Boveda.es_ssn(valor)
+        return bool(re.fullmatch(r"\d{3}[- ]\d{2}[- ]\d{4}", (valor or "").strip())) and Boveda.es_ssn(valor)
 
     @staticmethod
     def es_anumber(valor: str) -> bool:
@@ -652,6 +658,8 @@ class Boveda:
             d = re.sub(r"\D", "", v)
             texto = len(re.findall(r"[A-Za-zÁÉÍÓÚáéíóúñÑ]{2,}", v)) >= 1 and len(d) < 6  # palabras, no un numero
             falso = (d and set(d) == {"0"}) or len(v.strip()) < 4 or (
+                x["categoria"] == "identidad" and re.fullmatch(r"\d{3}\.\d{2}\.\d{4}", v.strip())) or (
+                x["categoria"] in ("identidad", "cuenta") and len(d) < 4 and not re.search(r"[A-Za-z]{2}", v)) or (
                 x["categoria"] == "identidad" and re.search(r"(?i)a-?number|\ba#|n[uú]mero a\b", x["titulo"])
                 and texto)
             if not falso:
@@ -731,8 +739,10 @@ class Boveda:
         n = 0
         with self.mem._lock:
             textos = [f[0] for f in self.mem.db.execute("SELECT texto FROM recuerdos WHERE texto LIKE '%‹B%'")]
+        n_mem = len(textos)
         textos += self._textos_biblioteca()
         familia = self._familia()
+        yo = self._tus_palabras(familia)
         finales = self._finales_ssn()
         # los A-Number que se saben con seguridad (los que tu memoria nombra asi): esos nunca son un SSN
         anumeros = set()
@@ -742,7 +752,7 @@ class Boveda:
         for x in self.lista():
             # generico, o puesto por esta misma funcion (se revisa otra vez: puede haber mejor informacion)
             generico = bool(self._GENERICO.search(x["titulo"])) or any(
-                re.fullmatch(rf"{re.escape(e)} \((tú|tu [a-záéíóúñ]+)\)", x["titulo"]) for _, e in self._ETIQUETAS)
+                re.fullmatch(rf"{re.escape(e)} \((tú|tu [a-záéíóúñ]+|sin confirmar)\)", x["titulo"]) for _, e in self._ETIQUETAS)
             if x["categoria"] == "nota" or not generico:
                 continue
             # tu Seguro Social: 9 digitos que terminan en lo que tus documentos dicen del tuyo (aunque se haya
@@ -772,41 +782,61 @@ class Boveda:
             if nombre == "Seguro Social (SSN)" and not self.es_ssn(self.valor(x["id"]) or ""):
                 nombre = None
             if not nombre:
-                if any(re.fullmatch(rf"{re.escape(e)} \((tú|tu [a-záéíóúñ]+)\)", x["titulo"])
+                if any(re.fullmatch(rf"{re.escape(e)} \((tú|tu [a-záéíóúñ]+|sin confirmar)\)", x["titulo"])
                        for _, e in self._ETIQUETAS):
                     self.renombrar(x["id"], "Dato protegido (de tus documentos)")  # un nombre que estaba mal
                     n += 1
                 continue
-            quien = self._duenio(marca, textos, familia)
+            quien = self._duenio(marca, textos, familia, yo, n_mem)
             titulo = f"{nombre} ({quien})"
             if titulo != x["titulo"] and self.renombrar(x["id"], titulo):
                 n += 1
         return n
 
+    def _tus_palabras(self, familia: list[tuple[set[str], str]]) -> set[str]:
+        """Tus nombres que no comparte nadie de tu familia (tu hijo lleva tu nombre: ese no sirve para decidir)."""
+        with contextlib.suppress(Exception):
+            tuyos = set(self.mem.grafo.identidades()["usuario"]["tokens"])
+            de_otros = set().union(*(p for p, _ in familia)) if familia else set()
+            return {_sin_acentos(w) for w in tuyos if len(w) >= 3} - {_sin_acentos(w) for w in de_otros}
+        return set()
+
     @staticmethod
-    def _duenio(marca: str, textos: list[str], familia: list[tuple[set[str], str]]) -> str:
-        """De quien es un dato segun donde aparece: en cada texto donde esta, el familiar nombrado mas cerca
-        (antes o justo despues, en la misma parte del documento). Cada aparicion vota; sin nadie cerca es tuyo."""
+    def _duenio(marca: str, textos: list[str], familia: list[tuple[set[str], str]], yo: set[str] | None = None,
+                n_mem: int | None = None) -> str:
+        """De quien es un dato segun donde aparece. En cada aparicion manda el nombre mas cercano ANTES del dato
+        (sin pasar otro dato protegido: "Pedro ‹B1› Ana ‹B2›" -> B1 de Pedro, B2 de Ana); despues del dato solo cuenta
+        si no viene otro dato detras. Lo de tu memoria pesa mas que el texto leido de un documento. Sin ninguna
+        pista: tuyo si sale en tu memoria; si solo sale en documentos, "sin confirmar"."""
+        candidatos = [({_sin_acentos(w) for w in pal}, et) for pal, et in familia]
+        candidatos.append(({"mi", "mis", "yo", "usuario"} | set(yo or ()), "tú"))
         votos: dict[str, float] = {}
-        familia = familia + [({"mi", "mis", "mío", "mía", "yo", "míos", "mías"}, "tú")]  # "mis datos: ..." es tuyo
-        for t in textos:
-            low = t.lower()
+        en_memoria = False
+        for k, t in enumerate(textos):
+            de_memoria = n_mem is None or k < n_mem
+            low = _sin_acentos(t.lower())
             for m in re.finditer(re.escape(marca), t):
-                ini, fin = max(0, m.start() - 160), min(len(t), m.end() + 60)
-                trozo = low[ini:fin]
-                pos = m.start() - ini
+                en_memoria |= de_memoria
+                ini = max(0, m.start() - 160)
+                previo = [x.end() for x in re.finditer(r"‹B\d+›", low[ini:m.start()])]
+                antes = low[ini + (previo[-1] if previo else 0):m.start()]
+                despues = low[m.end():m.end() + 60]
+                if re.search(r"‹B\d+›", despues):
+                    despues = ""  # el nombre de despues es del dato que sigue
                 mejor = None
-                for pal, et in familia:
+                for pal, et in candidatos:
                     for w in pal:
-                        for h in re.finditer(rf"\b{re.escape(w.lower())}\b", trozo):
-                            dist = pos - h.end() if h.end() <= pos else (h.start() - pos) * 2  # lo de antes pesa mas
-                            if mejor is None or dist < mejor[0]:
-                                mejor = (dist, et)
+                        for h in re.finditer(rf"\b{re.escape(w)}\b", antes):
+                            d = len(antes) - h.end()
+                            mejor = min(mejor or (d, et), (d, et))
+                        for h in re.finditer(rf"\b{re.escape(w)}\b", despues):
+                            d = 30 + h.start() * 3
+                            mejor = min(mejor or (d, et), (d, et))
                 if mejor:
-                    votos[mejor[1]] = votos.get(mejor[1], 0) + 1 / (1 + mejor[0] / 40)
-                else:
-                    votos["tú"] = votos.get("tú", 0) + 0.5
-        return max(votos, key=votos.get) if votos else "tú"
+                    votos[mejor[1]] = votos.get(mejor[1], 0) + (3 if de_memoria else 1) / (1 + mejor[0] / 40)
+        if votos:
+            return max(votos, key=votos.get)
+        return "tú" if en_memoria else "sin confirmar"
 
     async def unir_repetidos(self, conservar: set[int] | None = None) -> int:
         """El mismo secreto guardado dos veces (escrito distinto): queda uno, y los marcadores de todos lados pasan a el.
