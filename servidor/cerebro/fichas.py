@@ -479,7 +479,13 @@ class Fichas:
         if nombre.strip() and FAMILIA.search(nombre):
             return [{"sujeto": nombre, "motivo": "de tu familia y amigos no se busca nada en internet"}]
         nombres = [nombre] if nombre.strip() else self.candidatos(maximo)
-        reps = [await self.completar_uno(n) for n in nombres]
+        asist = getattr(self, "asistente", None)
+        reps = []
+        for n in nombres:
+            if not nombre.strip() and asist is not None:  # lo de fondo, nunca mientras hablas con Halo
+                with contextlib.suppress(Exception):
+                    await asist.esperar_calma()
+            reps.append(await self.completar_uno(n))
         if citas and not nombre.strip():
             with contextlib.suppress(Exception):
                 for c in await self.citas_por_completar(maximo=maximo):

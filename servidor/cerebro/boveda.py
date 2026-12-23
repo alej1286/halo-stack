@@ -570,17 +570,33 @@ class Boveda:
         """De quien puede ser un dato: tu familia por su nombre (lo que dijiste y el grafo) o por su rol."""
         out = []
         g = getattr(self.mem, "grafo", None)
+        tuyos: set[str] = set()
         with contextlib.suppress(Exception):
-            for rol, f in g.identidades()["familia"].items():
-                out.append(({w for w in f["clave"].split() if len(w) >= 3}, self._ROLES.get(rol, rol)))
+            ident = g.identidades()
+            tuyos = set(ident["usuario"]["tokens"])  # tu hijo lleva tu nombre: lo que es tuyo no cuenta como suyo
+            for rol, f in ident["familia"].items():
+                out.append(({w for w in f["clave"].split() if len(w) >= 3} - tuyos, self._ROLES.get(rol, rol)))
         with contextlib.suppress(Exception), self.mem._lock:
             for nombre, tipo in self.mem.db.execute(
                     "SELECT e.clave, r.tipo FROM relaciones r JOIN entidades e ON e.id=r.origen JOIN entidades u "
                     "ON u.id=r.destino WHERE u.clave='usuario' AND r.tipo IN ('esposa_de','esposo_de','casada_con',"
                     "'pareja_de','hijo_de','hija_de','madre_de','padre_de','hermano_de','hermana_de')"):
-                out.append(({w for w in nombre.split() if len(w) >= 3}, self._ROLES.get(tipo.split("_")[0], "")))
+                out.append(({w for w in nombre.split() if len(w) >= 3} - tuyos,
+                            self._ROLES.get(tipo.split("_")[0], "")))
         out += [({rol}, et) for rol, et in self._ROLES.items()]
         return [(p, e) for p, e in out if p and e]
+
+    def _textos_biblioteca(self) -> list[str]:
+        """Las frases de tus documentos guardados donde aparece cada marcador (para saber que es cada dato)."""
+        import gzip
+        carpeta = self.carpeta / "biblioteca"
+        out = []
+        if carpeta.is_dir():
+            for f in carpeta.glob("*.txt.gz"):
+                with contextlib.suppress(Exception):
+                    t = gzip.decompress(f.read_bytes()).decode("utf-8", "ignore")
+                    out += [m.group(0) for m in re.finditer(r"[^\n]{0,120}‹B\d+›[^\n]{0,40}", t)]
+        return out
 
     def _finales_ssn(self) -> set[str]:
         with self.mem._lock:
@@ -597,19 +613,24 @@ class Boveda:
         n = 0
         with self.mem._lock:
             textos = [f[0] for f in self.mem.db.execute("SELECT texto FROM recuerdos WHERE texto LIKE '%‹B%'")]
+        textos += self._textos_biblioteca()
         familia = self._familia()
+        finales = self._finales_ssn()
         for x in self.lista():
-            if x["categoria"] == "nota" or not self._GENERICO.search(x["titulo"]):
+            # generico, o puesto por esta misma funcion (se revisa otra vez: puede haber mejor informacion)
+            generico = bool(self._GENERICO.search(x["titulo"])) or any(
+                re.fullmatch(rf"{re.escape(e)} \((tú|tu [a-záéíóúñ]+)\)", x["titulo"]) for _, e in self._ETIQUETAS)
+            if x["categoria"] == "nota" or not generico:
+                continue
+            # tu Seguro Social: 9 digitos que terminan en lo que tus documentos dicen del tuyo (aunque se haya
+            # guardado con otro nombre, como "identidad")
+            v = re.sub(r"\D", "", self.valor(x["id"]) or "")
+            if generico and len(v) == 9 and v[-4:] in finales and not re.search(r"(?i)a-?number|a#", x["titulo"]):
+                if self.renombrar(x["id"], "Seguro Social (SSN) (tú)"):
+                    n += 1
                 continue
             marca = self.marcador(x["id"])
             frase = next((t for t in textos if marca in t), "")
-            if not frase and re.search(r"(?i)ssn|social|seguro", x["titulo"]):
-                # un SSN de tus documentos: es tuyo si termina en lo que tus documentos dicen del tuyo
-                v = re.sub(r"\D", "", self.valor(x["id"]) or "")
-                if len(v) == 9 and v[-4:] in self._finales_ssn():
-                    if self.renombrar(x["id"], "Seguro Social (SSN) (tú)"):
-                        n += 1
-                continue
             if not frase:
                 continue  # sin una frase que diga de quien es, no se adivina
             antes = frase[:frase.find(marca)][-90:].lower()

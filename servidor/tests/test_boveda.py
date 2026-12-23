@@ -530,3 +530,14 @@ def test_ssn_de_los_documentos_a_la_boveda_y_con_su_nombre(entorno):
     # lo que ya estaba guardado antes tambien se protege
     (a.cfg.carpeta / "biblioteca" / "viejo.txt.gz").write_bytes(gzip.compress(b"SSN: 987 65 4321 en un formulario"))
     assert a.proteger_biblioteca() == 1
+
+
+def test_titulos_no_confunden_al_hijo_con_el_usuario(entorno):
+    _, est, _, _ = entorno
+    b, m = est.boveda, est.mem
+    asyncio.run(m.agregar("El usuario se llama Pedro Luis Gomez Diaz y le dicen Pedro.", "usuario", fijo=True))
+    asyncio.run(m.agregar("El hijo del usuario se llama Pedro Gomez Ruiz.", "usuario", fijo=True))
+    _, ids = b.tapar_nuevos("pasaporte numero J123456", "de tu memoria", "memoria")
+    asyncio.run(m.agregar(f"Pedro Luis Gomez Diaz tiene el pasaporte cubano numero {b.marcador(ids[0])}.", "usuario"))
+    b.titular()
+    assert any(x["titulo"] == "Pasaporte (tú)" for x in b.lista())

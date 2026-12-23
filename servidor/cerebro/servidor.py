@@ -109,6 +109,7 @@ class Estado:
         from .fichas import Fichas  # completa solo, con fuente comprobable, los datos que faltan de tus contactos
         self.fichas = self.asistente.fichas = self.herramientas.fichas = Fichas(
             self.mem, self.herramientas, cfg, lambda p: self.asistente._completar_nube(p, 2000, 150))
+        self.fichas.asistente = self.asistente
         self.whatsapp.dia.verificar = self.proactivo.verificar_grupos  # datos de tus grupos: comprobados en internet
         self.finanzas = Finanzas(cfg)  # tus bancos por Plaid (solo lectura; llaves y accesos solo en esta PC)
         self.herramientas.finanzas = self.finanzas
