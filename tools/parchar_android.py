@@ -273,6 +273,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     private fun capacidades(): List<String> {
         val c = mutableListOf("navegar", "whatsapp")
         if (permiso(android.Manifest.permission.READ_CONTACTS)) c.add("contacto")
+        if (permiso(android.Manifest.permission.WRITE_CONTACTS)) c.add("contacto_editar")
         if (permiso(android.Manifest.permission.SEND_SMS)) c.add("sms")
         if (permiso(android.Manifest.permission.CALL_PHONE)) c.add("llamar")
         if (leeNotificaciones()) c.add("mensajes")
@@ -322,6 +323,102 @@ class MainActivity : FlutterActivity(), SensorEventListener {
             hallados.isEmpty() -> mapOf("ok" to false, "detalle" to "No encontre a '$nombre' en tus contactos")
             else -> mapOf("ok" to false, "opciones" to hallados.entries.take(5).map { it.key + ": " + it.value })
         }
+    }
+
+    /** Fichas: agrega (o quita, para deshacer) datos comprobados a un contacto del celular. El contacto se encuentra
+     *  por su numero (lo identifica sin duda) o por su nombre si hay uno solo; nunca se repite un dato que ya tiene. */
+    private fun contactoEditar(numero: String, nombre: String, campos: Map<String, String>, quitar: Boolean): Map<String, Any> {
+        if (!permiso(android.Manifest.permission.WRITE_CONTACTS))
+            return mapOf("ok" to false, "detalle" to "Falta el permiso para editar contactos (Ajustes de Halo > Celular)")
+        var cid: Long? = null
+        val digitos = numero.filter { it.isDigit() }
+        if (digitos.length >= 7) {
+            contentResolver.query(Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(digitos)),
+                arrayOf(ContactsContract.PhoneLookup._ID), null, null, null)?.use { c ->
+                val ids = mutableSetOf<Long>()
+                while (c.moveToNext()) ids.add(c.getLong(0))
+                if (ids.size == 1) cid = ids.first()
+            }
+        }
+        if (cid == null && nombre.isNotBlank()) {
+            contentResolver.query(ContactsContract.Contacts.CONTENT_URI,
+                arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME), null, null, null)?.use { c ->
+                val ids = mutableListOf<Long>()
+                while (c.moveToNext()) if (plano(c.getString(1) ?: "") == plano(nombre)) ids.add(c.getLong(0))
+                if (ids.size == 1) cid = ids[0]
+            }
+        }
+        val contacto = cid ?: return mapOf("ok" to false, "detalle" to "No encontre ese contacto sin duda en el celular")
+        var raw: Long? = null
+        var cuenta = ""
+        contentResolver.query(ContactsContract.RawContacts.CONTENT_URI,
+            arrayOf(ContactsContract.RawContacts._ID, ContactsContract.RawContacts.ACCOUNT_TYPE),
+            "${ContactsContract.RawContacts.CONTACT_ID}=?", arrayOf(contacto.toString()), null)?.use { c ->
+            while (c.moveToNext()) {
+                val tipo = c.getString(1) ?: ""
+                if (raw == null || tipo == "com.google") { raw = c.getLong(0); cuenta = tipo }
+            }
+        }
+        val rid = raw ?: return mapOf("ok" to false, "detalle" to "Ese contacto no se puede editar")
+        val mimes = mapOf(
+            "trabajo" to ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+            "cargo" to ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+            "direccion" to ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE,
+            "web" to ContactsContract.CommonDataKinds.Website.CONTENT_ITEM_TYPE,
+            "telefono" to ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+            "correo" to ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE)
+        // lo que ya tiene: (mime, valor plano) -> id de la fila
+        val ya = mutableMapOf<Pair<String, String>, Long>()
+        contentResolver.query(ContactsContract.Data.CONTENT_URI,
+            arrayOf(ContactsContract.Data._ID, ContactsContract.Data.MIMETYPE, ContactsContract.Data.DATA1, ContactsContract.Data.DATA4),
+            "${ContactsContract.Data.RAW_CONTACT_ID}=?", arrayOf(rid.toString()), null)?.use { c ->
+            while (c.moveToNext()) {
+                val m = c.getString(1) ?: ""
+                for (i in listOf(2, 3)) c.getString(i)?.let { v ->
+                    ya[m to plano(v)] = c.getLong(0)
+                    if (m == ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE) ya[m to v.filter { it.isDigit() }.takeLast(10)] = c.getLong(0)
+                }
+            }
+        }
+        val ops = ArrayList<android.content.ContentProviderOperation>()
+        val hechos = mutableListOf<String>()
+        for ((campo, valor) in campos) {
+            val mime = mimes[campo] ?: continue
+            val clave = if (campo == "telefono") valor.filter { it.isDigit() }.takeLast(10) else plano(valor)
+            val fila = ya[mime to clave]
+            if (quitar) {
+                if (fila != null) {
+                    ops.add(android.content.ContentProviderOperation.newDelete(
+                        android.content.ContentUris.withAppendedId(ContactsContract.Data.CONTENT_URI, fila)).build())
+                    hechos.add(campo)
+                }
+                continue
+            }
+            if (fila != null || valor.isBlank()) continue
+            val b = android.content.ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                .withValue(ContactsContract.Data.RAW_CONTACT_ID, rid).withValue(ContactsContract.Data.MIMETYPE, mime)
+            when (campo) {
+                "trabajo" -> b.withValue(ContactsContract.CommonDataKinds.Organization.COMPANY, valor)
+                    .withValue(ContactsContract.CommonDataKinds.Organization.TYPE, ContactsContract.CommonDataKinds.Organization.TYPE_WORK)
+                "cargo" -> b.withValue(ContactsContract.CommonDataKinds.Organization.TITLE, valor)
+                    .withValue(ContactsContract.CommonDataKinds.Organization.TYPE, ContactsContract.CommonDataKinds.Organization.TYPE_WORK)
+                "direccion" -> b.withValue(ContactsContract.CommonDataKinds.StructuredPostal.FORMATTED_ADDRESS, valor)
+                    .withValue(ContactsContract.CommonDataKinds.StructuredPostal.TYPE, ContactsContract.CommonDataKinds.StructuredPostal.TYPE_WORK)
+                "web" -> b.withValue(ContactsContract.CommonDataKinds.Website.URL, valor)
+                    .withValue(ContactsContract.CommonDataKinds.Website.TYPE, ContactsContract.CommonDataKinds.Website.TYPE_WORK)
+                "telefono" -> b.withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, valor)
+                    .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_WORK)
+                "correo" -> b.withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, valor)
+                    .withValue(ContactsContract.CommonDataKinds.Email.TYPE, ContactsContract.CommonDataKinds.Email.TYPE_WORK)
+            }
+            ops.add(b.build())
+            hechos.add(campo)
+        }
+        if (ops.isEmpty()) return mapOf("ok" to true, "hechos" to hechos, "cuenta" to cuenta, "nada" to true)
+        return try {
+            contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+            mapOf("ok" to true, "hechos" to hechos, "cuenta" to cuenta)
+        } catch (e: Exception) { mapOf("ok" to false, "detalle" to (e.message ?: "no se pudo editar")) }
     }
 
     private fun sms(numero: String, texto: String): Map<String, Any> {
@@ -551,6 +648,9 @@ class MainActivity : FlutterActivity(), SensorEventListener {
             when (call.method) {
                 "capacidades" -> result.success(capacidades())
                 "contacto" -> result.success(contacto(t("nombre")))
+                "contacto_editar" -> result.success(contactoEditar(t("numero"), t("nombre"),
+                    (call.argument<Map<String, Any>>("campos") ?: emptyMap()).mapValues { it.value.toString() },
+                    call.argument<Boolean>("quitar") == true))
                 "sms" -> result.success(sms(t("numero"), t("texto")))
                 "whatsapp" -> result.success(whatsapp(call.argument<String>("chat"), call.argument<String>("numero"), t("texto")))
                 "llamar" -> result.success(llamar(t("numero")))

@@ -17,6 +17,7 @@ class SaludPantalla extends StatefulWidget {
 
 class _SaludPantallaState extends State<SaludPantalla> {
   Map<String, dynamic>? _d;
+  List<Map<String, dynamic>> _problemas = [];
   String? _error;
   Timer? _mirar;
 
@@ -37,6 +38,13 @@ class _SaludPantallaState extends State<SaludPantalla> {
       final r = Map<String, dynamic>.from(await widget.s.conexion.get('/memoria/salud') as Map);
       if (!mounted) return;
       setState(() => _d = r);
+      try {
+        final p = await widget.s.conexion.get('/problemas');
+        if (mounted) {
+          setState(() => _problemas =
+              ((p['problemas'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList());
+        }
+      } catch (_) {}
       _mirar?.cancel();
       if (r['auditando'] == true) _mirar = Timer(const Duration(seconds: 6), _cargar); // se actualiza sola
     } catch (e) {
@@ -125,6 +133,33 @@ class _SaludPantallaState extends State<SaludPantalla> {
               : RefreshIndicator(
                   onRefresh: _cargar,
                   child: ListView(padding: const EdgeInsets.all(12), children: [
+                    if (_problemas.isNotEmpty)
+                      Card(
+                        child: ExpansionTile(
+                          leading: const Icon(Icons.build_circle_outlined),
+                          title: Text('Lo que falló esta semana (${_problemas.length})'),
+                          subtitle: const Text('Halo se da cuenta solo: arregla lo seguro y te avisa si necesita '
+                              'un paso tuyo'),
+                          children: [
+                            for (final x in _problemas.take(20))
+                              ListTile(
+                                dense: true,
+                                leading: Icon(
+                                    x['estado'] == 'arreglado_solo'
+                                        ? Icons.check_circle_outline
+                                        : x['estado'] == 'avisado'
+                                            ? Icons.notifications_active_outlined
+                                            : Icons.error_outline,
+                                    size: 20),
+                                title: Text('${x['ejemplo']}', maxLines: 2, overflow: TextOverflow.ellipsis),
+                                subtitle: Text([
+                                  '${x['veces']} veces',
+                                  if ('${x['accion'] ?? ''}'.isNotEmpty) '${x['accion']}',
+                                ].join(' · ')),
+                              ),
+                          ],
+                        ),
+                      ),
                     Card(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 14),

@@ -11,7 +11,7 @@ Para no volver a ensuciar la memoria, un dato solo se propone si:
 - en la MISMA fuente aparece algo que ya se sabe de esa persona y la identifica (telefono, correo o nombre completo):
   un "Pedro" cualquiera de internet no es tu Pedro;
 - y es de un profesional o negocio (barbero, abogado, medico, tienda...): de tu familia y amigos no se busca nada.
-Nada entra a tu memoria ni a tus contactos sin que tu lo aceptes.
+Lo comprobado sin duda Halo lo usa enseguida; en tus contactos y tu calendario no escribe nada sin tu aprobacion.
 
 Lo mismo con tus citas del calendario: si a una cita le falta la direccion, el telefono o el horario del lugar, Halo
 lo busca. Una fuente solo cuenta si la identifica sin duda: un correo tuyo con el nombre del lugar Y la fecha de la
@@ -155,6 +155,21 @@ class Fichas:
         with contextlib.suppress(Exception):
             self.cfg.guardar()
 
+    @property
+    def aplicar_solo(self) -> bool:
+        """Lo comprobado sin duda (coincide su telefono, su correo, o la fecha de la cita en tu correo) Halo lo da por
+        bueno y lo usa. Lo de solo el nombre queda para revisar. En el celular no se escribe nada sin aprobacion."""
+        return bool((self.cfg.datos.get("fichas") or {}).get("aplicar_solo", True))
+
+    def poner_aplicar_solo(self, si: bool):
+        self.cfg.datos.setdefault("fichas", {})["aplicar_solo"] = bool(si)
+        with contextlib.suppress(Exception):
+            self.cfg.guardar()
+
+    @staticmethod
+    def sin_duda(ancla: str) -> bool:
+        return ancla.startswith(("teléfono", "correo")) or "fecha de la cita" in ancla or "que ya tenía la cita" in ancla
+
     def lista(self, estado: str | None = None) -> list[dict]:
         with self.mem._lock:
             q = "SELECT * FROM fichas" + (" WHERE estado=?" if estado else "") + \
@@ -170,7 +185,7 @@ class Fichas:
                  and set(f["clave"].split()) & p]
         if not filas:
             return ""
-        return "\nFichas de contactos (datos comprobados que el usuario acepto):\n" + "\n".join(
+        return "\nFichas de contactos (datos comprobados en su fuente):\n" + "\n".join(
             f"- {f['sujeto']}: {CAMPOS.get(f['campo'], f['campo'])} {f['valor']} (fuente: {f['fuente']})"
             for f in filas[:12])
 
@@ -296,6 +311,7 @@ class Fichas:
                                                  " ".join(str(x["cita"]).split())[:400], ancla, time.time())).rowcount
             if ok:
                 rep["propuestos"].append(f"{CAMPOS[x['campo']]} {valor} ({_host(fuente)}, coincide {ancla})")
+                await self._aplicar_si_sin_duda(ancla, rep)
         log.info("[fichas] %s: %d fuentes, %d propuestos, %d descartados", nombre, rep["fuentes"],
                  len(rep["propuestos"]), rep["descartados"])
         return rep
@@ -421,6 +437,7 @@ class Fichas:
                                                    cita["id"])).rowcount
             if ok:
                 rep["propuestos"].append(f"{CAMPOS[x['campo']]} {valor} ({_host(n)}, coincide {ancla})")
+                await self._aplicar_si_sin_duda(ancla, rep)
         return rep
 
     async def a_la_cita(self, id_: int) -> str:
@@ -443,6 +460,16 @@ class Fichas:
         self.decidir(id_, "contacto")
         return f"Listo: agregue «{f['valor']}» a la cita."
 
+    async def _aplicar_si_sin_duda(self, ancla: str, rep: dict):
+        """Lo comprobado sin duda Halo lo da por bueno y lo usa enseguida. Escribirlo en el celular (contactos,
+        calendario) siempre espera la aprobacion del usuario: asi lo pidio."""
+        if not (self.aplicar_solo and self.sin_duda(ancla)):
+            return
+        with self.mem._lock:
+            fid = self.mem.db.execute("SELECT max(id) FROM fichas").fetchone()[0]
+        self.decidir(fid, "aceptar")
+        rep.setdefault("por_aprobar", []).append(fid)
+
     def _revisado(self, nombre: str):
         with self.mem._lock:
             self.mem.db.execute("INSERT OR REPLACE INTO fichas_revisadas (clave, ts) VALUES (?,?)",
@@ -460,6 +487,63 @@ class Fichas:
         return reps
 
     # ------------------------------------------------------------------ a su contacto de Google
+    def _ficha(self, id_: int):
+        with self.mem._lock:
+            return self.mem.db.execute("SELECT * FROM fichas WHERE id=?", (int(id_),)).fetchone()
+
+    async def aplicar(self, id_: int) -> str:
+        """Agrega el dato donde va: a la cita, o al contacto del celular (si es de Google se sincroniza solo) y si no
+        se pudo en el celular, al contacto de Google."""
+        f = self._ficha(id_)
+        if not f:
+            return "No existe esa ficha."
+        if f["evento"]:
+            return await self.a_la_cita(id_)
+        tel = getattr(self.h, "telefono", None)
+        if f["campo"] != "horario" and tel is not None and tel.conectado:
+            numero = re.sub(r"\D", "", f["ancla"]) if f["ancla"].startswith("teléfono") else ""
+            r = await tel.accion("contacto_editar", numero=numero, nombre=re.sub(r"\s*\(.*?\)", "", f["sujeto"]),
+                                 campos={f["campo"]: f["valor"]})
+            if r.get("ok"):
+                self.decidir(id_, "contacto")
+                if r.get("cuenta") == "com.google" or r.get("nada"):
+                    return f"Listo: «{f['valor']}» quedó en el contacto {f['sujeto']} (celular y Google)."
+                with contextlib.suppress(Exception):  # contacto solo del celular: tambien a Google si esta ahi
+                    await self.al_contacto(id_)
+                return f"Listo: «{f['valor']}» quedó en el contacto {f['sujeto']} del celular."
+        return await self.al_contacto(id_)
+
+    async def quitar(self, id_: int) -> str:
+        """'No es': se quita de la ficha y, si ya estaba agregado, del contacto del celular (o de la cita)."""
+        f = self._ficha(id_)
+        if not f:
+            return "No existe esa ficha."
+        hecho = ""
+        if f["estado"] == "en_contacto":
+            tel = getattr(self.h, "telefono", None)
+            if f["evento"]:
+                with contextlib.suppress(Exception):
+                    google = self.h.google
+                    e = (await google.api("GET", f"{CAL}/{f['evento']}")).json()
+                    cambio = {}
+                    if (e.get("location") or "") == f["valor"]:
+                        cambio["location"] = ""
+                    desc = "\n".join(ln for ln in (e.get("description") or "").splitlines()
+                                     if not (f["valor"] in ln and "Halo" in ln))
+                    if desc != (e.get("description") or ""):
+                        cambio["description"] = desc
+                    if cambio:
+                        await google.api("PATCH", f"{CAL}/{f['evento']}", json=cambio)
+                        hecho = " y lo quité de la cita"
+            elif tel is not None and tel.conectado:
+                numero = re.sub(r"\D", "", f["ancla"]) if f["ancla"].startswith("teléfono") else ""
+                r = await tel.accion("contacto_editar", numero=numero, nombre=re.sub(r"\s*\(.*?\)", "", f["sujeto"]),
+                                     campos={f["campo"]: f["valor"]}, quitar=True)
+                if r.get("ok") and r.get("hechos"):
+                    hecho = " y lo quité del contacto"
+        self.decidir(id_, "rechazar")
+        return f"Quitado{hecho}."
+
     async def al_contacto(self, id_: int) -> str:
         with self.mem._lock:
             f = self.mem.db.execute("SELECT * FROM fichas WHERE id=?", (int(id_),)).fetchone()

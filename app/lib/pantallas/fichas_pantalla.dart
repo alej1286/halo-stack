@@ -16,6 +16,7 @@ class FichasPantalla extends StatefulWidget {
 class _FichasPantallaState extends State<FichasPantalla> {
   List<Map<String, dynamic>> _lista = [];
   bool _auto = true;
+  bool _aplicarSolo = true;
   bool _cargando = true;
   bool _buscando = false;
   String? _error;
@@ -33,6 +34,7 @@ class _FichasPantallaState extends State<FichasPantalla> {
       setState(() {
         _lista = ((r['fichas'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
         _auto = r['auto'] != false;
+        _aplicarSolo = r['aplicar_solo'] != false;
         _error = null;
       });
     } catch (e) {
@@ -49,7 +51,7 @@ class _FichasPantallaState extends State<FichasPantalla> {
   Future<void> _decidir(Map<String, dynamic> x, String decision) async {
     try {
       final r = await widget.s.conexion.post('/fichas/${x['id']}', {'decision': decision});
-      if (decision == 'contacto' && r is Map && r['texto'] != null) _aviso('${r['texto']}');
+      if (r is Map && r['texto'] != null) _aviso('${r['texto']}');
     } catch (e) {
       _aviso('$e');
     }
@@ -121,7 +123,7 @@ class _FichasPantallaState extends State<FichasPantalla> {
             if (estado != 'propuesta')
               Chip(
                 visualDensity: VisualDensity.compact,
-                label: Text({'aceptada': 'Aceptado', 'rechazada': 'Rechazado', 'en_contacto': 'Agregado'}[estado] ??
+                label: Text({'aceptada': 'Comprobado', 'rechazada': 'No es', 'en_contacto': 'Agregado'}[estado] ??
                     estado),
               ),
           ]),
@@ -136,14 +138,14 @@ class _FichasPantallaState extends State<FichasPantalla> {
                 style: tema.textTheme.bodySmall?.copyWith(color: esUrl ? tema.colorScheme.primary : null)),
           ),
           Wrap(alignment: WrapAlignment.end, spacing: 4, children: [
-            if (estado == 'propuesta') ...[
+            if (estado != 'rechazada')
               TextButton(onPressed: () => _decidir(x, 'rechazar'), child: const Text('No es')),
+            if (estado == 'propuesta')
               TextButton(onPressed: () => _decidir(x, 'aceptar'), child: const Text('Aceptar')),
-            ],
             if (estado == 'propuesta' || estado == 'aceptada')
               FilledButton.tonal(
                 onPressed: () => _decidir(x, 'contacto'),
-                child: Text(esCita ? 'Agregar a la cita' : 'Agregar al contacto'),
+                child: Text(esCita ? 'Aprobar: agregar a la cita' : 'Aprobar: agregar al contacto'),
               ),
           ]),
         ]),
@@ -154,8 +156,9 @@ class _FichasPantallaState extends State<FichasPantalla> {
   @override
   Widget build(BuildContext context) {
     final tema = Theme.of(context);
-    final propuestas = _lista.where((x) => x['estado'] == 'propuesta').toList();
-    final resto = _lista.where((x) => x['estado'] != 'propuesta').toList();
+    // por aprobar: lo que todavia no esta en el contacto o la cita (propuesto o ya comprobado)
+    final propuestas = _lista.where((x) => x['estado'] == 'propuesta' || x['estado'] == 'aceptada').toList();
+    final resto = _lista.where((x) => x['estado'] != 'propuesta' && x['estado'] != 'aceptada').toList();
     return Scaffold(
       appBar: AppBar(title: const Text('Fichas')),
       floatingActionButton: FloatingActionButton.extended(
@@ -176,7 +179,7 @@ class _FichasPantallaState extends State<FichasPantalla> {
                       'Halo completa lo que falta de la gente con la que tratas (profesionales y negocios, nunca tu '
                       'familia) y de tus próximas citas. Solo propone un dato si la frase está en la fuente y en esa '
                       'misma fuente aparece algo que ya se sabía (su teléfono, su correo, su nombre completo o la '
-                      'fecha de la cita). Nada se guarda ni se agrega sin que tú lo aceptes.',
+                      'fecha de la cita). En tu celular (contactos y calendario) no cambia nada sin tu aprobación.',
                       style: tema.textTheme.bodySmall),
                 ),
                 SwitchListTile(
@@ -193,6 +196,21 @@ class _FichasPantallaState extends State<FichasPantalla> {
                     }
                   },
                 ),
+                SwitchListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  title: const Text('Usar enseguida lo comprobado sin duda'),
+                  subtitle: const Text('Si coincide su teléfono o correo (o la fecha de la cita en tu correo), Halo lo '
+                      'da por bueno en sus respuestas. En tus contactos y tu calendario solo lo agrega si lo apruebas.'),
+                  value: _aplicarSolo,
+                  onChanged: (v) async {
+                    setState(() => _aplicarSolo = v);
+                    try {
+                      await widget.s.conexion.put('/fichas/ajustes', {'aplicar_solo': v});
+                    } catch (e) {
+                      _aviso('$e');
+                    }
+                  },
+                ),
                 if (_error != null) Text(_error!),
                 if (_lista.isEmpty && _error == null)
                   const Padding(
@@ -200,7 +218,7 @@ class _FichasPantallaState extends State<FichasPantalla> {
                 if (propuestas.isNotEmpty) ...[
                   Padding(
                       padding: const EdgeInsets.fromLTRB(4, 12, 4, 0),
-                      child: Text('Por revisar (${propuestas.length})', style: tema.textTheme.titleSmall)),
+                      child: Text('Por aprobar (${propuestas.length})', style: tema.textTheme.titleSmall)),
                   for (final x in propuestas) _tarjeta(x, tema),
                 ],
                 if (resto.isNotEmpty) ...[

@@ -104,6 +104,8 @@ class Estado:
         self.herramientas.importar_keep = self._importar_keep
         from .lecciones import Lecciones
         self.lecciones = self.asistente.lecciones = Lecciones(self.mem)  # aprende de sus errores
+        from .vigilante import Vigilante  # se da cuenta solo de lo que falla, arregla lo seguro y avisa lo demas
+        self.vigilante = Vigilante(self.mem, cfg.carpeta / "logs", self, self.proactivo.avisar)
         from .fichas import Fichas  # completa solo, con fuente comprobable, los datos que faltan de tus contactos
         self.fichas = self.asistente.fichas = self.herramientas.fichas = Fichas(
             self.mem, self.herramientas, cfg, lambda p: self.asistente._completar_nube(p, 2000, 150))
@@ -340,6 +342,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente)),
                       asyncio.create_task(estado.proactivo.programar()),
                       asyncio.create_task(estado.fichas.programar(estado.proactivo.avisar)),
+                      asyncio.create_task(estado.vigilante.programar()),
                       asyncio.create_task(version_app.programar(cfg, estado.avisar)),
                       asyncio.create_task(Guardian(cfg).programar()),  # si Ollama se cae, lo levanta
                       asyncio.create_task(estado.asistente.programar_archivero()),
@@ -1430,17 +1433,25 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         return estado.herramientas.esquemas()
 
     # ------------------------------------------------------------------ consulta asistida (en el celular)
+    # ------------------------------------------------------------------ vigilante (lo que falla, sin que lo digas)
+    @app.get("/problemas")
+    async def problemas_ver():
+        return {"problemas": estado.vigilante.lista()}
+
     # ------------------------------------------------------------------ fichas (datos que faltan de tus contactos)
     @app.get("/fichas")
     async def fichas_ver():
-        return {"fichas": estado.fichas.lista(), "auto": estado.fichas.auto}
+        return {"fichas": estado.fichas.lista(), "auto": estado.fichas.auto,
+                "aplicar_solo": estado.fichas.aplicar_solo}
 
     @app.put("/fichas/ajustes")
     async def fichas_ajustes(datos: dict = Body(...)):
         if "auto" in datos:
             estado.fichas.poner_auto(bool(datos["auto"]))
+        if "aplicar_solo" in datos:
+            estado.fichas.poner_aplicar_solo(bool(datos["aplicar_solo"]))
         await estado.avisar("fichas")
-        return {"auto": estado.fichas.auto}
+        return {"auto": estado.fichas.auto, "aplicar_solo": estado.fichas.aplicar_solo}
 
     @app.post("/fichas/completar")
     async def fichas_completar(datos: dict = Body(default={})):
@@ -1451,13 +1462,13 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
     @app.post("/fichas/{id_}")
     async def fichas_decidir(id_: int, datos: dict = Body(...)):
         decision = str(datos.get("decision") or "")
-        if decision == "contacto":
+        if decision in ("contacto", "rechazar"):
             try:
-                texto = await estado.fichas.al_contacto(id_)
+                texto = await (estado.fichas.aplicar(id_) if decision == "contacto" else estado.fichas.quitar(id_))
             except Exception as e:
                 raise HTTPException(400, str(e)[:300]) from e
             await estado.avisar("fichas")
-            return {"ok": texto.startswith("Listo"), "texto": texto}
+            return {"ok": texto.startswith(("Listo", "Quitado")), "texto": texto}
         if not estado.fichas.decidir(id_, decision):
             raise HTTPException(404, "no existe")
         await estado.avisar("fichas")
