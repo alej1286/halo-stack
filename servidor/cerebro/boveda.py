@@ -57,6 +57,8 @@ _DETECTORES = [
     ("identidad", re.compile(r"(?i)\b(ssn|ss ?#|social security(?: number| no\.?| #)?|seguro social|soc\.? ?sec\.?)"
                              r"(?!\w)[^\n\d‹]{0,20}?(\d{3}[-.\s]?\d{2}[-.\s]?\d{4})(?!\d)")),
     ("identidad", re.compile(r"\b(\d{3}[-. ]\d{2}[-. ]\d{4})\b")),  # SSN (3-2-4: un telefono es 3-3-4)
+    # A-Number por su forma, sin etiqueta: la letra A y 8 o 9 digitos (A123456789, A-123-456-789, A 123 456 789)
+    ("identidad", re.compile(r"(?<![\w-])(A[- ]?\d{3}[- ]?\d{3}[- ]?\d{3}|A[- ]?\d{8})(?![\w-])")),
     # numero de socio o de ruta del banco o cooperativa
     ("cuenta", re.compile(r"(?i)\b(member(?:ship)?(?: number| no\.?| #)?|n[uú]mero de (?:miembro|socio)|miembro|socio|"
                           r"rout(?:ing|e)(?: number| no\.?| #)?|n[uú]mero de ruta|ruta|aba)(?!\w)[^\n\d‹]{0,20}?(\d{6,17})\b")),
@@ -128,6 +130,16 @@ def detectar(texto: str) -> list[tuple[int, int, str, str]]:
             etiqueta = m.group(1) if g >= 2 else cat
             if cat == "tarjeta" and not _luhn(valor):
                 continue
+            d = re.sub(r"\D", "", valor)
+            if d and set(d) == {"0"}:
+                continue  # un formulario en blanco ("000-000-000") no es un secreto
+            if re.search(r"(?i)a-?number|a-?file|\ba\s?#|n[uú]mero a|alien|uscis\s?#|expediente", etiqueta) and \
+                    not Boveda.es_anumber(valor):
+                continue
+            if re.search(r"(?i)ssn|social|seguro|soc", etiqueta) and not Boveda.es_ssn(valor):
+                continue
+            if re.fullmatch(r"\d{3}[-. ]\d{2}[-. ]\d{4}", valor) and not Boveda.es_ssn(valor):
+                continue  # con forma de SSN pero imposible (000-xx, 666, 9xx, -00-, -0000)
             if any(not (fin <= a or ini >= b) for a, b, *_ in halla):
                 continue  # ya cubierto por otro detector
             halla.append((ini, fin, cat, etiqueta.strip()))
@@ -586,6 +598,112 @@ class Boveda:
         out += [({rol}, et) for rol, et in self._ROLES.items()]
         return [(p, e) for p, e in out if p and e]
 
+    @staticmethod
+    def forma(valor: str) -> str:
+        """Como es un valor, sin mostrarlo: "A-Number valido", "SSN valido", "9 digitos", "texto"..."""
+        v = (valor or "").strip()
+        d = re.sub(r"\D", "", v)
+        if Boveda.forma_anumber(v):
+            return "A-Number valido"
+        if Boveda.forma_ssn(v):
+            return "SSN valido"
+        if Boveda.es_ssn(v):
+            return "9 digitos (posible SSN)"
+        if Boveda.es_anumber(v):
+            return "8-9 digitos sin la A"
+        if d and set(d) == {"0"}:
+            return "solo ceros"
+        if re.fullmatch(r"[A-Za-z]*[\d\s.-]+", v):
+            return f"{len(d)} digitos"
+        return "texto" if len(v.split()) > 1 else "letras y numeros"
+
+    @staticmethod
+    def es_ssn(valor: str) -> bool:
+        d = re.sub(r"[\s.-]", "", valor or "")
+        return bool(re.fullmatch(r"\d{9}", d)) and d[:3] not in ("000", "666") and d[0] != "9" \
+            and d[3:5] != "00" and d[5:] != "0000"
+
+    @staticmethod
+    def forma_anumber(valor: str) -> bool:
+        """Un A-Number por su forma: empieza con la letra A y siguen 8 o 9 digitos."""
+        v = re.sub(r"[\s.#-]", "", (valor or "").strip())
+        return bool(re.fullmatch(r"[Aa]\d{8,9}", v)) and set(v[1:]) != {"0"}
+
+    @staticmethod
+    def forma_ssn(valor: str) -> bool:
+        """Un SSN por su forma: 3-2-4 digitos (123-45-6789) y que pueda existir."""
+        return bool(re.fullmatch(r"\d{3}[-. ]\d{2}[-. ]\d{4}", (valor or "").strip())) and Boveda.es_ssn(valor)
+
+    @staticmethod
+    def es_anumber(valor: str) -> bool:
+        d = re.sub(r"[\s.#-]", "", (valor or "").upper())
+        return bool(re.fullmatch(r"A?\d{8,9}", d)) and set(d.lstrip("A")) != {"0"}
+
+    def limpiar_invalidos(self) -> int:
+        """Lo que se guardo como secreto pero no lo es (un A-Number "000-000-000" de un formulario en blanco, un
+        "numero" que en realidad es texto): vuelve a su lugar en los textos y sale de la boveda."""
+        if self.bloqueada:
+            return 0
+        n = 0
+        for x in self.lista():
+            if x["categoria"] == "nota":
+                continue
+            v = self.valor(x["id"]) or ""
+            d = re.sub(r"\D", "", v)
+            texto = len(re.findall(r"[A-Za-zÁÉÍÓÚáéíóúñÑ]{2,}", v)) >= 1 and len(d) < 6  # palabras, no un numero
+            falso = (d and set(d) == {"0"}) or len(v.strip()) < 4 or (
+                x["categoria"] == "identidad" and re.search(r"(?i)a-?number|\ba#|n[uú]mero a\b", x["titulo"])
+                and texto)
+            if not falso:
+                continue
+            marca = self.marcador(x["id"])
+            with self.mem._lock:
+                db = self.mem.db
+                filas = db.execute("SELECT id, texto, origen, confianza FROM recuerdos WHERE instr(texto, ?) > 0",
+                                   (marca,)).fetchall()
+                for tabla, col in (("conversaciones", "pregunta"), ("conversaciones", "respuesta"),
+                                   ("cuarentena", "texto"), ("entidades", "nombre")):
+                    db.execute(f"UPDATE {tabla} SET {col}=replace({col}, ?, ?) WHERE instr({col}, ?) > 0",
+                               (marca, v, marca))
+                with contextlib.suppress(Exception):
+                    db.execute("UPDATE keep_notas SET texto=replace(texto, ?, ?) WHERE instr(texto, ?) > 0",
+                               (marca, v, marca))
+                for f in filas:
+                    db.execute("UPDATE recuerdos SET texto=? WHERE id=?", (f["texto"].replace(marca, v), f["id"]))
+            self._quitar_de_biblioteca(marca, v)
+            self.borrar(x["id"])
+            n += 1
+        if n:
+            log.info("[boveda] %d datos que no eran secretos volvieron a su lugar", n)
+        return n
+
+    def _quitar_de_biblioteca(self, marca: str, valor: str):
+        import gzip
+        carpeta = self.carpeta / "biblioteca"
+        for f in (carpeta.glob("*.txt.gz") if carpeta.is_dir() else []):
+            with contextlib.suppress(Exception):
+                t = gzip.decompress(f.read_bytes()).decode("utf-8", "ignore")
+                if marca in t:
+                    f.write_bytes(gzip.compress(t.replace(marca, valor).encode("utf-8")))
+
+    def revision(self) -> list[dict]:
+        """Para revisar la boveda sin ver nada: titulo, como es cada valor y si su titulo le corresponde."""
+        finales = self._finales_ssn()
+        out = []
+        for x in self.lista():
+            if x["categoria"] == "nota":
+                continue
+            v = self.valor(x["id"]) or ""
+            f = self.forma(v)
+            d = re.sub(r"\D", "", v)
+            t = x["titulo"]
+            cuadra = not ((re.search(r"(?i)a-?number", t) and f not in ("A-Number valido", "8-9 digitos sin la A"))
+                          or (re.search(r"(?i)ssn|seguro social", t) and f not in ("SSN valido",
+                                                                                    "9 digitos (posible SSN)")))
+            out.append({"id": x["id"], "titulo": t, "categoria": x["categoria"], "forma": f, "cuadra": cuadra,
+                        "termina_como_tu_ssn": len(d) == 9 and d[-4:] in finales})
+        return out
+
     def _textos_biblioteca(self) -> list[str]:
         """Las frases de tus documentos guardados donde aparece cada marcador (para saber que es cada dato)."""
         import gzip
@@ -630,27 +748,65 @@ class Boveda:
             # tu Seguro Social: 9 digitos que terminan en lo que tus documentos dicen del tuyo (aunque se haya
             # guardado con otro nombre, como "identidad")
             v = re.sub(r"\D", "", self.valor(x["id"]) or "")
-            if len(v) == 9 and v[-4:] in finales and v not in anumeros:
+            if len(v) == 9 and v[-4:] in finales and v not in anumeros and self.es_ssn(v):
                 if self.renombrar(x["id"], "Seguro Social (SSN) (tú)"):
                     n += 1
                 continue
             marca = self.marcador(x["id"])
+            bruto = self.valor(x["id"]) or ""
             frase = next((t for t in textos if marca in t), "")
-            if not frase:
-                continue  # sin una frase que diga de quien es, no se adivina
-            antes = frase[:frase.find(marca)][-90:].lower()
-            # la etiqueta mas cercana al dato (en "A-Number: ... SSN: ‹B5›" el dato es el SSN, no el A-Number)
-            cerca = [(max(m.end() for m in re.finditer(p, antes)), e) for p, e in self._ETIQUETAS if re.search(p, antes)]
-            nombre = max(cerca)[1] if cerca else None
+            # 1) la forma del valor lo dice sola: A + 8/9 digitos es un A-Number; 3-2-4 digitos es un SSN
+            nombre = "A-Number" if self.forma_anumber(bruto) else \
+                "Seguro Social (SSN)" if self.forma_ssn(bruto) else None
+            if not nombre and not frase:
+                continue  # sin forma clara ni una frase que diga que es, no se adivina
             if not nombre:
+                antes = frase[:frase.find(marca)][-90:].lower()
+                # 2) la etiqueta mas cercana (en "A-Number: ... SSN: ‹B5›" el dato es el SSN, no el A-Number)
+                cerca = [(max(m.end() for m in re.finditer(p, antes)), e) for p, e in self._ETIQUETAS
+                         if re.search(p, antes)]
+                nombre = max(cerca)[1] if cerca else None
+            # el nombre tiene que cuadrar con como es el valor: un A-Number son 8 o 9 digitos, un SSN 9 validos
+            if nombre == "A-Number" and not self.es_anumber(self.valor(x["id"]) or ""):
+                nombre = None
+            if nombre == "Seguro Social (SSN)" and not self.es_ssn(self.valor(x["id"]) or ""):
+                nombre = None
+            if not nombre:
+                if any(re.fullmatch(rf"{re.escape(e)} \((tú|tu [a-záéíóúñ]+)\)", x["titulo"])
+                       for _, e in self._ETIQUETAS):
+                    self.renombrar(x["id"], "Dato protegido (de tus documentos)")  # un nombre que estaba mal
+                    n += 1
                 continue
-            oracion = frase.lower()
-            quien = next((et for pal, et in familia if any(re.search(rf"\b{re.escape(w)}\b", oracion) for w in pal)),
-                         "tú")
+            quien = self._duenio(marca, textos, familia)
             titulo = f"{nombre} ({quien})"
             if titulo != x["titulo"] and self.renombrar(x["id"], titulo):
                 n += 1
         return n
+
+    @staticmethod
+    def _duenio(marca: str, textos: list[str], familia: list[tuple[set[str], str]]) -> str:
+        """De quien es un dato segun donde aparece: en cada texto donde esta, el familiar nombrado mas cerca
+        (antes o justo despues, en la misma parte del documento). Cada aparicion vota; sin nadie cerca es tuyo."""
+        votos: dict[str, float] = {}
+        familia = familia + [({"mi", "mis", "mío", "mía", "yo", "míos", "mías"}, "tú")]  # "mis datos: ..." es tuyo
+        for t in textos:
+            low = t.lower()
+            for m in re.finditer(re.escape(marca), t):
+                ini, fin = max(0, m.start() - 160), min(len(t), m.end() + 60)
+                trozo = low[ini:fin]
+                pos = m.start() - ini
+                mejor = None
+                for pal, et in familia:
+                    for w in pal:
+                        for h in re.finditer(rf"\b{re.escape(w.lower())}\b", trozo):
+                            dist = pos - h.end() if h.end() <= pos else (h.start() - pos) * 2  # lo de antes pesa mas
+                            if mejor is None or dist < mejor[0]:
+                                mejor = (dist, et)
+                if mejor:
+                    votos[mejor[1]] = votos.get(mejor[1], 0) + 1 / (1 + mejor[0] / 40)
+                else:
+                    votos["tú"] = votos.get("tú", 0) + 0.5
+        return max(votos, key=votos.get) if votos else "tú"
 
     async def unir_repetidos(self, conservar: set[int] | None = None) -> int:
         """El mismo secreto guardado dos veces (escrito distinto): queda uno, y los marcadores de todos lados pasan a el.

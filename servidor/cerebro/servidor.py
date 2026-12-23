@@ -353,6 +353,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                         await estado.boveda.proteger_existentes()
                         a_num = (cfg.datos.get("consultas") or {}).get("a_number_id")
                         await estado.boveda.unir_repetidos({int(a_num)} if a_num else set())
+                        await asyncio.to_thread(estado.boveda.limpiar_invalidos)
                         if n := await asyncio.to_thread(estado.asistente.proteger_biblioteca):
                             log.info("[boveda] %d documentos de tu biblioteca protegidos", n)
                         if n := await asyncio.to_thread(estado.boveda.titular):
@@ -1686,6 +1687,24 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         js = "(async () => {" + r["llenar"].replace("VALORES", _json.dumps(valores)) + "})()"
         texto = await estado.navegador.probar_receta(r["url"], js)
         return {"texto": _boveda().tapar(texto)}
+
+    @app.get("/interno/boveda/revision")
+    async def interno_boveda_revision(request: Request):
+        """Como esta cada dato de la boveda (titulo, forma, si cuadra), sin ningun valor. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        if estado.boveda is None:
+            raise HTTPException(400, "sin boveda")
+        return {"datos": await asyncio.to_thread(estado.boveda.revision)}
+
+    @app.post("/interno/boveda/ordenar")
+    async def interno_boveda_ordenar(request: Request):
+        """Limpia lo que no era secreto, protege la biblioteca y pone nombres claros, ya (sin reiniciar)."""
+        _solo_esta_pc(request)
+        b = estado.boveda
+        return {"no_eran_secretos": await asyncio.to_thread(b.limpiar_invalidos),
+                "protegidos": await b.proteger_existentes(),
+                "documentos": await asyncio.to_thread(estado.asistente.proteger_biblioteca),
+                "titulos": await asyncio.to_thread(b.titular)}
 
     @app.post("/interno/memoria/corregir")
     async def interno_memoria_corregir(request: Request, datos: dict = Body(...)):
