@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -1303,6 +1304,19 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                   'consultas) y para leer tus notas de Google Keep. Nunca escribe contraseñas, no resuelve CAPTCHA '
                   'y no pulsa botones que pagan; para enviar o borrar algo te pide permiso.'),
             ),
+            if (!kIsWeb)
+              SwitchListTile(
+                secondary: const Icon(Icons.screen_lock_portrait_outlined),
+                title: const Text('Pantalla siempre encendida con Halo abierto'),
+                subtitle: const Text('Así Halo puede trabajar solo en el celular (consultas, navegador, voz) mientras '
+                    'tienes la app abierta, por ejemplo manejando.'),
+                value: widget.s.ajustes.pantallaEncendida,
+                onChanged: (v) async {
+                  await widget.s.ajustes.setPantallaEncendida(v);
+                  (v ? WakelockPlus.enable() : WakelockPlus.disable()).catchError((_) {});
+                  if (mounted) setState(() {});
+                },
+              ),
             SwitchListTile(
               secondary: const Icon(Icons.gavel_outlined),
               title: const Text('Aceptar avisos legales por mí'),

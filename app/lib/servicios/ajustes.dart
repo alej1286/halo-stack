@@ -14,6 +14,8 @@ class Ajustes extends ChangeNotifier {
   String get token => _p.getString('token') ?? '';
   bool get hablarRespuestas => _p.getBool('hablar') ?? false;
   bool get segundoPlano => _p.getBool('segundo_plano') ?? true;
+  /// Con Halo abierto en el celular, la pantalla no se apaga (asi Halo puede trabajar solo: consultas, voz).
+  bool get pantallaEncendida => _p.getBool('pantalla_encendida') ?? true;
   /// Instalar solas las versiones nuevas de la app.
   bool get actualizarSola => _p.getBool('actualizar_sola') ?? true;
   String get proveedor => _p.getString('proveedor') ?? '';
@@ -90,6 +92,11 @@ class Ajustes extends ChangeNotifier {
 
   Future<void> setLeerSoloAudifonos(bool v) async {
     await _p.setBool('leer_solo_audifonos', v);
+    notifyListeners();
+  }
+
+  Future<void> setPantallaEncendida(bool v) async {
+    await _p.setBool('pantalla_encendida', v);
     notifyListeners();
   }
 

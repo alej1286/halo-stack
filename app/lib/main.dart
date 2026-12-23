@@ -3,12 +3,15 @@ import 'dart:async';
 import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import 'pantallas/barra_lectura.dart';
 import 'pantallas/ajustes_pantalla.dart';
 import 'pantallas/bitacora_pantalla.dart';
 import 'pantallas/boveda_pantalla.dart';
+import 'pantallas/consulta_asistida.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'pantallas/chat.dart';
 import 'pantallas/llamada_pantalla.dart';
 import 'pantallas/memoria_pantalla.dart';
@@ -138,6 +141,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    if (!kIsWeb) _pantalla(true);
     if (kIsWeb) {
       unawaited(_revisarWeb());
       _relojWeb = Timer.periodic(const Duration(minutes: 2), (_) => _revisarWeb());
@@ -158,6 +162,8 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
     _sync = widget.s.conexion.sincronizar.listen((que) {
       // la web pidio ver un dato secreto: aqui se aprueba con tu huella
       if (que == 'boveda' && !kIsWeb && mounted) unawaited(aprobarPedidosBoveda(context, widget.s));
+      // revision automatica de la corte y USCIS (la pide la PC): se hace sola, detras de la pantalla
+      if (que == 'consulta_auto' && !kIsWeb) unawaited(revisionAutomatica(widget.s));
       if (que == 'app') {
         widget.s.actualizador.revisar(widget.s.conexion, instalarSola: widget.s.ajustes.actualizarSola);
         // la PC termina de copiar la web unos segundos despues
@@ -228,6 +234,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   /// Al volver a la app (o despertar el celular) se comprueba al instante que la PC sigue al otro lado.
   @override
   void didChangeAppLifecycleState(AppLifecycleState estado) {
+    if (!kIsWeb) _pantalla(estado == AppLifecycleState.resumed);
     if (estado == AppLifecycleState.resumed) {
       unawaited(widget.s.conexion.comprobar());
       if (kIsWeb) unawaited(_revisarWeb());
@@ -240,6 +247,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
       if (widget.s.conexion.estado == EstadoConexion.conectado) unawaited(_cambiosDeMemoria());
       if (!kIsWeb && widget.s.conexion.estado == EstadoConexion.conectado) {
         unawaited(aprobarPedidosBoveda(context, widget.s));
+        unawaited(revisionAutomatica(widget.s)); // si toca la revision del dia, se hace al volver a la app
       }
     }
   }
@@ -305,10 +313,29 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
     await widget.s.actualizador.revisar(widget.s.conexion, instalarSola: widget.s.ajustes.actualizarSola);
   }
 
+  /// Con Halo abierto la pantalla no se apaga (si esta activado): asi Halo puede trabajar solo en el celular.
+  void _pantalla(bool abierta) {
+    final on = abierta && widget.s.ajustes.pantallaEncendida;
+    (on ? WakelockPlus.enable() : WakelockPlus.disable()).catchError((_) {});
+  }
+
+  static const _canalWeb = MethodChannel('halo/consulta');
+
   Future<void> _accion(Map<String, dynamic> d) async {
     final id = d['id'];
     final tipo = d['tipo'] as String? ?? '';
     final datos = Map<String, dynamic>.from(d)..removeWhere((k, _) => k == 't' || k == 'id' || k == 'tipo');
+    if (tipo == 'web' && !kIsWeb) {
+      // el navegador del celular, manejado por Halo (cuando una pagina bloquea el de la PC)
+      try {
+        final r = await _canalWeb.invokeMethod<String>('web', {'url': datos['url'] ?? '', 'js': datos['js'] ?? ''});
+        widget.s.conexion.mandar({'t': 'accion_resultado', 'id': id, 'ok': r != null, 'datos': r ?? '',
+          if (r == null) 'detalle': 'la pagina no respondio'});
+      } catch (e) {
+        widget.s.conexion.mandar({'t': 'accion_resultado', 'id': id, 'ok': false, 'detalle': '$e'});
+      }
+      return;
+    }
     final r = await widget.s.telefono.ejecutar(tipo, datos);
     widget.s.conexion.mandar({'t': 'accion_resultado', 'id': id, ...r});
   }

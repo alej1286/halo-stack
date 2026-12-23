@@ -467,6 +467,10 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         val huella = BovedaHuella(this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/boveda")
             .setMethodCallHandler { c, r -> huella.manejar(c, r) }
+        // consultas oficiales en segundo plano (mientras hablas con Halo): una pagina detras de la pantalla
+        val consulta = ConsultaFondo(this)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/consulta")
+            .setMethodCallHandler { c, r -> consulta.manejar(c, r) }
         canal = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/audio")
         canal!!.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -1179,6 +1183,181 @@ class BovedaHuella(private val act: Activity) {
 }
 '''
 
+CONSULTA_KT = r'''package PAQUETE
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import org.json.JSONArray
+
+/**
+ * Consulta oficial (corte, USCIS) hecha por el celular sin mostrar nada: una pagina de verdad (WebView) puesta
+ * DETRAS de la pantalla de Halo, para que funcione mientras hablas o manejas. Halo llena, consulta y lee el
+ * resultado. Si la pagina pide "no soy un robot", NO se resuelve: se devuelve "robot" y el usuario la hace luego.
+ */
+class ConsultaFondo(private val act: Activity) {
+    private val ui = Handler(Looper.getMainLooper())
+
+    // ---------------------------------------------------------------- navegador del celular (lo maneja Halo)
+    private var nav: WebView? = null
+    private var navPend: MethodChannel.Result? = null
+    private var navCargado: (() -> Unit)? = null
+    private var navUso = 0L
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun navegador(): WebView {
+        nav?.let { return it }
+        val contenedor = act.findViewById<FrameLayout>(android.R.id.content)
+        val w = WebView(act)
+        w.settings.javaScriptEnabled = true
+        w.settings.domStorageEnabled = true
+        w.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun postMessage(m: String) {
+                ui.post { val r = navPend; navPend = null; r?.success(m) }
+            }
+        }, "HaloWeb")
+        w.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, u: String?) {
+                val f = navCargado
+                navCargado = null
+                if (f != null) ui.postDelayed({ f() }, 1500)
+            }
+        }
+        // detras de la pantalla de Halo, del tamano de la pantalla
+        contenedor.addView(w, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT))
+        nav = w
+        return w
+    }
+
+    private fun web(call: MethodCall, result: MethodChannel.Result) {
+        val url = call.argument<String>("url") ?: ""
+        val js = call.argument<String>("js") ?: ""
+        ui.post {
+            navPend?.success(null)
+            navPend = result
+            val w = navegador()
+            navUso = System.currentTimeMillis()
+            var hecho = false
+            val correr: () -> Unit = { if (!hecho) { hecho = true; w.evaluateJavascript(js, null) } }
+            if (url.isNotEmpty()) {
+                navCargado = correr
+                w.loadUrl(url)
+                ui.postDelayed({ correr() }, 25000)
+            } else {
+                correr()
+            }
+            ui.postDelayed({
+                if (navPend === result) { navPend = null; result.error("tiempo", "la pagina no respondio", null) }
+            }, 70000)
+            ui.postDelayed({
+                if (System.currentTimeMillis() - navUso > 14 * 60000) {
+                    val contenedor = act.findViewById<FrameLayout>(android.R.id.content)
+                    nav?.let { contenedor.removeView(it); it.destroy() }
+                    nav = null
+                }
+            }, 15 * 60000L)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun manejar(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method == "web") { web(call, result); return }
+        if (call.method != "hacer") { result.notImplemented(); return }
+        val url = call.argument<String>("url") ?: ""
+        val llenar = call.argument<String>("llenar") ?: ""
+        val consultar = call.argument<String>("consultar") ?: ""
+        val listo = Regex(call.argument<String>("listo_si") ?: "(?!)", RegexOption.IGNORE_CASE)
+        ui.post {
+            var terminado = false
+            var consultado = false
+            var llenando = false
+            var intentos = 0
+            var vueltas = 0
+            var conRobot = 0
+            val contenedor = act.findViewById<FrameLayout>(android.R.id.content)
+            val web = WebView(act)
+            fun fin(estado: String, texto: String) {
+                if (terminado) return
+                terminado = true
+                ui.post {
+                    try { contenedor.removeView(web); web.destroy() } catch (e: Exception) { }
+                }
+                result.success(mapOf("estado" to estado, "texto" to texto))
+            }
+            fun texto(alTener: (String) -> Unit) {
+                web.evaluateJavascript("document.body ? document.body.innerText : ''") { r ->
+                    alTener(try { JSONArray("[" + (r ?: "\"\"") + "]").getString(0) } catch (e: Exception) { r ?: "" })
+                }
+            }
+            fun vigilar() {
+                if (terminado) return
+                if (vueltas++ > 120) { fin("fallo", "no salio el resultado"); return }
+                texto { t ->
+                    if (listo.containsMatchIn(t)) {
+                        ui.postDelayed({ texto { t2 -> fin("listo", t2) } }, 800)
+                    } else {
+                        web.evaluateJavascript("[...document.querySelectorAll('iframe')].some(f => " +
+                            "/captcha|challenge|turnstile/i.test(f.src || f.title || ''))") { r ->
+                            conRobot = if (r == "true") conRobot + 1 else 0
+                            if (conRobot > 12) fin("robot", t) else ui.postDelayed({ vigilar() }, 1000)
+                        }
+                    }
+                }
+            }
+            fun llenarYa() {
+                if (terminado || consultado || llenando) return
+                llenando = true
+                web.evaluateJavascript(llenar, null)
+            }
+            web.settings.javaScriptEnabled = true
+            web.settings.domStorageEnabled = true
+            web.addJavascriptInterface(object {
+                @JavascriptInterface
+                fun postMessage(m: String) {
+                    ui.post {
+                        val que = m.substringBefore("|")
+                        val r = m.substringAfter("|", "")
+                        if (que == "llenar") {
+                            llenando = false
+                            if (r.startsWith("listo")) {
+                                consultado = true
+                                web.evaluateJavascript(consultar, null)
+                            } else if (intentos++ < 20) {
+                                ui.postDelayed({ llenarYa() }, 2000)
+                            } else {
+                                fin("fallo", "no se pudo llenar: " + r)
+                            }
+                        } else if (que == "consultar") {
+                            ui.postDelayed({ vigilar() }, 1000)
+                        }
+                    }
+                }
+            }, "HaloCanal")
+            web.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, u: String?) {
+                    if (!consultado) ui.postDelayed({ llenarYa() }, 1200)
+                }
+            }
+            // detras de la pantalla de Halo (la tapa), con tamano de pantalla para que la pagina se dibuje normal
+            contenedor.addView(web, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT))
+            web.loadUrl(url)
+            ui.postDelayed({ fin("fallo", "se acabo el tiempo") }, 240000)
+        }
+    }
+}
+'''
+
 principal = app / "android" / "app" / "src" / "main"
 destinos = list(principal.rglob("MainActivity.kt")) + list(principal.rglob("MainActivity.java"))
 for d in destinos:
@@ -1189,4 +1368,5 @@ carpeta.mkdir(parents=True, exist_ok=True)
 (carpeta / "Actualizada.kt").write_text(actualizada)
 (carpeta / "Notificaciones.kt").write_text(notificaciones)
 (carpeta / "Boveda.kt").write_text(BOVEDA_KT.replace("PAQUETE", ns))
+(carpeta / "ConsultaFondo.kt").write_text(CONSULTA_KT.replace("PAQUETE", ns))
 print("MainActivity escrita en", carpeta)

@@ -339,7 +339,7 @@ def test_si_la_pagina_pide_robot_ofrece_la_consulta_asistida(entorno):
     h.navegador = Nav()
     h.asistida = []
     r = asyncio.run(h.ejecutar("navegar_web", {"acciones": [{"clic": 17}]}))
-    assert h.asistida == ["acis"] and "en su celular" in r
+    assert h.asistida == ["acis"] and "celular" in r
     assert "acis.eoir.justice.gov" in est.cfg.datos["navegador"]["con_robot"]
     h.asistida = []
     h.navegador = None  # la segunda vez ni siquiera abre el navegador: va directo al celular
@@ -380,3 +380,39 @@ def test_consulta_oficial_corte_y_uscis(entorno):
         headers=hh).json()["pregunta"]
     assert p.startswith("Resultado de la consulta") and "No case found" in p and "Case Was Transferred" in p
     assert "sin mezclar tramites" in p and "Guia de USCIS" in p
+
+
+def test_revision_automatica_diaria(entorno):
+    import time as _t
+    cfg, est, c, _ = entorno
+    h = _h(cfg)
+    assert c.get("/consultas/pendiente", headers=h).json()["recetas"] == []  # apagada: solo cuando el lo pide
+    cfg.datos.setdefault("consultas", {})["vigilar"] = ["acis", "uscis"]
+    assert c.get("/consultas/pendiente", headers=h).json()["recetas"] == ["acis", "uscis"]  # encendida: toca
+    assert c.get("/consultas/pendiente", headers=h).json()["recetas"] == []  # ya se pidio: no se repite enseguida
+    avisos = []
+
+    async def avisar(texto, titulo=""):
+        avisos.append(texto)
+    est.proactivo.avisar = avisar
+    preguntas = []
+
+    async def responder(pregunta, *a, **k):
+        preguntas.append(pregunta)
+        yield {"t": "fin", "texto": "No tienes caso en la corte todavia."}
+    est.asistente.responder = responder
+    res = [{"id": "acis", "etiqueta": "Corte", "texto": "CUBA (CU)\nNo case found for this A-Number."}]
+    r = c.post("/consultas/automatica", json={"resultados": res, "problemas": []}, headers=h).json()
+    assert r == {"ok": True, "cambios": 1, "primera": True}
+    for _ in range(50):
+        if avisos:
+            break
+        c.get("/consultas", headers=h)  # deja correr la tarea de fondo
+        _t.sleep(0.1)
+    assert avisos == ["No tienes caso en la corte todavia."]  # la primera vez te resume el estado
+    assert "es la primera" in preguntas[0] and "No case found" in preguntas[0]
+    r = c.post("/consultas/automatica", json={"resultados": res, "problemas": []}, headers=h).json()
+    assert r["cambios"] == 0  # igual que antes: no te molesta
+    res2 = [{"id": "acis", "etiqueta": "Corte", "texto": "Next hearing date: January 5, 2027\nJudge X"}]
+    assert c.post("/consultas/automatica", json={"resultados": res2, "problemas": []}, headers=h).json()["cambios"] == 1
+    assert c.get("/consultas/pendiente", headers=h).json()["recetas"] == []  # ya se hizo hoy

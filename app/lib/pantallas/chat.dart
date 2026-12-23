@@ -409,7 +409,15 @@ class _ChatPantallaState extends State<ChatPantalla> {
     if (_consultando || m.asistida == null || !mounted) return;
     _consultando = true;
     try {
-      final q = await abrirConsultaAsistida(context, widget.s, m.asistida!);
+      // primero sin mostrar nada (detras de la pantalla); si una pagina pide "no soy un robot", se abre a la vista
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Consultando en vivo…')));
+      final (q0, problema) = await consultaEnFondo(widget.s, m.asistida!);
+      var q = q0;
+      if (q == null && mounted && (problema ?? '').contains('robot')) {
+        q = await abrirConsultaAsistida(context, widget.s, m.asistida!);
+      } else if (q == null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('No pude consultar: $problema')));
+      }
       if (q != null && mounted) {
         setState(() => m.asistida = null);
         _enviar(q);

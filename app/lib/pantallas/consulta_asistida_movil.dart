@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../main.dart';
@@ -57,6 +58,91 @@ Future<String?> abrirConsultaAsistida(BuildContext context, Servicios s, List<St
   } catch (_) {
     return 'Resultado de la consulta en vivo:\n${resultados.map((r) => '${r['etiqueta']}: ${r['texto']}').join('\n\n')}';
   }
+}
+
+const _canalFondo = MethodChannel('halo/consulta');
+
+String _envolverJs(String cuerpo, String etiqueta, Map<String, dynamic> valores) =>
+    '(async () => { try { const __r = await (async () => {'
+    '${cuerpo.replaceAll('VALORES', jsonEncode(valores))}'
+    '})(); HaloCanal.postMessage("$etiqueta|" + __r); } catch (e) { HaloCanal.postMessage("$etiqueta|error " + e); } })();';
+
+/// La consulta sin mostrar nada (mientras hablas o manejas): la pagina se abre detras de la pantalla de Halo.
+/// Devuelve (pregunta para Halo, problema). Si una pagina pide "no soy un robot", no se resuelve: vuelve en problema.
+Future<(String?, String?)> consultaEnFondo(Servicios s, List<String> recetas) async {
+  final c = s.conexion;
+  final (resultados, problemas) = await consultarResultados(s, recetas);
+  if (resultados.isEmpty) return (null, problemas.isEmpty ? 'no salió ningún resultado' : problemas.join('; '));
+  try {
+    final q = '${(await c.post('/consultas/pregunta', {'resultados': resultados}))['pregunta']}';
+    return (problemas.isEmpty ? q : '$q\n\nNo se pudo consultar: ${problemas.join('; ')}', null);
+  } catch (e) {
+    return (null, '$e');
+  }
+}
+
+bool _revisando = false;
+
+/// Revision automatica (la pide la PC una vez al dia, o al abrir la app si toca): consulta sin mostrar nada y le
+/// manda los resultados a la PC, que solo te avisa si algo cambio.
+Future<void> revisionAutomatica(Servicios s) async {
+  if (_revisando) return;
+  _revisando = true;
+  try {
+    final p = await s.conexion.get('/consultas/pendiente');
+    final recetas = ((p['recetas'] as List?) ?? const []).map((e) => '$e').toList();
+    if (recetas.isEmpty) return;
+    final (resultados, problemas) = await consultarResultados(s, recetas);
+    await s.conexion.post('/consultas/automatica', {'resultados': resultados, 'problemas': problemas});
+  } catch (_) {
+    // sin conexion: la PC lo vuelve a pedir mas tarde
+  } finally {
+    _revisando = false;
+  }
+}
+
+/// Hace las consultas detras de la pantalla y devuelve (resultados, problemas).
+Future<(List<Map<String, String>>, List<String>)> consultarResultados(Servicios s, List<String> recetas) async {
+  final c = s.conexion;
+  final resultados = <Map<String, String>>[];
+  final problemas = <String>[];
+  for (final receta in recetas) {
+    Map<String, dynamic> d;
+    try {
+      d = await _datos(c, receta);
+    } catch (e) {
+      problemas.add(Huella.error(e));
+      continue;
+    }
+    final pasos = ((d['pasos'] as List?) ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    for (final p in pasos) {
+      final valores = Map<String, dynamic>.from(p['valores'] as Map);
+      if (receta == 'acis' && ('${valores['a_number'] ?? ''}'.isEmpty || '${valores['nacionalidad'] ?? ''}'.isEmpty)) {
+        problemas.add('para la corte falta elegir una vez tu A-Number y tu nacionalidad (abre la consulta en el chat)');
+        continue;
+      }
+      try {
+        final r = Map<String, dynamic>.from(await _canalFondo.invokeMethod<Map<dynamic, dynamic>>('hacer', {
+              'url': '${d['url']}',
+              'llenar': _envolverJs('${d['llenar']}', 'llenar', valores),
+              'consultar': _envolverJs('${d['consultar']}', 'consultar', valores),
+              'listo_si': '${d['listo_si'] ?? ''}',
+            }) ??
+            const {});
+        final texto = '${r['texto'] ?? ''}';
+        if (r['estado'] == 'listo') {
+          resultados.add({'id': receta, 'etiqueta': '${p['etiqueta']}', 'texto': texto.length > 6000 ? texto.substring(0, 6000) : texto});
+        } else if (r['estado'] == 'robot') {
+          problemas.add('${p['etiqueta']}: la página pidió la verificación de «no soy un robot» (la haces tú cuando puedas)');
+        } else {
+          problemas.add('${p['etiqueta']}: $texto');
+        }
+      } catch (e) {
+        problemas.add('${p['etiqueta']}: $e');
+      }
+    }
+  }
+  return (resultados, problemas);
 }
 
 Future<Map<String, dynamic>> _datos(Conexion c, String receta) async {

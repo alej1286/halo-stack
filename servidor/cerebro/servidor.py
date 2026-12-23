@@ -89,6 +89,11 @@ class Estado:
         self.herramientas.navegador = self.navegador
         self.navegador.siempre = set((cfg.datos.get("navegador") or {}).get("siempre", []))
         self.navegador.aceptar_avisos = bool((cfg.datos.get("navegador") or {}).get("aceptar_avisos", True))
+        from .navegador_celular import NavegadorCelular
+        self.navegador_cel = NavegadorCelular(self.telefono)  # si la PC queda bloqueada, se sigue en el celular
+        self.navegador_cel.siempre = set(self.navegador.siempre)
+        self.navegador_cel.aceptar_avisos = self.navegador.aceptar_avisos
+        self.herramientas.navegador_cel = self.navegador_cel
         self.boveda = None
         try:  # datos confidenciales cifrados (notas de Keep, claves, cuentas): los modelos solo ven marcadores
             from .boveda import Boveda
@@ -297,6 +302,17 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
 
             from . import copias
 
+            async def _revision_casos():
+                from . import consultas as _cons
+                await asyncio.sleep(600)
+                while True:
+                    try:
+                        if _cons.toca(cfg, time.time()):
+                            await estado.avisar("consulta_auto")  # el celular conectado la hace detras de la pantalla
+                    except Exception as e:
+                        log.info("[consultas] no pude pedir la revision: %s", e)
+                    await asyncio.sleep(1800)
+
             async def _proteger_viejos():
                 await asyncio.sleep(60)
                 if estado.boveda is not None:
@@ -318,7 +334,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(_revisar_catalogo()),  # el mejor modelo gratis de cada servicio
                       asyncio.create_task(_correcciones()),
                       asyncio.create_task(_proteger_viejos()),
-                      asyncio.create_task(copias.programar(estado))]  # copia cifrada automatica (Drive y/o carpeta)  # secretos guardados antes de la boveda: cifrados  # de que cuenta es cada clave (solo lee)
+                      asyncio.create_task(copias.programar(estado)),
+                      asyncio.create_task(_revision_casos())]  # corte y USCIS: una vez al dia, sola  # copia cifrada automatica (Drive y/o carpeta)  # secretos guardados antes de la boveda: cifrados  # de que cuenta es cada clave (solo lee)
             if estado.whatsapp.conf["activo"] or estado.discord.configurado:
                 # tu WhatsApp y/o tu Discord vinculados: el navegador propio arranca solo
                 tareas.append(asyncio.create_task(_whatsapp_arrancar()))
@@ -545,10 +562,10 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         nav = cfg.datos.setdefault("navegador", {})
         if "aceptar_avisos" in datos:
             nav["aceptar_avisos"] = bool(datos["aceptar_avisos"])
-            estado.navegador.aceptar_avisos = nav["aceptar_avisos"]
+            estado.navegador.aceptar_avisos = estado.navegador_cel.aceptar_avisos = nav["aceptar_avisos"]
         if "quitar_siempre" in datos:
             nav["siempre"] = [x for x in nav.get("siempre", []) if x != str(datos["quitar_siempre"])]
-            estado.navegador.siempre = set(nav["siempre"])
+            estado.navegador.siempre = estado.navegador_cel.siempre = set(nav["siempre"])
         cfg.guardar()
         await estado.avisar("config")
         return {"ok": True}
@@ -1470,6 +1487,57 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         c.setdefault("ultima", {})[rid] = time.time()
         cfg.guardar()
         return {"pregunta": r["pregunta"] + consultas.resumen_resultado(rid, str(datos.get("texto") or ""))}
+
+    _tareas_sueltas: set = set()
+
+    @app.get("/consultas/pendiente")
+    async def consultas_pendiente():
+        """El celular pregunta si toca la revision automatica (al abrir la app o cuando la PC lo pide)."""
+        from . import consultas
+        if not consultas.toca(cfg, time.time()):
+            return {"recetas": []}
+        cfg.datos.setdefault("consultas", {})["pedida_auto"] = time.time()
+        cfg.guardar()
+        return {"recetas": consultas.ajustes_auto(cfg)["vigilar"]}
+
+    @app.post("/consultas/automatica")
+    async def consultas_automatica(datos: dict = Body(...)):
+        """Resultados de la revision automatica: si algo cambio (o es la primera), Halo lo explica y te avisa."""
+        from . import consultas
+        res = [x for x in (datos.get("resultados") or []) if isinstance(x, dict) and x.get("id") in consultas.RECETAS]
+        problemas = [str(x) for x in (datos.get("problemas") or [])][:6]
+        c = cfg.datos.setdefault("consultas", {})
+        if res:
+            c["ultima_auto"] = time.time()
+        cambios, primera = consultas.comparar(cfg, res)
+        cfg.guardar()
+        log.info("[consultas] revision automatica: %d resultados, %d cambios, %d problemas", len(res), len(cambios),
+                 len(problemas))
+
+        async def explicar():
+            try:
+                await _explicar()
+            except Exception as e:
+                log.warning("[consultas] no pude explicar la revision: %s: %s", e.__class__.__name__, e)
+
+        async def _explicar():
+            texto = ""
+            if cambios:
+                pregunta = consultas.pregunta(cambios) + (
+                    "\n\n(Revision automatica de hoy: es la primera, resume el estado de cada tramite.)" if primera
+                    else "\n\n(Revision automatica de hoy: SOLO esto cambio desde la anterior; di que cambio.)")
+                async for ev in estado.asistente.responder(pregunta, origen="automatico"):
+                    if ev.get("t") == "fin":
+                        texto = ev.get("texto", "")
+            if problemas and not res:
+                texto = "No pude hacer la revisión automática de tus casos: " + "; ".join(problemas)
+            if texto:
+                with contextlib.suppress(Exception):
+                    await estado.proactivo.avisar(texto, "⚖️ Tus casos (revisión automática)")
+        tarea = asyncio.get_running_loop().create_task(explicar())
+        _tareas_sueltas.add(tarea)  # referencia fuerte: si no, la tarea se puede perder a medias
+        tarea.add_done_callback(_tareas_sueltas.discard)
+        return {"ok": True, "cambios": len(cambios), "primera": primera}
 
     @app.post("/interno/receta-prueba")
     async def interno_receta(request: Request, datos: dict = Body(...)):
