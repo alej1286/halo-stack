@@ -16,19 +16,29 @@ Future<String?> abrirConsultaAsistida(BuildContext context, Servicios s, String 
     if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
   }
 
-  final h = await Huella.estado();
-  if (h['guardada'] != true) {
-    aviso('Primero activa la huella en Memoria > Bóveda > Seguridad: con ella Halo usa tus datos protegidos.');
-    return null;
-  }
   Map<String, dynamic> d;
   try {
-    final reto = '${(await c.post('/boveda/reto', {}))['reto']}';
-    final firma = await Huella.firmar('consulta|$reto', 'Pon tu huella para que Halo llene la consulta');
-    d = Map<String, dynamic>.from(await c.post('/consultas/$receta/datos', {'reto': reto, 'firma': firma}) as Map);
+    // con tu autorizacion, Halo usa tus datos en consultas sin pedirte la huella cada vez
+    d = Map<String, dynamic>.from(await c.post('/consultas/$receta/datos', {}) as Map);
   } catch (e) {
-    aviso(Huella.error(e));
-    return null;
+    if (!'$e'.contains('huella')) {
+      aviso('$e');
+      return null;
+    }
+    // la pediste: con tu huella
+    final h = await Huella.estado();
+    if (h['guardada'] != true) {
+      aviso('Activa la huella en Memoria > Bóveda > Seguridad.');
+      return null;
+    }
+    try {
+      final reto = '${(await c.post('/boveda/reto', {}))['reto']}';
+      final firma = await Huella.firmar('consulta|$reto', 'Pon tu huella para que Halo llene la consulta');
+      d = Map<String, dynamic>.from(await c.post('/consultas/$receta/datos', {'reto': reto, 'firma': firma}) as Map);
+    } catch (e2) {
+      aviso(Huella.error(e2));
+      return null;
+    }
   }
   final valores = Map<String, dynamic>.from(d['valores'] as Map);
   final candidatos = ((d['candidatos'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
@@ -79,15 +89,25 @@ Future<String?> abrirConsultaAsistida(BuildContext context, Servicios s, String 
   if (!context.mounted) return null;
   final texto = await Navigator.of(context).push<String>(MaterialPageRoute(
       builder: (_) => _ConsultaPantalla(
-          url: '${d['url']}', llenar: '${d['llenar']}', consultar: '${d['consultar']}', valores: valores)));
+          url: '${d['url']}',
+          llenar: '${d['llenar']}',
+          consultar: '${d['consultar']}',
+          listoSi: '${d['listo_si'] ?? ''}',
+          valores: valores)));
   if (texto == null || texto.trim().isEmpty) return null;
-  return '${d['pregunta']}${texto.trim()}';
+  try {
+    // la PC arma la pregunta: solo lo que importa de la pagina y como entenderlo
+    return '${(await c.post('/consultas/$receta/pregunta', {'texto': texto}))['pregunta']}';
+  } catch (_) {
+    return '${d['pregunta']}${texto.trim()}';
+  }
 }
 
 class _ConsultaPantalla extends StatefulWidget {
-  final String url, llenar, consultar;
+  final String url, llenar, consultar, listoSi;
   final Map<String, dynamic> valores;
-  const _ConsultaPantalla({required this.url, required this.llenar, required this.consultar, required this.valores});
+  const _ConsultaPantalla(
+      {required this.url, required this.llenar, required this.consultar, required this.listoSi, required this.valores});
 
   @override
   State<_ConsultaPantalla> createState() => _ConsultaPantallaState();
@@ -133,12 +153,34 @@ class _ConsultaPantallaState extends State<_ConsultaPantalla> {
         setState(() => _estado = 'No pude llenarlo solo ($r). Complétalo tú y pulsa consultar.');
       }
     } else if (que == 'consultar') {
-      setState(() => _estado = 'Si sale la verificación de «no soy un robot», hazla tú. Cuando veas el resultado, '
-          'toca «Que Halo lo lea».');
+      setState(() => _estado = 'Consultando… Halo lee el resultado solo en cuanto salga.');
+      _vigilar();
     }
   }
 
-  Future<void> _leer() async {
+  /// Espera el resultado y lo lee solo. Si la pagina pide "no soy un robot", te avisa: esa la haces tu.
+  Future<void> _vigilar() async {
+    final listo = widget.listoSi.isEmpty ? null : RegExp(widget.listoSi, caseSensitive: false);
+    for (var i = 0; i < 150 && mounted; i++) {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      if (!mounted || _leyendo) return;
+      final texto = await _textoPagina();
+      if (listo != null && listo.hasMatch(texto)) {
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        return _leer();
+      }
+      final reto = await _web.runJavaScriptReturningResult('[...document.querySelectorAll("iframe")].some(f => '
+          '/captcha|challenge/i.test(f.src || f.title || "") && f.getBoundingClientRect().width > 200 && '
+          'f.getBoundingClientRect().height > 60)');
+      if ('$reto' == 'true' && mounted) {
+        setState(() => _estado = 'La página pide la verificación de «no soy un robot»: hazla tú. Después Halo '
+            'sigue solo.');
+      }
+    }
+    if (mounted) setState(() => _estado = 'No vi el resultado. Si ya salió, toca «Que Halo lo lea».');
+  }
+
+  Future<String> _textoPagina() async {
     final r = await _web.runJavaScriptReturningResult('document.body.innerText');
     var texto = '$r';
     if (texto.startsWith('"')) {
@@ -146,6 +188,15 @@ class _ConsultaPantallaState extends State<_ConsultaPantalla> {
         texto = jsonDecode(texto) as String;
       } catch (_) {}
     }
+    return texto;
+  }
+
+  bool _leyendo = false;
+
+  Future<void> _leer() async {
+    if (_leyendo) return;
+    _leyendo = true;
+    final texto = await _textoPagina();
     if (mounted) Navigator.pop(context, texto.length > 6000 ? texto.substring(0, 6000) : texto);
   }
 

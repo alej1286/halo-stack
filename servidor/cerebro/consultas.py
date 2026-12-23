@@ -54,15 +54,39 @@ return (async (V) => {
 })(VALORES)""",
         "consultar": _UTIL + r"""
 const b = halo_boton(/^submit$/i); if (!b) return 'sin boton'; b.click(); return 'pulsado';""",
-        "pregunta": ("Este es el resultado de la consulta de la corte de inmigracion (EOIR, ACIS) que acabo de hacer "
-                     "en mi celular. Explicame en palabras simples si tengo audiencia, cuando y donde, que significa "
-                     "y que sigue:\n\n"),
+        # el resultado ya salio (o un error de la pagina): se lee solo, sin que el usuario toque nada
+        "listo_si": r"No case found|No se encontr|Next hearing|Pr[oó]xima audiencia|Hearing information|"
+                    r"Informaci[oó]n de (la )?audiencia|Case status|Estado del caso|Court decision|Decisi[oó]n|"
+                    r"Appeal|Apelaci[oó]n|Invalid|inv[aá]lido",
+        "pregunta": ("Resultado de la consulta de la corte de inmigracion (EOIR, ACIS) que Halo acaba de hacer con mi "
+                     "A-Number. Interpretalo junto con lo que sabes de mis casos (mis documentos y correos): tengo "
+                     "caso o audiencia en la corte? cuando y donde? que significa para mi y que sigue? Contesta "
+                     "directo, en pocas lineas.\n"
+                     "Guia de ACIS (EOIR): ACIS solo muestra casos registrados en la corte de inmigracion. "
+                     "'No case found for this A-Number' quiere decir que la corte no tiene un caso registrado con ese "
+                     "A-Number, asi que no hay audiencia programada en la corte (por ejemplo, porque DHS todavia no "
+                     "presento el Notice to Appear ante la corte). Si hay caso, ACIS muestra la proxima audiencia "
+                     "(fecha, hora, juez y direccion de la corte) o la decision. Lo unico oficial son los documentos "
+                     "de la corte.\n\nTexto de la pagina:\n"),
     },
 }
 
 
 def lista() -> list[dict]:
     return [{"id": k, "nombre": r["nombre"], "url": r["url"], "host": r["host"]} for k, r in RECETAS.items()]
+
+
+def resumen_resultado(rid: str, texto: str) -> str:
+    """Del texto de la pagina, lo que importa (sin menus ni pie): asi Halo no se distrae."""
+    r = RECETAS.get(rid) or {}
+    lineas = [x.strip() for x in (texto or "").splitlines() if x.strip()]
+    if rid == "acis":
+        utiles = [x for x in lineas if re.search(r["listo_si"], x, re.I) or re.search(
+            r"(?i)hearing|audiencia|judge|juez|court address|direcci[oó]n|date|fecha|time|hora|decision|decisi|"
+            r"appeal|apelac|\([A-Z]{2}\)$", x)]
+        if utiles:
+            return "\n".join(dict.fromkeys(utiles))[:3000]
+    return "\n".join(lineas)[:4000]
 
 
 def para_host(host: str) -> str | None:

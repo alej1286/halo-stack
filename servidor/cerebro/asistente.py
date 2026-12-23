@@ -791,6 +791,7 @@ class Asistente:
             return
         agente = getattr(self, "agente_celular", None)
         if (adjunto is None and not foto and agente is not None and PIDE_CELULAR.search(p_plano)
+                and len(pregunta) < 500 and not p_plano.startswith("resultado de la consulta")
                 and self._con_telefono()):
             # "en mi celular abre Uber y..." : la PC maneja el telefono paso a paso (lo delicado te lo pregunta)
             yield {"t": "herramienta", "nombre": "celular"}

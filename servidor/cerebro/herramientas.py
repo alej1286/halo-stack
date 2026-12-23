@@ -622,7 +622,20 @@ class Herramientas:
         return EXTERNO + f"Texto de {p.hostname}:\n{texto[:3000]}"
 
     async def _navegar_web(self, url: str = "", acciones: list | None = None, **_) -> str:
+        from . import consultas
         from .navegador import PERMISO
+        host0 = (urllib.parse.urlparse(url or "").hostname or "").lower()
+        if (getattr(self, "pregunta", "") or "").startswith("Resultado de la consulta") and consultas.para_host(host0):
+            return ("El resultado de esa pagina YA esta en la pregunta del usuario (lo acaba de consultar su "
+                    "celular). Usalo; no vuelvas a abrir la pagina.")
+        receta0 = consultas.para_host(host0) if host0 else None
+        if receta0 and host0 in set((self.cfg.datos.get("navegador") or {}).get("con_robot", [])):
+            # esta pagina siempre le pide "no soy un robot" a Halo: no se pierde tiempo, la hace el celular solo
+            self.asistida = receta0
+            return ("NOTA PARA TI: esta pagina le pide la verificacion de robot al navegador de Halo, asi que la "
+                    "consulta la esta haciendo el celular del usuario automaticamente (Halo llena y consulta; el "
+                    "resultado te llega en un momento). Dile en una frase que la estas haciendo en su celular y que "
+                    "te llega el resultado; no digas que no hay resultado ni supongas nada.")
         r = await self.navegador.navegar(url, acciones if isinstance(acciones, list) else None)
         if r.startswith(PERMISO):
             # un boton que cambia algo: se le pregunta al usuario; con su "si" se pulsa y se le cuenta el resultado
@@ -646,10 +659,14 @@ class Herramientas:
             receta = consultas.para_host(host or "")
             if receta:
                 self.asistida = receta
-                r += ("\nNOTA PARA TI: esta pagina le pide la verificacion de robot al navegador de Halo. Dile al "
-                      "usuario, en una frase, que la consulta se puede hacer con el en su celular: toca el boton "
-                      "«Hacer la consulta conmigo» (Halo llena todo y el solo hace la verificacion si sale). No digas "
-                      "que no hay resultado ni supongas nada mas.")
+                nav = self.cfg.datos.setdefault("navegador", {})
+                if host and host not in nav.get("con_robot", []):  # la proxima vez se va directo al celular
+                    nav["con_robot"] = sorted(set(nav.get("con_robot", [])) | {host.lower()})
+                    self.cfg.guardar()
+                r += ("\nNOTA PARA TI: esta pagina le pide la verificacion de robot al navegador de Halo, asi que la "
+                      "consulta la hace ahora el celular del usuario automaticamente (Halo llena y consulta; si alli "
+                      "sale la verificacion, la hace el). Dile en una frase que la estas haciendo en su celular y que "
+                      "el resultado te llega en un momento. No digas que no hay resultado ni supongas nada mas.")
         return r
 
     async def _keep_buscar(self, texto: str = "", **_) -> str:
