@@ -541,3 +541,16 @@ def test_titulos_no_confunden_al_hijo_con_el_usuario(entorno):
     asyncio.run(m.agregar(f"Pedro Luis Gomez Diaz tiene el pasaporte cubano numero {b.marcador(ids[0])}.", "usuario"))
     b.titular()
     assert any(x["titulo"] == "Pasaporte (tú)" for x in b.lista())
+
+
+def test_ssn_mal_nombrado_se_corrige_y_etiqueta_mas_cercana(entorno):
+    _, est, _, _ = entorno
+    b, m = est.boveda, est.mem
+    asyncio.run(m.agregar("En el I-485 el usuario declaro un numero de Seguro Social terminado en 6789.", "archivo"))
+    i = b.guardar("123456789", "A-Number (tú)", "identidad", "documento")  # mal nombrado antes
+    _, ids = b.tapar_nuevos("pasaporte numero J765432", "de tu memoria", "memoria")
+    asyncio.run(m.agregar(f"En el formulario: A-Number pendiente, Pasaporte {b.marcador(ids[0])} del usuario.",
+                          "archivo"))
+    b.titular()
+    t = {x["id"]: x["titulo"] for x in b.lista()}
+    assert t[i] == "Seguro Social (SSN) (tú)" and t[ids[0]] == "Pasaporte (tú)"

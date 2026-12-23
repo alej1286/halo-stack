@@ -246,6 +246,8 @@ async def importar(estado, maximo: int = 300) -> dict:
         ESTADO["reconocidos"] = numeros_reconocidos(estado)
     with contextlib.suppress(Exception):  # al terminar, una pasada que tapa cualquier secreto que se haya colado
         ESTADO["protegidos_despues"] = await b.proteger_existentes()
+    with contextlib.suppress(Exception):  # y nombres claros para lo guardado (que es y de quien)
+        ESTADO["titulos"] = b.titular()
     ESTADO.update({"estado": "listo", "fin": time.time()})
     log.info("[keep] %d notas leidas, %d nuevas, %d datos protegidos, %d datos a la memoria",
              ESTADO["total"], ESTADO["nuevas"], ESTADO["secretos"], ESTADO["datos"])
