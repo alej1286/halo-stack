@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -121,6 +122,10 @@ async def ejecutar(cfg, mem, asistente) -> dict:
     # 4) vectores pendientes (si los embeddings estuvieron caidos) y compactar
     await mem.preparar()
     rep["duplicados_unidos"] = mem.fusionar_duplicados()
+    with contextlib.suppress(Exception):
+        from . import consolidar
+        if asistente is not None:
+            rep["consolidados"] = await consolidar.consolidar(asistente)
     with mem._lock:
         mem.db.execute("PRAGMA incremental_vacuum")
         if mem.fts:
