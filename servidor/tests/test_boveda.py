@@ -310,6 +310,7 @@ def test_consulta_asistida_en_el_celular(entorno):
     b.guardar("A# 987654321", "A# (de tu memoria)", "identidad")
     llave = b._clave
     assert c.get("/consultas", headers=h).json()["recetas"][0]["id"] == "acis"
+    c.put("/consultas/ajustes", json={"sin_huella": False}, headers=h)
     assert c.post("/consultas/acis/datos", json={"reto": "x", "firma": "y"}, headers=h).status_code == 403  # sin huella
     reto = c.post("/boveda/reto", headers=h).json()["reto"]
     d = c.post("/consultas/acis/datos", json={"reto": reto, "firma": bv.prueba(llave, f"consulta|{reto}")},
@@ -338,4 +339,22 @@ def test_si_la_pagina_pide_robot_ofrece_la_consulta_asistida(entorno):
     h.navegador = Nav()
     h.asistida = None
     r = asyncio.run(h.ejecutar("navegar_web", {"acciones": [{"clic": 17}]}))
-    assert h.asistida == "acis" and "Hacer la consulta conmigo" in r
+    assert h.asistida == "acis" and "en su celular" in r
+    assert "acis.eoir.justice.gov" in est.cfg.datos["navegador"]["con_robot"]
+    h.asistida = None
+    h.navegador = None  # la segunda vez ni siquiera abre el navegador: va directo al celular
+    r = asyncio.run(h._navegar_web("https://acis.eoir.justice.gov/en/"))
+    assert h.asistida == "acis" and "automaticamente" in r
+
+
+def test_consulta_automatica_y_su_pregunta(entorno):
+    cfg, est, c, _ = entorno
+    h = _h(cfg)
+    est.boveda.guardar("123-456-789", "A-Number (de tu memoria)", "identidad")
+    c.put("/consultas/ajustes", json={"nacionalidad": "CUBA"}, headers=h)
+    d = c.post("/consultas/acis/datos", json={}, headers=h).json()  # lo autorizo: sin huella cada vez
+    assert d["valores"] == {"a_number": "123456789", "nacionalidad": "CUBA"} and "No case found" in d["listo_si"]
+    pagina = "Court Closures Today\nWelcome to ACIS\nCUBA (CU)\nNo case found for this A-Number.\nPrivacy Policy"
+    p = c.post("/consultas/acis/pregunta", json={"texto": pagina}, headers=h).json()["pregunta"]
+    assert p.startswith("Resultado de la consulta") and p.endswith("CUBA (CU)\nNo case found for this A-Number.")
+    assert "no hay audiencia programada" in p and "Privacy" not in p

@@ -1402,13 +1402,15 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         from . import consultas
         c = cfg.datos.get("consultas") or {}
         return {"recetas": consultas.lista(), "nacionalidad": c.get("nacionalidad", ""),
-                "a_number_id": c.get("a_number_id")}
+                "a_number_id": c.get("a_number_id"), "sin_huella": c.get("sin_huella", True)}
 
     @app.put("/consultas/ajustes")
     async def consultas_ajustes(datos: dict = Body(...)):
         c = cfg.datos.setdefault("consultas", {})
         if "nacionalidad" in datos:
             c["nacionalidad"] = str(datos["nacionalidad"]).strip().upper()[:40]
+        if "sin_huella" in datos:
+            c["sin_huella"] = bool(datos["sin_huella"])
         if "a_number_id" in datos:
             c["a_number_id"] = int(datos["a_number_id"]) if datos["a_number_id"] else None
         cfg.guardar()
@@ -1422,17 +1424,32 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         if r is None:
             raise HTTPException(404, "No conozco esa consulta")
         b = _boveda()
-        if not b.comprobar(str(datos.get("reto") or ""), str(datos.get("firma") or ""), "consulta"):
-            raise HTTPException(403, "La huella no se pudo comprobar")
         c = cfg.datos.get("consultas") or {}
+        # el usuario autorizo por escrito usar sus datos en consultas: por defecto sin pedir la huella cada vez
+        if not c.get("sin_huella", True) and not b.comprobar(str(datos.get("reto") or ""),
+                                                             str(datos.get("firma") or ""), "consulta"):
+            raise HTTPException(403, "La huella no se pudo comprobar")
         cand = consultas.candidatos_a_number(b) if "a_number" in r["datos"] else []
         elegido = next((x["valor"] for x in cand if x["id"] == c.get("a_number_id")), None)
         if elegido is None and len(cand) == 1:
             elegido = cand[0]["valor"]
         log.info("[consultas] datos de %s entregados al celular (con huella)", rid)
         return {"url": r["url"], "llenar": r["llenar"], "consultar": r["consultar"], "pregunta": r["pregunta"],
+                "listo_si": r.get("listo_si", ""),
                 "valores": {"a_number": elegido, "nacionalidad": c.get("nacionalidad", "")},
                 "candidatos": cand if elegido is None else []}
+
+    @app.post("/consultas/{rid}/pregunta")
+    async def consultas_pregunta(rid: str, datos: dict = Body(...)):
+        """El celular leyo el resultado: la pregunta para Halo con lo que importa de la pagina y como entenderlo."""
+        from . import consultas
+        r = consultas.RECETAS.get(rid)
+        if r is None:
+            raise HTTPException(404, "No conozco esa consulta")
+        c = cfg.datos.setdefault("consultas", {})
+        c.setdefault("ultima", {})[rid] = time.time()
+        cfg.guardar()
+        return {"pregunta": r["pregunta"] + consultas.resumen_resultado(rid, str(datos.get("texto") or ""))}
 
     @app.post("/interno/receta-prueba")
     async def interno_receta(request: Request, datos: dict = Body(...)):

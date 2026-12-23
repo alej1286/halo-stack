@@ -186,6 +186,11 @@ class _ChatPantallaState extends State<ChatPantalla> {
             respuesta.confirmar = ev.datos['confirmar'] as String?;
             respuesta.siempre = ev.datos['siempre'] == true;
             respuesta.asistida = ev.datos['asistida'] as String?;
+            // la pagina le pidio "no soy un robot" a Halo: el celular hace la consulta solo, sin esperar a que toques
+            if (respuesta.asistida != null && !kIsWeb) {
+              final m = respuesta;
+              Future<void>.delayed(const Duration(milliseconds: 600), () => _consultaAsistida(m));
+            }
             break;
           case 'error':
             respuesta.texto = ev.texto;
@@ -393,6 +398,22 @@ class _ChatPantallaState extends State<ChatPantalla> {
     );
   }
 
+  bool _consultando = false;
+
+  Future<void> _consultaAsistida(Mensaje m) async {
+    if (_consultando || m.asistida == null || !mounted) return;
+    _consultando = true;
+    try {
+      final q = await abrirConsultaAsistida(context, widget.s, m.asistida!);
+      if (q != null && mounted) {
+        setState(() => m.asistida = null);
+        _enviar(q);
+      }
+    } finally {
+      _consultando = false;
+    }
+  }
+
   void _responderPermiso(Mensaje m, String respuesta) {
     setState(() => m.confirmar = null);
     _enviar(respuesta);
@@ -441,13 +462,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: FilledButton.icon(
-                onPressed: () async {
-                  final q = await abrirConsultaAsistida(context, widget.s, m.asistida!);
-                  if (q != null && mounted) {
-                    setState(() => m.asistida = null);
-                    _enviar(q);
-                  }
-                },
+                onPressed: () => _consultaAsistida(m),
                 icon: const Icon(Icons.how_to_reg_outlined),
                 label: const Text('Hacer la consulta conmigo'),
               ),
