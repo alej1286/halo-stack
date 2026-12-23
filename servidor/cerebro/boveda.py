@@ -52,7 +52,18 @@ _DETECTORES = [
     ("identidad", re.compile(r"(?i)\b(pasaporte|passport|carn[eé] de identidad|n[uú]mero de identidad|"
                              r"identificaci[oó]n de conductor|n[uú]mero de cuenta uscis|uscis online account)\b"
                              r"[^\n\d‹]{0,30}?\b((?=[A-Z0-9]*\d)[A-Z]{0,2}\d{6,12})\b")),
-    ("identidad", re.compile(r"\b(\d{3}-\d{2}-\d{4})\b")),  # SSN
+    # Seguro Social con su etiqueta, escrito como sea (591123456, 591 12 3456, 591.12.3456)
+    ("identidad", re.compile(r"(?i)\b(ssn|ss ?#|social security(?: number| no\.?| #)?|seguro social|soc\.? ?sec\.?)"
+                             r"(?!\w)[^\n\d‹]{0,20}?(\d{3}[-.\s]?\d{2}[-.\s]?\d{4})(?!\d)")),
+    ("identidad", re.compile(r"\b(\d{3}[-. ]\d{2}[-. ]\d{4})\b")),  # SSN (3-2-4: un telefono es 3-3-4)
+    # numero de socio o de ruta del banco o cooperativa
+    ("cuenta", re.compile(r"(?i)\b(member(?:ship)?(?: number| no\.?| #)?|n[uú]mero de (?:miembro|socio)|miembro|socio|"
+                          r"rout(?:ing|e)(?: number| no\.?| #)?|n[uú]mero de ruta|ruta|aba)(?!\w)[^\n\d‹]{0,20}?(\d{6,17})\b")),
+    # llaves y tokens con su etiqueta (API keys, AWS, tokens de acceso)
+    ("contrasena", re.compile(r"(?i)\b(api[_ -]?key|access[_ -]?key(?: id)?|secret(?:[_ -]?access)?[_ -]?key|secret|"
+                              r"token|aws_secret_access_key|aws_access_key_id)\b[^\n:=]{0,20}[:=]\s*"
+                              r"([A-Za-z0-9_\-/+=.]{16,})")),
+    ("contrasena", re.compile(r"\b(AKIA[0-9A-Z]{16})\b")),
     ("identidad", re.compile(r"(?i)\b(pasaporte|passport|licencia|license|dl|id)\b\s*(?:no\.?|#|num(?:ero)?\.?)?\s*[:#]?\s*((?=[A-Z0-9]*\d)[A-Z0-9]{6,12})\b")),
     ("cuenta", re.compile(r"(?i)\b(cuenta|account|acct|routing|aba|iban|swift)\b[^\n\d‹]{0,30}([A-Z]{0,4}\d[\d\s-]{5,30}\d)")),
     ("tarjeta", re.compile(r"\b((?:\d[ -]?){13,19})\b")),
@@ -71,9 +82,43 @@ def _luhn(numero: str) -> bool:
     return s % 10 == 0
 
 
+_PALABRA_SEMILLA = re.compile(r"[a-z]{3,8}")
+_COMUNES = {"para", "con", "que", "los", "las", "del", "una", "por", "como", "pero", "the", "and", "for", "with",
+            "that", "this", "you", "are", "from", "have", "not", "your", "una", "este", "esta", "son", "hay"}
+_CODIGO = re.compile(r"(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{6,12}")
+
+
+def _frases_y_codigos(texto: str) -> list[tuple[int, int, str, str]]:
+    """Lo que no tiene etiqueta pero es un secreto por su forma:
+    - una frase de recuperacion de billetera (12 a 24 palabras sueltas en minuscula, sin puntuacion);
+    - codigos de respaldo (3 o mas codigos seguidos de letras mayusculas y numeros, como los de 2 pasos)."""
+    out = []
+    toks = list(re.finditer(r"\S+", texto))
+    i = 0
+    while i < len(toks):
+        j = i
+        while j < len(toks) and _PALABRA_SEMILLA.fullmatch(toks[j].group(0)) and (
+                j == i or "\n" not in texto[toks[j - 1].end():toks[j].start()]):  # en la misma linea
+            j += 1
+        comunes = sum(t.group(0) in _COMUNES for t in toks[i:j])
+        if j - i >= 12 and comunes < 2:  # una frase normal en espanol o ingles tiene "de", "the", "para"...
+            out.append((toks[i].start(), toks[j - 1].end(), "contrasena", "frase de recuperación"))
+            i = j
+            continue
+        j = i
+        while j < len(toks) and _CODIGO.fullmatch(toks[j].group(0).strip(",;")):
+            j += 1
+        if j - i >= 3:
+            out.append((toks[i].start(), toks[j - 1].end(), "contrasena", "códigos de respaldo"))
+            i = j
+            continue
+        i += 1
+    return out
+
+
 def detectar(texto: str) -> list[tuple[int, int, str, str]]:
     """[(inicio, fin, categoria, etiqueta)] de cada secreto encontrado (el valor, sin la etiqueta)."""
-    halla = []
+    halla = list(_frases_y_codigos(texto))
     for cat, pat in _DETECTORES:
         for m in pat.finditer(texto):
             g = m.lastindex or 0

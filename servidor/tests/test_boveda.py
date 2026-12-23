@@ -463,3 +463,27 @@ def test_api_notas_keep(entorno):
     cfg, est, c, _ = entorno
     r = c.get("/keep/notas", headers=_h(cfg)).json()
     assert r["notas"] == [] and "contacto" in r["tipos"]
+
+
+def test_keep_notas_de_accesos_no_van_a_ningun_modelo(entorno):
+    from cerebro import importar_keep
+    _, est, _, _ = entorno
+    semilla = "Billetera X\nwords crane pilot amber river music lemon sugar tiger planet ocean candle frost"
+    ssn = "Datos\nSSN: 123 45 6789\nbanco"
+
+    async def notas(maximo=300):
+        return [{"titulo": "Billetera X", "texto": semilla}, {"titulo": "Datos", "texto": ssn}]
+
+    class Nav:
+        keep_notas = staticmethod(notas)
+    est.navegador = Nav()
+    antes = len(PEDIDOS)
+    r = asyncio.run(importar_keep.importar(est))
+    assert r["estado"] == "listo"
+    enviado = json.dumps(PEDIDOS[antes:])
+    assert "crane pilot" not in enviado and "6789" not in enviado  # ni la frase ni el SSN salieron de la PC
+    notas_ok = importar_keep.lista(est.mem)
+    assert all(n["tipo"] == "acceso" and n["texto"] == "" for n in notas_ok)
+    titulos = " ".join(x["titulo"] for x in est.boveda.lista())
+    assert "crane" not in titulos and "6789" not in titulos  # el titulo de la boveda no revela nada
+    assert any("SSN" in x["titulo"] for x in est.boveda.lista())  # el Seguro Social quedo guardado como tal

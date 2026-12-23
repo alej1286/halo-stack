@@ -122,15 +122,16 @@ class Estado:
         self.inicio = time.time()
         self.clientes: set = set()  # telefono, web... (funcion para mandarle mensajes a cada uno)
 
-    def _importar_keep(self) -> str:
-        """Lo pide el usuario en el chat ("revisa mis notas de Keep"): corre en segundo plano."""
+    def _importar_keep(self, todo: bool = False) -> str:
+        """Lo pide el usuario en el chat ("revisa mis notas de Keep"): corre en segundo plano. todo=True vuelve a
+        revisar todas las notas con las reglas de ahora."""
         from . import importar_keep
         if importar_keep.ESTADO.get("estado") in ("leyendo", "clasificando"):
             return "Ya estoy revisando tus notas de Keep; te aviso al terminar."
 
         async def correr():
             try:
-                r = await importar_keep.importar(self)
+                r = await (importar_keep.reprocesar(self) if todo else importar_keep.importar(self))
                 tipos = ", ".join(f"{n} de {importar_keep.TIPOS.get(t, t).lower()}" for t, n in
                                   sorted((r.get("por_tipo") or {}).items(), key=lambda x: -x[1]))
                 texto = (f"Revisé tus notas de Keep y las ordené por tipo ({tipos or 'nada nuevo'}): "
@@ -143,7 +144,7 @@ class Estado:
                 await self.proactivo.avisar(texto, "🗒️ Notas de Keep")
         asyncio.get_running_loop().create_task(correr())
         return ("Empecé a revisar tus notas de Keep en segundo plano. Lo confidencial queda cifrado y ningún modelo "
-                "ve esos valores; las ordeno por tipo (con el modelo de tu PC o, si no esta, con Claude y la nota ya tapada). "
+                "ve esos valores; las notas de accesos (claves, codigos, frases de recuperacion) no las lee ningun modelo. "
                 "Te aviso al terminar.")
 
     async def _nota_de_voz(self, m: dict, datos_b64: str, ruta: str):
@@ -1456,13 +1457,13 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
                 "estado": dict(importar_keep.ESTADO)}
 
     @app.post("/keep/revisar")
-    async def keep_revisar():
+    async def keep_revisar(datos: dict = Body(default={})):
         if estado.boveda is None:
             raise HTTPException(400, "La bóveda no está disponible")
         if not await estado.navegador.google_conectado():
             raise HTTPException(400, "El navegador de Halo no tiene tu sesión de Google: iníciala en Ajustes > "
                                      "Navegador de Halo")
-        return {"mensaje": estado._importar_keep()}
+        return {"mensaje": estado._importar_keep(bool(datos.get("todo")))}
 
     # ------------------------------------------------------------------ vigilante (lo que falla, sin que lo digas)
     @app.get("/problemas")
