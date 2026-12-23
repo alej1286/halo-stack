@@ -9,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
+import 'consulta_asistida.dart';
 import '../servicios/conexion.dart';
 import '../servicios/halo.dart';
 import 'llamada_pantalla.dart';
@@ -23,6 +24,7 @@ class Mensaje {
   bool error;
   String? confirmar; // algo espera tu "si" (pulsar un boton en una pagina, mandar un mensaje...)
   bool siempre = false; // se puede dejar permitido para siempre (ese boton de ese sitio)
+  String? asistida; // la pagina pidio "no soy un robot": se puede hacer la consulta contigo en el celular
   Mensaje(this.usuario, this.texto,
       {this.foto, this.fotoUrl, this.detalle, this.cargando = false, this.error = false});
 }
@@ -183,6 +185,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
             respuesta.detalle = '${ev.datos['proveedor'] ?? ''}${ms != null && ms > 0 ? ' · ${(ms / 1000).toStringAsFixed(1)} s' : ''}';
             respuesta.confirmar = ev.datos['confirmar'] as String?;
             respuesta.siempre = ev.datos['siempre'] == true;
+            respuesta.asistida = ev.datos['asistida'] as String?;
             break;
           case 'error':
             respuesta.texto = ev.texto;
@@ -433,6 +436,21 @@ class _ChatPantallaState extends State<ChatPantalla> {
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(m.detalle!, style: Theme.of(context).textTheme.labelSmall),
+            ),
+          if (!m.usuario && m.asistida != null && !m.cargando)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: FilledButton.icon(
+                onPressed: () async {
+                  final q = await abrirConsultaAsistida(context, widget.s, m.asistida!);
+                  if (q != null && mounted) {
+                    setState(() => m.asistida = null);
+                    _enviar(q);
+                  }
+                },
+                icon: const Icon(Icons.how_to_reg_outlined),
+                label: const Text('Hacer la consulta conmigo'),
+              ),
             ),
           if (!m.usuario && m.confirmar != null && !m.cargando)
             Padding(

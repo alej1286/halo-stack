@@ -346,7 +346,8 @@ class Herramientas:
         self.triaje = None  # lo pone el servidor (criterio de los avisos)
         self.navegador = None  # lo pone el servidor (navegador oculto con las sesiones del usuario)
         self.importar_keep = None  # lo pone el servidor
-        self.seguir: tuple[str, str] | None = None  # (pregunta original, lo que paso al pulsar) tras un "si"
+        self.seguir: tuple[str, str] | None = None
+        self.asistida: str | None = None  # receta de consulta asistida que el celular puede hacer con el usuario  # (pregunta original, lo que paso al pulsar) tras un "si"
         self.boveda = None  # datos confidenciales cifrados (los modelos solo ven marcadores)
         self._http = httpx.AsyncClient(timeout=10, follow_redirects=True, headers=_UA)
 
@@ -636,6 +637,19 @@ class Herramientas:
                     f"en su propio parrafo: \"Para terminar de revisarlo necesito tu permiso: ¿{self.pendiente['resumen']}?\" "
                     "y explica en una linea que es (por ejemplo, aceptar el aviso legal para consultar). Despues "
                     "puedes dar lo que ya sepas de otras fuentes. No digas que ya se hizo.")
+        if "AVISO: hay una verificacion" in r:
+            from . import consultas
+            host = urllib.parse.urlparse(url or "").hostname or ""
+            if not host:
+                m = re.search(r"Pagina: .*?\((https?://[^)]+)\)", r)
+                host = urllib.parse.urlparse(m.group(1)).hostname if m else ""
+            receta = consultas.para_host(host or "")
+            if receta:
+                self.asistida = receta
+                r += ("\nNOTA PARA TI: esta pagina le pide la verificacion de robot al navegador de Halo. Dile al "
+                      "usuario, en una frase, que la consulta se puede hacer con el en su celular: toca el boton "
+                      "«Hacer la consulta conmigo» (Halo llena todo y el solo hace la verificacion si sale). No digas "
+                      "que no hay resultado ni supongas nada mas.")
         return r
 
     async def _keep_buscar(self, texto: str = "", **_) -> str:

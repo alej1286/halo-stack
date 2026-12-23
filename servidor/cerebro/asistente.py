@@ -916,6 +916,7 @@ class Asistente:
         if self.herramientas is not None:
             self.herramientas.registro = []  # lo que consulte para contestar (correos, chats, agenda)
             self.herramientas.vistos = []  # y todo lo que leyo (internet incluido), para revisar la respuesta
+            self.herramientas.asistida = None
         ruta_foto = await asyncio.to_thread(self.mem.guardar_foto, foto) if foto else None
 
         # "si" / "no" a algo que quedo pendiente (enviar un mensaje, llamar...): lo resuelve el codigo, al instante
@@ -1146,7 +1147,9 @@ class Asistente:
         yield {"t": "fin", "texto": respuesta, "proveedor": nombre, "auto": tipo, "ms": ms, "ms_primer": primer,
                "ms_contexto": ms_contexto, "ms_busqueda": getattr(self, "ms_busqueda", 0), "archivos": archivos,
                # algo espera su "si": la app muestra los botones Si / Si, siempre / No
-               "confirmar": espera.get("resumen"), "siempre": bool(espera.get("siempre"))}
+               "confirmar": espera.get("resumen"), "siempre": bool(espera.get("siempre")),
+               # la pagina le pidio "no soy un robot" a Halo: el celular puede hacer la consulta con el usuario
+               "asistida": getattr(self.herramientas, "asistida", None) if self.herramientas is not None else None}
 
         if origen == "investigacion":
             return
