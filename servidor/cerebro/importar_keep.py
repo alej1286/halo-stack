@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 import time
 
 log = logging.getLogger("cerebro")
@@ -51,6 +52,49 @@ CREATE TABLE IF NOT EXISTS keep_notas (
     creado REAL NOT NULL
 );
 """
+
+
+# una nota de accesos aunque el secreto no tenga una forma reconocible: no la lee ningun modelo
+_SENSIBLE = re.compile(
+    r"(?i)\b(passwords?|contrase[nñ]as?|clave|pin|passcode|backup codes?|c[oó]digos? de (respaldo|recuperaci[oó]n)|"
+    r"recovery|recuperaci[oó]n|seed|semilla|wallet|billetera|private key|llave privada|secret|keys?\b|token|2fa|"
+    r"authenticator|ssn|social security|seguro social|routing|member|miembro|account number|n[uú]mero de cuenta|"
+    r"cvv|tarjeta de cr[eé]dito)\b")
+
+
+def es_sensible(texto: str) -> bool:
+    from .boveda import detectar
+    return bool(_SENSIBLE.search(texto or "")) or any(c == "contrasena" for _, _, c, _ in detectar(texto or ""))
+
+
+def titulo_seguro(tapada: str, sensible: bool) -> str:
+    """Un titulo que no revela nada: las primeras palabras (sin numeros ni marcadores) y nada si es de accesos."""
+    import re as _re
+    primera = next((ln.strip() for ln in (tapada or "").splitlines() if ln.strip()), "")
+    palabras = [w for w in primera.split() if not _re.search(r"\d|‹|@|/", w)][:5]
+    if sensible:
+        return ("Accesos: " + " ".join(palabras[:2])) if palabras and len(palabras[0]) <= 20 else "Nota de accesos"
+    return " ".join(palabras)[:50] or "Nota de Keep"
+
+
+async def reprocesar(estado) -> dict:
+    """Vuelve a revisar TODAS las notas con las reglas de ahora: titulos de la boveda que no revelen nada, lo de
+    accesos fuera de los modelos y de la memoria, y la clasificacion de nuevo."""
+    b, mem = estado.boveda, estado.mem
+    preparar(mem)
+    with mem._lock:
+        mem.db.execute("DELETE FROM keep_notas")
+        borrar = [f[0] for f in mem.db.execute("SELECT id FROM recuerdos WHERE origen='keep'")]
+    for rid in borrar:
+        mem.borrar(rid, motivo="se vuelve a sacar de Keep con reglas nuevas")
+    for x in b.lista():
+        if x["categoria"] == "nota" and str(x["titulo"]).startswith("Nota de Keep"):
+            with contextlib.suppress(Exception):
+                v = b.valor(x["id"]) or ""
+                t = f"Nota de Keep: {titulo_seguro(b.tapar(v), es_sensible(v))}"
+                if t != x["titulo"]:
+                    b.renombrar(x["id"], t)
+    return await importar(estado)
 
 
 def preparar(mem):
@@ -113,12 +157,19 @@ async def importar(estado, maximo: int = 300) -> dict:
                 continue  # ya revisada y clasificada (la misma nota sin cambios)
         tapada, ids = b.tapar_nuevos(texto, "nota de Keep", "keep")
         ESTADO["secretos"] += len(ids)
-        titulo = " ".join(tapada.split())[:60] or "Nota de Keep"
+        sensible = es_sensible(texto)
+        titulo = titulo_seguro(tapada, sensible)
         if not b.tiene(texto):
             b.guardar(texto, f"Nota de Keep: {titulo}", "nota", "keep")
             ESTADO["nuevas"] += 1
         d = {}
-        if len(tapada) >= 15:
+        if sensible:
+            # claves, codigos, frases de recuperacion, cuentas: la nota entera queda solo en la boveda; ningun modelo
+            # la lee (ni el local) y aqui no se guarda su texto
+            d = {"tipo": "acceso", "titulo": titulo, "resumen": "Nota con datos de acceso: está guardada cifrada en "
+                 "la bóveda.", "vigente": True}
+            tapada = ""
+        elif len(tapada) >= 15:
             prompt = PROMPT.format(nota=tapada[:6000], tipos=", ".join(TIPOS))
             salida = ""
             try:
@@ -131,7 +182,7 @@ async def importar(estado, maximo: int = 300) -> dict:
                 d = json.loads(salida[salida.find("{"):salida.rfind("}") + 1] or "{}")
         tipo = str(d.get("tipo") or "otro").strip().lower()
         tipo = tipo if tipo in TIPOS else "otro"
-        if ids and tipo == "otro":
+        if (ids or sensible) and tipo == "otro":
             tipo = "acceso"  # tenia contrasenas, cuentas o numeros: es de accesos
         with mem._lock:
             mem.db.execute("INSERT OR IGNORE INTO keep_notas (huella, tipo, titulo, resumen, texto, vigente, creado) "
@@ -139,7 +190,7 @@ async def importar(estado, maximo: int = 300) -> dict:
                                                      str(d.get("resumen") or "")[:400], tapada[:8000],
                                                      0 if d.get("vigente") is False else 1, time.time()))
         ESTADO["por_tipo"][tipo] = ESTADO["por_tipo"].get(tipo, 0) + 1
-        if d.get("vigente") is False:
+        if d.get("vigente") is False or sensible:
             continue
         for x in (d.get("datos") or [])[:12]:
             if isinstance(x, str) and len(x) >= 12:
