@@ -613,9 +613,7 @@ class Boveda:
             return "A-Number valido"
         if Boveda.forma_ssn(v):
             return "SSN valido"
-        if Boveda.es_ssn(v):
-            return "9 digitos (posible SSN)"
-        if Boveda.es_anumber(v):
+        if Boveda.es_anumber(v) and len(d) in (8, 9):
             return "8-9 digitos sin la A"
         if d and set(d) == {"0"}:
             return "solo ceros"
@@ -706,8 +704,7 @@ class Boveda:
             d = re.sub(r"\D", "", v)
             t = x["titulo"]
             cuadra = not ((re.search(r"(?i)a-?number", t) and f not in ("A-Number valido", "8-9 digitos sin la A"))
-                          or (re.search(r"(?i)ssn|seguro social", t) and f not in ("SSN valido",
-                                                                                    "9 digitos (posible SSN)")))
+                          or (re.search(r"(?i)ssn|seguro social", t) and not (f == "SSN valido" or self.es_ssn(v))))
             out.append({"id": x["id"], "titulo": t, "categoria": x["categoria"], "forma": f, "cuadra": cuadra,
                         "termina_como_tu_ssn": len(d) == 9 and d[-4:] in finales})
         return out
@@ -809,7 +806,8 @@ class Boveda:
         si no viene otro dato detras. Lo de tu memoria pesa mas que el texto leido de un documento. Sin ninguna
         pista: tuyo si sale en tu memoria; si solo sale en documentos, "sin confirmar"."""
         candidatos = [({_sin_acentos(w) for w in pal}, et) for pal, et in familia]
-        candidatos.append(({"mi", "mis", "yo", "usuario"} | set(yo or ()), "tú"))
+        candidatos.append(({"mi", "mis", "yo", "usuario"}, "tú"))
+        yo = {_sin_acentos(w) for w in (yo or ())}
         votos: dict[str, float] = {}
         en_memoria = False
         for k, t in enumerate(textos):
@@ -832,6 +830,11 @@ class Boveda:
                         for h in re.finditer(rf"\b{re.escape(w)}\b", despues):
                             d = 30 + h.start() * 3
                             mejor = min(mejor or (d, et), (d, et))
+                # tu nombre cuenta solo completo (dos de tus nombres juntos): un apellido suelto puede ser de otro
+                tuyos = [(len(antes) - h.end(), w) for w in yo for h in re.finditer(rf"\b{re.escape(w)}\b", antes)]
+                if len({w for _, w in tuyos}) >= 2:
+                    d = min(x for x, _ in tuyos)
+                    mejor = min(mejor or (d, "tú"), (d, "tú"))
                 if mejor:
                     votos[mejor[1]] = votos.get(mejor[1], 0) + (3 if de_memoria else 1) / (1 + mejor[0] / 40)
         if votos:
