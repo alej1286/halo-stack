@@ -6,6 +6,7 @@ import '../main.dart';
 import '../servicios/conexion.dart';
 import 'bitacora_pantalla.dart';
 import 'boveda_pantalla.dart';
+import 'lecciones_pantalla.dart';
 import 'espacio_pantalla.dart';
 import 'mapas_pantalla.dart';
 import 'por_confirmar_pantalla.dart';
@@ -187,60 +188,49 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
             ),
           ),
         ),
-        if (st != null && _buscar.text.isEmpty)
+        if (st != null && _buscar.text.isEmpty) ...[
+          // cuanto hay: una linea limpia arriba
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 8, 0),
-            child: Row(children: [
-              Expanded(
-                child: InkWell(
-                  onTap: () => _abrir(EspacioPantalla(widget.s)),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: Text(
-                      '${st['recuerdos']} recuerdos · ${_ocupa(st)}'
-                      '${st['ms_busqueda'] != null ? ' · busca en ${st['ms_busqueda']} ms' : ''}',
-                      style: Theme.of(context).textTheme.bodySmall,
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+            child: InkWell(
+              onTap: () => _abrir(EspacioPantalla(widget.s)),
+              child: Text(
+                '${st['recuerdos']} recuerdos · ${_ocupa(st)}'
+                '${st['ms_busqueda'] != null ? ' · busca en ${st['ms_busqueda']} ms' : ''}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          ),
+          // herramientas con nombre (antes eran iconos sueltos y apretados)
+          SizedBox(
+            height: 48,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              children: [
+                for (final (icono, nombre, abrir) in <(IconData, String, Widget Function())>[
+                  (Icons.fact_check_outlined, 'Por confirmar', () => PorConfirmarPantalla(widget.s)),
+                  (Icons.lock_outline, 'Bóveda', () => BovedaPantalla(widget.s)),
+                  (Icons.school_outlined, 'Lecciones', () => LeccionesPantalla(widget.s)),
+                  (Icons.hub_outlined, 'Grafo', () => GrafoPantalla(widget.s)),
+                  (Icons.verified_outlined, 'Fiabilidad', () => SaludPantalla(widget.s)),
+                  (Icons.history, 'Registro', () => BitacoraPantalla(widget.s)),
+                  (Icons.scatter_plot_outlined, 'Vectores', () => VectoresPantalla(widget.s)),
+                  (Icons.storage_outlined, 'Espacio', () => EspacioPantalla(widget.s)),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ActionChip(
+                      avatar: Icon(icono, size: 18),
+                      label: Text(nombre),
+                      onPressed: () => _abrir(abrir()),
                     ),
                   ),
-                ),
-              ),
-              IconButton(
-                tooltip: 'Por confirmar: decide tu lo que el sistema no pudo confirmar',
-                icon: const Icon(Icons.fact_check_outlined),
-                onPressed: () => _abrir(PorConfirmarPantalla(widget.s)),
-              ),
-              IconButton(
-                tooltip: 'Fiabilidad: confirmados, auditoria y tus reglas',
-                icon: const Icon(Icons.verified_outlined),
-                onPressed: () => _abrir(SaludPantalla(widget.s)),
-              ),
-              IconButton(
-                tooltip: 'Registro: que se creo, actualizo o borro',
-                icon: const Icon(Icons.history),
-                onPressed: () => _abrir(BitacoraPantalla(widget.s)),
-              ),
-              IconButton(
-                tooltip: 'Bóveda: tus datos confidenciales cifrados (notas de Keep, claves, cuentas)',
-                icon: const Icon(Icons.lock_outline),
-                onPressed: () => _abrir(BovedaPantalla(widget.s)),
-              ),
-              IconButton(
-                tooltip: 'Grafo: quien es quien y como se relaciona',
-                icon: const Icon(Icons.hub_outlined),
-                onPressed: () => _abrir(GrafoPantalla(widget.s)),
-              ),
-              IconButton(
-                tooltip: 'Vectores: que recuerdos se parecen',
-                icon: const Icon(Icons.scatter_plot_outlined),
-                onPressed: () => _abrir(VectoresPantalla(widget.s)),
-              ),
-              IconButton(
-                tooltip: 'Espacio, exportar e importar',
-                icon: const Icon(Icons.storage_outlined),
-                onPressed: () => _abrir(EspacioPantalla(widget.s)),
-              ),
-            ]),
+              ],
+            ),
           ),
+          const Divider(height: 1),
+        ],
         if (_cargando) const LinearProgressIndicator(),
         if (_error != null) Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
         Expanded(
@@ -274,6 +264,7 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
                   ),
                   onDismissed: (_) => _borrar(it),
                   child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                     leading: Icon(diario ? Icons.calendar_today : Icons.lightbulb_outline, size: 20),
                     title: Text(it['texto'] as String),
                     subtitle: Text([

@@ -416,3 +416,38 @@ def test_revision_automatica_diaria(entorno):
     res2 = [{"id": "acis", "etiqueta": "Corte", "texto": "Next hearing date: January 5, 2027\nJudge X"}]
     assert c.post("/consultas/automatica", json={"resultados": res2, "problemas": []}, headers=h).json()["cambios"] == 1
     assert c.get("/consultas/pendiente", headers=h).json()["recetas"] == []  # ya se hizo hoy
+
+
+def test_aprende_de_sus_errores(entorno):
+    import time as _t
+    from test_cerebro import PEDIDOS
+    cfg, est, c, _ = entorno
+    h = _h(cfg)
+    a = est.asistente
+    est.mem.guardar_intercambio("como va mi parole?", "Tu I-131 sigue en revision.", "telefono", "claude")
+
+    async def nube(prompt, max_tokens=500, espera=90):
+        assert "Tu I-131 sigue en revision" in prompt and "no es la I-131" in prompt
+        return '{"problema": "Mezclo el parole con la I-131", "regla": "No asocies un tramite con un formulario si la fuente no lo dice."}'
+    a._completar_nube = nube
+    tok = cfg["servidor"]["token"]
+    with c.websocket_connect(f"/ws?token={tok}") as ws:
+        ws.receive_text()
+        ws.send_text(json.dumps({"t": "pregunta", "id": "1", "texto": "eso no es la I-131, el parole es otra cosa"}))
+        recibir_hasta_fin(ws)
+    for _ in range(50):
+        if est.lecciones.lista():
+            break
+        c.get("/lecciones", headers=h)
+        _t.sleep(0.1)
+    lec = c.get("/lecciones", headers=h).json()["lecciones"]
+    assert len(lec) == 1 and "formulario" in lec[0]["regla"]
+    assert est.lecciones.agregar("No asocies un tramite con un formulario si la fuente no lo dice!") is None  # igual
+    with c.websocket_connect(f"/ws?token={tok}") as ws:
+        ws.receive_text()
+        ws.send_text(json.dumps({"t": "pregunta", "id": "2", "texto": "que tramites tengo?"}))
+        recibir_hasta_fin(ws)
+    assert any("Lecciones de errores anteriores" in json.dumps(p, ensure_ascii=False) for p in PEDIDOS[-3:])
+    rid = c.post("/lecciones", json={"regla": "Contesta primero lo que te pregunto y despues lo demas."},
+                 headers=h).json()["id"]
+    assert c.delete(f"/lecciones/{rid}", headers=h).json()["ok"]

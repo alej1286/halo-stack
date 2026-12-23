@@ -101,11 +101,20 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   /// Hay voz sonando o por llegar.
   bool get _hablandoAhora => _rep.hablando || widget.s.voz.hablando;
 
+  /// La voz de la PC llega DESPUES del texto (se genera aparte): hasta su "audio_fin" no se vuelve a escuchar.
+  /// Antes, si la voz tardaba mas de 4 s, se daba por perdida y Halo se quedaba escuchando sin leer la respuesta.
+  bool _vozPorLlegar = false;
+  DateTime? _finEn;
+
+  bool get _esperandoVoz =>
+      _vozPorLlegar && (_finEn == null || DateTime.now().difference(_finEn!) < const Duration(seconds: 75));
+
   void _audio(Evento ev) {
     if (ev.tipo == 'audio') {
       final pcm = base64Decode(ev.datos['pcm'] as String);
       _rep.agregar(_turnoRep, ev.datos['n'] as int, pcm, (ev.datos['tasa'] as num?)?.toInt() ?? 24000);
     } else if (ev.tipo == 'audio_fin') {
+      _vozPorLlegar = false;
       _rep.terminar(_turnoRep, (ev.datos['n'] as num?)?.toInt() ?? 0);
     }
   }
@@ -371,6 +380,8 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   /// Lo que contesta Halo (a tu voz o a un resultado de consulta): texto en pantalla, voz y lo que sigue.
   void _escuchar(String id, Stream<Evento> eventos, bool conVoz) {
     final voz = widget.s.voz;
+    _vozPorLlegar = conVoz;
+    _finEn = null;
     unawaited(_sub?.cancel());
     _sub = eventos.listen((ev) {
       if (id != _idActual) return;
@@ -407,6 +418,8 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
         case 'fin':
           if (!conVoz) voz.terminarFrases();
           _respuestaTerminada = true;
+          _finEn = DateTime.now();
+          if (ev.texto.isEmpty) _vozPorLlegar = false;
           _turnoHalo = null;
           final asis = ev.datos['asistida'];
           if (asis is List && asis.isNotEmpty) {
@@ -421,6 +434,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
           }
           break;
         case 'error':
+          _vozPorLlegar = false;
           _diag('respuesta_error', {'error': ev.texto});
           _respuestaTerminada = true;
           _turnoHalo = null;
@@ -477,6 +491,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   }
 
   void _cancelarRespuesta() {
+    _vozPorLlegar = false;
     final id = _idActual;
     if (id != null) _c.cancelar(id);
     _idActual = null;
@@ -517,7 +532,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
         break;
       case _Fase.hablando:
         // margen para que el motor de voz alcance a empezar antes de volver a escuchar
-        if (!_hablandoAhora && _respuestaTerminada &&
+        if (!_hablandoAhora && _respuestaTerminada && !_esperandoVoz &&
             DateTime.now().difference(_hablandoDesde) > const Duration(milliseconds: 700)) {
           _sinSonarDesde = null;
           _volverAEscuchar();
@@ -525,7 +540,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
         }
         // seguro: si ya termino la respuesta, nada suena ni queda audio por sonar por 4 s
         // (se perdio el aviso de fin), a escuchar. Nunca corta una voz que esta llegando.
-        if (_respuestaTerminada && !_sonando && !_rep.tienePendientes) {
+        if (_respuestaTerminada && !_sonando && !_rep.tienePendientes && !_esperandoVoz) {
           _sinSonarDesde ??= DateTime.now();
           if (DateTime.now().difference(_sinSonarDesde!) > const Duration(seconds: 4)) {
             _diag('fin_perdido');
@@ -620,25 +635,37 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     await widget.s.voz.callar();
     await _rep.parar();
     final desde = _inicio.millisecondsSinceEpoch / 1000.0;
-    if (!_turnos.any((t) => t.usuario && t.texto != '…')) {
-      _set(() => _fase = _Fase.terminada);
+    final hablamos = _turnos.any((t) => t.usuario && t.texto != '…');
+    if (desdeDispose) {
+      if (hablamos) unawaited(_guardarLlamada(widget.s, desde, null));
       return;
     }
-    _set(() => _fase = _Fase.guardando);
+    // al colgar se vuelve directo al chat; lo hablado se guarda por detras (sin boton "Listo")
+    final mensajero = ScaffoldMessenger.maybeOf(context);
+    if (hablamos) unawaited(_guardarLlamada(widget.s, desde, mensajero));
+    // primero se redibuja (ya no esta activa, asi la pantalla se deja cerrar) y luego se vuelve al chat
+    _set(() => _fase = _Fase.terminada);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.of(context).maybePop();
+    });
+  }
+
+  /// Guarda lo hablado en la llamada (resumen y recuerdos) sin detener al usuario; avisa con una linea al terminar.
+  static Future<void> _guardarLlamada(Servicios s, double desde, ScaffoldMessengerState? mensajero) async {
     try {
-      final r = await _c.post('/llamada/fin', {'desde': desde, 'hasta': DateTime.now().millisecondsSinceEpoch / 1000.0},
+      final r = await s.conexion.post(
+          '/llamada/fin', {'desde': desde, 'hasta': DateTime.now().millisecondsSinceEpoch / 1000.0},
           espera: const Duration(seconds: 90));
-      _set(() {
-        _resultado = Map<String, dynamic>.from(r as Map);
-        _fase = _Fase.terminada;
-      });
-    } catch (e) {
-      await widget.s.ajustes.agregarLlamadaPendiente(desde);
-      _set(() {
-        _errorGuardar = 'La conversacion quedo guardada en tu PC. Los recuerdos se sacan solos '
-            'en cuanto la app vuelva a conectar.';
-        _fase = _Fase.terminada;
-      });
+      final hechos = ((r is Map ? r['hechos'] : null) as List?) ?? const [];
+      mensajero?.showSnackBar(SnackBar(
+          content: Text(hechos.isEmpty
+              ? 'Guardé la llamada.'
+              : 'Guardé la llamada y aprendí ${hechos.length} ${hechos.length == 1 ? 'dato' : 'datos'}.')));
+    } catch (_) {
+      await s.ajustes.agregarLlamadaPendiente(desde);
+      mensajero?.showSnackBar(const SnackBar(
+          content: Text('La llamada quedó guardada en tu PC; los recuerdos se sacan en cuanto la app vuelva a '
+              'conectar.')));
     }
   }
 

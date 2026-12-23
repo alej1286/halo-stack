@@ -993,9 +993,9 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     final h = widget.s.halo;
     final conectado = _c.estado == EstadoConexion.conectado;
     final titulo = Theme.of(context).textTheme.titleMedium;
-    return ListView(padding: const EdgeInsets.all(12), children: [
+    return ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 24), children: [
       if (kIsWeb) ...[
-        Text('Version web', style: titulo),
+        _seccion(Icons.system_update_alt, 'Versión de la web', [
         Card(
           child: ListTile(
             leading: const Icon(Icons.system_update_alt),
@@ -1006,9 +1006,10 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
           ),
         ),
         const SizedBox(height: 12),
+        ]),
       ],
       if (!kIsWeb) ...[
-        Text('Version de la app', style: titulo),
+        _seccion(Icons.system_update_alt, 'Versión de la app', [
         Card(
           child: Column(children: [
             ListTile(
@@ -1040,8 +1041,9 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
           ]),
         ),
         const SizedBox(height: 12),
+        ]),
       ],
-      Text('Tu PC', style: titulo),
+      _seccion(Icons.computer, 'Tu PC', [
       Card(
         child: Column(children: [
           ListTile(
@@ -1069,8 +1071,9 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         ]),
       ),
       const SizedBox(height: 12),
+      ]),
       if (!kIsWeb) ...[
-      Text('Lentes Halo', style: titulo),
+      _seccion(Icons.visibility_outlined, 'Lentes Halo', [
       Card(
         child: Column(children: [
           ListTile(
@@ -1160,8 +1163,9 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         ]),
       ),
       const SizedBox(height: 12),
+      ]),
       ],
-      Text('Modelos', style: titulo),
+      _seccion(Icons.psychology_outlined, 'Modelos', [
       if (!conectado) const Card(child: ListTile(title: Text('Conecta con tu PC para configurar los modelos'))),
       if (conectado) _tarjetaCuota(),
       if (conectado) _tarjetaUsoModelos(),
@@ -1293,8 +1297,9 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
           ]),
         ),
       const SizedBox(height: 12),
+      ]),
       if (conectado) ...[
-        Text('Navegador de Halo', style: titulo),
+        _seccion(Icons.public, 'Navegador de Halo', [
         Card(
           child: Column(children: [
             ListTile(
@@ -1368,23 +1373,27 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
           ]),
         ),
         const SizedBox(height: 12),
+        ]),
       ],
       if (conectado) ...[
-        Text('Cuentas de Google', style: titulo),
+        _seccion(Icons.account_circle_outlined, 'Cuentas de Google', [
         GoogleTarjeta(_c),
         const SizedBox(height: 12),
+        ]),
       ],
       if (!kIsWeb) ...[
-        Text('Celular (mensajes, llamadas, Waze)', style: titulo),
+        _seccion(Icons.phone_android, 'Celular (mensajes, llamadas, Waze)', [
         CelularTarjeta(widget.s),
         const SizedBox(height: 12),
+        ]),
       ],
       if (conectado) ...[
-        Text('Reloj (Galaxy Watch)', style: titulo),
+        _seccion(Icons.watch_outlined, 'Reloj (Galaxy Watch)', [
         RelojTarjeta(widget.s),
         const SizedBox(height: 12),
+        ]),
       ],
-      Text('Voz', style: titulo),
+      _seccion(Icons.record_voice_over_outlined, 'Voz', [
       Card(
         child: Column(children: [
           SwitchListTile(
@@ -1423,8 +1432,9 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         ]),
       ),
       const SizedBox(height: 12),
+      ]),
       if (conectado)
-        Card(
+        _seccion(Icons.build_outlined, 'Mantenimiento', [Card(
           child: ListTile(
             leading: const Icon(Icons.cleaning_services_outlined),
             title: const Text('Optimizar memoria ahora'),
@@ -1439,9 +1449,25 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
               }
             },
           ),
-        ),
+        )]),
     ]);
   }
+
+  /// Una seccion plegable: los ajustes ya no son una lista larga y apretada; se abre solo lo que se usa.
+  Widget _seccion(IconData icono, String titulo, List<Widget> hijos) => Card(
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        clipBehavior: Clip.antiAlias,
+        child: ExpansionTile(
+          key: PageStorageKey('ajustes-$titulo'),
+          leading: Icon(icono),
+          title: Text(titulo, style: Theme.of(context).textTheme.titleMedium),
+          shape: const Border(),
+          collapsedShape: const Border(),
+          childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+          children: hijos,
+        ),
+      );
 }
 
 class _Escaner extends StatefulWidget {

@@ -22,7 +22,14 @@ MONTHS = ["january", "february", "march", "april", "may", "june", "july", "augus
 # donde Halo saca los datos
 NO_SON_NOMBRES = {"dr", "dra", "sr", "sra", "srta", "lic", "ing", "estados", "unidos", "usuario", "halo", "gmail",
                   "whatsapp", "discord", "drive", "google", "calendar", "calendario", "correo", "chat", "internet",
-                  "lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo", "usted", "tu"} | set(MESES)
+                  "lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo", "usted", "tu",
+                  # palabras de instituciones que el modelo traduce del ingles (Secretary of Homeland Security ->
+                  # Secretario de Seguridad Nacional): no son nombres inventados
+                  "secretario", "secretaria", "seguridad", "nacional", "departamento", "tribunal", "corte", "oficina",
+                  "distrito", "federal", "apelaciones", "inmigracion", "servicio", "servicios", "ciudadania", "junta",
+                  "juez", "jueza", "gobierno", "administracion", "presidente", "congreso", "senado", "camara",
+                  "sur", "norte", "este", "oeste", "estado", "fiscal", "fiscalia", "ministerio", "aduanas",
+                  "proteccion", "fronteriza", "control", "centro", "registro", "sistema", "caso", "demanda"} | set(MESES)
 
 
 def plano(t: str) -> str:
