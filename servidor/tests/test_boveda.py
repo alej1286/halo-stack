@@ -369,6 +369,7 @@ def test_consulta_oficial_corte_y_uscis(entorno):
     assert h.asistida == ["acis", "uscis"] and "siguiente mensaje" in r
     asyncio.run(est.mem.agregar("El I-485 del usuario tiene el recibo MSC1234567890 y la FOIA NRC1234567890",
                                 origen="usuario"))
+    asyncio.run(est.mem.agregar("El Notice to Appear del usuario tiene el numero DRS1234567890", origen="usuario"))
     d = c.post("/consultas/uscis/datos", json={}, headers=hh).json()
     assert [p["valores"]["recibo"] for p in d["pasos"]] == ["MSC1234567890"]  # la FOIA no sale en Case Status
     assert "I-485" in d["pasos"][0]["etiqueta"]

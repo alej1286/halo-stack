@@ -103,7 +103,9 @@ return 'sin boton';""",
     },
 }
 
-RECIBO = re.compile(r"\b(?!NRC)[A-Z]{3}\d{10}\b")  # NRC = FOIA, no sale en Case Status
+# recibos de USCIS: centros de servicio (EAC, WAC, LIN, SRC, NBC, MSC, IOE, YSC, TSC, VSC, CSC) y oficinas de
+# asilo (Z..). Fuera quedan FOIA (NRC) y numeros de otras agencias (por ejemplo los del Notice to Appear)
+RECIBO = re.compile(r"\b(?:EAC|WAC|LIN|SRC|NBC|MSC|IOE|YSC|TSC|VSC|CSC|Z[A-Z]{2})\d{10}\b")
 
 
 def recibos(mem, cfg) -> list[dict]:
