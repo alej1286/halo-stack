@@ -8,6 +8,7 @@ import 'bitacora_pantalla.dart';
 import 'boveda_pantalla.dart';
 import 'lecciones_pantalla.dart';
 import 'espacio_pantalla.dart';
+import 'fichas_pantalla.dart';
 import 'mapas_pantalla.dart';
 import 'por_confirmar_pantalla.dart';
 import 'salud_pantalla.dart';
@@ -211,6 +212,7 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
                 for (final (icono, nombre, abrir) in <(IconData, String, Widget Function())>[
                   (Icons.fact_check_outlined, 'Por confirmar', () => PorConfirmarPantalla(widget.s)),
                   (Icons.lock_outline, 'Bóveda', () => BovedaPantalla(widget.s)),
+                  (Icons.contact_page_outlined, 'Fichas', () => FichasPantalla(widget.s)),
                   (Icons.school_outlined, 'Lecciones', () => LeccionesPantalla(widget.s)),
                   (Icons.hub_outlined, 'Grafo', () => GrafoPantalla(widget.s)),
                   (Icons.verified_outlined, 'Fiabilidad', () => SaludPantalla(widget.s)),

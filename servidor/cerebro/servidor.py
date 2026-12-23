@@ -104,6 +104,9 @@ class Estado:
         self.herramientas.importar_keep = self._importar_keep
         from .lecciones import Lecciones
         self.lecciones = self.asistente.lecciones = Lecciones(self.mem)  # aprende de sus errores
+        from .fichas import Fichas  # completa solo, con fuente comprobable, los datos que faltan de tus contactos
+        self.fichas = self.asistente.fichas = self.herramientas.fichas = Fichas(
+            self.mem, self.herramientas, cfg, lambda p: self.asistente._completar_nube(p, 2000, 150))
         self.whatsapp.dia.verificar = self.proactivo.verificar_grupos  # datos de tus grupos: comprobados en internet
         self.finanzas = Finanzas(cfg)  # tus bancos por Plaid (solo lectura; llaves y accesos solo en esta PC)
         self.herramientas.finanzas = self.finanzas
@@ -317,15 +320,26 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
 
             async def _proteger_viejos():
                 await asyncio.sleep(60)
+                with contextlib.suppress(Exception):
+                    n = await estado.mem.restaurar_lo_del_usuario()
+                    if n:
+                        log.info("[memoria] %d datos tuyos vueltos a como los dejaste", n)
                 if estado.boveda is not None:
                     try:
                         await estado.boveda.proteger_existentes()
+                        a_num = (cfg.datos.get("consultas") or {}).get("a_number_id")
+                        await estado.boveda.unir_repetidos({int(a_num)} if a_num else set())
                     except Exception as e:
                         log.warning("[boveda] no pude proteger lo viejo: %s", e.__class__.__name__)
+                try:
+                    log.info("[grafo] orden: %s", await asyncio.to_thread(estado.mem.grafo.depurar))
+                except Exception as e:
+                    log.warning("[grafo] no pude ordenar: %s", e)
 
             tareas = [asyncio.create_task(calentar()),
                       asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente)),
                       asyncio.create_task(estado.proactivo.programar()),
+                      asyncio.create_task(estado.fichas.programar(estado.proactivo.avisar)),
                       asyncio.create_task(version_app.programar(cfg, estado.avisar)),
                       asyncio.create_task(Guardian(cfg).programar()),  # si Ollama se cae, lo levanta
                       asyncio.create_task(estado.asistente.programar_archivero()),
@@ -1416,6 +1430,39 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         return estado.herramientas.esquemas()
 
     # ------------------------------------------------------------------ consulta asistida (en el celular)
+    # ------------------------------------------------------------------ fichas (datos que faltan de tus contactos)
+    @app.get("/fichas")
+    async def fichas_ver():
+        return {"fichas": estado.fichas.lista(), "auto": estado.fichas.auto}
+
+    @app.put("/fichas/ajustes")
+    async def fichas_ajustes(datos: dict = Body(...)):
+        if "auto" in datos:
+            estado.fichas.poner_auto(bool(datos["auto"]))
+        await estado.avisar("fichas")
+        return {"auto": estado.fichas.auto}
+
+    @app.post("/fichas/completar")
+    async def fichas_completar(datos: dict = Body(default={})):
+        reps = await estado.fichas.completar(str(datos.get("nombre") or ""), maximo=3)
+        await estado.avisar("fichas")
+        return {"resultados": reps}
+
+    @app.post("/fichas/{id_}")
+    async def fichas_decidir(id_: int, datos: dict = Body(...)):
+        decision = str(datos.get("decision") or "")
+        if decision == "contacto":
+            try:
+                texto = await estado.fichas.al_contacto(id_)
+            except Exception as e:
+                raise HTTPException(400, str(e)[:300]) from e
+            await estado.avisar("fichas")
+            return {"ok": texto.startswith("Listo"), "texto": texto}
+        if not estado.fichas.decidir(id_, decision):
+            raise HTTPException(404, "no existe")
+        await estado.avisar("fichas")
+        return {"ok": True}
+
     # ------------------------------------------------------------------ lecciones (aprende de sus errores)
     @app.get("/lecciones")
     async def lecciones_ver():
@@ -1577,6 +1624,41 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         js = "(async () => {" + r["llenar"].replace("VALORES", _json.dumps(valores)) + "})()"
         texto = await estado.navegador.probar_receta(r["url"], js)
         return {"texto": _boveda().tapar(texto)}
+
+    @app.post("/interno/memoria/corregir")
+    async def interno_memoria_corregir(request: Request, datos: dict = Body(...)):
+        """Correcciones revisadas contra la evidencia (documentos, contactos, lo que dijo el usuario). Solo desde
+        esta PC. Cada una se aplica solo si el recuerdo sigue diciendo lo que se reviso (si_empieza)."""
+        _solo_esta_pc(request)
+        hecho = []
+        for op in datos.get("cambios") or []:
+            try:
+                rid, empieza = int(op["id"]), str(op.get("si_empieza") or "")
+            except (KeyError, TypeError, ValueError):
+                continue
+            with estado.mem._lock:
+                f = estado.mem.db.execute("SELECT texto, origen, confianza FROM recuerdos WHERE id=?",
+                                          (rid,)).fetchone()
+            if not f or not f["texto"].startswith(empieza):
+                hecho.append({"id": rid, "ok": False, "por": "ya no dice eso"})
+                continue
+            motivo = "revisado con evidencia: " + str(op.get("motivo") or "")[:200]
+            if op.get("borrar"):
+                ok = estado.mem.borrar(rid, motivo=motivo)
+            elif op.get("texto"):
+                ok = await estado.mem.editar(rid, str(op["texto"]), str(op.get("origen") or f["origen"] or "auto"),
+                                             motivo, op.get("confianza") or f["confianza"])
+            elif op.get("confianza") in ("confirmado", "por_confirmar"):
+                with estado.mem._lock:
+                    ok = estado.mem.db.execute("UPDATE recuerdos SET confianza=? WHERE id=?",
+                                               (op["confianza"], rid)).rowcount > 0
+                estado.mem._motivo(rid, "actualizado", motivo)
+            else:
+                ok = False
+            hecho.append({"id": rid, "ok": bool(ok)})
+        grafo = await asyncio.to_thread(estado.mem.grafo.depurar)
+        estado.asistente.despertar()
+        return {"cambios": hecho, "grafo": grafo}
 
     @app.post("/interno/herramienta")
     async def interno_herramienta(request: Request, datos: dict = Body(...)):

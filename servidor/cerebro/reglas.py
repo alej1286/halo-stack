@@ -41,12 +41,27 @@ def sin_etiqueta(texto: str) -> str:
     return t
 
 
+# "(por_confirmar)" escrito dentro del dato: la duda es una marca del dato, no parte del texto
+DUDA_EN_TEXTO = re.compile(r"\s*\((?:por[ _]confirmar|sin confirmar)\)", re.I)
+# lo que es una deduccion y no un hecho ("sugiere que", "probablemente")
+DEDUCCION = re.compile(r"\b(sugiere|sugieren|lo que sugiere|probablemente|al parecer|parece que|posiblemente|"
+                       r"se deduce|sin confirmar)\b")
+# un dato que no dice de quien habla ("Su numero es...", "Es el barbero...", "La persona mencionada..."): suelto en la
+# memoria no se sabe de quien es, y el grafo lo termina pegando a quien no es
+SIN_SUJETO = re.compile(r"^(su|sus|es|son|era|eran|fue|tiene|tienen|ella|la persona mencionada|el mencionado|"
+                        r"la mencionada|esta persona|dicha persona)\b")
+
+
 def revisar(texto: str, origen: str) -> tuple[str | None, str, str]:
     """Devuelve (texto a guardar o None, confianza, motivo si se rechazo o se marco)."""
     t = sin_etiqueta(" ".join((texto or "").split()))
+    dudoso = bool(DUDA_EN_TEXTO.search(t))
+    t = DUDA_EN_TEXTO.sub("", t).strip()
     p = _plano(t)
     if len(t) < 12:
         return None, "", "regla: dato vacio o demasiado corto"
+    if origen != "usuario" and SIN_SUJETO.match(p):
+        return None, "", "regla: el dato no dice de quien habla (tiene que nombrar a la persona o la cosa)"
     if SECRETO.search(t):
         return None, "", "regla: nunca se guardan claves, tokens ni contrasenas"
     if TARJETA.search(t) or SSN.search(t):
@@ -58,6 +73,8 @@ def revisar(texto: str, origen: str) -> tuple[str | None, str, str]:
         return t, POR_CONFIRMAR, "viene de un grupo: queda por confirmar"
     if origen in ("investigacion", "habitos"):
         return t, POR_CONFIRMAR, "lo dedujo el sistema: queda por confirmar"
+    if dudoso or (origen != "usuario" and DEDUCCION.search(p)):
+        return t, POR_CONFIRMAR, "es una deduccion o estaba marcado como dudoso: queda por confirmar"
     return t, CONFIRMADO, ""
 
 

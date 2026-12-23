@@ -116,6 +116,112 @@ _REL_FAMILIA = {"hijo_de", "hija_de", "padre_de", "madre_de", "esposa_de", "espo
 _PREFIJOS = ("grupo de whatsapp ", "grupo de discord ", "grupo ", "el ", "la ", "los ", "las ")
 
 
+# ---------------------------------------------------------------- que es una entidad y que relacion tiene sentido
+# Una fecha, un monto, un telefono o un numero de caso suelto no es una cosa ni una persona: es un dato DE algo.
+# Si se vuelve nodo, el modelo lo cuelga de cualquiera ("Tu tiene_mascota +1 786-..."). El dato sigue en el recuerdo.
+_MARCA_B = re.compile(r"‹B\d+›|\bB\d{1,3}(?:-\d+)?\b")
+_FECHA_SOLA = re.compile(r"^\s*(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}-\d{2}-\d{2}|(?:19|20)\d{2}|\d{1,2} de [a-záéíóú]+"
+                         r"(?: de \d{4})?|[a-záéíóú]+ de (?:19|20)\d{2})\s*$", re.I)
+_MONTO_SOLO = re.compile(r"^\s*(?:US)?\$\s?[\d.,]+(?:\s*d[oó]lares)?\s*$|^\s*[\d.,]+\s*d[oó]lares\s*$", re.I)
+_TELEFONO_SOLO = re.compile(r"^\s*(?:tel(?:efono|éfono)?:?\s*)?\+?[\d\s().‑-]{7,}\s*$", re.I)
+_ID_SUELTO = re.compile(r"(?<![\w])(?=[A-Za-z0-9-]*\d)(?:[A-Za-z]{0,4}-?\d{5,}[A-Za-z0-9]*|[A-Za-z0-9]*\d[A-Za-z0-9]*[A-Za-z]"
+                        r"[A-Za-z0-9]*\d[A-Za-z0-9]{3,}|\d{3}-\d{3}-\d{3,4})(?![\w])")
+_FECHA_EN = re.compile(r"\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}")
+_SOLO_ETIQUETA = {"numero", "num", "no", "de", "del", "la", "el", "id", "cliente", "cuenta", "a", "file", "number",
+                  "expediente", "ucn", "fin", "recibo", "caso", "card", "shots", "sujeto", "evento", "tel",
+                  "telefono", "validacion", "control"}
+_GENERICAS = {"nombre", "hijos", "hijo", "hija", "esposa", "esposo", "direccion", "correo", "cita", "corte", "pdf",
+              "telefono", "documento", "formulario", "fecha", "dinero", "persona", "cosa", "dato", "datos"}
+
+
+def no_es_entidad(nombre: str) -> bool:
+    """True si el nombre es solo una fecha, un monto, un telefono, un numero de caso o una palabra generica."""
+    n = _MARCA_B.sub(" ", str(nombre or "")).strip()
+    if not n or _FECHA_SOLA.match(n) or _MONTO_SOLO.match(n) or _TELEFONO_SOLO.match(n):
+        return True
+    resto = _FECHA_EN.sub(" ", _ID_SUELTO.sub(" ", n))
+    toks = normalizar(resto).split()
+    if not toks or all(t in _SOLO_ETIQUETA or t.isdigit() for t in toks):
+        return True
+    return len(toks) == 1 and toks[0] in _GENERICAS and n == n.lower()
+
+
+# relaciones que tienen significado propio: entre que tipos pueden ir y que palabra tiene que decir el recuerdo para
+# que sea verdad (si el recuerdo no habla de trabajo, "trabaja_en" es invento del modelo)
+_REGLAS_REL = [
+    (("tiene_mascota",), {"persona"}, {"mascota"}, r"mascota|perr|gat[oa]|\bpet"),
+    (("esposa_de", "esposo_de", "casado_con", "casada_con", "pareja_de", "fue_esposa_de", "fue_esposo_de"),
+     {"persona"}, {"persona"}, r"espos|casad|se cas|casaron|matrimoni|marido|c[oó]nyuge|pareja|spouse|wife|husband"),
+    (("hijo_de", "hija_de", "padre_de", "madre_de"), {"persona"}, {"persona"},
+     r"hij|padre|madre|mam[aá]|pap[aá]|naci|mother|father|son\b|daughter"),
+    (("hermano_de", "hermana_de"), {"persona"}, {"persona"}, r"herman|sister|brother"),
+    (("doctor_de", "doctora_de", "pediatra_de", "medico_de", "medica_de", "medica_de_cabecera", "especialista_de",
+      "dermatologa_de", "urologo_de"), {"persona"}, {"persona"},
+     r"m[eé]dic|doctor|pediatra|especialista|cabecera|dermat|ur[oó]log|cirujan|surgeon"),
+    (("jefe_de", "jefa_de"), {"persona"}, {"persona"}, r"jef[ea]|dirig|boss"),
+    (("trabaja_en", "trabajo_en", "trabaja_para", "trabajo_para"), {"persona"}, {"organizacion", "lugar"},
+     r"trabaj|emplead|emple[oó]|empleo|labor|jef[ea]|desarrollador|t[eé]cnico|work|reclutador|oficial|abogad|"
+     r"paralegal|due[nñ]|atiende|pediatra|m[eé]dic|doctor|enfermer|maestr|profesor|gerente|cajer|chofer|estilista"),
+    (("vive_en", "vivio_en", "residencia_en", "reside_en"), {"persona", "organizacion"}, {"lugar"},
+     r"viv[ieo]|domicilio|direcci|resid|mud[oóa]|address"),
+    (("nacio_en",), {"persona"}, {"lugar"}, r"naci|born|nacimiento"),
+    (("estudia_en", "estudio_en", "estudiante_de"), {"persona"}, {"organizacion", "lugar"},
+     r"estudi|escuela|colegio|universidad|college|daycare|credencial|curs"),
+]
+
+
+def _regla_de(tipo: str):
+    for nombres, de, a, palabra in _REGLAS_REL:
+        if any(tipo == x or tipo.startswith(x + "_") for x in nombres):
+            return de, a, palabra
+    return None
+
+
+_COSA = re.compile(r"\d|formulario|declaraci|aviso|tarjeta|carta|certificad|documento|solicitud|cuenta|pr[eé]stamo|"
+                   r"contrato|recibo|licencia|pasaporte|permiso|orden|examen|informe|historial|\bead\b|\bi-\d", re.I)
+
+
+def relacion_valida(tipo: str, tipo_a: str, tipo_b: str, texto: str, nombre_a: str = "", nombre_b: str = "") -> bool:
+    """La relacion encaja con lo que son las dos entidades y el recuerdo la dice."""
+    regla = _regla_de(tipo)
+    if not regla:
+        return True
+    # sin tipo pero con nombre de papel o tramite ("I-765", "Declaracion personal"): es una cosa, no una persona
+    if tipo_a == "otro" and nombre_a and _COSA.search(nombre_a) and not clave_direccion(nombre_a):
+        tipo_a = "objeto"
+    if tipo_b == "otro" and nombre_b and clave_direccion(nombre_b):
+        tipo_b = "lugar"
+    elif tipo_b == "otro" and nombre_b and _COSA.search(nombre_b):
+        tipo_b = "objeto"
+    de, a, palabra = regla
+    if (tipo_a not in de and tipo_a != "otro") or (tipo_b not in a and tipo_b != "otro"):
+        return False
+    if (tipo_b == "otro" and a == {"mascota"}) or (tipo_a == "otro" and de == {"persona"} and tipo_b == "otro"):
+        return False
+    return re.search(palabra, normalizar(texto) + " " + (texto or "").lower()) is not None
+
+
+_CALLE = {"street": "st", "st": "st", "avenue": "ave", "ave": "ave", "av": "ave", "terrace": "ter", "terr": "ter",
+          "ter": "ter", "court": "ct", "ct": "ct", "drive": "dr", "dr": "dr", "boulevard": "blvd", "blvd": "blvd",
+          "road": "rd", "rd": "rd", "place": "pl", "pl": "pl", "lane": "ln", "ln": "ln", "ocho": "8"}
+
+
+def clave_direccion(nombre: str) -> str | None:
+    """'7720 SW 161st Ave, Miami, FL 33193' y '7720 SW 161 Ave' son la misma direccion: numero + calle."""
+    m = re.match(r"^\s*(\d{1,6})\s+(.+)$", nombre or "")
+    if not m:
+        return None
+    calle = re.split(r",|\b(?:apt|apto|unit|ste|suite|local)\b|#", m.group(2), maxsplit=1, flags=re.I)[0]
+    toks = []
+    for t in normalizar(calle).split():
+        t = re.sub(r"^(\d+)(st|nd|rd|th)$", r"\1", t)
+        toks.append(_CALLE.get(t, t))
+    # tiene que ser una calle de verdad ("3 hermanos" no es una direccion)
+    if not toks or not (set(toks) & (set(_CALLE.values()) | {"sw", "nw", "ne", "se", "way", "hwy", "broadway"})):
+        return None
+    return m.group(1) + " " + " ".join(toks)
+
+
 def normalizar(texto: str) -> str:
     t = unicodedata.normalize("NFKD", texto.lower().strip())
     t = "".join(c for c in t if not unicodedata.combining(c))
@@ -300,13 +406,24 @@ class Conocimiento:
         return ("?", cands + ([] if fuerte else ["otra"]))
 
     # ------------------------------------------------------------ escribir
+    def _nombre_limpio(self, nombre: str) -> str:
+        """Sin valores de la boveda: un nombre de nodo nunca lleva un numero secreto (ni su marcador)."""
+        nombre = " ".join(str(nombre).split())
+        if (b := getattr(self.mem, "boveda", None)) is not None:
+            with __import__("contextlib").suppress(Exception):
+                nombre = b.tapar(nombre)
+        nombre = re.sub(r"\s*‹B\d+›(?:-\d+)?", "", nombre)
+        return re.sub(r"\s+([,)])", r"\1", re.sub(r"\(\s*\)", "", nombre)).strip(" ,;:-")
+
     def _entidad(self, nombre: str, tipo: str, ahora: float) -> int | None:
-        nombre = " ".join(str(nombre).split())[:80]
+        nombre = self._nombre_limpio(nombre)[:80]
         clave = normalizar(nombre)
         if not clave:
             return None
         if clave in ("usuario", "el usuario", "yo", "tu"):
             clave = USUARIO
+        elif no_es_entidad(nombre):
+            return None  # una fecha, un monto, un telefono o un numero suelto: queda en el recuerdo, no es un nodo
         tipo = normalizar(str(tipo)).replace(" ", "_")
         tipo = tipo if tipo in TIPOS else ("organizacion" if tipo.startswith("organiz") else "otro")
         db = self.mem.db
@@ -390,9 +507,12 @@ class Conocimiento:
                     if not isinstance(r, (list, tuple)) or len(r) < 3 or not all(r[:3]):
                         continue
                     a, b = ent(str(r[0])), ent(str(r[2]))
+                    tipo_r = _tipo_relacion(str(r[1]))
+                    if a and b and a != b and not self._relacion_valida(tipo_r, a, b, texto):
+                        continue  # no encaja (Tu tiene_mascota <un telefono>) o el recuerdo no la dice
                     if a and b and a != b:
                         db.execute("INSERT OR IGNORE INTO relaciones (origen, tipo, destino, recuerdo, creado) "
-                                   "VALUES (?,?,?,?,?)", (a, _tipo_relacion(str(r[1])), b, recuerdo, ahora))
+                                   "VALUES (?,?,?,?,?)", (a, tipo_r, b, recuerdo, ahora))
                         n_rel += 1
                 for i in set(ids.values()) - {None}:
                     db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) VALUES (?,?)", (recuerdo, i))
@@ -865,10 +985,125 @@ class Conocimiento:
             return False
         with self.mem._lock:
             db = self.mem.db
-            if not db.execute("SELECT 1 FROM recuerdos WHERE id=?", (recuerdo,)).fetchone():
+            f = db.execute("SELECT texto FROM recuerdos WHERE id=?", (recuerdo,)).fetchone()
+            if not f or not self._relacion_valida(_tipo_relacion(tipo), a, b, f[0]):
                 return False
             return db.execute("INSERT OR IGNORE INTO relaciones (origen, tipo, destino, recuerdo, creado) "
                               "VALUES (?,?,?,?,?)", (a, _tipo_relacion(tipo), b, recuerdo, time.time())).rowcount > 0
+
+    def _relacion_valida(self, tipo: str, a: int, b: int, texto: str) -> bool:
+        db = self.mem.db
+        ta = db.execute("SELECT tipo, nombre FROM entidades WHERE id=?", (a,)).fetchone()
+        tb = db.execute("SELECT tipo, nombre FROM entidades WHERE id=?", (b,)).fetchone()
+        return bool(ta and tb) and relacion_valida(tipo, ta[0], tb[0], texto, ta[1], tb[1])
+
+    def _asegurar_familia(self) -> int:
+        """Lo que el usuario dijo de su familia ("El hijo del usuario se llama X") esta en el grafo como relacion,
+        con ese recuerdo como evidencia."""
+        ident, yo, n = self.identidades(), self.id_usuario(), 0
+        for rol, f in ident["familia"].items():
+            bien = _ROL_DE.get(rol)
+            if not bien or not yo:
+                continue
+            with self.mem._lock:
+                db = self.mem.db
+                ev = next((x for x in db.execute(
+                    "SELECT id, texto FROM recuerdos WHERE (origen='usuario' OR fijo=1) AND texto LIKE ? "
+                    "ORDER BY fijo DESC, id", (f"%{rol} del usuario se llama%",))
+                    if normalizar(f["nombre"]) in normalizar(x["texto"])), None)
+                if not ev:
+                    continue
+                eid = self._entidad(f["nombre"], "persona", time.time())
+                if not eid:
+                    continue
+                db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) VALUES (?,?)", (ev["id"], eid))
+                hay = db.execute("SELECT 1 FROM relaciones WHERE origen=? AND destino=? AND tipo=?",
+                                 (eid, yo, bien)).fetchone()
+                if not hay:
+                    n += db.execute("INSERT OR IGNORE INTO relaciones (origen, tipo, destino, recuerdo, creado) "
+                                    "VALUES (?,?,?,?,?)", (eid, bien, yo, ev["id"], time.time())).rowcount
+        return n
+
+    def depurar(self) -> dict:
+        """Orden del grafo con reglas fijas (no depende de ningun modelo), cada noche y despues de una revision:
+        - nodos que son solo una fecha, un monto, un telefono o un numero de caso: fuera (el dato sigue en su recuerdo);
+        - nombres con un valor de la boveda: se le quita el numero;
+        - relaciones que no encajan con lo que son las entidades o que su recuerdo no dice: fuera;
+        - "fue esposa de" cuando siguen casados, parentescos al reves, direcciones repetidas: se corrigen."""
+        rep = {"nodos_sin_sentido": 0, "nombres_limpiados": 0, "relaciones_quitadas": 0, "direcciones_unidas": 0}
+        yo = self.id_usuario()
+        with self.mem._lock:
+            ents = [dict(f) for f in self.mem.db.execute("SELECT id, clave, nombre, tipo FROM entidades")]
+        for e in ents:
+            if e["id"] == yo or e["clave"] == USUARIO:
+                continue
+            limpio = self._nombre_limpio(e["nombre"])[:80]
+            if no_es_entidad(limpio):
+                rep["nodos_sin_sentido"] += int(self.borrar_entidad(e["id"]))
+                continue
+            if limpio != e["nombre"]:
+                clave = normalizar(limpio)
+                with self.mem._lock:
+                    otra = self.mem.db.execute("SELECT id FROM entidades WHERE clave=? AND id<>?",
+                                               (clave, e["id"])).fetchone()
+                    if not otra:
+                        self.mem.db.execute("UPDATE entidades SET nombre=?, clave=? WHERE id=?",
+                                            (limpio, clave, e["id"]))
+                if otra:
+                    self.unir(otra[0], [e["id"]])
+                rep["nombres_limpiados"] += 1
+        # una mencion sin evidencia: el recuerdo no tiene ni una palabra del nombre (un nodo inventado que se pego a
+        # recuerdos que no hablan de el); se quita la mencion y lo que ese recuerdo decia de el
+        rep["menciones_sin_evidencia"] = 0
+        with self.mem._lock:
+            db = self.mem.db
+            for f in db.execute("SELECT m.recuerdo, m.entidad, e.nombre, x.texto FROM menciones m "
+                                "JOIN entidades e ON e.id=m.entidad JOIN recuerdos x ON x.id=m.recuerdo "
+                                "WHERE m.entidad<>?", (yo,)).fetchall():
+                toks = [t for t in normalizar(f["nombre"]).split() if len(t) >= 3 and t not in _VACIAS]
+                palabras = set(normalizar(f["texto"]).split())
+                # "cubano" habla de Cuba: una palabra del texto que empieza con la del nombre tambien cuenta
+                if not toks or any(t in palabras or (len(t) >= 4 and any(p.startswith(t) for p in palabras))
+                                   for t in toks) or f["entidad"] in self._familia_nombrada(f["texto"]):
+                    continue
+                db.execute("DELETE FROM menciones WHERE recuerdo=? AND entidad=?", (f["recuerdo"], f["entidad"]))
+                db.execute("DELETE FROM relaciones WHERE recuerdo=? AND (origen=? OR destino=?)",
+                           (f["recuerdo"], f["entidad"], f["entidad"]))
+                rep["menciones_sin_evidencia"] += 1
+        with self.mem._lock:
+            db = self.mem.db
+            filas = db.execute(
+                "SELECT r.id, r.tipo, r.origen, r.destino, a.tipo AS ta, b.tipo AS tb, a.nombre AS na, b.nombre AS nb, "
+                "x.texto FROM relaciones r "
+                "JOIN entidades a ON a.id=r.origen JOIN entidades b ON b.id=r.destino "
+                "JOIN recuerdos x ON x.id=r.recuerdo").fetchall()
+            casados = {(f["origen"], f["destino"]) for f in filas
+                       if re.match(r"^(esposa|esposo|casado|casada|pareja)_(de|con)$", f["tipo"])}
+            for f in filas:
+                mala = not relacion_valida(f["tipo"], f["ta"], f["tb"], f["texto"], f["na"], f["nb"])
+                if f["tipo"].startswith("fue_espos") and (
+                        (f["origen"], f["destino"]) in casados or (f["destino"], f["origen"]) in casados):
+                    mala = True  # se casaron (pasado del evento), no se divorciaron
+                if mala:
+                    rep["relaciones_quitadas"] += db.execute("DELETE FROM relaciones WHERE id=?", (f["id"],)).rowcount
+        # la misma direccion escrita de varias formas: un solo nodo, con el nombre mas completo
+        grupos: dict[str, list[dict]] = {}
+        for e in self.lista(5000):
+            if e["tipo"] in ("lugar", "otro") and (k := clave_direccion(e["nombre"])):
+                grupos.setdefault(k, []).append(e)
+        for g in grupos.values():
+            if len(g) < 2:
+                continue
+            largo = max(g, key=lambda e: len(e["nombre"]))
+            rep["direcciones_unidas"] += self.unir(largo["id"], [e["id"] for e in g if e["id"] != largo["id"]])
+            with self.mem._lock:
+                self.mem.db.execute("UPDATE entidades SET tipo='lugar' WHERE id=?", (largo["id"],))
+        rep["familia"] = self._asegurar_familia()
+        rep["parentesco"] = self.corregir_parentesco()
+        rep["duplicados"] = self.unir_duplicados()
+        rep["sueltas"] = self.limpiar_huerfanas()
+        self.recargar()
+        return rep
 
     def conectar_por_menciones(self, entidad: int) -> bool:
         """Ultimo recurso para no dejarla sin camino al usuario: se une, con el recuerdo que las nombra a las dos, a

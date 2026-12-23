@@ -46,9 +46,15 @@ _DETECTORES = [
     ("contrasena", re.compile(r"(?i)\b(contrase[nñ]a|password|clave|pin)\b[^\n:=]{0,30}?\b(?:es|is)\s+"
                               r"((?=\S*[\d#@$%!&*_.-])\S{4,})")),
     ("identidad", re.compile(r"(?i)\b(a-?number|a\s?#|alien(?: number)?|n[uú]mero a)(?!\w)\s*[:#]?\s*(A?\s?\d{3}[-\s]?\d{3}[-\s]?\d{3})(?!\d)")),
+    # "El numero A del usuario es A220-...", "el expediente A-file A220...": la etiqueta y el numero con palabras en medio
+    ("identidad", re.compile(r"(?i)\b(n[uú]mero a|a-?number|a-?file|uscis\s?#|expediente)\b[^\n\d‹]{0,25}?"
+                             r"(A?\s?\d{3}[-\s]?\d{3}[-\s]?\d{3})(?!\d)")),
+    ("identidad", re.compile(r"(?i)\b(pasaporte|passport|carn[eé] de identidad|n[uú]mero de identidad|"
+                             r"identificaci[oó]n de conductor|n[uú]mero de cuenta uscis|uscis online account)\b"
+                             r"[^\n\d‹]{0,30}?\b((?=[A-Z0-9]*\d)[A-Z]{0,2}\d{6,12})\b")),
     ("identidad", re.compile(r"\b(\d{3}-\d{2}-\d{4})\b")),  # SSN
     ("identidad", re.compile(r"(?i)\b(pasaporte|passport|licencia|license|dl|id)\b\s*(?:no\.?|#|num(?:ero)?\.?)?\s*[:#]?\s*((?=[A-Z0-9]*\d)[A-Z0-9]{6,12})\b")),
-    ("cuenta", re.compile(r"(?i)\b(cuenta|account|acct|routing|aba|iban|swift)\b[^\n\d]{0,20}([A-Z]{0,4}\d[\d\s-]{5,30}\d)")),
+    ("cuenta", re.compile(r"(?i)\b(cuenta|account|acct|routing|aba|iban|swift)\b[^\n\d‹]{0,30}([A-Z]{0,4}\d[\d\s-]{5,30}\d)")),
     ("tarjeta", re.compile(r"\b((?:\d[ -]?){13,19})\b")),
 ]
 
@@ -313,11 +319,21 @@ class Boveda:
         self._abierta()
         return hmac.new(self._clave, valor.strip().encode("utf-8"), hashlib.sha256).hexdigest()
 
+    @staticmethod
+    def _igual(valor: str) -> str:
+        """El mismo numero escrito de otra forma (A123-456-789 = A123456789 = 123 456 789) es el mismo dato."""
+        v = re.sub(r"[^A-Z0-9]", "", valor.upper())
+        return v[1:] if re.fullmatch(r"A\d{8,9}", v) else v
+
     def guardar(self, valor: str, titulo: str, categoria: str = "otro", origen: str = "usuario") -> int:
         """Guarda un valor cifrado (o devuelve el id si ya estaba). El titulo no debe revelar el valor."""
         valor = valor.strip()
         if not valor:
             raise ValueError("vacio")
+        if categoria != "nota" and len(k := self._igual(valor)) >= 6:
+            for i, v in self._valores().items():
+                if self._igual(v) == k:
+                    return i
         huella = self._huella(valor)
         with self.mem._lock:
             f = self.mem.db.execute("SELECT id FROM boveda WHERE huella=?", (huella,)).fetchone()
@@ -424,15 +440,21 @@ class Boveda:
     async def proteger_existentes(self) -> int:
         """Lo que ya estaba en la memoria, el historial o la cuarentena antes de la boveda: cada secreto se guarda
         cifrado y el texto queda con el marcador (los recuerdos se vuelven a indexar)."""
+        from . import reglas as _reglas
         db, n = self.mem.db, 0
         with self.mem._lock:
             filas = db.execute("SELECT id, texto, origen, confianza FROM recuerdos").fetchall()
         for f in filas:
-            if detectar(f["texto"] or ""):
-                nuevo, ids = self.tapar_nuevos(f["texto"], "de tu memoria", "memoria")
-                if ids and await self.mem.editar(f["id"], nuevo, f["origen"] or "auto",
-                                                 "dato confidencial movido a la boveda", f["confianza"]):
-                    n += 1
+            t = f["texto"] or ""
+            # un secreto nuevo (con su etiqueta) o uno que ya esta en la boveda escrito en otro recuerdo
+            nuevo = self.tapar_nuevos(t, "de tu memoria", "memoria")[0] if detectar(t) else self.tapar(t)
+            if nuevo != t and _reglas.revisar(nuevo, f["origen"] or "auto")[0] is None:
+                with self.mem._lock:  # el dato no pasa otra regla: igual el secreto no queda en claro
+                    self.mem.db.execute("UPDATE recuerdos SET texto=? WHERE id=?", (nuevo, f["id"]))
+                n += 1
+            elif nuevo != t and await self.mem.editar(f["id"], nuevo, f["origen"] or "auto",
+                                                    "dato confidencial movido a la boveda", f["confianza"]):
+                n += 1
         for tabla, cols in (("conversaciones", ("pregunta", "respuesta")), ("cuarentena", ("texto", "motivo"))):
             with self.mem._lock:
                 filas = db.execute(f"SELECT id, {', '.join(cols)} FROM {tabla}").fetchall()
@@ -451,6 +473,42 @@ class Boveda:
                     n += 1
         if n:
             log.info("[boveda] %d textos viejos protegidos (el secreto quedo cifrado)", n)
+        return n
+
+    async def unir_repetidos(self, conservar: set[int] | None = None) -> int:
+        """El mismo secreto guardado dos veces (escrito distinto): queda uno, y los marcadores de todos lados pasan a el.
+        conservar: ids que otras partes usan (el A-Number de las consultas) y por eso son los que quedan."""
+        if self.bloqueada:
+            return 0
+        conservar = conservar or set()
+        grupos: dict[str, list[int]] = {}
+        for i, v in self._valores().items():
+            if len(k := self._igual(v)) >= 6:
+                grupos.setdefault(k, []).append(i)
+        n = 0
+        for ids in grupos.values():
+            if len(ids) < 2:
+                continue
+            queda = min((i for i in ids if i in conservar), default=min(ids))
+            for i in ids:
+                if i == queda:
+                    continue
+                viejo, nuevo = self.marcador(i), self.marcador(queda)
+                with self.mem._lock:
+                    db = self.mem.db
+                    filas = db.execute("SELECT id, texto, origen, confianza FROM recuerdos WHERE instr(texto, ?) > 0",
+                                       (viejo,)).fetchall()
+                    for tabla, col in (("conversaciones", "pregunta"), ("conversaciones", "respuesta"),
+                                       ("cuarentena", "texto"), ("cuarentena", "motivo"), ("entidades", "nombre")):
+                        db.execute(f"UPDATE {tabla} SET {col}=replace({col}, ?, ?) WHERE instr({col}, ?) > 0",
+                                   (viejo, nuevo, viejo))
+                for f in filas:
+                    await self.mem.editar(f["id"], f["texto"].replace(viejo, nuevo), f["origen"] or "auto",
+                                          "dato repetido de la boveda unido", f["confianza"])
+                self.borrar(i)
+                n += 1
+        if n:
+            log.info("[boveda] %d datos repetidos unidos", n)
         return n
 
     def relevantes(self, consulta: str, maximo: int = 25) -> list[dict]:

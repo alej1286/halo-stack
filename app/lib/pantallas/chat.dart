@@ -134,7 +134,11 @@ class _ChatPantallaState extends State<ChatPantalla> {
     HapticFeedback.lightImpact();
     final respuesta = Mensaje(false, '', cargando: true);
     setState(() {
-      _mensajes.add(Mensaje(true, archivos.isEmpty ? texto : '📎 $nombres${texto.isEmpty ? '' : '\n$texto'}',
+      // el resultado de una consulta en vivo trae toda la pagina: en la burbuja solo va una linea
+      final mostrar = texto.startsWith('Resultado de la consulta')
+          ? '🔎 Resultado de la consulta en vivo (Halo lo está leyendo)'
+          : texto;
+      _mensajes.add(Mensaje(true, archivos.isEmpty ? mostrar : '📎 $nombres${texto.isEmpty ? '' : '\n$texto'}',
           foto: foto));
       _mensajes.add(respuesta);
       _foto = null;
