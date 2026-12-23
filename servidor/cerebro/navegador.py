@@ -134,8 +134,9 @@ class Navegador:
             lineas.append("AVISO: esta pagina pide iniciar sesion. Halo no escribe contrasenas: dile al usuario que "
                           "inicie sesion (Ajustes > Navegador de Halo) y vuelve a intentarlo.")
         if CAPTCHA.search(d.get("marcos", "")) or DESAFIO.search(d["texto"][:3000]):
-            lineas.append("AVISO: hay una verificacion de \"no soy un robot\" (CAPTCHA). Halo no la resuelve: dile "
-                          "al usuario que la haga el en la pagina.")
+            lineas.append("AVISO: hay una verificacion de \"no soy un robot\" (CAPTCHA). Halo no la resuelve. Dile "
+                          "exactamente eso (la pagina pidio la verificacion al consultar), sin suponer otras causas y sin "
+                          "decir que no hay resultado.")
         lineas.append("Texto:\n" + re.sub(r"\n{3,}", "\n\n", d["texto"]).strip())
         if d["items"]:
             lineas.append("Elementos (usa el numero [n] en acciones):")
@@ -192,6 +193,7 @@ class Navegador:
                 await self._esperar(pag)
             elif pag.url in ("", "about:blank"):
                 return "No hay ninguna pagina abierta: pasa la direccion en url."
+            clics = False
             for a in (acciones or [])[:24]:
                 if not isinstance(a, dict):
                     continue
@@ -209,6 +211,8 @@ class Navegador:
                     # un numero repartido en varias casillas (A-Number, codigos): un caracter en cada una
                     refs, texto = (list(a["escribir_digitos"]) + [[], ""])[:2]
                     chars = [c for c in str(texto) if c.isalnum()]
+                    if len(chars) > len(list(refs)):  # casillas de numeros: sin la "A" del principio
+                        chars = [c for c in chars if c.isdigit()]
                     for n, ch in zip(list(refs), chars):
                         el = pag.locator(f'[data-halo-ref="{int(n)}"]')
                         await el.fill("", timeout=10000)
@@ -245,10 +249,23 @@ class Navegador:
                                 "Mira los elementos: si es un aviso legal, pulsalo (Halo lo acepta por el usuario; "
                                 "otros botones piden su permiso) y vuelve a intentarlo.\n" + await self.mirar(pag))
                     await self._esperar(pag)
+                    clics = True
                 elif "tecla" in a and str(a["tecla"]) in ("Enter", "Tab", "Escape"):
                     await pag.keyboard.press(str(a["tecla"]))
                     await self._esperar(pag)
             vista = await self.mirar(pag)
+            if clics:  # el resultado de una consulta (o una verificacion) puede tardar unos segundos en salir
+                for _ in range(8):
+                    if "AVISO: hay una verificacion" in vista:
+                        break
+                    await asyncio.sleep(1)
+                    nueva = await self.mirar(pag)
+                    cambio = nueva != vista
+                    vista = nueva
+                    if cambio and "AVISO: hay una verificacion" not in vista:
+                        await asyncio.sleep(1)
+                        vista = await self.mirar(pag)
+                        break
             if self.aceptados:
                 vista = (f"(El usuario autorizo aceptar avisos legales por el: acepte {', '.join(self.aceptados)}. "
                          "Diselo en una linea.)\n" + vista)

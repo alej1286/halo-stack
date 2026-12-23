@@ -439,6 +439,9 @@ class Herramientas:
         resultado = await self._ejecutar(nombre, args)
         if b is not None and isinstance(resultado, str):
             resultado = b.tapar(resultado)  # lo que vuelve de paginas, correos o chats: los valores protegidos tapados
+        vistos = getattr(self, "vistos", None)
+        if vistos is not None and len(vistos) < 30:  # todo lo leido (tambien internet): para comprobar la respuesta
+            vistos.append(resultado[:8000])
         if nombre in self.FUENTES and not resultado.startswith(("La herramienta", "No pude", "Error")):
             registro = getattr(self, "registro", None)
             if registro is not None and len(registro) < 20:

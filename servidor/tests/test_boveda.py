@@ -290,3 +290,13 @@ def test_con_el_si_termina_la_consulta_de_la_pagina(entorno):
     ultimo = PEDIDOS[-1]["messages"][-1]["content"]
     assert "me pusieron en corte hoy" in ultimo and "PAGINA ABIERTA" in ultimo and "Enter your A-Number" in ultimo
     assert ev[-1]["t"] == "fin" and ev[-1]["confirmar"] is None
+
+
+def test_tapa_un_numero_escrito_de_otra_forma(entorno):
+    _, est, _, _ = entorno
+    b = est.boveda
+    rid = b.guardar("123-456-789", "A-Number", "identidad")
+    m = b.marcador(rid)
+    for t in ("tu numero A 123 456 789 (Notice to Appear)", "A123456789", "A# 123456789", "123.456.789"):
+        assert "456" not in b.tapar(t) and m in b.tapar(t), t
+    assert b.tapar("factura 9123456789 0") == "factura 9123456789 0"  # dentro de otro numero no
