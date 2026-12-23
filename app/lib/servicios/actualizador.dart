@@ -34,13 +34,24 @@ class Actualizador extends ChangeNotifier {
         } else if (e == 'listo') {
           mensaje = 'Actualizada';
         } else {
-          mensaje = 'No se pudo instalar: ${e.replaceFirst('error:', '').trim()}';
+          mensaje = _explicar(e.replaceFirst('error:', '').trim());
           trabajando = false;
         }
         notifyListeners();
       }
       return null;
     });
+  }
+
+  /// El motivo en palabras: si Android rechaza la version nueva porque la instalada se compilo con otra
+  /// firma (una compilada a mano), solo se arregla desinstalando esa y poniendo la de la PC.
+  static String _explicar(String e) {
+    final t = e.toLowerCase();
+    if (t.contains('incompatible') || t.contains('signature') || t.contains('conflict') || t.contains('firma')) {
+      return 'Android no deja actualizar: la app instalada tiene otra firma (compilada a mano). '
+          'Desinstalala, baja la de la PC en /app y vuelve a emparejar (la memoria sigue en la PC).';
+    }
+    return 'No se pudo instalar: $e';
   }
 
   bool get soportado => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -94,7 +105,7 @@ class Actualizador extends ChangeNotifier {
       await _canal.invokeMethod('instalar', {'url': c.urlApk});
       mensaje = 'Instalando la version ${disponible ?? ''}… la app se cierra un momento y te avisa al terminar';
     } on PlatformException catch (e) {
-      mensaje = 'No se pudo actualizar: ${e.message ?? e.code}';
+      mensaje = _explicar(e.message ?? e.code);
     } catch (e) {
       mensaje = 'No se pudo actualizar: $e';
     }
