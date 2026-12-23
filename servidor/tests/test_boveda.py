@@ -300,3 +300,42 @@ def test_tapa_un_numero_escrito_de_otra_forma(entorno):
     for t in ("tu numero A 123 456 789 (Notice to Appear)", "A123456789", "A# 123456789", "123.456.789"):
         assert "456" not in b.tapar(t) and m in b.tapar(t), t
     assert b.tapar("factura 9123456789 0") == "factura 9123456789 0"  # dentro de otro numero no
+
+
+def test_consulta_asistida_en_el_celular(entorno):
+    cfg, est, c, _ = entorno
+    h = _h(cfg)
+    b = est.boveda
+    b.guardar("123-456-789", "A-Number (de tu memoria)", "identidad")
+    b.guardar("A# 987654321", "A# (de tu memoria)", "identidad")
+    llave = b._clave
+    assert c.get("/consultas", headers=h).json()["recetas"][0]["id"] == "acis"
+    assert c.post("/consultas/acis/datos", json={"reto": "x", "firma": "y"}, headers=h).status_code == 403  # sin huella
+    reto = c.post("/boveda/reto", headers=h).json()["reto"]
+    d = c.post("/consultas/acis/datos", json={"reto": reto, "firma": bv.prueba(llave, f"consulta|{reto}")},
+               headers=h).json()
+    assert d["valores"]["a_number"] is None and {x["valor"] for x in d["candidatos"]} == {"123456789", "987654321"}
+    assert "return (async (V)" in d["llenar"] and d["url"].startswith("https://acis.eoir.justice.gov")
+    rid = next(x["id"] for x in d["candidatos"] if x["valor"] == "123456789")
+    c.put("/consultas/ajustes", json={"a_number_id": rid, "nacionalidad": "cuba"}, headers=h)
+    reto = c.post("/boveda/reto", headers=h).json()["reto"]
+    d = c.post("/consultas/acis/datos", json={"reto": reto, "firma": bv.prueba(llave, f"consulta|{reto}")},
+               headers=h).json()
+    assert d["valores"] == {"a_number": "123456789", "nacionalidad": "CUBA"} and d["candidatos"] == []
+
+
+def test_si_la_pagina_pide_robot_ofrece_la_consulta_asistida(entorno):
+    _, est, _, _ = entorno
+    h = est.herramientas
+
+    class Nav:
+        pendiente = None
+        siempre: set = set()
+
+        async def navegar(self, url="", acciones=None, permitidos=None):
+            return ("Pagina: Automated Case Information (https://acis.eoir.justice.gov/en/)\nAVISO: hay una "
+                    "verificacion de no soy un robot (CAPTCHA).")
+    h.navegador = Nav()
+    h.asistida = None
+    r = asyncio.run(h.ejecutar("navegar_web", {"acciones": [{"clic": 17}]}))
+    assert h.asistida == "acis" and "Hacer la consulta conmigo" in r

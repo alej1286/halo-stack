@@ -272,6 +272,16 @@ class Navegador:
                 self.aceptados = []
             return vista
 
+    async def probar_receta(self, url: str, js: str) -> str:
+        """Solo para probar desde la PC (/interno): corre el llenado de una receta, sin consultar."""
+        async with self._lock:
+            pag = await self._pestana()
+            await pag.goto(url, wait_until="domcontentloaded", timeout=45000)
+            await self._esperar(pag)
+            r = await pag.evaluate(js)
+            await asyncio.sleep(1)
+            return f"Receta: {r}\n" + await self.mirar(pag)
+
     async def keep_buscar(self, texto: str) -> str:
         """Busca en las notas de Google Keep del usuario (con la sesion de Google del navegador de Halo)."""
         if not await self.google_conectado():

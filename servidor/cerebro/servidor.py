@@ -1396,6 +1396,57 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         _solo_esta_pc(request)
         return estado.herramientas.esquemas()
 
+    # ------------------------------------------------------------------ consulta asistida (en el celular)
+    @app.get("/consultas")
+    async def consultas_ver():
+        from . import consultas
+        c = cfg.datos.get("consultas") or {}
+        return {"recetas": consultas.lista(), "nacionalidad": c.get("nacionalidad", ""),
+                "a_number_id": c.get("a_number_id")}
+
+    @app.put("/consultas/ajustes")
+    async def consultas_ajustes(datos: dict = Body(...)):
+        c = cfg.datos.setdefault("consultas", {})
+        if "nacionalidad" in datos:
+            c["nacionalidad"] = str(datos["nacionalidad"]).strip().upper()[:40]
+        if "a_number_id" in datos:
+            c["a_number_id"] = int(datos["a_number_id"]) if datos["a_number_id"] else None
+        cfg.guardar()
+        return {"ok": True}
+
+    @app.post("/consultas/{rid}/datos")
+    async def consultas_datos(rid: str, datos: dict = Body(...)):
+        """Con tu huella (el celular firma el reto), lo que hace falta para llenar la pagina en tu celular."""
+        from . import consultas
+        r = consultas.RECETAS.get(rid)
+        if r is None:
+            raise HTTPException(404, "No conozco esa consulta")
+        b = _boveda()
+        if not b.comprobar(str(datos.get("reto") or ""), str(datos.get("firma") or ""), "consulta"):
+            raise HTTPException(403, "La huella no se pudo comprobar")
+        c = cfg.datos.get("consultas") or {}
+        cand = consultas.candidatos_a_number(b) if "a_number" in r["datos"] else []
+        elegido = next((x["valor"] for x in cand if x["id"] == c.get("a_number_id")), None)
+        if elegido is None and len(cand) == 1:
+            elegido = cand[0]["valor"]
+        log.info("[consultas] datos de %s entregados al celular (con huella)", rid)
+        return {"url": r["url"], "llenar": r["llenar"], "consultar": r["consultar"], "pregunta": r["pregunta"],
+                "valores": {"a_number": elegido, "nacionalidad": c.get("nacionalidad", "")},
+                "candidatos": cand if elegido is None else []}
+
+    @app.post("/interno/receta-prueba")
+    async def interno_receta(request: Request, datos: dict = Body(...)):
+        """Probar desde la PC que una receta llena bien la pagina (sin consultar)."""
+        _solo_esta_pc(request)
+        import json as _json
+        from . import consultas
+        r = consultas.RECETAS[str(datos.get("id"))]
+        valores = {"a_number": _boveda().valor(int(datos["a_number_id"])) if datos.get("a_number_id") else "",
+                   "nacionalidad": str(datos.get("nacionalidad") or "")}
+        js = "(async () => {" + r["llenar"].replace("VALORES", _json.dumps(valores)) + "})()"
+        texto = await estado.navegador.probar_receta(r["url"], js)
+        return {"texto": _boveda().tapar(texto)}
+
     @app.post("/interno/herramienta")
     async def interno_herramienta(request: Request, datos: dict = Body(...)):
         _solo_esta_pc(request)
