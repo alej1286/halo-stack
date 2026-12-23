@@ -131,9 +131,11 @@ class Estado:
         async def correr():
             try:
                 r = await importar_keep.importar(self)
-                texto = (f"Revisé tus notas de Keep: {r.get('nuevas', 0)} nuevas guardadas cifradas, "
-                         f"{r.get('secretos', 0)} datos confidenciales protegidos y {r.get('datos', 0)} datos "
-                         "útiles agregados a tu memoria.") if r.get("estado") == "listo" else \
+                tipos = ", ".join(f"{n} de {importar_keep.TIPOS.get(t, t).lower()}" for t, n in
+                                  sorted((r.get("por_tipo") or {}).items(), key=lambda x: -x[1]))
+                texto = (f"Revisé tus notas de Keep y las ordené por tipo ({tipos or 'nada nuevo'}): "
+                         f"{r.get('secretos', 0)} datos confidenciales quedaron en la bóveda y {r.get('datos', 0)} "
+                         "datos útiles en tu memoria. Las ves en Memoria > Notas.") if r.get("estado") == "listo" else \
                     f"No terminé de revisar tus notas de Keep: {r.get('error', 'algo falló')}"
             except Exception as e:
                 texto = f"No pude revisar tus notas de Keep: {str(e)[:150]}"
@@ -320,6 +322,17 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                         log.info("[consultas] no pude pedir la revision: %s", e)
                     await asyncio.sleep(1800)
 
+            async def _keep_semanal():
+                """Tus notas de Keep: una vez por semana se revisan las nuevas o cambiadas (si hay sesion)."""
+                await asyncio.sleep(1800)
+                while True:
+                    with contextlib.suppress(Exception):
+                        if time.time() - float(estado.mem.meta("keep_ultimo") or 0) > 7 * 86400 and \
+                                estado.boveda is not None and await estado.navegador.google_conectado():
+                            estado.mem.meta("keep_ultimo", str(time.time()))
+                            estado._importar_keep()
+                    await asyncio.sleep(6 * 3600)
+
             async def _proteger_viejos():
                 await asyncio.sleep(60)
                 with contextlib.suppress(Exception):
@@ -343,6 +356,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(estado.proactivo.programar()),
                       asyncio.create_task(estado.fichas.programar(estado.proactivo.avisar)),
                       asyncio.create_task(estado.vigilante.programar()),
+                      asyncio.create_task(_keep_semanal()),
                       asyncio.create_task(version_app.programar(cfg, estado.avisar)),
                       asyncio.create_task(Guardian(cfg).programar()),  # si Ollama se cae, lo levanta
                       asyncio.create_task(estado.asistente.programar_archivero()),
@@ -1433,6 +1447,22 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         return estado.herramientas.esquemas()
 
     # ------------------------------------------------------------------ consulta asistida (en el celular)
+    # ------------------------------------------------------------------ notas de Google Keep, ordenadas por tipo
+    @app.get("/keep/notas")
+    async def keep_notas():
+        from . import importar_keep
+        return {"notas": await asyncio.to_thread(importar_keep.lista, estado.mem), "tipos": importar_keep.TIPOS,
+                "estado": dict(importar_keep.ESTADO)}
+
+    @app.post("/keep/revisar")
+    async def keep_revisar():
+        if estado.boveda is None:
+            raise HTTPException(400, "La bóveda no está disponible")
+        if not await estado.navegador.google_conectado():
+            raise HTTPException(400, "El navegador de Halo no tiene tu sesión de Google: iníciala en Ajustes > "
+                                     "Navegador de Halo")
+        return {"mensaje": estado._importar_keep()}
+
     # ------------------------------------------------------------------ vigilante (lo que falla, sin que lo digas)
     @app.get("/problemas")
     async def problemas_ver():
@@ -1477,7 +1507,15 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
     # ------------------------------------------------------------------ lecciones (aprende de sus errores)
     @app.get("/lecciones")
     async def lecciones_ver():
-        return {"lecciones": estado.lecciones.lista()}
+        return {"lecciones": estado.lecciones.lista(),
+                "revisar": bool(cfg.datos.get("asistente", {}).get("revisar_respuestas", True))}
+
+    @app.put("/lecciones/ajustes")
+    async def lecciones_ajustes(datos: dict = Body(...)):
+        if "revisar" in datos:  # repensar cada respuesta con datos antes de entregarla
+            cfg.datos.setdefault("asistente", {})["revisar_respuestas"] = bool(datos["revisar"])
+            cfg.guardar()
+        return {"revisar": bool(cfg.datos.get("asistente", {}).get("revisar_respuestas", True))}
 
     @app.post("/lecciones")
     async def lecciones_agregar(datos: dict = Body(...)):

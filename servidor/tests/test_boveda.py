@@ -105,6 +105,12 @@ def test_importar_keep_solo_local_y_sin_inventos(entorno):
     assert not any("004599991111" in json.dumps(p) for p in PEDIDOS)
     assert est.boveda.tiene(nota)
     assert asyncio.run(importar_keep.importar(est))["nuevas"] == 0  # la segunda vez no repite
+    # ordenadas por tipo, con los secretos tapados, y a mano para las preguntas
+    notas = importar_keep.lista(est.mem)
+    assert len(notas) == 2 and all(n["tipo"] in importar_keep.TIPOS for n in notas)
+    assert not any("004599991111" in n["texto"] for n in notas)
+    assert any(n["tipo"] == "acceso" or "Banco" in n["titulo"] for n in notas)
+    assert "Banco Caribe" in importar_keep.para_el_modelo(est.mem, "que nota tengo del Banco Caribe para abrir")
 
 
 def test_api_boveda(entorno):
@@ -451,3 +457,9 @@ def test_aprende_de_sus_errores(entorno):
     rid = c.post("/lecciones", json={"regla": "Contesta primero lo que te pregunto y despues lo demas."},
                  headers=h).json()["id"]
     assert c.delete(f"/lecciones/{rid}", headers=h).json()["ok"]
+
+
+def test_api_notas_keep(entorno):
+    cfg, est, c, _ = entorno
+    r = c.get("/keep/notas", headers=_h(cfg)).json()
+    assert r["notas"] == [] and "contacto" in r["tipos"]

@@ -4,29 +4,86 @@
 2. Antes de que ningun modelo la vea, los secretos (contrasenas, cuentas, tarjetas, numeros de identidad) se guardan
    cifrados y en el texto quedan marcadores ‹Bn›.
 3. La nota entera tambien se guarda cifrada (categoria "nota"): no queda en claro en la base de datos.
-4. SOLO el modelo local (en esta PC) lee la nota ya tapada y saca datos duraderos sobre el usuario; cada dato se
-   guarda en la memoria solo si todo lo que dice esta en la nota (nada inventado). Ninguna nota va a la nube.
+4. Un modelo lee la nota YA TAPADA (sin ningun secreto: solo marcadores) y dice que tipo de informacion es (contacto,
+   tramite, finanzas, salud, idea, receta...), un titulo, un resumen y si sigue vigente. Primero el modelo local; si no
+   esta disponible, Claude (igual que con tus correos: nunca ve un secreto). La nota queda guardada por tipo en
+   keep_notas (con marcadores) para encontrarla cuando la pidas, y sus datos duraderos pasan a la memoria solo si todo
+   lo que dicen esta en la nota (nada inventado).
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import time
 
 log = logging.getLogger("cerebro")
 
+TIPOS = {"acceso": "Accesos y cuentas", "contacto": "Contactos", "direccion": "Direcciones", "tramite": "Trámites y "
+         "documentos", "finanzas": "Dinero y pagos", "salud": "Salud", "trabajo": "Trabajo", "familia": "Familia",
+         "tarea": "Pendientes", "idea": "Ideas y proyectos", "receta": "Recetas", "compras": "Compras",
+         "aprendizaje": "Estudio y aprendizaje", "otro": "Otras"}
+
 PROMPT = """Esta es una nota del usuario (de su Google Keep). Los marcadores como ‹B3› son datos protegidos: si un \
 dato los necesita, copialos exactamente igual; nunca los cambies ni adivines lo que esconden.
-Saca SOLO datos duraderos y utiles sobre el usuario y su vida: personas y su relacion con el, lugares, cuentas o \
-servicios que usa (por nombre), fechas importantes, tramites, metas, preferencias. Cada dato en una frase completa \
+1) "tipo": que clase de informacion es, UNA de: {tipos}.
+2) "titulo": de que trata, en pocas palabras. "resumen": una frase con lo esencial.
+3) "vigente": false si es pasajera o ya paso (lista de compras vieja, recordatorio vencido, apunte sin sentido).
+4) "datos": SOLO datos duraderos y utiles sobre el usuario y su vida (personas y su relacion con el, lugares, \
+cuentas o servicios por nombre, fechas importantes, tramites, metas, preferencias). Cada dato en una frase completa \
 que empiece con "El usuario" o con el nombre de la persona. Solo lo que la nota dice, sin deducir ni completar.
-Si la nota es pasajera (lista de compras, recordatorio ya vencido, apunte sin sentido), devuelve una lista vacia.
-Responde solo JSON: {{"datos": ["...", "..."]}}
+Responde solo JSON: {{"tipo": "...", "titulo": "...", "resumen": "...", "vigente": true, "datos": ["..."]}}
 
 NOTA:
 {nota}"""
 
 ESTADO: dict = {"estado": "sin empezar"}
+
+ESQUEMA = """
+CREATE TABLE IF NOT EXISTS keep_notas (
+    id INTEGER PRIMARY KEY,
+    huella TEXT NOT NULL UNIQUE,       -- de la nota original (si cambia en Keep, es otra version)
+    tipo TEXT NOT NULL DEFAULT 'otro',
+    titulo TEXT NOT NULL DEFAULT '',
+    resumen TEXT NOT NULL DEFAULT '',
+    texto TEXT NOT NULL,               -- la nota con los secretos tapados (marcadores)
+    vigente INTEGER NOT NULL DEFAULT 1,
+    creado REAL NOT NULL
+);
+"""
+
+
+def preparar(mem):
+    with mem._lock:
+        mem.db.executescript(ESQUEMA)
+
+
+def lista(mem) -> list[dict]:
+    preparar(mem)
+    with mem._lock:
+        return [dict(f) for f in mem.db.execute(
+            "SELECT id, tipo, titulo, resumen, texto, vigente, creado FROM keep_notas ORDER BY vigente DESC, tipo, "
+            "creado DESC")]
+
+
+def para_el_modelo(mem, pregunta: str, maximo: int = 3) -> str:
+    """Las notas de Keep que tienen que ver con la pregunta (con marcadores: ningun secreto)."""
+    import re
+    import unicodedata
+
+    def palabras(t: str) -> set[str]:
+        t = unicodedata.normalize("NFKD", (t or "").lower())
+        return set(re.findall(r"[a-z0-9]{4,}", "".join(c for c in t if not unicodedata.combining(c))))
+    p = palabras(pregunta)
+    if not p:
+        return ""
+    notas = sorted(((len(p & palabras(f"{n['titulo']} {n['resumen']} {n['texto']}")), n) for n in lista(mem)),
+                   key=lambda x: -x[0])
+    elegidas = [n for k, n in notas if k >= 2][:maximo]
+    if not elegidas:
+        return ""
+    return "\nNotas de Google Keep del usuario relacionadas (los ‹Bn› son datos protegidos):\n" + "\n".join(
+        f"- [{TIPOS.get(n['tipo'], n['tipo'])}] {n['titulo']}: {n['texto'][:700]}" for n in elegidas)
 
 
 async def importar(estado, maximo: int = 300) -> dict:
@@ -42,33 +99,51 @@ async def importar(estado, maximo: int = 300) -> dict:
     except Exception as e:
         ESTADO.update({"estado": "error", "error": str(e)[:200]})
         raise
-    ESTADO.update({"estado": "clasificando", "total": len(notas)})
+    ESTADO.update({"estado": "clasificando", "total": len(notas), "por_tipo": {}})
+    preparar(mem)
+    import hashlib
     for nota in notas:
         texto = nota["texto"].strip()
         ESTADO["hechas"] += 1
-        if len(texto) < 3 or b.tiene(texto):
-            continue  # ya revisada antes (la misma nota sin cambios)
+        if len(texto) < 3:
+            continue
+        huella = hashlib.sha256(texto.encode("utf-8", "replace")).hexdigest()
+        with mem._lock:
+            if mem.db.execute("SELECT 1 FROM keep_notas WHERE huella=?", (huella,)).fetchone():
+                continue  # ya revisada y clasificada (la misma nota sin cambios)
         tapada, ids = b.tapar_nuevos(texto, "nota de Keep", "keep")
         ESTADO["secretos"] += len(ids)
         titulo = " ".join(tapada.split())[:60] or "Nota de Keep"
-        b.guardar(texto, f"Nota de Keep: {titulo}", "nota", "keep")
-        ESTADO["nuevas"] += 1
-        if len(tapada) < 25:
+        if not b.tiene(texto):
+            b.guardar(texto, f"Nota de Keep: {titulo}", "nota", "keep")
+            ESTADO["nuevas"] += 1
+        d = {}
+        if len(tapada) >= 15:
+            prompt = PROMPT.format(nota=tapada[:6000], tipos=", ".join(TIPOS))
+            salida = ""
+            try:
+                salida = await asist.completar(prompt, max_tokens=700, formato="json", solo_local=True)
+            except Exception:
+                # sin el modelo local: Claude, con la nota ya tapada (nunca ve un secreto)
+                with contextlib.suppress(Exception):
+                    salida = await asist._completar_nube(prompt, 900, 90)
+            with contextlib.suppress(Exception):
+                d = json.loads(salida[salida.find("{"):salida.rfind("}") + 1] or "{}")
+        tipo = str(d.get("tipo") or "otro").strip().lower()
+        tipo = tipo if tipo in TIPOS else "otro"
+        if ids and tipo == "otro":
+            tipo = "acceso"  # tenia contrasenas, cuentas o numeros: es de accesos
+        with mem._lock:
+            mem.db.execute("INSERT OR IGNORE INTO keep_notas (huella, tipo, titulo, resumen, texto, vigente, creado) "
+                           "VALUES (?,?,?,?,?,?,?)", (huella, tipo, str(d.get("titulo") or titulo)[:120],
+                                                     str(d.get("resumen") or "")[:400], tapada[:8000],
+                                                     0 if d.get("vigente") is False else 1, time.time()))
+        ESTADO["por_tipo"][tipo] = ESTADO["por_tipo"].get(tipo, 0) + 1
+        if d.get("vigente") is False:
             continue
-        try:
-            salida = await asist.completar(PROMPT.format(nota=tapada[:6000]), max_tokens=700, formato="json",
-                                           solo_local=True)
-            datos = json.loads(salida[salida.find("{"):salida.rfind("}") + 1] or "{}").get("datos") or []
-        except RuntimeError:
-            ESTADO.update({"estado": "error", "error": "El modelo local no está disponible; las notas quedaron "
-                                                        "guardadas cifradas pero no clasificadas."})
-            return dict(ESTADO)
-        except Exception as e:
-            log.info("[keep] una nota no se pudo clasificar: %s", e.__class__.__name__)
-            continue
-        for d in datos[:12]:
-            if isinstance(d, str) and len(d) >= 12:
-                if await mem.agregar(d.strip(), origen="keep", fuente=tapada) is not None:
+        for x in (d.get("datos") or [])[:12]:
+            if isinstance(x, str) and len(x) >= 12:
+                if await mem.agregar(x.strip(), origen="keep", fuente=tapada) is not None:
                     ESTADO["datos"] += 1
     ESTADO.update({"estado": "listo", "fin": time.time()})
     log.info("[keep] %d notas leidas, %d nuevas, %d datos protegidos, %d datos a la memoria",

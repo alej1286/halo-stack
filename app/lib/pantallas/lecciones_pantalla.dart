@@ -15,6 +15,7 @@ class LeccionesPantalla extends StatefulWidget {
 class _LeccionesPantallaState extends State<LeccionesPantalla> {
   List<Map<String, dynamic>> _lista = [];
   bool _cargando = true;
+  bool _revisar = true;
   String? _error;
 
   @override
@@ -29,6 +30,7 @@ class _LeccionesPantallaState extends State<LeccionesPantalla> {
       if (!mounted) return;
       setState(() {
         _lista = ((r['lecciones'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        _revisar = r['revisar'] != false;
         _error = null;
       });
     } catch (e) {
@@ -94,6 +96,18 @@ class _LeccionesPantallaState extends State<LeccionesPantalla> {
                       'Las cumple en todas las conversaciones.',
                       style: tema.textTheme.bodySmall),
                 ),
+                SwitchListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  title: const Text('Repensar cada respuesta antes de dártela'),
+                  subtitle: const Text('Con tus datos (trámites, cuentas, fechas): busca contradicciones, lo que no '
+                      'corresponde a tu pregunta o lo que dice que no encontró y sí tiene. Si corrige algo, guarda una '
+                      'lección para no repetirlo.'),
+                  value: _revisar,
+                  onChanged: (v) async {
+                    setState(() => _revisar = v);
+                    await _hacer(() => widget.s.conexion.put('/lecciones/ajustes', {'revisar': v}));
+                  },
+                ),
                 if (_error != null) Text(_error!),
                 if (_lista.isEmpty && _error == null)
                   const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('Todavía no hay lecciones.'))),
@@ -102,7 +116,11 @@ class _LeccionesPantallaState extends State<LeccionesPantalla> {
                     margin: const EdgeInsets.symmetric(vertical: 6),
                     child: ListTile(
                       contentPadding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-                      leading: Icon(x['origen'] == 'usuario' ? Icons.edit_note : Icons.school_outlined),
+                      leading: Icon(x['origen'] == 'usuario'
+                          ? Icons.edit_note
+                          : x['origen'] == 'revision'
+                              ? Icons.psychology_alt_outlined
+                              : Icons.school_outlined),
                       title: Text('${x['regla']}'),
                       subtitle: Padding(
                         padding: const EdgeInsets.only(top: 4),

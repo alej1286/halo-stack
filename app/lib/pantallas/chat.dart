@@ -65,9 +65,17 @@ class _ChatPantallaState extends State<ChatPantalla> {
 
   Future<void> _recargar() async {
     if (!mounted || _trabajo != null) return; // no interrumpe una respuesta en curso
-    setState(() => _mensajes.clear());
-    _historialCargado = false;
-    await _cargarHistorial();
+    // antes se borraba todo y se volvia a cargar (se veia un scroll rapido cada vez que llegaba algo, y si estabas
+    // leyendo mas arriba te bajaba): ahora solo se cambia si hay algo nuevo, y solo baja si ya estabas abajo
+    final abajo = !_scroll.hasClients || _scroll.position.pixels >= _scroll.position.maxScrollExtent - 160;
+    final nuevos = await _historial();
+    if (!mounted || nuevos == null || _trabajo != null) return;
+    String firma(List<Mensaje> l) => l.map((m) => '${m.usuario ? 1 : 0}${m.texto}').join('\u0001');
+    if (firma(nuevos) == firma(_mensajes)) return;
+    setState(() => _mensajes
+      ..clear()
+      ..addAll(nuevos));
+    if (abajo) _abajo();
   }
 
   @override
@@ -87,6 +95,16 @@ class _ChatPantallaState extends State<ChatPantalla> {
   Future<void> _cargarHistorial() async {
     if (_c.estado != EstadoConexion.conectado || _historialCargado) return;
     _historialCargado = true;
+    final previos = await _historial();
+    if (previos == null) {
+      _historialCargado = false;
+      return;
+    }
+    if (mounted) setState(() => _mensajes.insertAll(0, previos));
+    _abajo();
+  }
+
+  Future<List<Mensaje>?> _historial() async {
     try {
       final r = await _c.get('/historial', {'limite': '20'});
       final lista = (r['conversaciones'] as List).reversed;
@@ -107,10 +125,9 @@ class _ChatPantallaState extends State<ChatPantalla> {
             }));
         previos.add(Mensaje(false, m['respuesta'] as String, detalle: m['proveedor'] as String?));
       }
-      if (mounted) setState(() => _mensajes.insertAll(0, previos));
-      _abajo();
+      return previos;
     } catch (_) {
-      _historialCargado = false;
+      return null;
     }
   }
 
