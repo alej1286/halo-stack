@@ -45,7 +45,7 @@ _DETECTORES = [
     # "mi clave del wifi es Perro#77": solo si parece una clave (lleva numero o simbolo), asi "es facil" no cuenta
     ("contrasena", re.compile(r"(?i)\b(contrase[nñ]a|password|clave|pin)\b[^\n:=]{0,30}?\b(?:es|is)\s+"
                               r"((?=\S*[\d#@$%!&*_.-])\S{4,})")),
-    ("identidad", re.compile(r"(?i)\b(a-?number|a#|alien(?: number)?|n[uú]mero a)\b\s*[:#]?\s*(A?\s?\d{3}[-\s]?\d{3}[-\s]?\d{3})")),
+    ("identidad", re.compile(r"(?i)\b(a-?number|a\s?#|alien(?: number)?|n[uú]mero a)(?!\w)\s*[:#]?\s*(A?\s?\d{3}[-\s]?\d{3}[-\s]?\d{3})(?!\d)")),
     ("identidad", re.compile(r"\b(\d{3}-\d{2}-\d{4})\b")),  # SSN
     ("identidad", re.compile(r"(?i)\b(pasaporte|passport|licencia|license|dl|id)\b\s*(?:no\.?|#|num(?:ero)?\.?)?\s*[:#]?\s*((?=[A-Z0-9]*\d)[A-Z0-9]{6,12})\b")),
     ("cuenta", re.compile(r"(?i)\b(cuenta|account|acct|routing|aba|iban|swift)\b[^\n\d]{0,20}([A-Z]{0,4}\d[\d\s-]{5,30}\d)")),
@@ -401,6 +401,11 @@ class Boveda:
         for i, v in sorted(self._valores().items(), key=lambda x: -len(x[1])):
             if len(v) >= 4 and v in texto:  # palabra entera: un PIN 1234 no se tapa dentro de $12345
                 texto = re.sub(rf"(?<![\w]){re.escape(v)}(?![\w])", self.marcador(i), texto)
+            digitos = re.sub(r"\D", "", v)
+            if len(digitos) >= 7 and len(digitos) >= len(re.sub(r"[\s.#-]", "", v)) - 1:
+                # un numero se escribe de muchas formas (123-456-789, 123 456 789, A123456789): se tapa igual
+                patron = r"(?<![\w])(?:A\s?#?\s?)?" + r"[\s.-]?".join(digitos) + r"(?!\d)"
+                texto = re.sub(patron, self.marcador(i), texto, flags=re.I)
         return texto
 
     def tapar_nuevos(self, texto: str, titulo_base: str, origen: str = "keep") -> tuple[str, list[int]]:

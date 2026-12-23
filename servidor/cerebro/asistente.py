@@ -915,6 +915,7 @@ class Asistente:
         self._doc = {"adjunto": adjunto, "formato": formato, "pregunta": pregunta}
         if self.herramientas is not None:
             self.herramientas.registro = []  # lo que consulte para contestar (correos, chats, agenda)
+            self.herramientas.vistos = []  # y todo lo que leyo (internet incluido), para revisar la respuesta
         ruta_foto = await asyncio.to_thread(self.mem.guardar_foto, foto) if foto else None
 
         # "si" / "no" a algo que quedo pendiente (enviar un mensaje, llamar...): lo resuelve el codigo, al instante
@@ -1107,6 +1108,7 @@ class Asistente:
         # nombre, fecha o cifra que no esta en ningun lado de lo que se le dio al modelo (ni en lo que leyo con sus
         # herramientas) se marca como no confirmado: nada inventado se da por seguro
         leido = " ".join(str(t) for _, t in (getattr(self.herramientas, "registro", None) or []))
+        leido += " " + " ".join(getattr(self.herramientas, "vistos", None) or [])
         con_datos = tipo in ("personal", "resumen", "google", "actual") or bool(adjunto) or bool(leido)
         if con_datos and getattr(self, "_ultimo_contexto", "") and respuesta.strip() != NO_LO_TENGO:
             raros = sin_respaldo(respuesta, f"{self._ultimo_contexto} {pregunta} {leido}")
