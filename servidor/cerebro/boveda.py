@@ -616,6 +616,11 @@ class Boveda:
         textos += self._textos_biblioteca()
         familia = self._familia()
         finales = self._finales_ssn()
+        # los A-Number que se saben con seguridad (los que tu memoria nombra asi): esos nunca son un SSN
+        anumeros = set()
+        for t in textos:
+            for mm in re.finditer(r"(?i)(?:a-?number|n[uú]mero a)\W{0,12}(‹B(\d+)›)", t):
+                anumeros.add(re.sub(r"\D", "", self.valor(int(mm.group(2))) or ""))
         for x in self.lista():
             # generico, o puesto por esta misma funcion (se revisa otra vez: puede haber mejor informacion)
             generico = bool(self._GENERICO.search(x["titulo"])) or any(
@@ -625,7 +630,7 @@ class Boveda:
             # tu Seguro Social: 9 digitos que terminan en lo que tus documentos dicen del tuyo (aunque se haya
             # guardado con otro nombre, como "identidad")
             v = re.sub(r"\D", "", self.valor(x["id"]) or "")
-            if generico and len(v) == 9 and v[-4:] in finales and not re.search(r"(?i)a-?number|a#", x["titulo"]):
+            if len(v) == 9 and v[-4:] in finales and v not in anumeros:
                 if self.renombrar(x["id"], "Seguro Social (SSN) (tú)"):
                     n += 1
                 continue
@@ -634,7 +639,9 @@ class Boveda:
             if not frase:
                 continue  # sin una frase que diga de quien es, no se adivina
             antes = frase[:frase.find(marca)][-90:].lower()
-            nombre = next((e for p, e in self._ETIQUETAS if re.search(p, antes)), None)
+            # la etiqueta mas cercana al dato (en "A-Number: ... SSN: ‹B5›" el dato es el SSN, no el A-Number)
+            cerca = [(max(m.end() for m in re.finditer(p, antes)), e) for p, e in self._ETIQUETAS if re.search(p, antes)]
+            nombre = max(cerca)[1] if cerca else None
             if not nombre:
                 continue
             oracion = frase.lower()
