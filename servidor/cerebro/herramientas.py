@@ -136,6 +136,11 @@ GOOGLE = [
        {"titulo": {"type": "string"}, "notas": {"type": "string"},
         "fecha": {"type": "string", "description": "AAAA-MM-DD (opcional)"}}, ["titulo"]),
     _f("tareas_completar", "Marca una tarea como hecha (id de tareas_ver).", {"id": {"type": "string"}}, ["id"]),
+    _f("completar_ficha", "Completa los datos que faltan de un profesional o negocio con el que trata el usuario "
+       "(su barbero, su abogada, el daycare...): donde trabaja, direccion, telefono, web, horario. Busca en sus "
+       "contactos, sus correos e internet y solo propone lo que se comprueba en la fuente (coincide su telefono, "
+       "correo o nombre completo). Queda en Memoria > Fichas para que el usuario lo acepte.",
+       {"nombre": {"type": "string"}}, ["nombre"]),
     _f("contactos_buscar", "Busca un contacto del usuario por nombre: telefono y correo.",
        {"nombre": {"type": "string"}}, ["nombre"]),
     _f("gmail_enviar", "Prepara el ENVIO de un correo (o la respuesta a uno, con responder_a). No se envia hasta "
@@ -259,6 +264,7 @@ FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar":
           "calendario_crear": "", "drive_buscar": "Busco en tu Drive. ", "drive_leer": "",
           "drive_crear_documento": "Creo el documento. ", "drive_crear_hoja": "Creo la hoja. ",
           "tareas_ver": "Reviso tus tareas. ", "contactos_buscar": "Busco el contacto. ",
+          "completar_ficha": "Busco sus datos y los compruebo. ",
           "mensajes_leer": "Reviso tus mensajes. ", "navegar": "", "mensaje_enviar": "", "llamar": "",
           "gmail_enviar": "", "recordatorio_crear": "",
           "discord_buscar": "Busco en Discord. ", "discord_leer": "Reviso Discord. ", "discord_servidores": "",
@@ -462,7 +468,7 @@ class Herramientas:
             fn = getattr(self, "_" + nombre, None)
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
-            plazo = {"navegar_web": 90, "keep_buscar": 60, "keep_revisar": 30, "consulta_oficial": 10, "gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
+            plazo = {"completar_ficha": 200, "navegar_web": 90, "keep_buscar": 60, "keep_revisar": 30, "consulta_oficial": 10, "gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
                      "finanzas_saldos": 45, "finanzas_movimientos": 45, "finanzas_resumen": 45,
                      "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
@@ -1074,6 +1080,16 @@ class Herramientas:
     async def _tareas_completar(self, id: str, **_) -> str:
         await self.google.api("PATCH", f"{self.TAREAS}/{id}", json={"status": "completed"})
         return "Tarea marcada como hecha."
+
+    async def _completar_ficha(self, nombre: str, **_) -> str:
+        f = getattr(self, "fichas", None)
+        if f is None:
+            return "Las fichas no estan disponibles."
+        r = (await f.completar(nombre))[0]
+        if r.get("propuestos"):
+            return ("Encontre y comprobe en la fuente:\n" + "\n".join(f"- {p}" for p in r["propuestos"]) +
+                    "\nQuedo en Memoria > Fichas para que lo aceptes o lo agregues a su contacto.")
+        return f"No encontre datos comprobables de {nombre}: {r.get('motivo') or 'ninguna fuente lo identifica'}."
 
     async def _contactos_buscar(self, nombre: str, **_) -> str:
         url = "https://people.googleapis.com/v1/people:searchContacts"

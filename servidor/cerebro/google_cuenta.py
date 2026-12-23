@@ -25,7 +25,7 @@ ALCANCES = [
     "https://www.googleapis.com/auth/calendar",           # todos tus calendarios
     "https://www.googleapis.com/auth/drive",              # todo Drive (incluye Docs, Hojas y Presentaciones)
     "https://www.googleapis.com/auth/tasks",              # Google Tasks
-    "https://www.googleapis.com/auth/contacts.readonly",  # contactos
+    "https://www.googleapis.com/auth/contacts",           # contactos (leer y agregar lo que aceptes de las fichas)
 ]
 REDIRECCION = "http://127.0.0.1:8765/google/callback"
 

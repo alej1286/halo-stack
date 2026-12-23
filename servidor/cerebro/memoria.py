@@ -459,6 +459,27 @@ class Memoria:
                     self._motivo(id_, "actualizado", motivo)
             return ok
 
+    async def restaurar_lo_del_usuario(self) -> int:
+        """Si una revision automatica cambio un dato despues de que el usuario lo confirmo o lo corrigio, vuelve a
+        quedar como lo dejo el usuario (lo suyo manda)."""
+        with self._lock:
+            filas = [dict(f) for f in self.db.execute(
+                "SELECT b.recuerdo, b.id, b.despues FROM bitacora b WHERE b.motivo LIKE '%por el usuario%' "
+                "AND b.despues IS NOT NULL AND b.id = (SELECT max(id) FROM bitacora c WHERE c.recuerdo=b.recuerdo "
+                "AND c.motivo LIKE '%por el usuario%')")]
+        n = 0
+        for f in filas:
+            with self._lock:
+                despues = self.db.execute(
+                    "SELECT count(*) FROM bitacora WHERE recuerdo=? AND id>? AND motivo LIKE 'auditoria%'",
+                    (f["recuerdo"], f["id"])).fetchone()[0]
+                actual = self.db.execute("SELECT texto FROM recuerdos WHERE id=?", (f["recuerdo"],)).fetchone()
+            if despues and actual and actual[0] != f["despues"] and await self.editar(
+                    f["recuerdo"], f["despues"], "usuario", "vuelve a como lo dejo el usuario (una revision automatica "
+                    "lo habia cambiado)", "confirmado"):
+                n += 1
+        return n
+
     def a_cuarentena(self, texto: str, origen: str, motivo: str):
         """Lo que tus reglas no dejaron guardar: se anota con el motivo (se puede revisar y rescatar)."""
         import logging

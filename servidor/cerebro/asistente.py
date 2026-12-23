@@ -1644,6 +1644,9 @@ class Asistente:
             es = "no_se"  # sin de donde sale, o con algo que no esta en las pruebas: no se da por sabido
         rep["es"] = es if (es in (candidatos or []) or es == "otra") else "no_se"
         for h in ([quien] if quien else []) + [str(x) for x in r.get("hechos") or []][:6]:
+            # cada dato dice de quien es: "Su telefono es ..." suelto termina pegado a otro (o al usuario)
+            if len(h) >= 12 and not g.nombre_en(nombre, h):
+                h = f"{nombre}: {h[0].lower() + h[1:] if h[:2].istitle() else h}"
             if len(h) >= 12 and await self.mem.agregar(h, "fuente", "hecho", fuente=respaldo) is not None:
                 rep["guardados"] += 1
         log.info("[investigar] %s: es %s, %d datos guardados (%s)", nombre, rep["es"], rep["guardados"],
@@ -2449,6 +2452,9 @@ class Asistente:
                 contexto += b.para_el_modelo(pregunta)
             except Exception as e:
                 log.warning("[boveda] contexto: %s", e.__class__.__name__)
+        if (fic := getattr(self, "fichas", None)) is not None:
+            with contextlib.suppress(Exception):
+                contexto += fic.para_el_modelo(pregunta)
         if (lec := getattr(self, "lecciones", None)) is not None:
             try:
                 contexto += lec.para_el_modelo(pregunta)
@@ -2838,9 +2844,15 @@ class Asistente:
                 informe["problemas"].append(f"no se pudo revisar el lote {k // 35 + 1} (ningun modelo respondio)")
                 continue
             fila_de = {f["id"]: f for f in lote}
+            # lo que el usuario dijo, confirmo o corrigio el mismo no lo cambia ni lo borra la auditoria (una vez le
+            # agrego "otra persona conto que..." a un dato que el usuario habia confirmado como suyo)
+            del_usuario = self._confirmados_por_usuario([f["id"] for f in lote])
             for c in (d.get("editar") or [])[:35]:
                 with contextlib.suppress(TypeError, ValueError, AttributeError):
                     rid, nuevo = int(c.get("id")), str(c.get("texto", "")).strip()
+                    if rid in del_usuario or (rid in por_id and not _solo_forma(por_id[rid], nuevo, quien)):
+                        informe["problemas"].append(f"no se cambio {rid}: es tuyo o el cambio agregaba algo nuevo")
+                        continue
                     # la auditoria corrige la forma, no inventa: lo nuevo tiene que estar en el recuerdo o en lo
                     # que se sabe del usuario; y no cambia de donde salio el dato ni si estaba confirmado
                     if rid in por_id and nuevo and nuevo != por_id[rid] and \
@@ -2854,7 +2866,7 @@ class Asistente:
                 with contextlib.suppress(TypeError, ValueError, AttributeError):
                     rid = int(c.get("id") if isinstance(c, dict) else c)
                     regla = c.get("regla") if isinstance(c, dict) else "?"
-                    if rid not in por_id:
+                    if rid not in por_id or rid in del_usuario:
                         continue
                     # lo de tus documentos, correos o lo que dijiste tu solo se borra si su contenido (fechas,
                     # numeros, nombres) sigue en otro recuerdo: un error del auditor no puede hacerte perder datos
@@ -2865,7 +2877,8 @@ class Asistente:
                         continue
                     if self.mem.borrar(rid, motivo=f"auditoria: regla {regla}"):
                         informe["borrados"].append(f"[regla {regla}] {por_id[rid]}")
-            ids = [int(x) for x in (d.get("por_confirmar") or []) if str(x).isdigit() and int(x) in por_id]
+            ids = [int(x) for x in (d.get("por_confirmar") or []) if str(x).isdigit() and int(x) in por_id
+                   and int(x) not in del_usuario]
             if ids:
                 with self.mem._lock:
                     # lo que tu ya confirmaste no lo vuelve a poner en duda la auditoria
@@ -2874,6 +2887,8 @@ class Asistente:
                 informe["por_confirmar"] += len(ids)
             informe["problemas"] += [str(x)[:300] for x in (d.get("problemas") or [])][:20]
         self.mem.meta("auditoria_cuando", str(inicio))
+        with contextlib.suppress(Exception):
+            informe["grafo"] = await asyncio.to_thread(self.mem.grafo.depurar)
         informe["salud"] = self.mem.salud()
         informe["cuando"] = datetime.now().strftime("%d/%m/%Y %H:%M")
         with contextlib.suppress(OSError):
@@ -2885,6 +2900,19 @@ class Asistente:
         log.info("[auditoria] %d revisados, %d corregidos, %d borrados, %d por confirmar", informe["revisados"],
                  len(informe["editados"]), len(informe["borrados"]), informe["por_confirmar"])
         return informe
+
+    def _confirmados_por_usuario(self, ids: list[int]) -> set[int]:
+        """Recuerdos que dijo el usuario o que el confirmo o corrigio (segun la bitacora)."""
+        if not ids:
+            return set()
+        marcas = ",".join("?" * len(ids))
+        with self.mem._lock:
+            a = {f[0] for f in self.mem.db.execute(
+                f"SELECT id FROM recuerdos WHERE origen='usuario' AND id IN ({marcas})", ids)}
+            b = {f[0] for f in self.mem.db.execute(
+                f"SELECT DISTINCT recuerdo FROM bitacora WHERE recuerdo IN ({marcas}) AND "
+                "(motivo LIKE '%por el usuario%' OR motivo LIKE '%con evidencia%')", ids)}
+        return a | b
 
     def _tiene_respaldo(self, texto: str, excepto: int) -> bool:
         """Si lo importante de un recuerdo (numeros, fechas y palabras clave) esta en otro recuerdo."""
@@ -2976,6 +3004,17 @@ class Asistente:
     async def terminar(self):
         if self._vigilante and not self._vigilante.done():
             self._vigilante.cancel()
+
+
+def _solo_forma(viejo: str, nuevo: str, sabido: str = "") -> bool:
+    """Una correccion de forma no trae palabras nuevas: todo lo que dice ya estaba en el dato o en lo que se sabe del
+    usuario (asi una revision no puede agregar "otra persona conto que..." ni cambiar de quien es el dato)."""
+    def palabras(t: str) -> set[str]:
+        t = unicodedata.normalize("NFKD", (t or "").lower())
+        t = "".join(c for c in t if not unicodedata.combining(c))
+        return {w for w in re.findall(r"[a-z0-9]{4,}", t)}
+    nuevas = palabras(nuevo) - palabras(viejo) - palabras(sabido)
+    return len(nuevas) <= 1
 
 
 def _leer_objeto(texto: str) -> dict:

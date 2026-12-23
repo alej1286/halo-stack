@@ -105,6 +105,10 @@ async def ejecutar(cfg, mem, asistente) -> dict:
             print(f"[mantenimiento] grafo: lo intento manana ({e})")
             break
     rep["entidades_sueltas_borradas"] = mem.grafo.limpiar_huerfanas()
+    try:  # reglas fijas: nodos que son fechas o numeros sueltos, relaciones que no encajan, direcciones repetidas
+        rep["grafo_ordenado"] = await asyncio.to_thread(mem.grafo.depurar)
+    except Exception as e:
+        print(f"[mantenimiento] grafo: no pude ordenarlo ({e})")
 
     # 4) vectores pendientes (si los embeddings estuvieron caidos) y compactar
     await mem.preparar()
