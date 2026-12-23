@@ -105,6 +105,13 @@ async def ejecutar(cfg, mem, asistente) -> dict:
             print(f"[mantenimiento] grafo: lo intento manana ({e})")
             break
     rep["entidades_sueltas_borradas"] = mem.grafo.limpiar_huerfanas()
+    if (b := getattr(mem, "boveda", None)) is not None:  # un secreto que se colo en algun lado: se tapa solo
+        try:
+            rep["secretos_protegidos"] = await b.proteger_existentes()
+            rep["documentos_protegidos"] = await asyncio.to_thread(asistente.proteger_biblioteca)
+            rep["titulos_claros"] = await asyncio.to_thread(b.titular)
+        except Exception as e:
+            print(f"[mantenimiento] boveda: {e}")
     try:  # reglas fijas: nodos que son fechas o numeros sueltos, relaciones que no encajan, direcciones repetidas
         rep["grafo_ordenado"] = await asyncio.to_thread(mem.grafo.depurar)
     except Exception as e:

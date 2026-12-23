@@ -487,3 +487,46 @@ def test_keep_notas_de_accesos_no_van_a_ningun_modelo(entorno):
     titulos = " ".join(x["titulo"] for x in est.boveda.lista())
     assert "crane" not in titulos and "6789" not in titulos  # el titulo de la boveda no revela nada
     assert any("SSN" in x["titulo"] for x in est.boveda.lista())  # el Seguro Social quedo guardado como tal
+
+
+def test_ssn_sin_etiqueta_se_reconoce_por_lo_que_ya_se_sabe(entorno):
+    from cerebro import importar_keep
+    _, est, _, _ = entorno
+    asyncio.run(est.mem.agregar("En el I-485 el usuario declaro un numero de Seguro Social terminado en 6789.",
+                                "archivo"))
+    est.boveda.guardar("Importante\n123456789\notro 555443333", "Nota de Keep: Importante", "nota", "keep")
+    assert importar_keep.numeros_reconocidos(est) == ["Seguro Social (SSN)"]
+    assert any("Seguro Social" in x["titulo"] for x in est.boveda.lista())
+    assert importar_keep.numeros_reconocidos(est) == []  # no se repite
+    assert importar_keep.titulo_seguro("Billetera uno dos tres", True) == "Accesos: Billetera"
+
+
+def test_titulos_claros_y_marcadores_ajenos(entorno):
+    _, est, _, _ = entorno
+    b, m = est.boveda, est.mem
+    t, ids = b.tapar_nuevos("A-Number: 111-222-333", "de tu memoria", "memoria")
+    asyncio.run(m.agregar(f"El A-Number de la esposa Ana es {b.marcador(ids[0])}.", "usuario"))
+    asyncio.run(m.agregar(f"La esposa del usuario tiene el A-Number {b.marcador(ids[0])} segun su parole.", "usuario"))
+    assert b.titular() >= 1 and any(x["titulo"] == "A-Number (tu esposa)" for x in b.lista())
+    # un modelo no puede usar un dato protegido que no esta en su fuente
+    assert asyncio.run(m.agregar(f"El numero para ponchar es {b.marcador(ids[0])}.", "fuente",
+                                 fuente="Numero para ponchar 1536")) is None
+    # editar escribiendo el numero real: vuelve a quedar el marcador
+    rid = asyncio.run(m.agregar("El usuario guarda su numero de prueba aqui para la cita.", "usuario"))
+    asyncio.run(m.editar(rid, "El usuario guarda su numero 111-222-333 aqui para la cita."))
+    assert "111-222-333" not in m.db.execute("SELECT texto FROM recuerdos WHERE id=?", (rid,)).fetchone()[0]
+
+
+def test_ssn_de_los_documentos_a_la_boveda_y_con_su_nombre(entorno):
+    import gzip
+    _, est, _, _ = entorno
+    a, b = est.asistente, est.boveda
+    asyncio.run(est.mem.agregar("En el I-485 el usuario declaro un numero de Seguro Social terminado en 6789.",
+                                "archivo"))
+    a._guardar_en_biblioteca(["I-485.pdf"], "Part 1. U.S. Social Security Number: 123-45-6789. Firma del usuario.")
+    t = gzip.decompress((a.cfg.carpeta / "biblioteca" / "I-485.txt.gz").read_bytes()).decode()
+    assert "123-45-6789" not in t and "‹B" in t  # el SSN no queda en claro en tus documentos
+    assert b.titular() >= 1 and any(x["titulo"] == "Seguro Social (SSN) (tú)" for x in b.lista())
+    # lo que ya estaba guardado antes tambien se protege
+    (a.cfg.carpeta / "biblioteca" / "viejo.txt.gz").write_bytes(gzip.compress(b"SSN: 987 65 4321 en un formulario"))
+    assert a.proteger_biblioteca() == 1

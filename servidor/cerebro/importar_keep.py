@@ -72,9 +72,55 @@ def titulo_seguro(tapada: str, sensible: bool) -> str:
     import re as _re
     primera = next((ln.strip() for ln in (tapada or "").splitlines() if ln.strip()), "")
     palabras = [w for w in primera.split() if not _re.search(r"\d|‹|@|/", w)][:5]
-    if sensible:
-        return ("Accesos: " + " ".join(palabras[:2])) if palabras and len(palabras[0]) <= 20 else "Nota de accesos"
+    if sensible:  # solo la primera palabra (el servicio): la segunda puede ser ya parte de una frase secreta
+        return f"Accesos: {palabras[0]}" if palabras and len(palabras[0]) <= 20 else "Nota de accesos"
     return " ".join(palabras)[:50] or "Nota de Keep"
+
+
+def corregir_titulos(estado) -> int:
+    """Titulos de notas en la boveda y en keep_notas con las reglas de ahora (sin reclasificar nada)."""
+    b, mem, n = estado.boveda, estado.mem, 0
+    for x in b.lista():
+        if x["categoria"] == "nota" and str(x["titulo"]).startswith("Nota de Keep"):
+            with contextlib.suppress(Exception):
+                v = b.valor(x["id"]) or ""
+                t = f"Nota de Keep: {titulo_seguro(b.tapar(v), es_sensible(v))}"
+                if t != x["titulo"] and b.renombrar(x["id"], t):
+                    n += 1
+    preparar(mem)
+    with mem._lock:
+        for f in mem.db.execute("SELECT id, titulo FROM keep_notas WHERE tipo='acceso'").fetchall():
+            t = titulo_seguro(f["titulo"].replace("Accesos: ", ""), True)
+            if t != f["titulo"]:
+                mem.db.execute("UPDATE keep_notas SET titulo=? WHERE id=?", (t, f["id"]))
+                n += 1
+    return n
+
+
+def numeros_reconocidos(estado) -> list[str]:
+    """Sentido comun con evidencia: un numero sin etiqueta en una nota es tu Seguro Social si termina en los mismos
+    4 digitos que tus documentos dicen que tiene ("numero de Seguro Social terminado en 1234"). Se guarda en la
+    boveda con su nombre, para que Halo sepa que lo tiene. Devuelve los titulos guardados (sin el valor)."""
+    b, mem = estado.boveda, estado.mem
+    with mem._lock:
+        finales = {m.group(1) for (t,) in mem.db.execute("SELECT texto FROM recuerdos WHERE lower(texto) LIKE "
+                                                          "'%seguro social%' OR lower(texto) LIKE '%ssn%'")
+                   for m in re.finditer(r"(?i)(?:seguro social|ssn)\D{0,40}?terminad[oa] en (\d{4})", t)}
+    if not finales:
+        return []
+    hechos = []
+    ya = {re.sub(r"\D", "", v)[-4:] for v in b._valores().values() if len(re.sub(r"\D", "", v)) == 9}
+    for x in b.lista():
+        if x["categoria"] != "nota":
+            continue
+        v = b.valor(x["id"]) or ""
+        for m in re.finditer(r"(?<![\d-])(\d{3}[-. ]?\d{2}[-. ]?\d{4})(?![\d-])", v):
+            d = re.sub(r"\D", "", m.group(1))
+            if len(d) == 9 and d[-4:] in finales and d[-4:] not in ya:
+                b.guardar(m.group(1), "Seguro Social (SSN), de tu nota de Keep", "identidad", "keep")
+                ya.add(d[-4:])
+                hechos.append("Seguro Social (SSN)")
+    return hechos
 
 
 async def reprocesar(estado) -> dict:
@@ -196,6 +242,10 @@ async def importar(estado, maximo: int = 300) -> dict:
             if isinstance(x, str) and len(x) >= 12:
                 if await mem.agregar(x.strip(), origen="keep", fuente=tapada) is not None:
                     ESTADO["datos"] += 1
+    with contextlib.suppress(Exception):  # numeros sin etiqueta que se reconocen por lo que ya se sabe (tu SSN)
+        ESTADO["reconocidos"] = numeros_reconocidos(estado)
+    with contextlib.suppress(Exception):  # al terminar, una pasada que tapa cualquier secreto que se haya colado
+        ESTADO["protegidos_despues"] = await b.proteger_existentes()
     ESTADO.update({"estado": "listo", "fin": time.time()})
     log.info("[keep] %d notas leidas, %d nuevas, %d datos protegidos, %d datos a la memoria",
              ESTADO["total"], ESTADO["nuevas"], ESTADO["secretos"], ESTADO["datos"])

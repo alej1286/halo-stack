@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import contextlib
 import re
 import shutil
 import sqlite3
@@ -116,6 +117,12 @@ RRF_K = 60
 FORMATO_PAQUETE = 1
 
 
+
+def _marcadores_ajenos(texto: str, fuente: str) -> str:
+    """Marcadores de la boveda (‹Bn›) que el texto usa y su fuente no tiene: un modelo los puso donde no van."""
+    ajenos = set(re.findall(r"‹B\d+›", texto or "")) - set(re.findall(r"‹B\d+›", fuente or ""))
+    return ", ".join(sorted(ajenos))
+
 def _clave(texto: str) -> set[str]:
     """Palabras con contenido (sin acentos ni mayusculas) para comparar detalles."""
     t = unicodedata.normalize("NFKD", texto.lower())
@@ -218,6 +225,11 @@ class Memoria:
         if (b := getattr(self, "boveda", None)) is not None:  # un valor de la boveda nunca queda en claro
             texto = b.tapar(texto)
             fuente = b.tapar(fuente) if fuente else fuente
+        if fuente is not None and (raro := _marcadores_ajenos(texto, fuente)):
+            # un modelo copio el marcador de otro dato protegido (dijo que el numero de ponchar era el A-Number de la
+            # esposa): eso no lo dice la fuente
+            self.a_cuarentena(texto, origen, f"usa un dato protegido que no esta en la fuente ({raro})")
+            return None
         if fuente is not None:
             raros = verdad.sin_respaldo(reglas.sin_etiqueta(texto), fuente)
             if raros:
@@ -432,6 +444,15 @@ class Memoria:
                      confianza: str | None = None, fuente: str | None = None) -> bool:
         """fuente: con que corrigio un modelo este recuerdo; si la correccion trae algo que no esta ahi, no se aplica."""
         from . import reglas, verdad
+        if (b := getattr(self, "boveda", None)) is not None:
+            # quien edita (tu en la app, un modelo) puede escribir el numero real: vuelve a quedar el marcador
+            with contextlib.suppress(Exception):
+                texto = b.tapar(texto)
+                fuente = b.tapar(fuente) if fuente else fuente
+        if fuente is not None and (raro := _marcadores_ajenos(texto, fuente)):
+            self.a_cuarentena(texto, origen, f"correccion del recuerdo {id_} con un dato protegido que no es de la "
+                              f"fuente ({raro})")
+            return False
         if fuente is not None:
             raros = verdad.sin_respaldo(reglas.sin_etiqueta(texto), fuente)
             if raros:
