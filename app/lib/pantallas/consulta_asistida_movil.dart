@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../main.dart';
+import '../servicios/conexion.dart';
 import '../servicios/huella.dart';
 
 /// Consulta oficial en vivo (corte de inmigración, USCIS) hecha por tu celular: la página se abre aquí, Halo llena
@@ -58,15 +59,15 @@ Future<String?> abrirConsultaAsistida(BuildContext context, Servicios s, List<St
   }
 }
 
-Future<Map<String, dynamic>> _datos(dynamic c, String receta) async {
+Future<Map<String, dynamic>> _datos(Conexion c, String receta) async {
   try {
     // con tu autorizacion, Halo usa tus datos en consultas sin pedirte la huella cada vez
-    return Map<String, dynamic>.from(await c.post('/consultas/$receta/datos', {}) as Map);
+    return Map<String, dynamic>.from(await c.post('/consultas/$receta/datos', <String, dynamic>{}) as Map);
   } catch (e) {
     if (!'$e'.contains('huella')) rethrow;
     final h = await Huella.estado();
     if (h['guardada'] != true) throw 'Activa la huella en Memoria > Bóveda > Seguridad.';
-    final reto = '${(await c.post('/boveda/reto', {}))['reto']}';
+    final reto = '${(await c.post('/boveda/reto', <String, dynamic>{}))['reto']}';
     final firma = await Huella.firmar('consulta|$reto', 'Pon tu huella para que Halo haga la consulta');
     return Map<String, dynamic>.from(await c.post('/consultas/$receta/datos', {'reto': reto, 'firma': firma}) as Map);
   }
@@ -74,7 +75,7 @@ Future<Map<String, dynamic>> _datos(dynamic c, String receta) async {
 
 /// Solo la primera vez: cual es tu A-Number (si en la boveda hay mas de uno) y tu nacionalidad.
 Future<Map<String, dynamic>?> _completarAcis(
-    BuildContext context, dynamic c, Map<String, dynamic> valores, List<Map<String, dynamic>> candidatos) async {
+    BuildContext context, Conexion c, Map<String, dynamic> valores, List<Map<String, dynamic>> candidatos) async {
   if ((valores['a_number'] == null || '${valores['a_number']}'.isEmpty) && candidatos.isNotEmpty) {
     final elegido = await showDialog<Map<String, dynamic>>(
       context: context,
