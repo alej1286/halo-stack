@@ -169,6 +169,28 @@ def ocr(imagen) -> str:
     return corregir_ocr("\n".join("  ".join(c[3] for c in sorted(r[1], key=lambda c: c[2])) for r in renglones))
 
 
+_POOL = None
+
+
+async def leer_aparte(nombre: str, datos: bytes, completo: bool = False, paginas_ocr: int | None = None
+                      ) -> tuple[str, bytes | None]:
+    """Como leer(), pero en otro proceso: leer un PDF grande (Python puro) en un hilo dejaba trabado al cerebro
+    varios segundos (nada mas respondia, ni la llamada). Si el proceso aparte falla, se lee en un hilo."""
+    import asyncio
+    import concurrent.futures
+    import multiprocessing
+    global _POOL
+    try:
+        if _POOL is None:
+            _POOL = concurrent.futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
+        return await asyncio.get_running_loop().run_in_executor(_POOL, leer, nombre, datos, completo, paginas_ocr)
+    except ValueError:
+        raise
+    except Exception:
+        _POOL = None
+        return await asyncio.to_thread(leer, nombre, datos, completo, paginas_ocr)
+
+
 def leer(nombre: str, datos: bytes, completo: bool = False, paginas_ocr: int | None = None
          ) -> tuple[str, bytes | None]:
     """Devuelve (texto, imagen). Fotos y PDF escaneados se leen con OCR; la imagen (primeras paginas) tambien

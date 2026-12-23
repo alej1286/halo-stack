@@ -478,7 +478,14 @@ class WhatsApp:
                      datos.get("n_divisor") or "?")
             if transcribir is not None:
                 audios = [m for m in datos["mensajes"] if m["tipo"] == "nota de voz"][-max_audios:]
+                fallidas = self.__dict__.setdefault("_fallidas", {})
                 for m in audios:
+                    ident = m.get("id") or ""
+                    if ident and time.time() - fallidas.get(ident, 0) < 6 * 3600:
+                        # ya fallo hace poco: no se vuelve a intentar cada pocos minutos (cada intento tenia
+                        # WhatsApp ocupado ~45 s y lo demas esperaba)
+                        m["texto"] = "(nota de voz que no se pudo escuchar)"
+                        continue
                     for intento in range(3):
                         try:
                             m["texto"] = await self._escuchar(p, m["i"], transcribir, m.get("id") or "")
@@ -486,6 +493,10 @@ class WhatsApp:
                         except Exception as e:
                             if intento == 2:
                                 log.warning("[whatsapp] no pude escuchar una nota de voz en %s: %s", chat, str(e)[:160])
+                                if ident:
+                                    fallidas[ident] = time.time()
+                                    if len(fallidas) > 500:
+                                        fallidas.clear()
                                 break
                             # WhatsApp redibuja la lista al cargar: la fila se busca otra vez y se reintenta
                             log.info("[whatsapp] nota de voz en %s (intento %d): %s", chat, intento + 1, str(e)[:160])

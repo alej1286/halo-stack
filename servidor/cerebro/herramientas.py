@@ -835,7 +835,7 @@ class Herramientas:
             except ErrorGoogle as e:
                 enlace = f"(no se pudo subir a Drive: {e})"
             try:
-                texto, imagen = await asyncio.to_thread(documentos.leer, a["nombre"], datos)
+                texto, imagen = await documentos.leer_aparte(a["nombre"], datos)
             except ValueError as e:
                 texto, imagen = str(e), None
             salida.append({"nombre": a["nombre"], "enlace": enlace, "texto": texto, "imagen": imagen})
@@ -980,10 +980,20 @@ class Herramientas:
             nombre = meta.get("name") or "archivo"
             if int(meta.get("size") or 0) > 60 * 1024 * 1024:
                 return f"\"{nombre}\" pesa mas de 60 MB; pidele al usuario que lo suba desde la app."
-            datos = (await self.google.api("GET", f"{self.DRIVE}/{id}", params={"alt": "media"})).content
             from . import documentos
+            # ya leido antes (la biblioteca guarda el texto de tus documentos): al instante, sin bajarlo ni leerlo
+            # otra vez (leer un PDF grande dejaba trabado al cerebro varios segundos)
+            ya = self.cfg.carpeta / "biblioteca" / (documentos.nombre_seguro(Path(nombre).stem) + ".txt.gz")
+            if ya.exists():
+                import gzip
+                with contextlib.suppress(Exception):
+                    texto = await asyncio.to_thread(lambda: gzip.decompress(ya.read_bytes()).decode("utf-8", "ignore"))
+                    if texto.strip():
+                        sigue = "\n(... sigue)" if len(texto) > 20000 else ""
+                        return EXTERNO + f"{nombre} (de tu biblioteca):\n{texto[:20000]}{sigue}"
+            datos = (await self.google.api("GET", f"{self.DRIVE}/{id}", params={"alt": "media"})).content
             try:
-                texto, _ = await asyncio.to_thread(documentos.leer, nombre, datos, True, documentos.MAX_PAGINAS_OCR)
+                texto, _ = await documentos.leer_aparte(nombre, datos, True, documentos.MAX_PAGINAS_OCR)
             except ValueError as e:
                 return f"\"{nombre}\": {e}"
             with contextlib.suppress(OSError):

@@ -330,6 +330,35 @@ Por error, algunos quedaron como si fueran del usuario ("tu corte es el...", "te
 Responde SOLO JSON: {{"editar": [{{"id": 0, "texto": "texto nuevo completo"}}], "borrar": [0], "nuevos": []}}
 """
 
+# antes de entregar una respuesta con datos: otra pasada que piensa como una persona atenta (no reglas sueltas por
+# cada error: razonamiento general). Si encuentra un error, corrige la respuesta y deja una leccion general.
+PROMPT_REVISAR_RESPUESTA = """Eres el revisor de calidad del asistente personal del usuario. Antes de que el usuario
+lea la respuesta, revisala con sentido comun, como lo haria una persona inteligente y atenta que lo conoce:
+- ¿Responde exactamente lo que pregunto? Si pidio "lo pendiente", no debe aparecer lo que ya termino (aprobado,
+  entregado, cerrado); si pidio una cosa, no le des otra.
+- ¿Se contradice? (dice que algo esta pendiente y en la misma respuesta que ya se aprobo; una fecha pasada como si
+  fuera futura; cuentas o plazos mal calculados; "hoy" que no es hoy: hoy es {hoy}).
+- ¿Dice "no encontre" o "no se" algo que SI esta en lo que se sabia o en lo que leyo?
+- ¿Mezcla tramites, personas o cuentas distintas? ¿Le atribuye al usuario algo que es de otra persona?
+- ¿Falta lo mas importante, o sobra relleno que no le sirve?
+Usa SOLO lo que esta abajo (lo que se sabia y lo que se leyo): nada nuevo inventado. Si la respuesta esta bien,
+no la toques. Responde solo JSON:
+{{"ok": true}}  o
+{{"ok": false, "problemas": ["que estaba mal, corto"], "respuesta": "la respuesta corregida COMPLETA, mismo tono y
+formato", "leccion": "una regla general y corta para no repetir este tipo de error (sin datos personales)"}}
+
+PREGUNTA DEL USUARIO:
+{pregunta}
+
+LO QUE SE SABIA (memoria, documentos, contexto):
+{contexto}
+
+LO QUE LEYO CON SUS HERRAMIENTAS (correo, web, consultas):
+{leido}
+
+RESPUESTA A REVISAR:
+{respuesta}"""
+
 PROMPT_AUDITAR = """Eres el auditor de la memoria personal del usuario. Revisa cada recuerdo contra sus reglas y
 corrige SOLO lo que claramente las rompe. Si un recuerdo esta bien, no lo toques.
 
@@ -1153,6 +1182,14 @@ class Asistente:
                     partes.append(nota)
                     respuesta += nota
                     yield {"t": "delta", "texto": nota}
+        # solo donde se suele equivocar (listas, estados, fechas, montos de su vida): no en cada respuesta, para no
+        # hacerlo esperar
+        if con_datos and not formato and origen not in ("llamada", "voz", "halo", "investigacion", "automatico") \
+                and len(respuesta) > 160 and self.cfg.datos.get("asistente", {}).get("revisar_respuestas", True) \
+                and _merece_revision(respuesta):
+            revisada = await self._revisar_respuesta(pregunta, respuesta, leido)
+            if revisada:
+                respuesta = revisada  # la app cambia la burbuja por la corregida al llegar "fin"
         archivos = []
         if formato and len(respuesta) > 40:
             tipo_doc = "PDF" if formato == "pdf" else "Word"
@@ -1296,8 +1333,8 @@ class Asistente:
         leidos = []
         for nombre, datos in archivos:
             try:
-                texto, imagen = await asyncio.to_thread(  # todo el texto; el OCR largo solo de fondo
-                    documentos.leer, nombre, datos, True, None if completo else documentos.MAX_PAGINAS_OCR)
+                texto, imagen = await documentos.leer_aparte(  # todo el texto; el OCR largo solo de fondo
+                    nombre, datos, True, None if completo else documentos.MAX_PAGINAS_OCR)
             except Exception as e:  # un archivo raro no frena a los demas (si es el unico, se dice el error)
                 if len(archivos) == 1:
                     raise
@@ -2080,7 +2117,7 @@ class Asistente:
                 if (f.is_file() and f.name in hechos_ya and not
                         (biblio / (documentos.nombre_seguro(Path(nombre).stem) + ".txt.gz")).exists()):
                     with contextlib.suppress(Exception):
-                        t, _ = await asyncio.to_thread(documentos.leer, nombre, f.read_bytes(), True)
+                        t, _ = await documentos.leer_aparte(nombre, f.read_bytes(), True)
                         await asyncio.to_thread(self._guardar_en_biblioteca, [nombre], t)
             self.mem.meta("biblioteca_v1", "1")
         # los originales no se guardan para siempre: lo importante ya quedo en tu memoria
@@ -2460,6 +2497,9 @@ class Asistente:
         if (fic := getattr(self, "fichas", None)) is not None:
             with contextlib.suppress(Exception):
                 contexto += fic.para_el_modelo(pregunta)
+        with contextlib.suppress(Exception):  # sus notas de Keep ordenadas por tipo (con marcadores)
+            from . import importar_keep
+            contexto += importar_keep.para_el_modelo(self.mem, pregunta)
         if (lec := getattr(self, "lecciones", None)) is not None:
             try:
                 contexto += lec.para_el_modelo(pregunta)
@@ -2906,6 +2946,35 @@ class Asistente:
                  len(informe["editados"]), len(informe["borrados"]), informe["por_confirmar"])
         return informe
 
+    async def _revisar_respuesta(self, pregunta: str, respuesta: str, leido: str) -> str | None:
+        """Segunda pasada que razona sobre la respuesta (contradicciones, lo que no corresponde a la pregunta, "no
+        encontre" lo que si esta). Devuelve la respuesta corregida o None si estaba bien. La correccion no puede
+        traer nada que no este en lo que se sabia o se leyo; y cada error deja una leccion general."""
+        contexto = (getattr(self, "_ultimo_contexto", "") or "")[-14000:]
+        try:
+            crudo = await asyncio.wait_for(self._completar_nube(PROMPT_REVISAR_RESPUESTA.format(
+                hoy=datetime.now().strftime("%d/%m/%Y"), pregunta=pregunta[:1500], contexto=contexto or "(nada)",
+                leido=(leido or "(nada)")[-10000:], respuesta=respuesta[:6000]), 2500, 25), 25)
+        except Exception as e:
+            log.info("[revision] no pude revisar la respuesta: %s", str(e)[:120])
+            return None
+        d = _leer_objeto(crudo) or {}
+        if d.get("ok", True) is not False:
+            return None
+        nueva = str(d.get("respuesta") or "").strip()
+        problemas = [str(x)[:200] for x in (d.get("problemas") or [])][:5]
+        if len(nueva) < 20 or nueva == respuesta.strip():
+            return None
+        if sin_respaldo(nueva, f"{contexto} {pregunta} {leido} {respuesta}"):
+            log.info("[revision] la correccion traia datos sin fuente: no se usa (%s)", "; ".join(problemas))
+            return None
+        log.info("[revision] respuesta corregida antes de entregarla: %s", "; ".join(problemas))
+        lec = getattr(self, "lecciones", None)
+        if lec is not None and (regla := str(d.get("leccion") or "").strip()):
+            with contextlib.suppress(Exception):
+                lec.agregar(regla, "; ".join(problemas), "revision")
+        return nueva
+
     def _confirmados_por_usuario(self, ids: list[int]) -> set[int]:
         """Recuerdos que dijo el usuario o que el confirmo o corrigio (segun la bitacora)."""
         if not ids:
@@ -3009,6 +3078,14 @@ class Asistente:
     async def terminar(self):
         if self._vigilante and not self._vigilante.done():
             self._vigilante.cancel()
+
+
+def _merece_revision(respuesta: str) -> bool:
+    """Respuestas con varias cosas (lista) o con estados, fechas o montos: ahi se cuelan las contradicciones."""
+    lineas = [ln for ln in respuesta.splitlines() if re.match(r"\s*(\d+[.)]|[-•*])\s", ln)]
+    estados = re.search(r"(?i)pendiente|aprobad|vencid|cerrad|sin decisi|estado|plazo|debe|deuda|cita|audiencia|"
+                        r"recib|\d{1,2}/\d{1,2}/\d{2,4}|\$\s?\d", respuesta)
+    return len(lineas) >= 2 or bool(estados)
 
 
 def _repite(previa: dict, pregunta: str, minutos: float = 15) -> bool:

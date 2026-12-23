@@ -171,7 +171,7 @@ class ServicioLocal:
     async def flujo(self, texto: str, voz: str):
         import httpx
         nombre = voz.split(":", 1)[1]
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=2)) as cli:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=2)) as cli:
             async with cli.stream("POST", f"{self.url}/hablar", headers={"X-Token": self._token()},
                                   json={"texto": texto, "voz": nombre, "idioma": idioma_frase(texto)}) as r:
                 if r.status_code != 200:
@@ -187,7 +187,16 @@ class ServicioLocal:
 
     def fallo(self):
         self.listo = False  # se revisa de nuevo en la proxima frase
-        self._pausa = time.monotonic() + 30
+        self._pausa = time.monotonic() + 10
+
+    async def revivir(self) -> bool:
+        """Si el servicio sigue vivo y listo (solo se trabo una frase o se reinicio), se vuelve a usar enseguida en
+        vez de cambiar de voz."""
+        e = await self._estado()
+        if e and e.get("listo"):
+            self.listo, self.error = True, ""
+            return True
+        return False
 
     async def apagar(self):
         import httpx
@@ -514,27 +523,36 @@ class Habla:
     async def _flujo(self, texto: str):
         """La voz de una frase en trozos (local o Gemini en streaming) o de una vez (Microsoft/Kokoro)."""
         if es_local(self.voz_elegida) and not os.environ.get("HALO_HABLA_FALSA"):
+            if not self.local.listo and await self.local.revivir():
+                log.info("[habla] voz local respondio de nuevo: sigue la misma voz")
             if self.local.listo:
-                dio, t0, primero, total = False, time.perf_counter(), None, 0
-                try:
-                    # cifras y abreviaturas en palabras: la voz local leia mal "9480" o "SW" en una direccion
-                    decir = numeros.para_voz(texto) if idioma_frase(texto) == "Spanish" else texto
-                    async for trozo in self.local.flujo(decir, self.voz_elegida):
-                        dio = True
-                        primero = primero or (time.perf_counter() - t0) * 1000
-                        total += len(trozo)
-                        yield trozo
-                    self.dispositivo = "local (GPU)"
-                    ms = (time.perf_counter() - t0) * 1000
-                    self.tiempos = (self.tiempos + [f"{primero or ms:.0f}/{ms:.0f} ms / {total / 2 / TASA:.1f} s"])[-10:]
-                    log.info("[habla] local %.0f ms al primer sonido, %.0f ms para %.1f s: %s", primero or ms, ms,
-                             total / 2 / TASA, texto[:50])
-                    return
-                except Exception as e:
-                    log.warning("[habla] voz local fallo (%s); esta frase con el respaldo", str(e)[:200])
-                    self.local.fallo()
-                    if dio:
+                # cifras y abreviaturas en palabras: la voz local leia mal "9480" o "SW" en una direccion
+                decir = numeros.para_voz(texto) if idioma_frase(texto) == "Spanish" else texto
+                for intento in (1, 2):  # una frase lenta o un tropiezo no cambia la voz: se reintenta con la misma
+                    dio, t0, primero, total = False, time.perf_counter(), None, 0
+                    try:
+                        async for trozo in self.local.flujo(decir, self.voz_elegida):
+                            dio = True
+                            primero = primero or (time.perf_counter() - t0) * 1000
+                            total += len(trozo)
+                            yield trozo
+                        self.dispositivo = "local (GPU)"
+                        ms = (time.perf_counter() - t0) * 1000
+                        self.tiempos = (self.tiempos + [f"{primero or ms:.0f}/{ms:.0f} ms / {total / 2 / TASA:.1f} s"])[-10:]
+                        log.info("[habla] local %.0f ms al primer sonido, %.0f ms para %.1f s: %s", primero or ms, ms,
+                                 total / 2 / TASA, texto[:50])
                         return
+                    except Exception as e:
+                        if dio:
+                            return
+                        if intento == 1 and await self.local.revivir():
+                            log.info("[habla] voz local tropezo (%s): reintento con la misma voz",
+                                     type(e).__name__)
+                            continue
+                        log.warning("[habla] voz local fallo (%s: %s); esta frase con el respaldo", type(e).__name__,
+                                    str(e)[:200])
+                        self.local.fallo()
+                        break
             else:
                 await self.local.asegurar()
         if self.gemini and not os.environ.get("HALO_HABLA_FALSA"):
