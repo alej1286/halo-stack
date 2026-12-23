@@ -25,6 +25,15 @@ from datetime import datetime, timedelta
 
 log = logging.getLogger("cerebro")
 
+
+def _corto(texto: str, n: int) -> str:
+    """Recorta sin partir palabras (antes salian cosas como "no te mencionan ni afect")."""
+    t = " ".join(str(texto or "").split())
+    if len(t) <= n:
+        return t
+    corte = t[:n].rsplit(" ", 1)[0].rstrip(",;:.-")
+    return corte + "…"
+
 PROMPT_CORREO = """Eres el asistente personal del usuario, como una secretaria de confianza que lo conoce bien.
 Llego un correo nuevo a su Gmail. Con sentido comun, decide que hacer con el:
 - "ahora": interrumpirlo ya (suena en su telefono y su reloj). Solo si tiene que saberlo o hacer algo pronto
@@ -756,7 +765,7 @@ class Proactivo:
             if nivel == "ahora":
                 ahora.append((aviso, critico, d.get("propuesta"), m))
             else:
-                self.triaje.al_resumen(fuente.lower(), aviso[:120], aviso)
+                self.triaje.al_resumen(fuente.lower(), _corto(aviso, 140), aviso)
         if probar or not ahora:
             return salida
         urgente = any(c for _, c, _, _ in ahora)
@@ -1104,7 +1113,8 @@ class Proactivo:
         with contextlib.suppress(Exception):  # lo de anoche que no merecia despertarte
             noche = self.triaje.tomar_resumen()
             if noche:
-                partes.append("📬 Desde anoche (sin prisa):\n" + "\n".join(f"- {c['titulo']}" for c in noche[:8]))
+                vistos = list(dict.fromkeys(_corto(c["titulo"], 140) for c in noche))  # sin repetidos
+                partes.append("📬 Desde anoche (sin prisa):\n" + "\n".join(f"- {t}" for t in vistos[:8]))
         if partes and self.conf.get("sugerencias", True):
             with contextlib.suppress(Exception):
                 sug = await self._sugerencias("\n\n".join(partes))

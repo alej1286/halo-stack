@@ -96,7 +96,7 @@ ESTILO = {
                 "cortas, palabras sencillas, el dato primero. Lo que ya sabes de el dilo y ya, sin citar de donde "
                 "lo sabes ('Tu cita es el lunes', no 'segun lo que me contaste en la llamada del...'); de sus cuentas "
                 "basta 'lo vi en tu correo'. No termines con preguntas de relleno ni ofreciendo ayuda: si "
-                "terminaste, calla y deja que el hable."),
+                "terminaste, calla y deja que el hable. Nunca agregues al final una lista de fuentes ni la palabra 'Sources'."),
 }
 
 PIDE_CODIGO = re.compile(r"\b(c[oó]digo|script|programa|programar|comando|f[oó]rmula|json|python|html|regex)\b", re.I)
@@ -658,6 +658,7 @@ class Asistente:
         self.mem = memoria
         self.herramientas = herramientas
         self.boveda = None  # lo pone el servidor (datos confidenciales cifrados)
+        self.lecciones = None  # lo pone el servidor (reglas aprendidas de sus quejas)
         self._tareas: set[asyncio.Task] = set()
         self._pendientes: list[tuple[str, str]] = []
         self._ultima = 0.0
@@ -745,6 +746,7 @@ class Asistente:
         Boveda: lo que dices que es secreto (contrasena, cuenta, tarjeta, numero de identidad) se guarda cifrado y
         ningun modelo lo ve (ni Claude ni el local): ven un marcador. El valor real solo aparece en lo que te
         llega a ti; el historial y la memoria guardan el marcador."""
+        self._aprender_de_queja(pregunta, origen)
         b = getattr(self, "boveda", None)
         if b is None:
             async for ev in self._responder(pregunta, foto, origen, proveedor, adjunto):
@@ -768,6 +770,31 @@ class Asistente:
                     yield {"t": "delta", "texto": cola}
                 ev = {**ev, "texto": b.destapar(ev.get("texto", ""))}
             yield ev
+
+    def _aprender_de_queja(self, pregunta: str, origen: str):
+        """Si el usuario se queja o corrige ("no funciona", "eso no es..."), de fondo se saca una leccion para que
+        no vuelva a pasar (Memoria > Lecciones)."""
+        lec = getattr(self, "lecciones", None)
+        if lec is None or origen in ("automatico", "aviso") or not pregunta or len(pregunta) > 2000:
+            return
+        from .lecciones import QUEJA
+        if not QUEJA.search(pregunta):
+            return
+        previa = next((c for c in self.mem.historial(6) if c.get("origen") not in ("aviso", "automatico")
+                       and c.get("respuesta")), None)
+        if previa is None:
+            return
+
+        async def fondo():
+            try:
+                await lec.aprender(lambda p: self._completar_nube(p, max_tokens=500, espera=90),
+                                   previa["pregunta"], previa["respuesta"], pregunta)
+            except Exception as e:
+                log.info("[lecciones] no pude aprender de la queja: %s", e)
+        t = asyncio.get_running_loop().create_task(fondo())
+        self._tareas_fondo = getattr(self, "_tareas_fondo", set())
+        self._tareas_fondo.add(t)
+        t.add_done_callback(self._tareas_fondo.discard)
 
     async def _responder(self, pregunta: str, foto: bytes | None = None, origen: str = "telefono",
                          proveedor: str | None = None, adjunto: dict | None = None) -> AsyncIterator[dict]:
@@ -1116,10 +1143,11 @@ class Asistente:
             raros = sin_respaldo(respuesta, f"{self._ultimo_contexto} {pregunta} {leido}")
             if raros:
                 log.warning("[fiabilidad] la respuesta nombro algo que no esta en su memoria: %s", ", ".join(raros))
-                nota = f"\n\n(Ojo: no tengo confirmado {', '.join(dict.fromkeys(raros))}.)"
-                partes.append(nota)
-                respuesta += nota
-                yield {"t": "delta", "texto": nota}
+                if origen not in ("llamada", "voz", "halo"):  # en voz no se lee una nota tecnica en alto
+                    nota = f"\n\n(Ojo: no tengo confirmado {', '.join(dict.fromkeys(raros))}.)"
+                    partes.append(nota)
+                    respuesta += nota
+                    yield {"t": "delta", "texto": nota}
         archivos = []
         if formato and len(respuesta) > 40:
             tipo_doc = "PDF" if formato == "pdf" else "Word"
@@ -2421,6 +2449,11 @@ class Asistente:
                 contexto += b.para_el_modelo(pregunta)
             except Exception as e:
                 log.warning("[boveda] contexto: %s", e.__class__.__name__)
+        if (lec := getattr(self, "lecciones", None)) is not None:
+            try:
+                contexto += lec.para_el_modelo(pregunta)
+            except Exception as e:
+                log.warning("[lecciones] contexto: %s", e.__class__.__name__)
         if hechos:  # del grafo: relaciones exactas (Tu = el usuario)
             contexto += "\nRelaciones que conoces (Tu = el usuario):\n" + "\n".join(f"- {h}" for h in hechos[:10])
         if cuenta:

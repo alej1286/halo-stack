@@ -102,6 +102,8 @@ class Estado:
         except Exception as e:
             log.warning("[boveda] no disponible: %s: %s", e.__class__.__name__, str(e)[:120])
         self.herramientas.importar_keep = self._importar_keep
+        from .lecciones import Lecciones
+        self.lecciones = self.asistente.lecciones = Lecciones(self.mem)  # aprende de sus errores
         self.whatsapp.dia.verificar = self.proactivo.verificar_grupos  # datos de tus grupos: comprobados en internet
         self.finanzas = Finanzas(cfg)  # tus bancos por Plaid (solo lectura; llaves y accesos solo en esta PC)
         self.herramientas.finanzas = self.finanzas
@@ -1414,6 +1416,30 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         return estado.herramientas.esquemas()
 
     # ------------------------------------------------------------------ consulta asistida (en el celular)
+    # ------------------------------------------------------------------ lecciones (aprende de sus errores)
+    @app.get("/lecciones")
+    async def lecciones_ver():
+        return {"lecciones": estado.lecciones.lista()}
+
+    @app.post("/lecciones")
+    async def lecciones_agregar(datos: dict = Body(...)):
+        rid = estado.lecciones.agregar(str(datos.get("regla") or ""), "la escribiste tu", "usuario")
+        if rid is None:
+            raise HTTPException(400, "Muy corta o ya existe una igual")
+        return {"id": rid}
+
+    @app.put("/lecciones/{id_}")
+    async def lecciones_editar(id_: int, datos: dict = Body(...)):
+        if not estado.lecciones.editar(id_, str(datos.get("regla") or "")):
+            raise HTTPException(404, "No existe")
+        return {"ok": True}
+
+    @app.delete("/lecciones/{id_}")
+    async def lecciones_borrar(id_: int):
+        if not estado.lecciones.borrar(id_):
+            raise HTTPException(404, "No existe")
+        return {"ok": True}
+
     @app.get("/consultas")
     async def consultas_ver():
         from . import consultas

@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
 import 'consulta_asistida.dart';
+import 'texto_rico.dart';
 import '../servicios/conexion.dart';
 import '../servicios/halo.dart';
 import 'llamada_pantalla.dart';
@@ -311,9 +312,9 @@ class _ChatPantallaState extends State<ChatPantalla> {
         resto.add(l);
       }
     }
-    if (archivos.isEmpty) return SelectableText(texto);
+    if (archivos.isEmpty) return TextoRico(texto);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      SelectableText(resto.join('\n').trim()),
+      TextoRico(resto.join('\n').trim()),
       for (final a in archivos)
         Padding(
           padding: const EdgeInsets.only(top: 8),
@@ -438,8 +439,8 @@ class _ChatPantallaState extends State<ChatPantalla> {
       alignment: m.usuario ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
         constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.84),
-        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        padding: const EdgeInsets.all(12),
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
           color: m.usuario
               ? tema.primaryContainer
@@ -469,7 +470,8 @@ class _ChatPantallaState extends State<ChatPantalla> {
           if (m.detalle != null && m.detalle!.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Text(m.detalle!, style: Theme.of(context).textTheme.labelSmall),
+              child: Text(m.detalle!,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(color: tema.onSurfaceVariant)),
             ),
           if (!m.usuario && m.asistida != null && !m.cargando)
             Padding(
