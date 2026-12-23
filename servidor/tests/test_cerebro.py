@@ -942,7 +942,7 @@ def test_frases_fijas_se_guardan_por_voz(tmp_path, monkeypatch):
 
 def test_moe_espera_mas_si_se_apaga_seguido():
     from cerebro.local_moe import _espera_volver
-    assert [_espera_volver(n) // 60 for n in (0, 1, 2, 3, 4, 9)] == [10, 10, 20, 40, 80, 80]
+    assert [_espera_volver(n) // 60 for n in (1, 2, 3, 9)] == [10, 360, 1440, 1440]
 
 
 def _opus_de_prueba(segundos: float = 1.5) -> bytes:

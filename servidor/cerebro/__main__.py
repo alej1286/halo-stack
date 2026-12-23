@@ -90,11 +90,33 @@ def _pedido_de_publicar(cfg):
     pedido = cfg.carpeta / "publicar.pedido"
     if not pedido.exists():
         return
+    import time
+    from pathlib import Path
+
+    sin_ventana = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    script = Path.home() / "Documents" / "HaloStack-instalador" / "instalar" / "publicar.ps1"
+    registro = script.with_name("publicar.log")
+    antes = registro.stat().st_mtime if registro.exists() else 0
     try:
         pedido.unlink()
+        # en una laptop desenchufada Windows no arranca la tarea ("No Start On Batteries"): se permite primero
+        subprocess.run(["powershell", "-NoProfile", "-Command",
+                        "$t=Get-ScheduledTask -TaskName 'Halo Stack Publicar' -ErrorAction Stop;"
+                        "$t.Settings.DisallowStartIfOnBatteries=$false;$t.Settings.StopIfGoingOnBatteries=$false;"
+                        "Set-ScheduledTask -InputObject $t | Out-Null"],
+                       capture_output=True, text=True, timeout=60, creationflags=sin_ventana)
         r = subprocess.run(["schtasks", "/Run", "/TN", "Halo Stack Publicar"], capture_output=True, text=True,
-                           timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                           timeout=30, creationflags=sin_ventana)
         print(f"[vigilante] publicar pedido: {(r.stdout or r.stderr).strip()[:200]}")
+        time.sleep(45)
+        if script.exists() and (registro.stat().st_mtime if registro.exists() else 0) <= antes:
+            # la tarea dijo que si pero no arranco: se lanza el mismo script aparte, sin ventana
+            subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+                              "-File", str(script)],
+                             creationflags=sin_ventana | getattr(subprocess, "DETACHED_PROCESS", 0)
+                             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                             | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), close_fds=True)
+            print("[vigilante] la tarea de publicar no arranco; lance publicar.ps1 directo")
     except Exception as e:
         print(f"[vigilante] publicar pedido fallo: {e}")
 

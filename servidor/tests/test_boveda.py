@@ -528,7 +528,7 @@ def test_ssn_de_los_documentos_a_la_boveda_y_con_su_nombre(entorno):
     assert "123-45-6789" not in t and "‹B" in t  # el SSN no queda en claro en tus documentos
     assert b.titular() >= 1 and any(x["titulo"] == "Seguro Social (SSN) (tú)" for x in b.lista())
     # lo que ya estaba guardado antes tambien se protege
-    (a.cfg.carpeta / "biblioteca" / "viejo.txt.gz").write_bytes(gzip.compress(b"SSN: 987 65 4321 en un formulario"))
+    (a.cfg.carpeta / "biblioteca" / "viejo.txt.gz").write_bytes(gzip.compress(b"SSN: 487 65 4321 en un formulario"))
     assert a.proteger_biblioteca() == 1
 
 
@@ -554,3 +554,35 @@ def test_ssn_mal_nombrado_se_corrige_y_etiqueta_mas_cercana(entorno):
     b.titular()
     t = {x["id"]: x["titulo"] for x in b.lista()}
     assert t[i] == "Seguro Social (SSN) (tú)" and t[ids[0]] == "Pasaporte (tú)"
+
+
+def test_boveda_valida_formas_y_limpia_lo_que_no_es_secreto(entorno):
+    cfg, est, c, _ = entorno
+    b, m = est.boveda, est.mem
+    assert not bv.detectar("A-Number: 000-000-000") and not bv.detectar("SSN: 000-00-0000")
+    i = b.guardar("A000000000", "A-Number (de tus documentos)", "identidad", "documento")
+    asyncio.run(m.agregar(f"El formulario en blanco decia A-Number {b.marcador(i)} en la casilla.", "archivo"))
+    assert b.limpiar_invalidos() == 1
+    assert "A000000000" in m.db.execute("SELECT texto FROM recuerdos WHERE texto LIKE '%formulario en blanco%'"
+                                        ).fetchone()[0]
+    j = b.guardar("MSC1234567890", "A-Number (tú)", "identidad", "documento")  # nombre que no cuadra con la forma
+    r = {x["id"]: x for x in c.get("/interno/boveda/revision", headers=_h(cfg)).json()["datos"]}
+    assert r[j]["cuadra"] is False and "MSC1234567890" not in json.dumps(r)
+
+
+def test_boveda_reconoce_anumber_y_ssn_por_su_forma():
+    t = "Formulario: A123456789 y tambien A-234-567-891. Numero 123-45-6789. Telefono 305-555-1234. Ref 666-12-3456."
+    vals = {t[a:b] for a, b, *_ in bv.detectar(t)}
+    assert {"A123456789", "A-234-567-891", "123-45-6789"} <= vals
+    assert "305-555-1234" not in vals and "666-12-3456" not in vals  # telefono y SSN imposible
+    assert bv.Boveda.forma_anumber("A 123 456 789") and not bv.Boveda.forma_anumber("123456789")
+    assert bv.Boveda.forma_ssn("123-45-6789") and not bv.Boveda.forma_ssn("000-45-6789")
+
+
+def test_boveda_dueno_por_cercania():
+    fam = [({"carla"}, "tu esposa"), ({"hijo"}, "tu hijo")]
+    textos = ["Datos de Carla: pasaporte ‹B7›. Mis datos: pasaporte ‹B8›, y el de mi hijo ‹B9›."]
+    assert bv.Boveda._duenio("‹B7›", textos, fam) == "tu esposa"
+    assert bv.Boveda._duenio("‹B9›", textos, fam) == "tu hijo"
+    assert bv.Boveda._duenio("‹B8›", textos, fam) == "tú"
+    assert bv.Boveda._duenio("‹B5›", ["Mi numero ‹B5›."], fam) == "tú"

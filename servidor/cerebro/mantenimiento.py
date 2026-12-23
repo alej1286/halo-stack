@@ -107,6 +107,7 @@ async def ejecutar(cfg, mem, asistente) -> dict:
     rep["entidades_sueltas_borradas"] = mem.grafo.limpiar_huerfanas()
     if (b := getattr(mem, "boveda", None)) is not None:  # un secreto que se colo en algun lado: se tapa solo
         try:
+            rep["no_eran_secretos"] = await asyncio.to_thread(b.limpiar_invalidos)
             rep["secretos_protegidos"] = await b.proteger_existentes()
             rep["documentos_protegidos"] = await asyncio.to_thread(asistente.proteger_biblioteca)
             rep["titulos_claros"] = await asyncio.to_thread(b.titular)

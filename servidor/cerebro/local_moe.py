@@ -658,8 +658,9 @@ async def activar(asist, clave: str = "gemma4") -> dict:
 
 
 def _espera_volver(apagones: int) -> int:
-    """10 min la primera vez; si se repite, 20, 40 y hasta 80 min (antes se prendia y apagaba cada pocos minutos)."""
-    return 600 * 2 ** min(max(apagones - 1, 0), 3)
+    """10 min la primera vez; si vuelve a quedarse sin RAM, 6 horas, y despues un dia: cada vez que se prende pasa
+    varios minutos cargando 13 GB y en ese rato la voz y las llamadas se entrecortaban."""
+    return (600, 6 * 3600)[apagones - 1] if 1 <= apagones <= 2 else 24 * 3600
 
 
 async def vigilar(asist):
@@ -670,16 +671,18 @@ async def vigilar(asist):
     apagones, encendido_desde = 0, time.monotonic()  # para no prender y apagar sin parar
     while True:
         try:
+            # mientras hablas con Halo (o hace menos de 10 min) no se prende: cargarlo se come la RAM y la PC
+            hablando = time.monotonic() - float(getattr(asist, "_ultima", 0) or 0) < 600
             if definitivo(asist.cfg):
                 libre = ram()["libre_gb"]
                 if respaldo_desde is None:
-                    if not corriendo():
+                    if not corriendo() and not hablando and libre >= RAM_PARA_VOLVER_GB:
                         await iniciar(asist)
                     elif libre < RAM_MINIMA_GB:
                         bajas += 1
                         if bajas >= 2:
                             # si se vuelve a quedar sin RAM al poco de volver, espera el doble antes de reintentar
-                            apagones = apagones + 1 if time.monotonic() - encendido_desde < 3600 else 1
+                            apagones = apagones + 1 if time.monotonic() - encendido_desde < 6 * 3600 else 1
                             log.warning("[moe] RAM libre %.1f GB: apago el modelo grande y contesta el 9B "
                                         "(reintento en %d min)", libre, _espera_volver(apagones) // 60)
                             parar()
@@ -688,7 +691,7 @@ async def vigilar(asist):
                         bajas = 0
                 else:
                     altas = altas + 1 if libre >= RAM_PARA_VOLVER_GB else 0
-                    if altas >= 6 and time.monotonic() - respaldo_desde > _espera_volver(apagones):
+                    if altas >= 6 and not hablando and time.monotonic() - respaldo_desde > _espera_volver(apagones):
                         log.info("[moe] RAM de sobra otra vez (%.1f GB): vuelve el modelo grande", libre)
                         if await iniciar(asist):
                             respaldo_desde, bajas, encendido_desde = None, 0, time.monotonic()
