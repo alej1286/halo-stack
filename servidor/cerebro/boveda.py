@@ -15,6 +15,7 @@ import ctypes
 import hashlib
 import hmac
 import json
+import contextlib
 import logging
 import os
 import re
@@ -516,8 +517,111 @@ class Boveda:
                         db.execute(f"UPDATE {tabla} SET {', '.join(f'{c}=?' for c in nuevos)} WHERE id=?",
                                    (*nuevos.values(), f["id"]))
                     n += 1
+        # notas de Keep ya ordenadas y titulos de la boveda: un secreto que se colo (por una regla nueva o una forma
+        # que antes no se reconocia) se tapa solo, sin que nadie tenga que darse cuenta
+        with contextlib.suppress(Exception):
+            with self.mem._lock:
+                filas = db.execute("SELECT id, texto, titulo, resumen FROM keep_notas").fetchall()
+            for f in filas:
+                cambios = {}
+                for c in ("texto", "titulo", "resumen"):
+                    t = f[c] or ""
+                    nuevo = self.tapar_nuevos(t, "nota de Keep", "keep")[0] if detectar(t) else self.tapar(t)
+                    if nuevo != t:
+                        cambios[c] = nuevo
+                if cambios:
+                    with self.mem._lock:
+                        db.execute(f"UPDATE keep_notas SET {', '.join(f'{c}=?' for c in cambios)} WHERE id=?",
+                                   (*cambios.values(), f["id"]))
+                    n += 1
+        for x in self.lista():
+            if detectar(x["titulo"]) or self.tapar(x["titulo"]) != x["titulo"]:
+                with contextlib.suppress(Exception):
+                    self.renombrar(x["id"], f"{x['categoria'].capitalize()} protegido")
+                    n += 1
         if n:
             log.info("[boveda] %d textos viejos protegidos (el secreto quedo cifrado)", n)
+        return n
+
+    _ETIQUETAS = [  # (palabras del contexto, nombre claro)
+        (r"cuenta uscis|uscis online|online account", "Número de cuenta USCIS"),
+        (r"a-?number|n[uú]mero a\b|\ba#|uscis ?#|a-?file|expediente", "A-Number"),
+        (r"seguro social|ssn|social security", "Seguro Social (SSN)"),
+        (r"pasaporte|passport", "Pasaporte"),
+        (r"carn[eé]|identidad cubano|n[uú]mero de identidad", "Carné de identidad"),
+        (r"conductor|licencia|driver", "Licencia o ID de conductor"),
+        (r"sujeto|subject id", "Número de sujeto de ICE"),
+        (r"shots", "SHOTS ID (vacunas)"),
+        (r"medicaid|simply|liberty dental", "ID de Medicaid"),
+        (r"miembro|member", "Número de miembro"),
+        (r"ruta|routing|route", "Número de ruta del banco"),
+        (r"frase de recuperaci[oó]n", "Frase de recuperación"),
+        (r"c[oó]digos de respaldo", "Códigos de respaldo"),
+        (r"cuenta|account", "Número de cuenta"),
+    ]
+    _GENERICO = re.compile(r"\((de tu memoria|de tu historial|nota de Keep|dicho en el chat|documento|"
+                           r"de tus documentos)\)\s*$")
+
+    _ROLES = {"esposa": "tu esposa", "esposo": "tu esposo", "pareja": "tu pareja", "hijo": "tu hijo",
+              "hija": "tu hija", "madre": "tu madre", "padre": "tu padre", "hermano": "tu hermano",
+              "hermana": "tu hermana"}
+
+    def _familia(self) -> list[tuple[set[str], str]]:
+        """De quien puede ser un dato: tu familia por su nombre (lo que dijiste y el grafo) o por su rol."""
+        out = []
+        g = getattr(self.mem, "grafo", None)
+        with contextlib.suppress(Exception):
+            for rol, f in g.identidades()["familia"].items():
+                out.append(({w for w in f["clave"].split() if len(w) >= 3}, self._ROLES.get(rol, rol)))
+        with contextlib.suppress(Exception), self.mem._lock:
+            for nombre, tipo in self.mem.db.execute(
+                    "SELECT e.clave, r.tipo FROM relaciones r JOIN entidades e ON e.id=r.origen JOIN entidades u "
+                    "ON u.id=r.destino WHERE u.clave='usuario' AND r.tipo IN ('esposa_de','esposo_de','casada_con',"
+                    "'pareja_de','hijo_de','hija_de','madre_de','padre_de','hermano_de','hermana_de')"):
+                out.append(({w for w in nombre.split() if len(w) >= 3}, self._ROLES.get(tipo.split("_")[0], "")))
+        out += [({rol}, et) for rol, et in self._ROLES.items()]
+        return [(p, e) for p, e in out if p and e]
+
+    def _finales_ssn(self) -> set[str]:
+        with self.mem._lock:
+            return {m.group(1) for (t,) in self.mem.db.execute(
+                "SELECT texto FROM recuerdos WHERE lower(texto) LIKE '%seguro social%' OR lower(texto) LIKE '%ssn%'")
+                for m in re.finditer(r"(?i)(?:seguro social|ssn)\D{0,40}?terminad[oa] en (\d{4})", t)}
+
+    def titular(self) -> int:
+        """Titulos claros para lo guardado ("A-Number (tu esposa)" en vez de "ID (de tu memoria)"), sacados de la frase
+        donde se usa cada dato en tu memoria: que es y de quien. Nunca con el valor. Solo cambia titulos genericos
+        (los que pusiste tu se respetan)."""
+        if self.bloqueada:
+            return 0
+        n = 0
+        with self.mem._lock:
+            textos = [f[0] for f in self.mem.db.execute("SELECT texto FROM recuerdos WHERE texto LIKE '%‹B%'")]
+        familia = self._familia()
+        for x in self.lista():
+            if x["categoria"] == "nota" or not self._GENERICO.search(x["titulo"]):
+                continue
+            marca = self.marcador(x["id"])
+            frase = next((t for t in textos if marca in t), "")
+            if not frase and re.search(r"(?i)ssn|social|seguro", x["titulo"]):
+                # un SSN de tus documentos: es tuyo si termina en lo que tus documentos dicen del tuyo
+                v = re.sub(r"\D", "", self.valor(x["id"]) or "")
+                if len(v) == 9 and v[-4:] in self._finales_ssn():
+                    if self.renombrar(x["id"], "Seguro Social (SSN) (tú)"):
+                        n += 1
+                continue
+            if not frase:
+                continue  # sin una frase que diga de quien es, no se adivina
+            antes = frase[:frase.find(marca)][-90:].lower()
+            nombre = next((e for p, e in self._ETIQUETAS if re.search(p, antes)), None)
+            if not nombre:
+                continue
+            oracion = frase.lower()
+            quien = next((et for pal, et in familia if any(re.search(rf"\b{re.escape(w)}\b", oracion) for w in pal)),
+                         "tú")
+            titulo = f"{nombre} ({quien})"
+            if titulo != x["titulo"] and self.renombrar(x["id"], titulo):
+                n += 1
         return n
 
     async def unir_repetidos(self, conservar: set[int] | None = None) -> int:

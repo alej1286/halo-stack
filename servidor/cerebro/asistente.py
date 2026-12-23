@@ -1435,11 +1435,34 @@ class Asistente:
                 m = re.match(r"### Archivo \d+: (.+)\n", trozo)
                 if m:
                     partes[m.group(1).strip()] = trozo[m.end():]
+        b = getattr(self, "boveda", None)
         for nombre, t in partes.items():
             if len(t.strip()) >= 30:
+                if b is not None:  # el SSN, el A-Number, las cuentas de tus documentos: a la boveda, no en claro
+                    with contextlib.suppress(Exception):
+                        t = b.tapar_nuevos(t, "de tus documentos", "documento")[0]
                 (carpeta / (documentos.nombre_seguro(Path(nombre).stem) + ".txt.gz")).write_bytes(
                     gzip.compress(f"# {nombre}\n{t}".encode("utf-8")))
         self._biblioteca_cache = None
+
+    def proteger_biblioteca(self) -> int:
+        """Los textos de tus documentos que ya estaban guardados: cada SSN, A-Number, pasaporte o cuenta pasa a la
+        boveda y en el texto queda el marcador (asi ningun modelo los lee al buscar en tus documentos)."""
+        import gzip
+        b = getattr(self, "boveda", None)
+        carpeta = self.cfg.carpeta / "biblioteca"
+        if b is None or b.bloqueada or not carpeta.is_dir():
+            return 0
+        n = 0
+        for f in carpeta.glob("*.txt.gz"):
+            with contextlib.suppress(Exception):
+                t = gzip.decompress(f.read_bytes()).decode("utf-8", "ignore")
+                nuevo = b.tapar_nuevos(t, "de tus documentos", "documento")[0]
+                if nuevo != t:
+                    f.write_bytes(gzip.compress(nuevo.encode("utf-8")))
+                    n += 1
+        self._biblioteca_cache = None
+        return n
 
     def buscar_en_biblioteca(self, pregunta: str, maximo: int = 40_000) -> str:
         """Las paginas de sus documentos guardados que mas tienen que ver con la pregunta (de cualquier documento)."""

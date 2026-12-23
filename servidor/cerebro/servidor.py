@@ -337,6 +337,12 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
 
             async def _proteger_viejos():
                 await asyncio.sleep(60)
+                if estado.boveda is not None:
+                    with contextlib.suppress(Exception):
+                        from . import importar_keep
+                        await asyncio.to_thread(importar_keep.corregir_titulos, estado)
+                        if r := await asyncio.to_thread(importar_keep.numeros_reconocidos, estado):
+                            log.info("[keep] reconocido y guardado en la boveda: %s", ", ".join(r))
                 with contextlib.suppress(Exception):
                     n = await estado.mem.restaurar_lo_del_usuario()
                     if n:
@@ -346,6 +352,10 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                         await estado.boveda.proteger_existentes()
                         a_num = (cfg.datos.get("consultas") or {}).get("a_number_id")
                         await estado.boveda.unir_repetidos({int(a_num)} if a_num else set())
+                        if n := await asyncio.to_thread(estado.asistente.proteger_biblioteca):
+                            log.info("[boveda] %d documentos de tu biblioteca protegidos", n)
+                        if n := await asyncio.to_thread(estado.boveda.titular):
+                            log.info("[boveda] %d titulos claros", n)
                     except Exception as e:
                         log.warning("[boveda] no pude proteger lo viejo: %s", e.__class__.__name__)
                 try:
