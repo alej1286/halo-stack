@@ -4,9 +4,9 @@
 2. Antes de que ningun modelo la vea, los secretos (contrasenas, cuentas, tarjetas, numeros de identidad) se guardan
    cifrados y en el texto quedan marcadores ‹Bn›.
 3. La nota entera tambien se guarda cifrada (categoria "nota"): no queda en claro en la base de datos.
-4. Un modelo lee la nota YA TAPADA (sin ningun secreto: solo marcadores) y dice que tipo de informacion es (contacto,
-   tramite, finanzas, salud, idea, receta...), un titulo, un resumen y si sigue vigente. Primero el modelo local; si no
-   esta disponible, Claude (igual que con tus correos: nunca ve un secreto). La nota queda guardada por tipo en
+4. Claude lee la nota YA TAPADA (sin ningun secreto: solo marcadores; las de accesos no las lee ningun modelo) y dice
+   que tipo de informacion es (contacto, tramite, finanzas, salud, idea, receta...), un titulo, un resumen y si sigue
+   vigente. Nunca mientras hablas con Halo, y nunca con el modelo grande de la PC (le quitaba memoria a la voz). La nota queda guardada por tipo en
    keep_notas (con marcadores) para encontrarla cuando la pidas, y sus datos duraderos pasan a la memoria solo si todo
    lo que dicen esta en la nota (nada inventado).
 """
@@ -218,12 +218,12 @@ async def importar(estado, maximo: int = 300) -> dict:
         elif len(tapada) >= 15:
             prompt = PROMPT.format(nota=tapada[:6000], tipos=", ".join(TIPOS))
             salida = ""
-            try:
-                salida = await asist.completar(prompt, max_tokens=700, formato="json", solo_local=True)
-            except Exception:
-                # sin el modelo local: Claude, con la nota ya tapada (nunca ve un secreto)
-                with contextlib.suppress(Exception):
-                    salida = await asist._completar_nube(prompt, 900, 90)
+            # nunca mientras hablas con Halo, y con Claude (la nota ya tapada; las de accesos no llegan aqui): el
+            # modelo grande de la PC se comia la memoria y la voz y la llamada se ponian lentas y entrecortadas
+            with contextlib.suppress(Exception):
+                await asist.esperar_calma()
+            with contextlib.suppress(Exception):
+                salida = await asist._completar_nube(prompt, 900, 90)
             with contextlib.suppress(Exception):
                 d = json.loads(salida[salida.find("{"):salida.rfind("}") + 1] or "{}")
         tipo = str(d.get("tipo") or "otro").strip().lower()

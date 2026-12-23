@@ -2654,6 +2654,16 @@ class Asistente:
                                                            max_tokens, 0.1)]
         return "".join(partes)
 
+    async def esperar_calma(self):
+        """Lo pesado de fondo (revisar Keep, completar fichas) espera a que no estes hablando con Halo: en llamada,
+        2 minutos sin preguntas (Whisper, la voz y los modelos comparten la PC); si no, unos segundos."""
+        while True:
+            pausa = 120 if getattr(self, "_ultimo_origen", "") in ("llamada", "voz", "halo") else 20
+            espera = pausa - (time.monotonic() - self._ultima)
+            if espera <= 0:
+                return
+            await asyncio.sleep(min(espera, 15))
+
     def despertar(self):
         """Hay trabajo de fondo (aprender o enlazar recuerdos al grafo): se hace en calma."""
         if not self._vigilante or self._vigilante.done():
