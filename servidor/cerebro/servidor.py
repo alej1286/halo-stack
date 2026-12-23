@@ -143,7 +143,8 @@ class Estado:
                 await self.proactivo.avisar(texto, "🗒️ Notas de Keep")
         asyncio.get_running_loop().create_task(correr())
         return ("Empecé a revisar tus notas de Keep en segundo plano. Lo confidencial queda cifrado y ningún modelo "
-                "ve esos valores; solo el modelo local de tu PC clasifica el resto. Te aviso al terminar.")
+                "ve esos valores; las ordeno por tipo (con el modelo de tu PC o, si no esta, con Claude y la nota ya tapada). "
+                "Te aviso al terminar.")
 
     async def _nota_de_voz(self, m: dict, datos_b64: str, ruta: str):
         """Nota de voz de un chat personal de WhatsApp: se escribe (Whisper, en la PC) y te llega como notificacion

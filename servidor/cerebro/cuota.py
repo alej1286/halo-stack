@@ -138,9 +138,21 @@ class Cuota:
             return False  # en la manana de semana los resumenes van con los gratis primero
         return True
 
-    def modelo(self, tipo: str, sugerido: str | None) -> str | None:
-        """En ahorro (o cerca del tope) se usa Haiku, que gasta menos; si no, el sugerido."""
-        if self.modo == "ahorro":
+    def gastado(self) -> float:
+        """El % mas alto que va gastado de tu plan (ventana de 5 horas o semana), segun lo que informa Claude, en
+        la cuenta que va primero."""
+        p = self.plan() or {}
+        return max([float((p.get(k) or {}).get("porcentaje") or 0) for k in ("cinco_horas", "semana")] or [0.0])
+
+    def modelo(self, tipo: str, sugerido: str | None, critico: bool = False) -> str | None:
+        """Que Claude usar. Lo critico (tu memoria, tus datos y documentos) siempre con Sonnet: ahi no puede haber
+        errores. Lo demas con Haiku (rapido, gasta poco) y, aunque la tarea sea de Sonnet, con Haiku si estas en
+        ahorro o (salvo en maximo) el plan ya va por mas del 85% (asi no te quedas sin Claude para lo importante)."""
+        if critico:
+            return "sonnet"
+        if sugerido is None:
+            return "haiku"
+        if self.modo == "ahorro" or (self.modo != "maximo" and self.gastado() >= 85):
             return "haiku"
         tope5, _ = TOPES[self.modo]
         if tope5 is not None and self.usados()[0] >= int(tope5 * 0.8):

@@ -1068,7 +1068,7 @@ class Asistente:
         self._tipo_actual = tipo or selector.tipo_de_pregunta(pregunta, origen, bool(foto))
         nombre, p = self.proveedor(proveedor)
         if p.get("tipo") == "claude_code":
-            # lo dificil con Sonnet, lo demas con Haiku; en ahorro o cerca del tope, Haiku (gasta menos)
+            # lo dificil y tus datos con Sonnet, lo demas con Haiku; en ahorro o cerca del tope, Haiku (gasta menos)
             modelo = self.cuota.modelo(tipo or "", selector.MODELO_CLAUDE.get(tipo or ""))
             if modelo:
                 p = {**p, "modelo": modelo}
@@ -1400,6 +1400,8 @@ class Asistente:
         mensajes = [{"role": "user", "content": prompt}]
         for nombre in self._orden_con_cuota("complejo", "fondo")[:6]:
             _, p = self.proveedor(nombre)
+            if p.get("tipo") == "claude_code":  # lo de fondo escribe tu memoria y revisa tus datos: Sonnet
+                p = {**p, "modelo": self.cuota.modelo("complejo", "sonnet", critico=True)}
             partes: list[str] = []
             try:
                 async def leer():
