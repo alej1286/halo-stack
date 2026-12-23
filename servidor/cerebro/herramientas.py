@@ -50,6 +50,12 @@ WEB = [
        {"url": {"type": "string"}}, ["url"]),
 ]
 NAVEGADOR = [
+    _f("consulta_oficial", "Estado EN VIVO en la corte de inmigracion (EOIR/ACIS: si tiene caso o audiencia) o en "
+       "USCIS (estado de sus casos por numero de recibo). El celular del usuario hace la consulta solo con sus datos y "
+       "el resultado te llega en el siguiente mensaje para que lo expliques. Usala cuando pregunte por la corte, si lo "
+       "pusieron en corte, o por el estado de sus casos de USCIS; no uses navegar_web para esas paginas.",
+       {"cual": {"type": "array", "items": {"type": "string", "enum": ["corte", "uscis"]},
+                 "description": "corte, uscis o las dos"}}, ["cual"]),
     _f("keep_revisar", "Revisa TODAS las notas de Google Keep del usuario y las guarda en su boveda cifrada: lo "
        "confidencial queda protegido y solo el modelo local saca datos utiles para su memoria. Usalo solo cuando el "
        "usuario pida revisar, clasificar o importar sus notas de Keep. Corre en segundo plano.", {}, []),
@@ -347,7 +353,7 @@ class Herramientas:
         self.navegador = None  # lo pone el servidor (navegador oculto con las sesiones del usuario)
         self.importar_keep = None  # lo pone el servidor
         self.seguir: tuple[str, str] | None = None
-        self.asistida: str | None = None  # receta de consulta asistida que el celular puede hacer con el usuario  # (pregunta original, lo que paso al pulsar) tras un "si"
+        self.asistida: list[str] = []  # consultas oficiales que el celular hace solo (corte, USCIS) en esta respuesta
         self.boveda = None  # datos confidenciales cifrados (los modelos solo ven marcadores)
         self._http = httpx.AsyncClient(timeout=10, follow_redirects=True, headers=_UA)
 
@@ -454,7 +460,7 @@ class Herramientas:
             fn = getattr(self, "_" + nombre, None)
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
-            plazo = {"navegar_web": 90, "keep_buscar": 60, "keep_revisar": 30, "gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
+            plazo = {"navegar_web": 90, "keep_buscar": 60, "keep_revisar": 30, "consulta_oficial": 10, "gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
                      "finanzas_saldos": 45, "finanzas_movimientos": 45, "finanzas_resumen": 45,
                      "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
@@ -631,7 +637,7 @@ class Herramientas:
         receta0 = consultas.para_host(host0) if host0 else None
         if receta0 and host0 in set((self.cfg.datos.get("navegador") or {}).get("con_robot", [])):
             # esta pagina siempre le pide "no soy un robot" a Halo: no se pierde tiempo, la hace el celular solo
-            self.asistida = receta0
+            self._pedir_consulta(receta0)
             return ("NOTA PARA TI: esta pagina le pide la verificacion de robot al navegador de Halo, asi que la "
                     "consulta la esta haciendo el celular del usuario automaticamente (Halo llena y consulta; el "
                     "resultado te llega en un momento). Dile en una frase que la estas haciendo en su celular y que "
@@ -658,7 +664,7 @@ class Herramientas:
                 host = urllib.parse.urlparse(m.group(1)).hostname if m else ""
             receta = consultas.para_host(host or "")
             if receta:
-                self.asistida = receta
+                self._pedir_consulta(receta)
                 nav = self.cfg.datos.setdefault("navegador", {})
                 if host and host not in nav.get("con_robot", []):  # la proxima vez se va directo al celular
                     nav["con_robot"] = sorted(set(nav.get("con_robot", [])) | {host.lower()})
@@ -674,6 +680,27 @@ class Herramientas:
         if self.boveda is not None:  # lo confidencial de sus notas se guarda cifrado antes de que lo vea un modelo
             r = self.boveda.tapar_nuevos(r, "nota de Keep", "keep")[0]
         return r
+
+    def _pedir_consulta(self, receta: str):
+        if not isinstance(self.asistida, list):
+            self.asistida = []
+        if receta not in self.asistida:
+            self.asistida.append(receta)
+
+    async def _consulta_oficial(self, cual=None, **_) -> str:
+        if (getattr(self, "pregunta", "") or "").startswith("Resultado de la consulta"):
+            return "El resultado YA esta en la pregunta del usuario: usalo para contestar."
+        ids = {"corte": "acis", "uscis": "uscis"}
+        pedidas = [ids[c] for c in (cual if isinstance(cual, list) else [cual]) if c in ids]
+        for r in pedidas:
+            self._pedir_consulta(r)
+        if not pedidas:
+            return "Di cual: corte o uscis."
+        return ("Listo: el celular del usuario esta haciendo la consulta en vivo ("
+                + " y ".join("la corte (EOIR)" if r == "acis" else "USCIS" for r in pedidas)
+                + ") y el resultado te llega en el siguiente mensaje. Dile en una frase que lo estas consultando en "
+                "su celular; mientras, puedes dar lo que ya sabes de sus documentos, marcado como lo ultimo que "
+                "consta. No inventes el resultado.")
 
     async def _keep_revisar(self, **_) -> str:
         if self.importar_keep is None or self.boveda is None:

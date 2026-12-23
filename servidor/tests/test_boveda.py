@@ -337,14 +337,14 @@ def test_si_la_pagina_pide_robot_ofrece_la_consulta_asistida(entorno):
             return ("Pagina: Automated Case Information (https://acis.eoir.justice.gov/en/)\nAVISO: hay una "
                     "verificacion de no soy un robot (CAPTCHA).")
     h.navegador = Nav()
-    h.asistida = None
+    h.asistida = []
     r = asyncio.run(h.ejecutar("navegar_web", {"acciones": [{"clic": 17}]}))
-    assert h.asistida == "acis" and "en su celular" in r
+    assert h.asistida == ["acis"] and "en su celular" in r
     assert "acis.eoir.justice.gov" in est.cfg.datos["navegador"]["con_robot"]
-    h.asistida = None
+    h.asistida = []
     h.navegador = None  # la segunda vez ni siquiera abre el navegador: va directo al celular
     r = asyncio.run(h._navegar_web("https://acis.eoir.justice.gov/en/"))
-    assert h.asistida == "acis" and "automaticamente" in r
+    assert h.asistida == ["acis"] and "automaticamente" in r
 
 
 def test_consulta_automatica_y_su_pregunta(entorno):
@@ -358,3 +358,24 @@ def test_consulta_automatica_y_su_pregunta(entorno):
     p = c.post("/consultas/acis/pregunta", json={"texto": pagina}, headers=h).json()["pregunta"]
     assert p.startswith("Resultado de la consulta") and p.endswith("CUBA (CU)\nNo case found for this A-Number.")
     assert "no hay audiencia programada" in p and "Privacy" not in p
+
+
+def test_consulta_oficial_corte_y_uscis(entorno):
+    cfg, est, c, _ = entorno
+    hh = _h(cfg)
+    h = est.herramientas
+    h.asistida, h.pregunta = [], "como van mis casos y si tengo corte"
+    r = asyncio.run(h._consulta_oficial(["corte", "uscis"]))
+    assert h.asistida == ["acis", "uscis"] and "siguiente mensaje" in r
+    asyncio.run(est.mem.agregar("El I-485 del usuario tiene el recibo MSC1234567890 y la FOIA NRC1234567890",
+                                origen="usuario"))
+    d = c.post("/consultas/uscis/datos", json={}, headers=hh).json()
+    assert [p["valores"]["recibo"] for p in d["pasos"]] == ["MSC1234567890"]  # la FOIA no sale en Case Status
+    assert "I-485" in d["pasos"][0]["etiqueta"]
+    p = c.post("/consultas/pregunta", json={"resultados": [
+        {"id": "acis", "etiqueta": "Corte", "texto": "Welcome\nCUBA (CU)\nNo case found for this A-Number."},
+        {"id": "uscis", "etiqueta": "I-485 MSC1234567890",
+         "texto": "Case Status Online\nCase Was Transferred\nOn December 1, 2026, we transferred your case.\nX"}]},
+        headers=hh).json()["pregunta"]
+    assert p.startswith("Resultado de la consulta") and "No case found" in p and "Case Was Transferred" in p
+    assert "sin mezclar tramites" in p and "Guia de USCIS" in p
