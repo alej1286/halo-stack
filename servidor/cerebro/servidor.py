@@ -1433,11 +1433,31 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         elegido = next((x["valor"] for x in cand if x["id"] == c.get("a_number_id")), None)
         if elegido is None and len(cand) == 1:
             elegido = cand[0]["valor"]
-        log.info("[consultas] datos de %s entregados al celular (con huella)", rid)
+        log.info("[consultas] datos de %s entregados al celular", rid)
+        valores = {"a_number": elegido, "nacionalidad": c.get("nacionalidad", "")}
+        if rid == "uscis":
+            pasos = [{"valores": {"recibo": x["recibo"]}, "etiqueta": x["etiqueta"]}
+                     for x in consultas.recibos(estado.mem, cfg)]
+            if not pasos:
+                raise HTTPException(409, "No encontré números de recibo de USCIS en tu memoria")
+        else:
+            pasos = [{"valores": valores, "etiqueta": r["nombre"]}]
         return {"url": r["url"], "llenar": r["llenar"], "consultar": r["consultar"], "pregunta": r["pregunta"],
-                "listo_si": r.get("listo_si", ""),
-                "valores": {"a_number": elegido, "nacionalidad": c.get("nacionalidad", "")},
-                "candidatos": cand if elegido is None else []}
+                "listo_si": r.get("listo_si", ""), "valores": valores, "pasos": pasos,
+                "candidatos": cand if (elegido is None and "a_number" in r["datos"]) else []}
+
+    @app.post("/consultas/pregunta")
+    async def consultas_pregunta_varias(datos: dict = Body(...)):
+        """Resultados de varias consultas (corte y USCIS): una sola pregunta para Halo."""
+        from . import consultas
+        res = [x for x in (datos.get("resultados") or []) if isinstance(x, dict) and x.get("id") in consultas.RECETAS]
+        if not res:
+            raise HTTPException(400, "Sin resultados")
+        c = cfg.datos.setdefault("consultas", {})
+        for x in res:
+            c.setdefault("ultima", {})[x["id"]] = time.time()
+        cfg.guardar()
+        return {"pregunta": consultas.pregunta(res)}
 
     @app.post("/consultas/{rid}/pregunta")
     async def consultas_pregunta(rid: str, datos: dict = Body(...)):

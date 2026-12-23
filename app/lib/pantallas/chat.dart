@@ -24,7 +24,7 @@ class Mensaje {
   bool error;
   String? confirmar; // algo espera tu "si" (pulsar un boton en una pagina, mandar un mensaje...)
   bool siempre = false; // se puede dejar permitido para siempre (ese boton de ese sitio)
-  String? asistida; // la pagina pidio "no soy un robot": se puede hacer la consulta contigo en el celular
+  List<String>? asistida; // consultas oficiales en vivo que hace el celular (corte, USCIS)
   Mensaje(this.usuario, this.texto,
       {this.foto, this.fotoUrl, this.detalle, this.cargando = false, this.error = false});
 }
@@ -185,7 +185,12 @@ class _ChatPantallaState extends State<ChatPantalla> {
             respuesta.detalle = '${ev.datos['proveedor'] ?? ''}${ms != null && ms > 0 ? ' · ${(ms / 1000).toStringAsFixed(1)} s' : ''}';
             respuesta.confirmar = ev.datos['confirmar'] as String?;
             respuesta.siempre = ev.datos['siempre'] == true;
-            respuesta.asistida = ev.datos['asistida'] as String?;
+            final asis = ev.datos['asistida'];
+            respuesta.asistida = asis is List && asis.isNotEmpty
+                ? asis.map((e) => '$e').toList()
+                : asis is String
+                    ? [asis]
+                    : null;
             // la pagina le pidio "no soy un robot" a Halo: el celular hace la consulta solo, sin esperar a que toques
             if (respuesta.asistida != null && !kIsWeb) {
               final m = respuesta;
@@ -464,7 +469,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
               child: FilledButton.icon(
                 onPressed: () => _consultaAsistida(m),
                 icon: const Icon(Icons.how_to_reg_outlined),
-                label: const Text('Hacer la consulta conmigo'),
+                label: const Text('Hacer la consulta en el celular'),
               ),
             ),
           if (!m.usuario && m.confirmar != null && !m.cargando)

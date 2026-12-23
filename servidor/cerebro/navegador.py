@@ -42,7 +42,8 @@ AVISO = re.compile(r"^\s*(i\s+accept|accept|i\s+agree|agree|i\s+understand|under
                    r"aceptar\s+(todo|todas|todas\s+las\s+cookies|cookies)|acepto\s+(todo|las\s+cookies)|"
                    r"permitir\s+(todo|todas|cookies))\s*[.!]?\s*$", re.I)
 # textos de un desafio a la vista (no basta con que la pagina nombre al proveedor en su pie)
-DESAFIO = re.compile(r"verify you are human|no soy un robot|i'?m not a robot|select all images|selecciona todas las "
+DESAFIO = re.compile(r"verify you are human|performing security verification|verifies you are not a bot|"
+                     r"no soy un robot|i'?m not a robot|select all images|selecciona todas las "
                      r"imagenes|confirma que eres humano", re.I)
 CAPTCHA = re.compile(r"recaptcha|hcaptcha|turnstile|captcha|verify you are human|no soy un robot|i'?m not a robot",
                      re.I)

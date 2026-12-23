@@ -41,7 +41,8 @@ return (async (V) => {
   if (acepto) { acepto.click(); await halo_esperar(800); }
   const cajas = [...document.querySelectorAll('input[type=number]')].slice(0, 9);
   const dig = String(V.a_number || '').replace(/\D/g, '');
-  if (cajas.length < 9 || dig.length !== 9) return 'faltan casillas o el A-Number no tiene 9 digitos';
+  if (dig.length !== 9) return 'el A-Number no tiene 9 digitos';
+  if (cajas.length < 9) return 'esperando';
   for (let i = 0; i < 9; i++) { halo_poner(cajas[i], dig[i]); await halo_esperar(40); }
   const nac = [...document.querySelectorAll('input[type=text]')].find(e => e.offsetParent !== null);
   if (!nac) return 'no encontre el campo de nacionalidad';
@@ -69,7 +70,77 @@ const b = halo_boton(/^submit$/i); if (!b) return 'sin boton'; b.click(); return
                      "(fecha, hora, juez y direccion de la corte) o la decision. Lo unico oficial son los documentos "
                      "de la corte.\n\nTexto de la pagina:\n"),
     },
+    "uscis": {
+        "nombre": "Estado de casos en USCIS",
+        "url": "https://egov.uscis.gov/",
+        "host": "egov.uscis.gov",
+        "datos": ["recibo"],
+        "llenar": _UTIL + r"""
+if (/just a moment|security verification/i.test(document.title + ' ' + document.body.innerText.slice(0, 300)))
+  return 'esperando';
+const visibles = [...document.querySelectorAll('input')].filter(e => e.offsetParent !== null &&
+  !/hidden|checkbox|radio|submit|button/i.test(e.type));
+const campo = visibles.find(e => /receipt|recibo/i.test([e.id, e.name, e.placeholder, e.getAttribute('aria-label'),
+  (e.labels && e.labels[0] ? e.labels[0].innerText : '')].join(' '))) || visibles[0];
+if (!campo) return 'esperando';
+halo_poner(campo, String(VALORES.recibo || ''));
+await halo_esperar(300);
+return 'listo';""",
+        "consultar": _UTIL + r"""
+const b = halo_boton(/^(check status|consultar|verificar( el)? estado|check|submit|enviar|buscar)$/i);
+if (b) { b.click(); return 'pulsado'; }
+const f = document.querySelector('form'); if (f) { f.requestSubmit ? f.requestSubmit() : f.submit(); return 'enviado'; }
+return 'sin boton';""",
+        "listo_si": r"\b(Case|Card|Interview|Fingerprint|Biometrics|Notice|Fees?|Response|Decision|Document|Name|"
+                    r"Appointment|Request)s?\b[^\n]{0,60}\b(Was|Were|Is|Has|Have)\b|Validation Error|not a valid|"
+                    r"invalid|no es v[aá]lido|Caso (fue|ha sido|est[aá])",
+        "pregunta": "",
+        "guia": ("Guia de USCIS (Case Status Online): cada recibo muestra un titulo con el ultimo paso (por ejemplo "
+                 "Case Was Received, Interview Was Scheduled, Request for Evidence Was Sent, Case Was Approved, "
+                 "Case Was Transferred) y un parrafo con la fecha y lo que sigue. 'Validation Error' o 'not a valid' "
+                 "quiere decir que USCIS no reconocio ese numero en esta herramienta (los de asilo o FOIA a veces no "
+                 "salen)."),
+    },
 }
+
+RECIBO = re.compile(r"\b(?!NRC)[A-Z]{3}\d{10}\b")  # NRC = FOIA, no sale en Case Status
+
+
+def recibos(mem, cfg) -> list[dict]:
+    """Numeros de recibo de USCIS que constan en su memoria (o los que el fijo en ajustes), con su tramite."""
+    fijos = (cfg.datos.get("consultas") or {}).get("recibos")
+    vistos: dict[str, str] = {}
+    if fijos:
+        return [{"recibo": r, "etiqueta": r} for r in fijos][:8]
+    with mem._lock:
+        filas = mem.db.execute("SELECT texto FROM recuerdos ORDER BY id DESC").fetchall()
+    for (texto,) in filas:
+        for m in RECIBO.finditer(texto or ""):
+            n = m.group(0)
+            if n in vistos:
+                continue
+            cerca = texto[max(0, m.start() - 80):m.end() + 40]
+            forma = re.search(r"\bI-\d{3}[A-Z]?\b|\basilo\b|\bresidencia\b|\bparole\b", cerca, re.I)
+            vistos[n] = f"{forma.group(0)} {n}" if forma else n
+    return [{"recibo": n, "etiqueta": e} for n, e in vistos.items()][:8]
+
+
+def pregunta(resultados: list[dict]) -> str:
+    """Una sola pregunta para Halo con lo que importa de cada consulta y como entenderla."""
+    partes, guias = [], []
+    for r in resultados:
+        rid = r.get("id")
+        rec = RECETAS.get(rid) or {}
+        if rid == "acis" and rec.get("pregunta"):
+            guias.append(rec["pregunta"].split("Guia de ACIS", 1)[-1].split("Texto de la pagina")[0].strip())
+        elif rec.get("guia") and rec["guia"] not in guias:
+            guias.append(rec["guia"])
+        partes.append(f"=== {r.get('etiqueta') or rec.get('nombre', rid)} ===\n{resumen_resultado(rid, r.get('texto', ''))}")
+    return ("Resultado de la consulta en vivo que Halo acaba de hacer en las paginas oficiales (corte de inmigracion "
+            "EOIR y/o USCIS). Interpretalo junto con lo que sabes de mis casos (documentos y correos): para cada "
+            "tramite, en que estado esta, que significa para mi y que sigue; y si tengo caso o audiencia en la corte. "
+            "Contesta directo y ordenado, sin mezclar tramites.\n"
+            + "\n".join(f"Guia: {g}" for g in guias) + "\n\nResultados:\n" + "\n\n".join(partes))
 
 
 def lista() -> list[dict]:
@@ -80,6 +151,11 @@ def resumen_resultado(rid: str, texto: str) -> str:
     """Del texto de la pagina, lo que importa (sin menus ni pie): asi Halo no se distrae."""
     r = RECETAS.get(rid) or {}
     lineas = [x.strip() for x in (texto or "").splitlines() if x.strip()]
+    if rid == "uscis":
+        utiles = [x for x in lineas if re.search(r["listo_si"], x, re.I)]
+        if utiles:
+            i = lineas.index(utiles[0])
+            return "\n".join(lineas[i:i + 4])[:1500]  # el titulo del estado y su parrafo
     if rid == "acis":
         utiles = [x for x in lineas if re.search(r["listo_si"], x, re.I) or re.search(
             r"(?i)hearing|audiencia|judge|juez|court address|direcci[oó]n|date|fecha|time|hora|decision|decisi|"
