@@ -778,17 +778,22 @@ class Asistente:
         if lec is None or origen in ("automatico", "aviso") or not pregunta or len(pregunta) > 2000:
             return
         from .lecciones import QUEJA
-        if not QUEJA.search(pregunta):
-            return
         previa = next((c for c in self.mem.historial(6) if c.get("origen") not in ("aviso", "automatico")
                        and c.get("respuesta")), None)
         if previa is None:
             return
+        queja = pregunta
+        if not QUEJA.search(pregunta):
+            # sin quejarse: si vuelve a preguntar casi lo mismo al rato, la respuesta anterior no le sirvio
+            if not _repite(previa, pregunta):
+                return
+            queja = (f"(El usuario no se quejo, pero tuvo que volver a preguntar casi lo mismo a los pocos minutos: "
+                     f"la respuesta anterior no le sirvio.) {pregunta}")
 
         async def fondo():
             try:
                 await lec.aprender(lambda p: self._completar_nube(p, max_tokens=500, espera=90),
-                                   previa["pregunta"], previa["respuesta"], pregunta)
+                                   previa["pregunta"], previa["respuesta"], queja)
             except Exception as e:
                 log.info("[lecciones] no pude aprender de la queja: %s", e)
         t = asyncio.get_running_loop().create_task(fondo())
@@ -3004,6 +3009,18 @@ class Asistente:
     async def terminar(self):
         if self._vigilante and not self._vigilante.done():
             self._vigilante.cancel()
+
+
+def _repite(previa: dict, pregunta: str, minutos: float = 15) -> bool:
+    """La pregunta nueva es casi la misma que la anterior (hecha hace poco): la respuesta no sirvio."""
+    if time.time() - float(previa.get("ts") or 0) > minutos * 60:
+        return False
+
+    def palabras(t: str) -> set[str]:
+        t = unicodedata.normalize("NFKD", (t or "").lower())
+        return {w for w in re.findall(r"[a-z0-9]{4,}", "".join(c for c in t if not unicodedata.combining(c)))}
+    a, b = palabras(previa.get("pregunta") or ""), palabras(pregunta)
+    return len(a) >= 3 and len(b) >= 3 and len(a & b) / len(a | b) >= 0.6
 
 
 def _solo_forma(viejo: str, nuevo: str, sabido: str = "") -> bool:

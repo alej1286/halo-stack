@@ -70,10 +70,9 @@ def test_completar_propone_solo_lo_comprobado(entorno):
     assert len(r["propuestos"]) == 2 and r["descartados"] == 1
     lista = fic.lista()
     assert {x["campo"] for x in lista} == {"trabajo", "direccion"} and all("teléfono" in x["ancla"] for x in lista)
-    # lo aceptado entra al contexto cuando se nombra a la persona; lo propuesto todavia no
-    assert fic.para_el_modelo("donde trabaja Pedro") == ""
-    assert fic.decidir(lista[0]["id"], "aceptar")
-    assert "Barberia Sol" in fic.para_el_modelo("donde trabaja Pedro") or "100 SW" in fic.para_el_modelo("Pedro")
+    # coincide su telefono: Halo lo da por bueno y lo usa enseguida, pero en el celular no escribe nada (pide aprobacion)
+    assert all(x["estado"] == "aceptada" for x in lista) and len(r["por_aprobar"]) == 2
+    assert "Barberia Sol" in fic.para_el_modelo("donde trabaja Pedro")
     # de la familia no se busca nada
     assert "familia" in asyncio.run(fic.completar("mi hermana Ana"))[0]["motivo"]
     # en la app y la web: lista, ajuste y decision
@@ -81,6 +80,7 @@ def test_completar_propone_solo_lo_comprobado(entorno):
     assert c.get("/fichas", headers=h).json()["auto"] is True
     assert c.put("/fichas/ajustes", json={"auto": False}, headers=h).json()["auto"] is False
     assert c.post(f"/fichas/{lista[1]['id']}", json={"decision": "rechazar"}, headers=h).json()["ok"]
+    assert c.get("/fichas", headers=h).json()["aplicar_solo"] is True
 
 
 def test_candidatos_solo_profesionales(entorno):
@@ -133,3 +133,11 @@ def test_cita_solo_con_correo_que_la_identifica(entorno):
     # la fecha en numeros sin la hora de la cita tampoco basta (01/12 puede ser 1 de diciembre)
     fic3 = F.Fichas(est.mem, HerrCita(bueno.replace(" a las 9:30 am", "")), cfg, modelo)
     assert asyncio.run(fic3.completar_cita({**cita, "id": "ev3"}))["propuestos"] == []
+
+
+def test_solo_por_nombre_queda_propuesto(entorno):
+    cfg, est, _, _ = entorno
+    fic = F.Fichas(est.mem, Herr(), cfg)
+    rep = {}
+    asyncio.run(fic._aplicar_si_sin_duda("nombre completo Pedro Gomez Ruiz", rep))
+    assert rep == {}  # sin telefono ni correo no se da por bueno solo

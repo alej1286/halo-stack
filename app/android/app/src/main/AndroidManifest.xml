@@ -18,6 +18,8 @@
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- fichas: agregar a tus contactos del celular lo que Halo comprobo (donde trabaja, direccion, web) -->
+    <uses-permission android:name="android.permission.WRITE_CONTACTS" />
     <!-- notas de voz de WhatsApp: leer el archivo que WhatsApp ya guardo (sin abrir el chat) -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
