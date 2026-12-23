@@ -2616,6 +2616,13 @@ def test_guardian_de_cuota_de_claude(entorno):
     assert q.disponible()                           # se renueva
     q.poner_modo("ahorro")
     assert q.modelo("google", "sonnet") == "haiku" and not q.claude_primero("google")
+    assert q.modelo("complejo", "sonnet", critico=True) == "sonnet"  # tu memoria y tus datos: siempre Sonnet
+    assert q.modelo("normal", None) == "haiku"                       # charla: Haiku
+    q.poner_modo("equilibrado")
+    assert q.modelo("personal", "sonnet") == "sonnet"
+    q.anotar_plan({"unifiedWindows": {"five_hour": {"utilization": 0.9, "resetsAt": ahora[0] + 3600}}})
+    assert q.gastado() == 90.0 and q.modelo("personal", "sonnet") == "haiku"  # plan casi gastado: ahorra
+    assert q.modelo("complejo", "sonnet", critico=True) == "sonnet"
     q.poner_modo("maximo")
     assert q.claude_primero("normal") and q.modelo("complejo", "sonnet") == "sonnet"
     for _ in range(500):

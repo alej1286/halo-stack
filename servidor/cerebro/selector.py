@@ -82,7 +82,10 @@ RUTAS_LLAMADA = {
 }
 PRIVADOS = {"personal", "resumen", "google", "foto"}
 # Claude Pro: modelo segun la dificultad (Haiku rapido; Sonnet para lo pesado)
-MODELO_CLAUDE = {"complejo": "sonnet", "pesado": "sonnet", "google": "sonnet", "resumen": "sonnet"}
+# Claude por tarea: Sonnet (razona mejor) para lo que no puede tener errores (tus datos, tramites, cuentas, documentos,
+# resumenes); Haiku (rapido y gasta menos de tu plan) para charla, preguntas generales y cosas rapidas.
+MODELO_CLAUDE = {"complejo": "sonnet", "pesado": "sonnet", "google": "sonnet", "resumen": "sonnet",
+                 "personal": "sonnet"}
 
 
 def ruta(tipo: str, origen: str = "telefono") -> list[str]:
