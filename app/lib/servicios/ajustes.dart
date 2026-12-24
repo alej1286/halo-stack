@@ -24,7 +24,8 @@ class Ajustes extends ChangeNotifier {
   /// Usar la voz natural de la PC (Kokoro) en las llamadas.
   bool get vozPc => _p.getBool('voz_pc') ?? true;
   /// Interrumpir a Halo hablando encima (mejor con audifonos).
-  bool get interrumpirConVoz => _p.getBool('interrumpir_voz') ?? false;
+  /// Interrumpir a Halo hablandole (el telefono quita el eco de su voz). Encendido por defecto desde la v87.
+  bool get interrumpirConVoz => _p.getBool('interrumpir_voz_v2') ?? true;
 
   /// Modelo para las llamadas ('' = el mas rapido disponible).
   String get proveedorLlamada => _p.getString('proveedor_llamada') ?? '';
@@ -130,7 +131,7 @@ class Ajustes extends ChangeNotifier {
   }
 
   Future<void> setInterrumpirConVoz(bool v) async {
-    await _p.setBool('interrumpir_voz', v);
+    await _p.setBool('interrumpir_voz_v2', v);
     notifyListeners();
   }
 

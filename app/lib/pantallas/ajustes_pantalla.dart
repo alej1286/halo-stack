@@ -129,6 +129,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
   }
   Timer? _relojUso;
   bool _leyendoUso = false;
+  bool? _todoCargado; // opcion de la PC: dejar todo cargado en la tarjeta de video durante las llamadas
 
   Future<void> _leerUso() async {
     if (_leyendoUso || _c.estado != EstadoConexion.conectado) return;
@@ -139,6 +140,10 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       try {
         final n = await _c.get('/navegador/estado');
         if (mounted && n is Map) setState(() => _navegador = Map<String, dynamic>.from(n));
+      } catch (_) {}
+      try {
+        final v = await _c.get('/config/voz');
+        if (mounted && v is Map) setState(() => _todoCargado = v['todo_cargado'] == true);
       } catch (_) {}
       final o = await _c.get('/modelos/orden');
       if (mounted && o is Map && o['general'] is List) _ponerOrden(o);
@@ -1429,6 +1434,23 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
             title: const Text('Velocidad de la voz'),
             subtitle: Slider(value: a.velocidadVoz, min: 0.3, max: 0.9, onChanged: a.setVelocidadVoz),
           ),
+          if (_todoCargado != null)
+            SwitchListTile(
+              title: const Text('Llamadas: dejar todo cargado en la tarjeta de video'),
+              subtitle: const Text('Apagado (recomendado): al llamar la PC aparta el modelo grande para que tu voz '
+                  'no se entrecorte y lo vuelve a cargar al colgar. Encendido: todo queda cargado siempre, sin '
+                  'esperas, pero la voz puede entrecortarse.'),
+              value: _todoCargado!,
+              onChanged: (v) async {
+                setState(() => _todoCargado = v);
+                try {
+                  final r = await _c.put('/config/voz', {'todo_cargado': v});
+                  if (mounted && r is Map) setState(() => _todoCargado = r['todo_cargado'] == true);
+                } catch (_) {
+                  if (mounted) setState(() => _todoCargado = !v);
+                }
+              },
+            ),
         ]),
       ),
       const SizedBox(height: 12),

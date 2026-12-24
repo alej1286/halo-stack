@@ -2374,6 +2374,8 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             v["velocidad"] = max(0.8, min(1.4, float(datos["velocidad"])))
         if "voz_pc" in datos:
             v["voz_pc"] = bool(datos["voz_pc"])
+        if "todo_cargado" in datos:  # False (por defecto): la tarjeta se acomoda al llamar y al colgar
+            v["todo_cargado"] = bool(datos["todo_cargado"])
         cfg.guardar()
         return await config_voz_ver()
 

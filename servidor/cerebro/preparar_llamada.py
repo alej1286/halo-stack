@@ -19,8 +19,20 @@ LLAMADA = {"activa": False, "colgada_en": 0.0}
 _tarea: asyncio.Task | None = None
 
 
+def todo_cargado(cfg) -> bool:
+    """Opcion de Ajustes: dejar todo cargado en la tarjeta (modelo grande, voz y oido) aunque la llamada pueda
+    entrecortarse. Por defecto no: se acomoda al llamar y al colgar."""
+    try:
+        return bool(cfg["voz"].get("todo_cargado", False))
+    except Exception:
+        return False
+
+
 def en_llamada(asist) -> bool:
-    """Hay una llamada (o le hablaste a Halo hace menos de 10 min y no colgaste despues)."""
+    """Hay una llamada (o le hablaste a Halo hace menos de 10 min y no colgaste despues). Con "todo cargado"
+    nunca se aparta nada."""
+    if todo_cargado(getattr(asist, "cfg", None)):
+        return False
     if LLAMADA["activa"]:
         return True
     ultima = float(getattr(asist, "_ultima", 0) or 0)
@@ -63,7 +75,9 @@ def preparar(estado_srv) -> dict:
 
 async def _preparar(e):
     try:
-        if local_moe.corriendo():
+        if todo_cargado(e.cfg):
+            _hecho(0, "todo queda cargado (Ajustes)")
+        elif local_moe.corriendo():
             local_moe.parar()
             await local_moe._vaciar_ollama()
             await asyncio.sleep(2)  # que la tarjeta suelte la memoria
@@ -93,7 +107,7 @@ async def _preparar(e):
 
 def soltar(estado_srv) -> dict:
     LLAMADA.update(activa=False, colgada_en=time.monotonic())
-    if not local_moe.definitivo(estado_srv.cfg):
+    if not local_moe.definitivo(estado_srv.cfg) or todo_cargado(estado_srv.cfg):
         ESTADO.update(fase="normal", pasos=[], hasta=time.time())
         return estado()
     ESTADO.update(fase="volviendo", desde=time.time(), hasta=0.0)
