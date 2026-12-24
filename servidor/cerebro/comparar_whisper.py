@@ -90,7 +90,7 @@ def main(carpeta: str) -> None:
     rep: dict = {"inicio": time.time(), "modelos": {}, "frases": [], "error": ""}
     try:
         import numpy as np
-        import soundfile as sf
+        import wave
         from faster_whisper import WhisperModel
 
         from cerebro.voz import _preparar_cuda
@@ -99,7 +99,9 @@ def main(carpeta: str) -> None:
         prompt = (base / "voz_muestras" / "prompt.txt").read_text("utf-8") if (base / "voz_muestras" / "prompt.txt").exists() else None
         audios = {}
         for nombre in refs:
-            a, tasa = sf.read(str(base / "voces-muestra" / nombre), dtype="float32")
+            with wave.open(str(base / "voces-muestra" / nombre)) as w:
+                tasa = w.getframerate()
+                a = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
             if tasa != 16000:
                 idx = np.linspace(0, len(a) - 1, int(len(a) * 16000 / tasa))
                 a = np.interp(idx, np.arange(len(a)), a).astype(np.float32)
