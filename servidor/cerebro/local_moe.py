@@ -296,15 +296,17 @@ async def _arrancar(n_cpu_moe: int, hilos: int, extra: list[str]) -> bool:
     salida = open(base() / "server.log", "wb")
     _proc = subprocess.Popen(args, stdout=salida, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                              creationflags=banderas, cwd=str(exe.parent))
+    mio = _proc
     async with httpx.AsyncClient(timeout=5) as c:
         for _ in range(240):
             await asyncio.sleep(1)
-            if _proc.poll() is not None:
+            # si mientras cargaba lo apartaron (llamada o entrenamiento de tu voz), parar() ya lo cerro
+            if _proc is not mio or mio.poll() is not None:
                 return False
             try:
                 if (await c.get(f"http://127.0.0.1:{PUERTO}/health")).status_code == 200:
                     await asyncio.sleep(1)
-                    return _proc.poll() is None  # que conteste el nuestro, no una copia vieja
+                    return _proc is mio and mio.poll() is None  # que conteste el nuestro, no una copia vieja
             except Exception:
                 pass
     parar()

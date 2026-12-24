@@ -70,11 +70,16 @@ def main(ruta_datos: str, salida: str) -> int:
         res["base"] = base
         proc = WhisperProcessor.from_pretrained(base)
         tok, fe = proc.tokenizer, proc.feature_extractor
-        modelo = WhisperForConditionalGeneration.from_pretrained(base, torch_dtype=torch.float32)
+        # el modelo base va en float16 y quieto (la mitad de memoria); solo la capa nueva aprende, en float32
+        modelo = WhisperForConditionalGeneration.from_pretrained(
+            base, torch_dtype=torch.float16 if dev == "cuda" else torch.float32)
         modelo.config.use_cache = False
         lora = LoraConfig(r=32, lora_alpha=64, lora_dropout=0.05, bias="none",
                           target_modules=["q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2"])
         modelo = get_peft_model(modelo, lora)
+        for q in modelo.parameters():
+            if q.requires_grad:
+                q.data = q.data.float()
         modelo.print_trainable_parameters()
         modelo.to(dev)
         if dev == "cuda":
@@ -89,7 +94,7 @@ def main(ruta_datos: str, salida: str) -> int:
             feats = fe(a, sampling_rate=TASA, return_tensors="pt").input_features[0].to(torch.float16)
             muestras.append((feats, p["texto"]))
         rnd = random.Random(11)
-        epocas = int(d.get("epocas") or (6 if len(muestras) < 400 else 4))
+        epocas = int(d.get("epocas") or (4 if len(muestras) < 400 else 3))
         lote, acumular = 2, 4  # 8 frases por paso sin pasarse de la memoria de la tarjeta
         pasos_total = math.ceil(len(muestras) / lote) * epocas // acumular
         opt = torch.optim.AdamW([q for q in modelo.parameters() if q.requires_grad], lr=3e-4, weight_decay=0.01)
@@ -104,7 +109,7 @@ def main(ruta_datos: str, salida: str) -> int:
             rnd.shuffle(muestras)
             for i in range(0, len(muestras), lote):
                 grupo = muestras[i:i + lote]
-                feats = torch.stack([g[0] for g in grupo]).to(dev, torch.float32)
+                feats = torch.stack([g[0] for g in grupo]).to(dev, torch.float16 if dev == "cuda" else torch.float32)
                 seqs = []
                 for _, texto in grupo:
                     # la mitad de las veces con tu pista de vocabulario (asi la usa Halo) y la mitad sin ella
@@ -123,7 +128,12 @@ def main(ruta_datos: str, salida: str) -> int:
                     out = modelo(input_features=feats, decoder_input_ids=ent.to(dev), labels=eti.to(dev))
                     perdida = out.loss / acumular
                 escala.scale(perdida).backward()
-                perdidas.append(float(out.loss))
+                perdidas.append(float(out.loss.detach()))
+                lotes = i // lote + 1
+                if lotes in (1, 5) or lotes % 25 == 0:
+                    print(f"[entreno] epoca {ep + 1} lote {lotes}: {time.perf_counter() - t0:.0f} s, "
+                          f"memoria {torch.cuda.max_memory_allocated() / 2**30 if dev == 'cuda' else 0:.1f} GB",
+                          flush=True)
                 if (i // lote + 1) % acumular == 0:
                     escala.unscale_(opt)
                     torch.nn.utils.clip_grad_norm_([q for q in modelo.parameters() if q.requires_grad], 1.0)
@@ -140,7 +150,7 @@ def main(ruta_datos: str, salida: str) -> int:
 
         # unir la capa al modelo y pasarlo al formato de faster-whisper
         modelo = modelo.merge_and_unload()
-        modelo.to("cpu")
+        modelo.to("cpu").to(torch.float16)
         unido = salida_p.parent / (salida_p.name + "-unido")
         modelo.save_pretrained(unido, safe_serialization=True)
         proc.save_pretrained(unido)
