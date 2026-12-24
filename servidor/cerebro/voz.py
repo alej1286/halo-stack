@@ -190,7 +190,7 @@ class Whisper:
             # el telefono ya recorta los silencios: sin VAD extra y en una sola pasada (temperature=0),
             # asi no hay re-decodificaciones que tripliquen el tiempo
             vad_filter=bool(self.cfg.get("vad", False)), temperature=0.0,
-            condition_on_previous_text=False, initial_prompt=prompt, without_timestamps=True,
+            condition_on_previous_text=False, initial_prompt=prompt or None, without_timestamps=True,
             hotwords=claves or None)
         partes = []
         for s in segs:

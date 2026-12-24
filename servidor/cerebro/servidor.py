@@ -2387,7 +2387,16 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             idx = np.linspace(0, len(a) - 1, int(len(a) * 16000 / tasa))
             a = np.interp(idx, np.arange(len(a)), a.astype(np.float32)).astype(np.int16)
         t0 = time.perf_counter()
-        texto = await estado.whisper.transcribir(a.tobytes())
+        if "claves" in datos or "prompt" in datos:  # diagnostico: con o sin las pistas de vocabulario
+            w = estado.whisper
+            audio = a.astype(np.float32) / 32768.0
+            async with w._lock:
+                await w.precargar()
+                texto = await asyncio.to_thread(
+                    w._transcribir, audio, w._prompt() if datos.get("prompt", True) else "",
+                    "config", w._palabras_clave() if datos.get("claves", True) else "")
+        else:
+            texto = await estado.whisper.transcribir(a.tobytes())
         return {"texto": texto, "ms": round((time.perf_counter() - t0) * 1000)}
 
     @app.put("/config/voz")
