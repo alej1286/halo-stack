@@ -699,3 +699,13 @@ def test_tu_nombre_completo_aunque_un_apellido_sea_de_tu_hermana():
     assert bv.Boveda._duenio("‹B87›", t, fam, {"pedro"}, 0, {"pedro", "luis", "ruiz", "soler"}) == "tú"
     t2 = ["el ssn de mi hijo Luis Ruiz Perez es ‹B9›"]
     assert bv.Boveda._duenio("‹B9›", t2, fam, {"pedro"}, 0, {"pedro", "luis", "ruiz", "soler"}) == "tu hijo"
+
+
+def test_boveda_hijo_del_usuario_es_del_hijo():
+    # "hijo del usuario" nombra al hijo: la palabra "usuario" no lo hace tuyo por estar mas cerca del dato
+    fam = [({"hijo"}, "tu hijo"), ({"esposa"}, "tu esposa")]
+    t = ["El SSN de Pedro Ruiz Gil, hijo del usuario, es ‹B184› (dato dado por el usuario).",
+         "el ssn de mi hijo Pedro Ruiz Gil es ‹B184›"]
+    assert bv.Boveda._duenio("‹B184›", t, fam, {"juan"}, 2) == "tu hijo"
+    assert bv.Boveda._duenio("‹B3›", ["La esposa del usuario tiene el A-Number ‹B3›."], fam) == "tu esposa"
+    assert bv.Boveda._duenio("‹B4›", ["El usuario dio su A-Number ‹B4›."], fam) == "tú"

@@ -104,6 +104,7 @@ class ServicioLocal:
         self._tarea: asyncio.Task | None = None
         self._pausa = 0.0
         self.al_listo = None  # se llama cuando el servicio queda listo (la Habla prepara las frases fijas)
+        self.usado = 0.0  # ultima frase dicha con la voz local (para soltarla si nadie habla)
 
     def _token(self) -> str:
         import secrets
@@ -170,6 +171,7 @@ class ServicioLocal:
 
     async def flujo(self, texto: str, voz: str):
         import httpx
+        self.usado = time.monotonic()
         nombre = voz.split(":", 1)[1]
         async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=2)) as cli:
             async with cli.stream("POST", f"{self.url}/hablar", headers={"X-Token": self._token()},
@@ -197,6 +199,21 @@ class ServicioLocal:
             self.listo, self.error = True, ""
             return True
         return False
+
+    async def vigilar(self, quedarse) -> None:
+        """Cada minuto: si la voz local lleva 10 min sin decir nada, no hay llamada y no pediste dejar todo cargado
+        (quedarse() da True), se suelta: ocupaba ~2,4 GB de RAM y parte de la tarjeta todo el dia aunque nadie
+        hablara (la RAM se acababa y el modelo grande se apagaba)."""
+        await asyncio.sleep(90)
+        while True:
+            try:
+                ocioso = time.monotonic() - (self.usado or 0) > 600
+                if ocioso and not quedarse() and (self.listo or await self._estado() is not None):
+                    log.info("[habla] voz local: 10 min sin hablar, la suelto (vuelve sola al llamar)")
+                    await self.apagar()
+            except Exception as e:  # noqa: BLE001
+                log.debug("[habla] vigilando la voz local: %s", e)
+            await asyncio.sleep(60)
 
     async def apagar(self):
         import httpx
@@ -640,7 +657,9 @@ class Habla:
     async def precargar(self):
         if not self.disponible:
             return
-        if es_local(self.voz_elegida) and not os.environ.get("HALO_HABLA_FALSA"):
+        if es_local(self.voz_elegida) and not os.environ.get("HALO_HABLA_FALSA") \
+                and self.cfg.get("todo_cargado", False):
+            # solo con "dejar todo cargado": por defecto la voz local se carga al llamar (pantalla de preparacion)
             await self.local.asegurar()  # en segundo plano; mientras carga habla el respaldo
         if (self.voz_elegida in VOCES_MICROSOFT or es_gemini(self.voz_elegida) or es_local(self.voz_elegida)) \
                 and not os.environ.get("HALO_HABLA_FALSA"):

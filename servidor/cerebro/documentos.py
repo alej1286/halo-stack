@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import contextlib
+
 import io
 import re
 import time
@@ -177,6 +179,37 @@ def ocr(imagen) -> str:
 
 
 _POOL = None
+_USO = {"ultimo": 0.0}
+
+
+def _vigilar_padre(pid: int):
+    """Dentro del proceso aparte: si el cerebro que lo lanzo ya no existe (se reinicio), se cierra solo. Antes
+    quedaban procesos huerfanos de 1-2 GB despues de cada reinicio."""
+    import os
+    import threading
+    import time as _t
+
+    def mirar():
+        while True:
+            _t.sleep(10)
+            try:
+                import psutil
+                vivo = psutil.pid_exists(pid)
+            except Exception:
+                vivo = True
+            if not vivo:
+                os._exit(0)
+    threading.Thread(target=mirar, daemon=True).start()
+
+
+def _cerrar_si_ocioso():
+    """El proceso aparte (con el OCR cargado ocupa 1-2 GB) se cierra a los 5 min sin leer nada."""
+    import time as _t
+    global _POOL
+    if _POOL is not None and _t.monotonic() - _USO["ultimo"] >= 290:
+        p, _POOL = _POOL, None
+        with contextlib.suppress(Exception):
+            p.shutdown(wait=False, cancel_futures=True)
 
 
 async def leer_aparte(nombre: str, datos: bytes, completo: bool = False, paginas_ocr: int | None = None
@@ -188,9 +221,18 @@ async def leer_aparte(nombre: str, datos: bytes, completo: bool = False, paginas
     import multiprocessing
     global _POOL
     try:
+        import os
+        import time as _t
         if _POOL is None:
-            _POOL = concurrent.futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
-        return await asyncio.get_running_loop().run_in_executor(_POOL, leer, nombre, datos, completo, paginas_ocr)
+            _POOL = concurrent.futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"),
+                                                           initializer=_vigilar_padre, initargs=(os.getpid(),))
+        _USO["ultimo"] = _t.monotonic()
+        bucle = asyncio.get_running_loop()
+        try:
+            return await bucle.run_in_executor(_POOL, leer, nombre, datos, completo, paginas_ocr)
+        finally:
+            _USO["ultimo"] = _t.monotonic()
+            bucle.call_later(300, _cerrar_si_ocioso)
     except ValueError:
         raise
     except Exception:
