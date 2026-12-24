@@ -1702,36 +1702,46 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         return rep
 
     @app.post("/interno/voz/comparar")
-    async def interno_voz_comparar(request: Request):
-        """Prueba Cohere Transcribe 2 Nano con tus ultimas frases guardadas, aparte (no cambia lo instalado)."""
+    async def interno_voz_comparar(request: Request, datos: dict = Body(default={})):
+        """Prueba otro reconocedor con tus ultimas frases guardadas, aparte (no cambia lo instalado).
+        motor: "cohere" (Cohere Transcribe 2 Nano) o "qwen" (Qwen3-ASR-1.7B, con tus palabras como contexto)."""
         _solo_esta_pc(request)
         import shutil
         uv = shutil.which("uv")
         if not uv:
             raise HTTPException(400, "no encuentro uv")
         app_dir = Path(__file__).resolve().parent.parent
-        (cfg.carpeta / "voz_muestras").mkdir(parents=True, exist_ok=True)
-        log_f = open(cfg.carpeta / "voz_muestras" / "comparacion.log", "w", encoding="utf-8")
+        d = cfg.carpeta / "voz_muestras"
+        d.mkdir(parents=True, exist_ok=True)
+        motor = str((datos or {}).get("motor") or "cohere")
+        if motor == "qwen":
+            with contextlib.suppress(Exception):  # tus nombres y tramites: se quedan en la PC
+                (d / "contexto.txt").write_text("Palabras: " + estado.whisper._palabras_clave() + ".", "utf-8")
+            orden = ["--with", "qwen-asr", "python", "-m", "cerebro.comparar_qwen", str(cfg.carpeta)]
+        else:
+            orden = ["--with", "transformers @ git+https://github.com/huggingface/transformers",
+                     "--with", "librosa", "--with", "soundfile", "--with", "sentencepiece", "--with", "accelerate",
+                     "--with", "protobuf", "python", "-m", "cerebro.comparar_voz", str(cfg.carpeta)]
+        log_f = open(d / f"comparacion{'_qwen' if motor == 'qwen' else ''}.log", "w", encoding="utf-8")
         await asyncio.create_subprocess_exec(
-            uv, "run", "--with", "transformers @ git+https://github.com/huggingface/transformers",
-            "--with", "librosa", "--with", "soundfile", "--with", "sentencepiece", "--with", "accelerate",
-            "--with", "protobuf", "python", "-m", "cerebro.comparar_voz", str(cfg.carpeta),
-            cwd=str(app_dir), stdout=log_f, stderr=log_f,
+            uv, "run", *orden, cwd=str(app_dir), stdout=log_f, stderr=log_f,
             creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
-        return {"ok": True, "muestras": len(list((cfg.carpeta / "voz_muestras").glob("*.wav")))}
+        return {"ok": True, "motor": motor, "muestras": len(list(d.glob("*.wav")))}
 
     @app.get("/interno/voz/comparacion")
     async def interno_voz_comparacion(request: Request):
         """Resultado de la prueba (lo que entendio cada motor), con los numeros tapados."""
         _solo_esta_pc(request)
         import json as _json
-        f = cfg.carpeta / "voz_muestras" / "comparacion.json"
+        qwen = request.query_params.get("motor") == "qwen"
+        f = cfg.carpeta / "voz_muestras" / ("comparacion_qwen.json" if qwen else "comparacion.json")
         if not f.exists():
             return {"estado": "sin resultado"}
         d = _json.loads(f.read_text("utf-8"))
         for x in d.get("frases", []):
-            for k in ("whisper", "cohere_nano"):
-                x[k] = re.sub(r"\d", "#", x.get(k) or "")
+            for k in ("whisper", "cohere_nano", "qwen", "qwen_contexto"):
+                if k in x:
+                    x[k] = re.sub(r"\d", "#", x.get(k) or "")
         return d
 
     @app.get("/interno/pc/memoria")
