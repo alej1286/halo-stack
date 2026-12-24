@@ -87,7 +87,7 @@ def _luhn(numero: str) -> bool:
     return s % 10 == 0
 
 
-_PALABRA_SEMILLA = re.compile(r"[a-z]{3,8}")
+_PALABRA_SEMILLA = re.compile(r"[a-z]{3,12}")  # Monero y otras listas tienen palabras de 9 o mas
 _COMUNES = {"para", "con", "que", "los", "las", "del", "una", "por", "como", "pero", "the", "and", "for", "with",
             "that", "this", "you", "are", "from", "have", "not", "your", "una", "este", "esta", "son", "hay"}
 _CODIGO = re.compile(r"(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{6,12}")
@@ -772,10 +772,16 @@ class Boveda:
         for x in self.lista():
             if x["categoria"] != "nota":
                 continue
-            t = self.tapar(self.valor(x["id"]) or "")
+            crudo = self.valor(x["id"]) or ""
+            for a, b, *_ in sorted(detectar(crudo), reverse=True):  # frases y claves enteras, aunque no esten guardadas
+                crudo = crudo[:a] + "▒" + crudo[b:]
+            t = self.tapar(crudo)
             lineas = []
             for linea in t.splitlines():
                 palabras = []
+                if len(re.findall(r"\b[a-z]{3,12}\b", linea)) >= 4 and not re.search(r"[A-ZÁÉÍÓÚ.,:;]", linea):
+                    lineas.append("▒")  # palabras sueltas en minuscula: puede ser parte de una frase de recuperacion
+                    continue
                 for w in linea.split():
                     if re.fullmatch(r"‹B\d+›[.,:;)]*", w):
                         palabras.append(w)

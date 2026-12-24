@@ -646,3 +646,14 @@ def test_boveda_esposa_por_lo_que_dicen_los_recuerdos(entorno, monkeypatch):
     monkeypatch.setattr(b.mem, "grafo", G(), raising=False)
     asyncio.run(b.mem.agregar("El usuario se casó con Carla Perez Gomez el 1 de marzo en Cuba.", "fuente"))
     assert bv.Boveda._duenio("‹B3›", ["Carla Perez Gomez (A# ‹B3›)"], b._familia()) == "tu esposa"
+
+
+def test_keep_ssn_debajo_del_nombre(entorno):
+    _, est, _, _ = entorno
+    from cerebro import importar_keep
+    b = est.boveda
+    b.guardar("Pedro Ruiz\nSSN:123-45-6789\n\nCarla Gomez\nSSN:234-56-7890\n\nLuis Ruiz Gomez\n345678901\n",
+              "Nota de Keep: M", "nota", "keep")
+    b.guardar("123-45-6789", "Seguro Social (SSN) (tú)", "identidad", "keep")
+    assert importar_keep.ssn_bajo_nombres(est)
+    assert any(b.valor(x["id"]) == "345678901" for x in b.lista())

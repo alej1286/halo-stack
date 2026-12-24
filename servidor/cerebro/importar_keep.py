@@ -97,6 +97,34 @@ def corregir_titulos(estado) -> int:
     return n
 
 
+def ssn_bajo_nombres(estado) -> list[str]:
+    """Patron de tus notas: el nombre de una persona y debajo su numero ("Juan Perez" / "123456789"). En una nota
+    que ya tiene Seguros Sociales (o dice "social"/"SSN"), un numero de 9 digitos que puede ser SSN, en la linea
+    de abajo de un nombre, es el Seguro Social de esa persona. Se guarda con su nombre; de quien es lo decide el
+    nombre de arriba (titular). Devuelve los titulos guardados (sin el valor)."""
+    b = estado.boveda
+    from .boveda import Boveda
+    ssn_conocidos = {re.sub(r"\D", "", b.valor(x["id"]) or "") for x in b.lista()
+                     if re.search(r"(?i)seguro social|ssn", x["titulo"])}
+    hechos = []
+    for x in b.lista():
+        if x["categoria"] != "nota":
+            continue
+        v = b.valor(x["id"]) or ""
+        digitos = {re.sub(r"\D", "", m.group(0)) for m in re.finditer(r"\d[\d -]{7,12}\d", v)}
+        if not (re.search(r"(?i)\b(ssn|social|seguro|ss)\b", v) or digitos & ssn_conocidos):
+            continue
+        lineas = [ln.strip() for ln in v.splitlines() if ln.strip()]
+        for prev, ln in zip(lineas, lineas[1:]):
+            m = re.fullmatch(r"(?:[A-Za-z#.]{0,12}\s*[:#]?\s*)?(\d{3}[- ]?\d{2}[- ]?\d{4})", ln)
+            nombre = re.fullmatch(r"[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+){0,4}\s*:?", prev)
+            if m and nombre and Boveda.es_ssn(m.group(1)) and re.sub(r"\D", "", m.group(1)) not in ssn_conocidos:
+                b.guardar(m.group(1), "Seguro Social (SSN), de tu nota de Keep", "identidad", "keep")
+                ssn_conocidos.add(re.sub(r"\D", "", m.group(1)))
+                hechos.append("Seguro Social (SSN)")
+    return hechos
+
+
 def numeros_reconocidos(estado) -> list[str]:
     """Sentido comun con evidencia: un numero sin etiqueta en una nota es tu Seguro Social si termina en los mismos
     4 digitos que tus documentos dicen que tiene ("numero de Seguro Social terminado en 1234"). Se guarda en la
@@ -148,6 +176,15 @@ async def reprocesar(estado) -> dict:
     for i in rotas:
         b.borrar(i)
     rep["copias_rotas_quitadas"] = len(rotas)
+    # copias viejas recortadas (Keep solo mostraba el principio de cada nota): si la nota entera ya esta guardada,
+    # la recortada sobra
+    notas = [(x["id"], (b.valor(x["id"]) or "").strip()) for x in b.lista()
+             if x["categoria"] == "nota" and str(x["titulo"]).startswith("Nota de Keep")]
+    recortadas = [i for i, v in notas if v and any(j != i and len(w) > len(v) and w.startswith(v.rstrip("…. "))
+                                                    for j, w in notas)]
+    for i in recortadas:
+        b.borrar(i)
+    rep["copias_recortadas_quitadas"] = len(recortadas)
     if rotas:
         log.info("[keep] %d copias de notas que no se podian abrir quitadas (ya estan guardadas de nuevo)", len(rotas))
     return rep
@@ -206,7 +243,7 @@ async def importar(estado, maximo: int = 300) -> dict:
     for x in b.lista():
         if x["categoria"] == "nota" and str(x["titulo"]).startswith("Nota de Keep"):
             v = (b.valor(x["id"]) or "").strip()
-            if v and v not in vistas:
+            if v and v not in vistas and not any(len(w) > len(v) and w.startswith(v.rstrip("…. ")) for w in vistas):
                 notas.append({"texto": v})
                 vistas.add(v)
     ESTADO.update({"estado": "clasificando", "total": len(notas), "leidas_de_keep": leidas, "por_tipo": {}})
@@ -264,6 +301,8 @@ async def importar(estado, maximo: int = 300) -> dict:
                     ESTADO["datos"] += 1
     with contextlib.suppress(Exception):  # numeros sin etiqueta que se reconocen por lo que ya se sabe (tu SSN)
         ESTADO["reconocidos"] = numeros_reconocidos(estado)
+    with contextlib.suppress(Exception):  # nombre y debajo su Seguro Social
+        ESTADO["ssn_bajo_nombres"] = ssn_bajo_nombres(estado)
     with contextlib.suppress(Exception):  # al terminar, una pasada que tapa cualquier secreto que se haya colado
         ESTADO["protegidos_despues"] = await b.proteger_existentes()
     with contextlib.suppress(Exception):  # y nombres claros para lo guardado (que es y de quien)
