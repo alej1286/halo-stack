@@ -1726,7 +1726,7 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             with contextlib.suppress(Exception):
                 (d / "prompt.txt").write_text(estado.whisper._prompt(), "utf-8")
             orden = ["--with", "transformers", "--with", "peft", "--with", "torch", "python", "-m",
-                     "cerebro.comparar_whisper", str(cfg.carpeta)]
+                     "cerebro.comparar_whisper", str(cfg.carpeta), str((datos or {}).get("modelos") or "")]
         else:
             orden = ["--with", "transformers @ git+https://github.com/huggingface/transformers",
                      "--with", "librosa", "--with", "soundfile", "--with", "sentencepiece", "--with", "accelerate",
