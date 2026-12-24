@@ -365,6 +365,18 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     _continuando = false;
     if (!valido || audio == null) return; // tos, golpe, ruido corto
     if (_fase == _Fase.pensando && continuacion) return; // ruido mientras pensaba: sigue la respuesta
+    if (_fase == _Fase.pensando && widget.s.ajustes.interrumpirConVoz) {
+      // le dijiste otra cosa mientras pensaba: vale lo ultimo que dijiste (se cancela la respuesta anterior)
+      _diag('nueva_pregunta');
+      _cancelarRespuesta();
+      _set(() {
+        if (_turnoHalo != null) _turnos.remove(_turnoHalo);
+        _turnoHalo = null;
+        _fase = _Fase.escuchando;
+      });
+      _enviar(audio);
+      return;
+    }
     if (_fase != _Fase.escuchando) return;
     _enviar(audio);
   }
@@ -835,6 +847,22 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
                   refrescar(() {});
                 },
               ),
+              if (_c.vozPc && _vozCfg != null)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Dejar todo cargado en la tarjeta de video'),
+                  subtitle: const Text('Apagado (recomendado): al llamar la PC aparta el modelo grande para que tu '
+                      'voz no se entrecorte y lo vuelve a cargar al colgar. Encendido: todo queda cargado siempre '
+                      '(sin esperas, pero la voz puede entrecortarse).'),
+                  value: _vozCfg!['todo_cargado'] == true,
+                  onChanged: (v) async {
+                    try {
+                      final r = await _c.put('/config/voz', {'todo_cargado': v});
+                      _vozCfg = Map<String, dynamic>.from(r as Map);
+                    } catch (_) {}
+                    refrescar(() {});
+                  },
+                ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Voz natural de la PC'),

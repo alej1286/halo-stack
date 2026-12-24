@@ -29,3 +29,15 @@ def test_estado_progreso():
     pl.ESTADO["fase"] = "preparando"
     e = pl.estado()
     assert e["progreso"] == 0.5 and not e["lista"]
+
+
+def test_todo_cargado_no_aparta_nada():
+    class Cfg(dict):
+        pass
+    a = A()
+    a.cfg = Cfg(voz={"todo_cargado": True})
+    pl.LLAMADA.update(activa=True, colgada_en=0.0)
+    assert not pl.en_llamada(a)
+    a.cfg = Cfg(voz={})
+    assert pl.en_llamada(a)
+    pl.LLAMADA["activa"] = False

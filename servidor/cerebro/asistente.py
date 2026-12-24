@@ -2279,6 +2279,7 @@ class Asistente:
                     "dato; si no alcanzan, di 'No puedo confirmar esto'.\n" + web[:3000])
         origen = getattr(self, "_ultimo_origen", "") or "telefono"
         sistema = ("Eres Halo, un asistente personal. Responde en español latinoamericano, claro, directo y breve. "
+                   "Contesta solo lo que te pregunto, sin agregar datos relacionados que no pidio. "
                    "Nunca inventes: si no lo sabes con certeza, di 'No puedo confirmar esto'.\n"
                    + ESTILO.get(origen, ESTILO["telefono"]))
         return [{"role": "system", "content": sistema},
