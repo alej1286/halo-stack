@@ -623,6 +623,25 @@ class Boveda:
                     "'pareja_de','hijo_de','hija_de','madre_de','padre_de','hermano_de','hermana_de')"):
                 out.append(({w for w in nombre.split() if len(w) >= 3} - tuyos,
                             self._ROLES.get(tipo.split("_")[0], "")))
+        # lo que dicen tus recuerdos con evidencia ("El usuario se caso con Ana Perez Gil", "su esposa Ana ..."),
+        # aunque nadie haya escrito "mi esposa se llama": asi el grafo incompleto no confunde a tu esposa con tu hijo
+        nombre = r"([A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+(?:de\s+)?[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+){0,3})"
+        patrones = [(rf"(?:se cas[oó] con|casad[oa] con|su esposa(?: es| se llama|,)?|la esposa del usuario"
+                     rf"(?: es| se llama|,)?)\s+{nombre}", "tu esposa"),
+                    (rf"(?:su esposo(?: es| se llama|,)?|el esposo del usuario(?: es| se llama|,)?)\s+{nombre}",
+                     "tu esposo"),
+                    (rf"(?:su hijo(?: es| se llama|,)?|el hijo del usuario(?: es| se llama|,)?)\s+{nombre}", "tu hijo"),
+                    (rf"(?:su hija(?: es| se llama|,)?|la hija del usuario(?: es| se llama|,)?)\s+{nombre}", "tu hija")]
+        with contextlib.suppress(Exception), self.mem._lock:
+            for (t,) in self.mem.db.execute(
+                    "SELECT texto FROM recuerdos WHERE texto LIKE '%espos%' OR texto LIKE '%cas_ con%' "
+                    "OR texto LIKE '%hij%'"):
+                for pat, et in patrones:
+                    for m in re.finditer(pat, t):
+                        palabras = {_sin_acentos(w.lower()) for w in m.group(1).split() if len(w) >= 3}
+                        palabras -= {_sin_acentos(w) for w in tuyos} | {"usuario", "cuba", "miami"}
+                        if palabras:
+                            out.append((palabras, et))
         # un apellido que comparten dos familiares (tu hijo lleva el de su mama) no dice de quien es: se quita
         por_quien: dict[str, set[str]] = {}
         for p, e in out:

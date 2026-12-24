@@ -633,3 +633,16 @@ def test_boveda_apellido_compartido_no_decide(entorno, monkeypatch):
     fam = dict((e, p) for p, e in b._familia() if e in ("tu esposa", "tu hijo") and p - {"esposa", "hijo"})
     assert "perez" not in fam.get("tu esposa", set()) and "carla" in fam["tu esposa"]
     assert bv.Boveda._duenio("‹B3›", ["Carla Perez Gomez (A# ‹B3›)"], b._familia()) == "tu esposa"
+
+
+def test_boveda_esposa_por_lo_que_dicen_los_recuerdos(entorno, monkeypatch):
+    import asyncio
+    _, est, _, _ = entorno
+    b = est.boveda
+
+    class G:
+        def identidades(self):
+            return {"usuario": {"tokens": ["pedro", "ruiz"]}, "familia": {"hijo": {"clave": "pedro ruiz perez"}}}
+    monkeypatch.setattr(b.mem, "grafo", G(), raising=False)
+    asyncio.run(b.mem.agregar("El usuario se casó con Carla Perez Gomez el 1 de marzo en Cuba.", "fuente"))
+    assert bv.Boveda._duenio("‹B3›", ["Carla Perez Gomez (A# ‹B3›)"], b._familia()) == "tu esposa"
