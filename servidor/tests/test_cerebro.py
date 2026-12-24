@@ -173,7 +173,7 @@ class WhisperFalso:
     async def precargar(self):
         pass
 
-    async def transcribir(self, pcm):
+    async def transcribir(self, pcm, **_):
         self.recibido = len(pcm)
         return "Mi perro se llama Max, ¿qué tal el clima?"
 

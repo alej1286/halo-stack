@@ -157,7 +157,8 @@ class Estado:
         try:
             pcm = await asyncio.to_thread(audio_a_pcm, base64.b64decode(datos_b64))
             seg = len(pcm) / 32000
-            texto = (await self.whisper.transcribir(pcm)).strip() if self.whisper else ""
+            # la voz es de otra persona: nunca se guarda para pruebas ni para entrenar tu voz
+            texto = (await self.whisper.transcribir(pcm, guardar=False)).strip() if self.whisper else ""
         except Exception as e:
             log.warning("[whatsapp] no pude escribir la nota de voz de %s: %s", m.get("de"), e)
             pcm, seg, texto = b"", 0, ""
