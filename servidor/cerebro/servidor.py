@@ -1699,6 +1699,28 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             rep["grafo"] = await asyncio.to_thread(estado.mem.grafo.depurar)
         return rep
 
+    @app.get("/interno/pc/memoria")
+    async def interno_pc_memoria(request: Request):
+        """Quien usa la RAM ahora (programas sumados por nombre) y cuanta queda. Solo desde esta PC."""
+        _solo_esta_pc(request)
+
+        def medir():
+            import psutil
+            por: dict[str, list] = {}
+            for pr in psutil.process_iter(["name", "memory_info"]):
+                with contextlib.suppress(Exception):
+                    n = (pr.info["name"] or "?").lower()
+                    a = por.setdefault(n, [0, 0])
+                    a[0] += 1
+                    a[1] += pr.info["memory_info"].rss
+            v = psutil.virtual_memory()
+            sw = psutil.swap_memory()
+            top = sorted(por.items(), key=lambda x: -x[1][1])[:20]
+            return {"total_gb": round(v.total / 2**30, 1), "libre_gb": round(v.available / 2**30, 1),
+                    "paginacion_usada_gb": round(sw.used / 2**30, 1),
+                    "programas": [{"nombre": n, "procesos": c, "mb": round(b / 2**20)} for n, (c, b) in top]}
+        return await asyncio.to_thread(medir)
+
     @app.get("/interno/boveda/notas")
     async def interno_boveda_notas(request: Request):
         """Tus notas de la boveda sin ningun valor (marcadores y numeros tapados). Solo desde esta PC."""
