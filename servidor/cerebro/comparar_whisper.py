@@ -75,6 +75,15 @@ def convertir(repo: str, destino: Path) -> str:
             WhisperProcessor.from_pretrained(repo).save_pretrained(unido)
         except Exception:  # noqa: BLE001  (el adaptador no trae procesador: el del modelo base)
             WhisperProcessor.from_pretrained(base).save_pretrained(unido)
+        if not (unido / "preprocessor_config.json").exists():  # transformers nuevo lo guarda dentro de otro archivo
+            import shutil
+            from huggingface_hub import hf_hub_download
+            for r in (repo, base):
+                try:
+                    shutil.copy(hf_hub_download(r, "preprocessor_config.json"), unido / "preprocessor_config.json")
+                    break
+                except Exception:  # noqa: BLE001
+                    continue
         origen = str(unido)
         del m
         gc.collect()
@@ -84,7 +93,7 @@ def convertir(repo: str, destino: Path) -> str:
     return str(destino)
 
 
-def main(carpeta: str) -> None:
+def main(carpeta: str) -> None:  # argv[2] opcional: "dina" o "actual,turbo_es" para repetir solo esos
     base = Path(carpeta)
     salida = base / "voz_muestras" / "comparacion_whisper.json"
     rep: dict = {"inicio": time.time(), "modelos": {}, "frases": [], "error": ""}
@@ -109,7 +118,14 @@ def main(carpeta: str) -> None:
         rep["frases"] = [{"archivo": n, "referencia": r["texto"]} for n, r in refs.items()]
         carpeta_m = base / "voz_muestras" / "modelos_prueba"
         carpeta_m.mkdir(parents=True, exist_ok=True)
+        solo = set(sys.argv[2].split(",")) if len(sys.argv) > 2 and sys.argv[2] else set(MODELOS)
+        anterior = json.loads(salida.read_text("utf-8")) if salida.exists() and solo != set(MODELOS) else {}
+        if anterior.get("frases"):  # repetir solo algunos: se conserva lo ya medido de los demas
+            rep["modelos"] = anterior.get("modelos", {})
+            rep["frases"] = [f for f in anterior["frases"] if f["archivo"] in refs] or rep["frases"]
         for clave, repo in MODELOS.items():
+            if clave not in solo:
+                continue
             info: dict = {"repo": repo}
             rep["modelos"][clave] = info
             try:
