@@ -246,7 +246,9 @@ class WhatsApp:
             opciones = dict(
                 headless=not visible, locale="en-US", viewport={"width": 1280, "height": 900},
                 args=["--lang=en-US", "--disable-blink-features=AutomationControlled",
-                      "--disable-gpu"],  # oculto: no necesita la GPU (la memoria de video queda para los modelos)
+                      "--disable-gpu",  # oculto: no necesita la GPU (la memoria de video queda para los modelos)
+                      "--renderer-process-limit=4",  # menos procesos: cada uno ocupaba memoria (21 procesos, 3.5 GB)
+                      "--disable-features=Translate,MediaRouter,OptimizationHints"],
                 ignore_default_args=["--enable-automation"])
             self._ctx = None
             for c in dict.fromkeys([canal, "chrome", ""]):  # el elegido y, si falta, otro

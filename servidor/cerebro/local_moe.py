@@ -10,6 +10,7 @@ Nada de lo que ya funciona se borra: Ollama y su modelo siguen instalados. La pr
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -269,10 +270,12 @@ async def arrancar(n_cpu_moe: int, hilos: int = 6) -> bool:
     if not exe or not modelo_path().exists():
         raise RuntimeError("falta instalar llama.cpp o el modelo")
     args = [str(exe), "-m", str(modelo_path()), "--host", "127.0.0.1", "--port", str(PUERTO),
-            "--alias", _info()["alias"], "-ngl", "99", "--n-cpu-moe", str(n_cpu_moe), "-c", str(CONTEXTO * 2),
+            "--alias", _info()["alias"], "-ngl", "99", "--n-cpu-moe", str(n_cpu_moe), "-c", str(CONTEXTO),
             "-t", str(hilos), "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--jinja",
-            "--parallel", "2", "--cache-reuse", "256",  # espacio 0: tus preguntas; espacio 1: trabajo de fondo
-            "-b", "2048", "-ub", "2048",  # lotes grandes: leer el contexto largo va mucho mas rapido
+            # un solo espacio: el segundo (para trabajo de fondo) duplicaba la memoria de contexto y el trabajo de
+            # fondo ya va a la nube; asi el modelo cabe junto a la voz, Whisper y el navegador de Halo
+            "--parallel", "1", "--cache-reuse", "256",
+            "-b", "1024", "-ub", "1024",  # lotes medianos: casi igual de rapido leyendo y bastante menos memoria
             "--reasoning", "off"]
     banderas = 0x08000000 if os.name == "nt" else 0
     salida = open(base() / "server.log", "wb")
@@ -657,6 +660,18 @@ async def activar(asist, clave: str = "gemma4") -> dict:
     return estado["definitivo"]
 
 
+async def _liberar(asist):
+    """Antes de cargar el modelo grande: cierra la pestana del navegador de Halo si nadie la usa hace 2 minutos
+    (cada pestana abierta ocupa cientos de MB)."""
+    with contextlib.suppress(Exception):
+        nav = getattr(getattr(asist, "herramientas", None), "navegador", None)
+        pag = getattr(nav, "pagina", None)
+        if pag is not None and not pag.is_closed() and time.time() - float(getattr(nav, "usada", 0)) > 120 \
+                and not getattr(nav, "pendiente", None):
+            await pag.close()
+            log.info("[moe] cerre la pestana del navegador de Halo que no se usaba (libera RAM)")
+
+
 def _espera_volver(apagones: int) -> int:
     """10 min la primera vez; si vuelve a quedarse sin RAM, 6 horas, y despues un dia: cada vez que se prende pasa
     varios minutos cargando 13 GB y en ese rato la voz y las llamadas se entrecortaban."""
@@ -683,6 +698,7 @@ async def vigilar(asist):
                         parar()
                         respaldo_desde, altas, por_llamada = time.monotonic(), 0, True
                     elif not corriendo() and not hablando and libre >= RAM_PARA_VOLVER_GB:
+                        await _liberar(asist)
                         await iniciar(asist)
                     elif corriendo() and libre < RAM_MINIMA_GB:
                         bajas += 1
@@ -700,6 +716,7 @@ async def vigilar(asist):
                     espera = 0 if por_llamada else _espera_volver(apagones)
                     if altas >= 18 and not hablando and time.monotonic() - respaldo_desde > espera:
                         log.info("[moe] RAM de sobra otra vez (%.1f GB): vuelve el modelo grande", libre)
+                        await _liberar(asist)
                         if await iniciar(asist):
                             respaldo_desde, bajas, encendido_desde, por_llamada = None, 0, time.monotonic(), False
         except Exception as e:
