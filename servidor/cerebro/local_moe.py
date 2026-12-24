@@ -709,11 +709,13 @@ async def vigilar(asist):
             if definitivo(asist.cfg):
                 libre = ram()["libre_gb"]
                 if respaldo_desde is None:
-                    if corriendo() and hablando and libre < 3.0:
-                        # le hablas a Halo: la voz y Whisper necesitan esa RAM (cargado se entrecortaba el audio)
-                        log.info("[moe] estas hablando con Halo y quedan %.1f GB: apago el modelo grande y "
-                                 "contesta el 9B", libre)
+                    if corriendo() and hablando:
+                        # en una llamada la tarjeta de video (8 GB) es para tu voz y Whisper: con el modelo grande
+                        # tambien ahi no caben los tres y la voz salia entrecortada. Vuelve 10 min despues.
+                        log.info("[moe] estas hablando con Halo: la tarjeta queda para tu voz y Whisper "
+                                 "(RAM libre %.1f GB)", libre)
                         parar()
+                        await _vaciar_ollama()
                         respaldo_desde, altas, por_llamada = time.monotonic(), 0, True
                     elif not corriendo() and not hablando and libre >= RAM_PARA_VOLVER_GB:
                         await _liberar(asist)
