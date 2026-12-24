@@ -25,10 +25,8 @@ def main(carpeta: str) -> None:
         import soundfile as sf
         import torch
         from transformers import AutoProcessor
-        try:
-            from transformers import CohereAsrForConditionalGeneration as Clase
-        except ImportError:
-            from transformers import AutoModelForSpeechSeq2Seq as Clase
+        # la version 2 (cohere_asr_v2) se carga con la clase automatica; la clase CohereAsr es de la version 1
+        from transformers import AutoModelForSpeechSeq2Seq as Clase
         t0 = time.perf_counter()
         proc = AutoProcessor.from_pretrained(MODELO)
         modelo = Clase.from_pretrained(MODELO, torch_dtype=torch.float32).to("cpu").eval()
