@@ -888,9 +888,20 @@ class Boveda:
     def _tus_palabras(self, familia: list[tuple[set[str], str]]) -> set[str]:
         """Tus nombres que no comparte nadie de tu familia (tu hijo lleva tu nombre: ese no sirve para decidir)."""
         with contextlib.suppress(Exception):
-            tuyos = set(self.mem.grafo.identidades()["usuario"]["tokens"])
+            ident = self.mem.grafo.identidades()
+            tuyos = set(ident["usuario"]["tokens"])
             de_otros = set().union(*(p for p, _ in familia)) if familia else set()
-            return {_sin_acentos(w) for w in tuyos if len(w) >= 3} - {_sin_acentos(w) for w in de_otros}
+            # los nombres COMPLETOS de tu familia (sin quitarles lo tuyo): si tu hijo lleva tu nombre y apellido, comparte
+            # esos nombres contigo, asi que no dicen que el dato sea tuyo
+            for f in ident.get("familia", {}).values():
+                de_otros |= set(str(f.get("clave", "")).split())
+            with self.mem._lock:
+                for (nombre,) in self.mem.db.execute(
+                        "SELECT e.clave FROM relaciones r JOIN entidades e ON e.id=r.origen JOIN entidades u "
+                        "ON u.id=r.destino WHERE u.clave='usuario' AND r.tipo IN ('esposa_de','esposo_de',"
+                        "'casada_con','pareja_de','hijo_de','hija_de','madre_de','padre_de','hermano_de','hermana_de')"):
+                    de_otros |= set(nombre.split())
+            return {_sin_acentos(w) for w in tuyos if len(w) >= 3} - {_sin_acentos(w.lower()) for w in de_otros}
         return set()
 
     @staticmethod
