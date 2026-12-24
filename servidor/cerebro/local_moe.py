@@ -262,7 +262,22 @@ def corriendo() -> bool:
 
 
 async def arrancar(n_cpu_moe: int, hilos: int = 6) -> bool:
-    """llama-server con este reparto. True si quedo listo."""
+    """llama-server con este reparto. True si quedo listo. Primero sin mapear el archivo en memoria (lo que va a la
+    tarjeta de video ya no ocupa tambien RAM: ~1-2 GB menos); si esta version de llama.cpp no conoce la opcion,
+    como antes."""
+    if await _arrancar(n_cpu_moe, hilos, ["--load-mode", "none"]):
+        return True
+    try:
+        t = (base() / "server.log").read_text("utf-8", "ignore")
+    except OSError:
+        t = ""
+    if re.search(r"(?i)(unknown|invalid|unrecognized).{0,40}(argument|option)|load-mode", t[-3000:]):
+        log.info("[moe] esta version de llama.cpp no tiene --load-mode: arranco con el archivo mapeado")
+        return await _arrancar(n_cpu_moe, hilos, [])
+    return False
+
+
+async def _arrancar(n_cpu_moe: int, hilos: int, extra: list[str]) -> bool:
     global _proc
     parar()
     matar_sueltos()
@@ -276,7 +291,7 @@ async def arrancar(n_cpu_moe: int, hilos: int = 6) -> bool:
             # fondo ya va a la nube; asi el modelo cabe junto a la voz, Whisper y el navegador de Halo
             "--parallel", "1", "--cache-reuse", "256",
             "-b", "1024", "-ub", "1024",  # lotes medianos: casi igual de rapido leyendo y bastante menos memoria
-            "--reasoning", "off"]
+            "--reasoning", "off", *extra]
     banderas = 0x08000000 if os.name == "nt" else 0
     salida = open(base() / "server.log", "wb")
     _proc = subprocess.Popen(args, stdout=salida, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
