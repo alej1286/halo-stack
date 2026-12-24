@@ -676,3 +676,18 @@ def test_dato_dicho_en_el_chat_queda_con_nombre_y_dueno(entorno):
             break
         _t.sleep(0.1)
     assert any(x["titulo"] == "Seguro Social (SSN) (tu hijo)" for x in b.lista())
+
+
+def test_nombre_compartido_con_el_hijo_no_lo_hace_tuyo(entorno, monkeypatch):
+    _, est, _, _ = entorno
+    b = est.boveda
+
+    class G:
+        def identidades(self):
+            return {"usuario": {"tokens": ["pedro", "luis", "ruiz", "soler"]},
+                    "familia": {"hijo": {"clave": "luis ruiz perez"}}}
+    monkeypatch.setattr(b.mem, "grafo", G(), raising=False)
+    fam = b._familia()
+    yo = b._tus_palabras(fam)
+    assert yo == {"pedro", "soler"}
+    assert bv.Boveda._duenio("‹B9›", ["el ssn de mi hijo Luis Ruiz Perez es ‹B9›"], fam, yo) == "tu hijo"
