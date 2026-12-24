@@ -303,14 +303,25 @@ class Navegador:
           }
           if (!mejor) return [];
           const [el, k] = mejor;
-          return [...el.children].filter(h => h.tagName + '.' + (h.className || '') === k)
+          // todas las tarjetas de esa clase en la pagina: las FIJADAS van en otro grupo arriba (antes se perdian)
+          return [...document.querySelectorAll(el.children[0] ? el.children[0].tagName : 'div')]
+            .filter(h => h.tagName + '.' + (h.className || '') === k && h.getBoundingClientRect().width > 0)
             .map(h => (h.innerText || '').trim()).filter(t => t.length > 0);
         }"""
         if not await self.google_conectado():
             raise RuntimeError("El navegador de Halo no tiene iniciada la sesion de Google")
+        todas: list[dict] = []
+        for vista in ("", "#archive"):  # las notas archivadas no salen en la pagina principal
+            with contextlib.suppress(Exception) if vista else contextlib.nullcontext():
+                for n in await self._keep_vista(js, vista, maximo):
+                    if n["texto"] not in {x["texto"] for x in todas}:
+                        todas.append(n)
+        return todas[:maximo]
+
+    async def _keep_vista(self, js: str, vista: str, maximo: int) -> list[dict]:
         async with self._lock:
             pag = await self._pestana()
-            await pag.goto("https://keep.google.com/u/0/", wait_until="domcontentloaded", timeout=45000)
+            await pag.goto("https://keep.google.com/u/0/" + vista, wait_until="domcontentloaded", timeout=45000)
             await self._esperar(pag, 8)
             await asyncio.sleep(2)
             if "accounts.google.com" in pag.url:
@@ -328,8 +339,8 @@ class Navegador:
                 quietas = quietas + 1 if len(vistas) == antes else 0
                 if quietas >= 4 or len(vistas) >= maximo:  # 4 pasos seguidos sin notas nuevas: se llego al final
                     break
-            # la cuadricula de Keep muestra cada nota RECORTADA (lo de abajo no se ve: ahi estaba el Seguro Social de
-            # tu hijo). Se abre cada nota y se lee entera; si no se puede abrir, queda lo que se veia.
+            # la cuadricula de Keep muestra cada nota RECORTADA (lo de abajo no se ve). Se abre cada nota y se lee
+            # entera; si no se puede abrir, queda lo que se veia.
             completas = await self._keep_completas(pag, js, list(vistas)[:maximo])
             notas = []
             for t in list(vistas)[:maximo]:
