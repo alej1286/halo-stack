@@ -1,0 +1,123 @@
+"""Antes de una llamada y despues de colgar, la PC acomoda la tarjeta de video (8 GB) y la RAM.
+
+En una llamada mandan tu voz y el oido (Whisper): el modelo local grande se aparta para que la voz no se
+entrecorte. Al colgar se suelta la voz y el modelo grande vuelve. La app muestra cada paso con una barra.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+
+from . import local_moe
+
+log = logging.getLogger("cerebro")
+
+ESTADO: dict = {"fase": "normal", "pasos": [], "desde": 0.0, "hasta": 0.0}
+LLAMADA = {"activa": False, "colgada_en": 0.0}
+_tarea: asyncio.Task | None = None
+
+
+def en_llamada(asist) -> bool:
+    """Hay una llamada (o le hablaste a Halo hace menos de 10 min y no colgaste despues)."""
+    if LLAMADA["activa"]:
+        return True
+    ultima = float(getattr(asist, "_ultima", 0) or 0)
+    return (time.monotonic() - ultima < 600 and ultima > LLAMADA["colgada_en"]
+            and getattr(asist, "_ultimo_origen", "") in ("llamada", "voz", "halo"))
+
+
+def estado() -> dict:
+    pasos = ESTADO["pasos"]
+    hechos = sum(1 for p in pasos if p["hecho"])
+    return {**ESTADO, "progreso": round(hechos / len(pasos), 2) if pasos else 1.0,
+            "lista": ESTADO["fase"] in ("lista", "normal")}
+
+
+def _pasos(*textos: str):
+    ESTADO["pasos"] = [{"texto": t, "hecho": False, "nota": ""} for t in textos]
+
+
+def _hecho(i: int, nota: str = ""):
+    with contextlib.suppress(IndexError):
+        ESTADO["pasos"][i].update(hecho=True, nota=nota)
+
+
+def _lanzar(coro):
+    global _tarea
+    if _tarea and not _tarea.done():
+        _tarea.cancel()
+    _tarea = asyncio.create_task(coro)
+
+
+def preparar(estado_srv) -> dict:
+    LLAMADA["activa"] = True
+    with contextlib.suppress(Exception):
+        estado_srv.asistente.ocupado("llamada")
+    ESTADO.update(fase="preparando", desde=time.time(), hasta=0.0)
+    _pasos("Apartar el modelo grande de la tarjeta de video", "Preparar tu voz", "Preparar el oído (Whisper)")
+    _lanzar(_preparar(estado_srv))
+    return estado()
+
+
+async def _preparar(e):
+    try:
+        if local_moe.corriendo():
+            local_moe.parar()
+            await local_moe._vaciar_ollama()
+            await asyncio.sleep(2)  # que la tarjeta suelte la memoria
+            _hecho(0, "apartado")
+        else:
+            _hecho(0, "no estaba cargado")
+        from .habla import es_local
+        if e.habla and es_local(e.habla.voz_elegida):
+            await e.habla.local.asegurar()
+            for _ in range(120):
+                if e.habla.local.listo or e.habla.local.error:
+                    break
+                await asyncio.sleep(1)
+            _hecho(1, "lista" if e.habla.local.listo else "usa la voz de respaldo un momento")
+        else:
+            _hecho(1, "voz en la nube")
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(e.whisper.precargar(), 120)
+        _hecho(2, "listo")
+    except asyncio.CancelledError:
+        raise
+    except Exception as ex:
+        log.warning("[llamada] preparando: %s", ex)
+    ESTADO.update(fase="lista", hasta=time.time())
+    log.info("[llamada] lista en %.1f s", ESTADO["hasta"] - ESTADO["desde"])
+
+
+def soltar(estado_srv) -> dict:
+    LLAMADA.update(activa=False, colgada_en=time.monotonic())
+    if not local_moe.definitivo(estado_srv.cfg):
+        ESTADO.update(fase="normal", pasos=[], hasta=time.time())
+        return estado()
+    ESTADO.update(fase="volviendo", desde=time.time(), hasta=0.0)
+    _pasos("Soltar la voz de la llamada", "Cargar el modelo grande", "Dejarlo listo")
+    _lanzar(_soltar(estado_srv))
+    return estado()
+
+
+async def _soltar(e):
+    try:
+        from .habla import es_local
+        if e.habla and es_local(e.habla.voz_elegida):
+            await e.habla.local.apagar()  # se vuelve a cargar sola en la proxima llamada
+        _hecho(0)
+        if not local_moe.corriendo():
+            await local_moe._liberar(e.asistente)
+            ok = await local_moe.iniciar(e.asistente)
+            _hecho(1, "" if ok else "no arranco: contesta el de respaldo")
+        else:
+            _hecho(1, "ya estaba")
+        _hecho(2)
+    except asyncio.CancelledError:
+        raise
+    except Exception as ex:
+        log.warning("[llamada] volviendo: %s", ex)
+    ESTADO.update(fase="normal", hasta=time.time())
+    log.info("[llamada] todo de vuelta en %.1f s", ESTADO["hasta"] - ESTADO["desde"])

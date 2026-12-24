@@ -14,7 +14,7 @@ import '../servicios/auricular.dart';
 import '../servicios/reproductor.dart';
 import '../servicios/segundo_plano.dart';
 
-enum _Fase { iniciando, escuchando, pensando, hablando, silenciada, reconectando, guardando, terminada }
+enum _Fase { preparando, iniciando, escuchando, pensando, hablando, silenciada, reconectando, guardando, terminada, volviendo }
 
 class _Turno {
   final bool usuario;
@@ -50,7 +50,9 @@ class LlamadaPantalla extends StatefulWidget {
 }
 
 class _LlamadaPantallaState extends State<LlamadaPantalla> {
-  _Fase _fase = _Fase.iniciando;
+  _Fase _fase = _Fase.preparando;
+  Map<String, dynamic>? _prep; // avance de la PC al preparar la llamada o al volver despues de colgar
+  bool _saltarEspera = false;
   final DateTime _inicio = DateTime.now();
   final List<_Turno> _turnos = [];
   final _scroll = ScrollController();
@@ -185,7 +187,32 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
           : ((_c.proveedores[k] as Map?)?['nombre'] ?? k).toString();
 
   // ------------------------------------------------------------------ arranque
+  /// Antes de abrir el microfono: la PC aparta el modelo grande de la tarjeta de video y deja lista tu voz y
+  /// el oido (Whisper), para que nada se entrecorte. Se ve el avance; si la PC no lo sabe hacer, se sigue.
+  Future<void> _prepararPc() async {
+    if (_c.estado != EstadoConexion.conectado) return;
+    try {
+      final r = await _c.post('/llamada/preparar', {}, espera: const Duration(seconds: 10));
+      _set(() => _prep = Map<String, dynamic>.from(r as Map));
+    } catch (_) {
+      return; // PC vieja o sin conexion: la llamada empieza igual
+    }
+    final hasta = DateTime.now().add(const Duration(seconds: 150));
+    while (mounted && _activa && !_saltarEspera && DateTime.now().isBefore(hasta)) {
+      await Future.delayed(const Duration(milliseconds: 700));
+      try {
+        final r = Map<String, dynamic>.from(await _c.get('/llamada/preparacion') as Map);
+        _set(() => _prep = r);
+        if (r['fase'] != 'preparando') break;
+      } catch (_) {}
+    }
+  }
+
   Future<void> _empezar() async {
+    _set(() => _fase = _Fase.preparando);
+    await _prepararPc();
+    if (!mounted || !_activa) return;
+    _set(() => _fase = _Fase.iniciando);
     if (!await _mic.permiso()) {
       _set(() => _aviso = 'Halo Stack necesita permiso de microfono. Activalo en Ajustes de Android.');
       return;
@@ -643,11 +670,96 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     // al colgar se vuelve directo al chat; lo hablado se guarda por detras (sin boton "Listo")
     final mensajero = ScaffoldMessenger.maybeOf(context);
     if (hablamos) unawaited(_guardarLlamada(widget.s, desde, mensajero));
+    // la PC suelta la voz y vuelve a cargar el modelo grande: se ve el avance hasta que todo queda como antes
+    await _volverPc();
     // primero se redibuja (ya no esta activa, asi la pantalla se deja cerrar) y luego se vuelve al chat
     _set(() => _fase = _Fase.terminada);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) Navigator.of(context).maybePop();
     });
+  }
+
+  Future<void> _volverPc() async {
+    if (_c.estado != EstadoConexion.conectado) return;
+    try {
+      final r = Map<String, dynamic>.from(
+          await _c.post('/llamada/soltar', {}, espera: const Duration(seconds: 10)) as Map);
+      if (r['fase'] != 'volviendo') return;
+      _saltarEspera = false;
+      _set(() {
+        _prep = r;
+        _fase = _Fase.volviendo;
+      });
+    } catch (_) {
+      return;
+    }
+    final hasta = DateTime.now().add(const Duration(minutes: 5));
+    while (mounted && !_saltarEspera && DateTime.now().isBefore(hasta)) {
+      await Future.delayed(const Duration(seconds: 1));
+      try {
+        final r = Map<String, dynamic>.from(await _c.get('/llamada/preparacion') as Map);
+        _set(() => _prep = r);
+        if (r['fase'] != 'volviendo') break;
+      } catch (_) {}
+    }
+  }
+
+  /// Pantalla de espera mientras la PC acomoda todo (antes de la llamada y despues de colgar).
+  Widget _esperaPc(BuildContext context) {
+    final tema = Theme.of(context);
+    final antes = _fase == _Fase.preparando;
+    final p = _prep;
+    final pasos = List<Map>.from((p?['pasos'] as List?) ?? const []);
+    final progreso = (p?['progreso'] as num?)?.toDouble();
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const SizedBox(height: 32),
+        Icon(antes ? Icons.settings_voice : Icons.memory, size: 56, color: Colors.white70),
+        const SizedBox(height: 12),
+        Text(antes ? 'Preparando la llamada...' : 'Volviendo al modo normal...',
+            textAlign: TextAlign.center, style: tema.textTheme.titleLarge?.copyWith(color: Colors.white)),
+        const SizedBox(height: 6),
+        Text(
+            antes
+                ? 'Tu PC deja la tarjeta de video para tu voz, así no se entrecorta.'
+                : 'Tu PC suelta la voz y vuelve a cargar el modelo grande.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white70)),
+        const SizedBox(height: 20),
+        LinearProgressIndicator(value: (progreso == null || progreso == 0) ? null : progreso),
+        const SizedBox(height: 16),
+        for (final paso in pasos)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(children: [
+              paso['hecho'] == true
+                  ? const Icon(Icons.check_circle, color: Colors.greenAccent, size: 20)
+                  : const SizedBox(
+                      width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: Text(
+                      '${paso['texto']}${(paso['nota'] ?? '').toString().isNotEmpty ? ' · ${paso['nota']}' : ''}',
+                      style: const TextStyle(color: Colors.white))),
+            ]),
+          ),
+        const Spacer(),
+        TextButton(
+          onPressed: () => _set(() => _saltarEspera = true),
+          child: Text(antes ? 'Empezar ya sin esperar' : 'Ir al chat (sigue por detrás)'),
+        ),
+        if (antes)
+          TextButton(
+            onPressed: () {
+              _activa = false;
+              unawaited(_c.post('/llamada/soltar', {}).catchError((_) => null));
+              Navigator.of(context).maybePop();
+            },
+            child: const Text('Cancelar'),
+          ),
+      ]),
+    );
   }
 
   /// Guarda lo hablado en la llamada (resumen y recuerdos) sin detener al usuario; avisa con una linea al terminar.
@@ -792,7 +904,11 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       child: Scaffold(
         backgroundColor: const Color(0xFF0E1513),
         body: SafeArea(
-          child: _fase == _Fase.guardando || _fase == _Fase.terminada ? _final(context) : _enLlamada(context),
+          child: _fase == _Fase.preparando || _fase == _Fase.volviendo
+              ? _esperaPc(context)
+              : _fase == _Fase.guardando || _fase == _Fase.terminada
+                  ? _final(context)
+                  : _enLlamada(context),
         ),
       ),
     );
