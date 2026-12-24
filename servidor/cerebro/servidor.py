@@ -1699,6 +1699,12 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             rep["grafo"] = await asyncio.to_thread(estado.mem.grafo.depurar)
         return rep
 
+    @app.get("/interno/boveda/notas")
+    async def interno_boveda_notas(request: Request):
+        """Tus notas de la boveda sin ningun valor (marcadores y numeros tapados). Solo desde esta PC."""
+        _solo_esta_pc(request)
+        return {"notas": await asyncio.to_thread(estado.boveda.notas_para_revisar)}
+
     @app.get("/interno/boveda/revision")
     async def interno_boveda_revision(request: Request):
         """Como esta cada dato de la boveda (titulo, forma, si cuadra), sin ningun valor. Solo desde esta PC."""

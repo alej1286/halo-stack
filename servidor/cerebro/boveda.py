@@ -709,6 +709,41 @@ class Boveda:
                         "termina_como_tu_ssn": len(d) == 9 and d[-4:] in finales})
         return out
 
+    def _textos_notas(self) -> list[str]:
+        """Tus notas guardadas enteras en la boveda (las de Keep), con cada secreto ya como su marcador."""
+        out = []
+        for x in self.lista():
+            if x["categoria"] == "nota":
+                with contextlib.suppress(Exception):
+                    out.append(self.tapar(self.valor(x["id"]) or ""))
+        return out
+
+    def notas_para_revisar(self) -> list[dict]:
+        """Tus notas de la boveda para revisar como estan escritas, SIN ningun valor: cada secreto como su marcador,
+        y cualquier otro numero o palabra rara (claves) tapados. Solo para la revision desde esta PC."""
+        out = []
+        for x in self.lista():
+            if x["categoria"] != "nota":
+                continue
+            t = self.tapar(self.valor(x["id"]) or "")
+            lineas = []
+            for linea in t.splitlines():
+                palabras = []
+                for w in linea.split():
+                    if re.fullmatch(r"‹B\d+›[.,:;)]*", w):
+                        palabras.append(w)
+                    elif re.search(r"\d", w):
+                        palabras.append(re.sub(r"\d", "#", re.sub(r"[A-Za-z]", "x", w)) if re.search(r"[A-Za-z]", w)
+                                        else re.sub(r"\d", "#", w))
+                    elif re.search(r"[^\wÁÉÍÓÚáéíóúñÑ.,:;()¿?¡!/'\"-]", w) or (
+                            re.search(r"[a-z]", w) and re.search(r"[A-Z]", w[1:])):
+                        palabras.append("▒")  # parece una clave
+                    else:
+                        palabras.append(w)
+                lineas.append(" ".join(palabras))
+            out.append({"id": x["id"], "titulo": x["titulo"], "texto": "\n".join(lineas)[:3000]})
+        return out
+
     def _textos_biblioteca(self) -> list[str]:
         """Las frases de tus documentos guardados donde aparece cada marcador (para saber que es cada dato)."""
         import gzip
@@ -736,6 +771,7 @@ class Boveda:
         n = 0
         with self.mem._lock:
             textos = [f[0] for f in self.mem.db.execute("SELECT texto FROM recuerdos WHERE texto LIKE '%‹B%'")]
+        textos += self._textos_notas()  # tus notas (Keep): lo que escribiste tu cuenta como tu memoria
         n_mem = len(textos)
         textos += self._textos_biblioteca()
         familia = self._familia()

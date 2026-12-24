@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
 import sys
 import webbrowser
 from logging.handlers import RotatingFileHandler
@@ -39,11 +40,27 @@ class BitacoraSegura(RotatingFileHandler):
             pass
 
 
+class _FormatoSinSecretos(logging.Formatter):
+    """Nada secreto queda en los registros: lo que Halo dice o escucha ("tu Seguro Social es ...") se escribe con
+    el numero tapado. Usa los mismos detectores que la boveda, mas cualquier 3-2-4 y A + 8/9 digitos."""
+
+    def format(self, record):
+        t = super().format(record)
+        try:
+            from .boveda import detectar
+            for a, b, *_ in sorted(detectar(t), reverse=True):
+                t = t[:a] + "‹dato›" + t[b:]
+        except Exception:
+            pass
+        t = re.sub(r"(?<![\d-])\d{3}[- ]\d{2}[- ]\d{4}(?![\d-])", "‹dato›", t)
+        return re.sub(r"(?<![\w-])A[- ]?\d{3}[- ]?\d{3}[- ]?\d{3}(?![\w-])", "‹dato›", t)
+
+
 def _bitacora(cfg: Config, nombre: str = "cerebro.log"):
     carpeta = cfg.carpeta / "logs"
     carpeta.mkdir(exist_ok=True)
     h = BitacoraSegura(carpeta / nombre, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
-    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    h.setFormatter(_FormatoSinSecretos("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logging.basicConfig(level=logging.INFO, handlers=[h])
 
     class _AlLog:
