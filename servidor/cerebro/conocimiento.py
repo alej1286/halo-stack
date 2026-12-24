@@ -1503,7 +1503,9 @@ class Conocimiento:
         vistas, limpio = set(), []
         for w in out:
             w = (w or "").strip()
-            if w and "‹" not in w and w.lower() not in vistas:
+            # sin direcciones, fechas ni descripciones largas: gastan la pista de Whisper y no se dicen asi
+            if w and "‹" not in w and w.lower() not in vistas and not re.search(r"[\d(),/#@]", w) \
+                    and len(w) <= 35 and len(w.split()) <= 4:
                 vistas.add(w.lower())
                 limpio.append(w)
         return limpio[:60]

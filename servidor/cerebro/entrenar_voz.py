@@ -6,7 +6,7 @@
    grabacion queda con su respuesta correcta.
 3. Mientras el entrenamiento esta activo, las frases de tus llamadas tambien se guardan (sin borrarse a los
    7 dias) para que corrijas las que Whisper entendio mal.
-4. De noche (2 a 5 am) se entrena una capa pequena encima del mismo Whisper (no olvida lo que ya sabe), se
+4. De noche (2 a 5 am, unos 15 a 30 min) se entrena una capa pequena encima del mismo Whisper (no olvida lo que ya sabe), se
    compara con el actual en un 20% de tus grabaciones que no vio, y SOLO se cambia si gana. El original queda
    para volver a el con un toque.
 
@@ -123,14 +123,23 @@ NUMEROS_FRASES = [
     "El carro necesita el cambio de aceite a los cinco mil millas.",
 ]
 
-PLANTILLAS_NOMBRE = [
-    "Llama a {n} y dile que ya voy para allá.",
-    "¿Qué me dijo {n} la última vez?",
-    "Recuérdame escribirle a {n} mañana temprano.",
-    "Mándale un mensaje a {n} diciendo que llego tarde.",
-    "¿Cuándo es la próxima cita con {n}?",
-    "Busca el número de teléfono de {n}.",
-]
+PLANTILLAS = {
+    "persona": ["Llama a {n} y dile que ya voy para allá.", "¿Qué me dijo {n} la última vez?",
+                "Recuérdame escribirle a {n} mañana temprano.", "Mándale un mensaje a {n} diciendo que llego tarde.",
+                "Busca el número de teléfono de {n}.", "¿Cuándo fue la última vez que hablé con {n}?"],
+    "organizacion": ["Busca el número de teléfono de {n}.", "¿Tengo algo pendiente con {n}?",
+                     "Revisa si me escribieron de {n}.", "¿A qué hora abre {n}?"],
+    "lugar": ["¿Cuánto se tarda en llegar a {n}?", "Llévame a {n}.", "¿Qué tiempo hace en {n}?",
+              "Busca un restaurante cerca de {n}."],
+    "mascota": ["¿Cuándo le toca la vacuna a {n}?", "Recuérdame comprarle comida a {n}."],
+    "otro": ["Busca lo que tengo guardado sobre {n}.", "¿Qué sabes de {n}?"],
+}
+
+
+def nombre_util(n: str) -> bool:
+    """Un nombre que se dice en voz alta (no una direccion, una fecha ni una descripcion larga)."""
+    n = (n or "").strip()
+    return bool(n) and "‹" not in n and not re.search(r"[\d(),/#@]", n) and len(n) <= 35 and len(n.split()) <= 4
 
 
 def base(carpeta) -> Path:
@@ -206,10 +215,16 @@ def armar_guion(mem, detectar=None, terminos: list[str] | None = None, vocabular
     frases += [(t, "tramites") for t in TERMINOS_FRASES]
     frases += [(t, "ingles") for t in SPANGLISH]
     frases += [(t, "numeros") for t in NUMEROS_FRASES]
-    nombres = [n for n in (vocabulario or []) if n and "‹" not in n and len(n) <= 40][:30]
+    nombres = [n for n in (vocabulario or []) if nombre_util(n)][:30]
+    tipos: dict[str, str] = {}
+    with contextlib.suppress(Exception), mem._lock:
+        for nom, tipo in mem.db.execute("SELECT nombre, tipo FROM entidades"):
+            tipos[str(nom).lower()] = tipo
     for i, n in enumerate(nombres):
+        # tu familia (de tus datos) no siempre esta como entidad: por defecto, persona
+        pl = PLANTILLAS.get(tipos.get(n.lower(), "persona" if i < 6 else "otro"), PLANTILLAS["otro"])
         for k in (0, 1):
-            frases.append((PLANTILLAS_NOMBRE[(2 * i + k) % len(PLANTILLAS_NOMBRE)].format(n=n), "nombres"))
+            frases.append((pl[(2 * i + k) % len(pl)].format(n=n), "nombres"))
     propias: list[str] = []
     with contextlib.suppress(Exception), mem._lock:
         for (t,) in mem.db.execute(
@@ -223,12 +238,20 @@ def armar_guion(mem, detectar=None, terminos: list[str] | None = None, vocabular
     rnd.shuffle(resto)
     for t in utiles + resto:
         frases.append((t, "tuyas"))
-    out, vistas, inicios = [], set(), set()
+    out, vistas, inicios, conjuntos = [], set(), set(), []
     for t, origen in frases:
         k = re.sub(r"[^a-z0-9áéíóúñ ]", "", t.lower()).strip()
         ini = " ".join(k.split()[:5])
         if not k or k in vistas or (origen == "tuyas" and ini in inicios):
             continue
+        palabras = k.split()
+        if origen == "tuyas":
+            if max(palabras.count(w) for w in palabras) >= 4:  # "¿me oyes? ¿me oyes? ¿me oyes?..."
+                continue
+            c = set(palabras)
+            if any(len(c & o) / max(1, len(c | o)) >= 0.6 for o in conjuntos):  # casi la misma pregunta
+                continue
+            conjuntos.append(c)
         vistas.add(k)
         inicios.add(ini)
         out.append({"id": _id(t), "texto": t, "origen": origen})
@@ -462,7 +485,7 @@ async def entrenar(e, forzar: bool = False, minimo: int | None = None, ensayo: d
             await asyncio.sleep(3)
         prompt = e.whisper._prompt() if e.whisper else ""
         _escribir(b / "datos.json", {"entreno": entreno, "prueba": prueba, "prompt": prompt, **(ensayo or {})})
-        ESTADO["fase"] = "entrenando (1 a 2 horas)"
+        ESTADO["fase"] = "entrenando (unos 15 a 30 minutos)"
         rc = await _correr_entreno(b, salida)
         r = _leer(salida / "resultado_entreno.json", {})
         res["entreno"] = r
