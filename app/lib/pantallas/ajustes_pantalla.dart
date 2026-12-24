@@ -12,6 +12,7 @@ import '../servicios/conexion.dart';
 import '../servicios/recargar_web.dart';
 import '../servicios/halo.dart';
 import 'celular_tarjeta.dart';
+import 'entrenar_voz_pantalla.dart';
 import 'reloj_tarjeta.dart';
 import 'google_tarjeta.dart';
 
@@ -1434,6 +1435,15 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
             title: const Text('Velocidad de la voz'),
             subtitle: Slider(value: a.velocidadVoz, min: 0.3, max: 0.9, onChanged: a.setVelocidadVoz),
           ),
+          if (_todoCargado != null)
+            ListTile(
+              leading: const Icon(Icons.record_voice_over_outlined),
+              title: const Text('Entrenar mi voz'),
+              subtitle: const Text('Lee unas frases y Halo aprende a entenderte mejor (todo queda en tu PC)'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context)
+                  .push(MaterialPageRoute(builder: (_) => EntrenarVozPantalla(widget.s))),
+            ),
           if (_todoCargado != null)
             SwitchListTile(
               title: const Text('Llamadas: dejar todo cargado en la tarjeta de video'),

@@ -16,6 +16,7 @@ log = logging.getLogger("cerebro")
 
 ESTADO: dict = {"fase": "normal", "pasos": [], "desde": 0.0, "hasta": 0.0}
 LLAMADA = {"activa": False, "colgada_en": 0.0}
+TAREA = {"entrenando": False}  # entrenando tu voz de noche: la tarjeta de video es para eso
 _tarea: asyncio.Task | None = None
 
 
@@ -31,6 +32,8 @@ def todo_cargado(cfg) -> bool:
 def en_llamada(asist) -> bool:
     """Hay una llamada (o le hablaste a Halo hace menos de 10 min y no colgaste despues). Con "todo cargado"
     nunca se aparta nada."""
+    if TAREA["entrenando"]:
+        return True  # el modelo grande no vuelve hasta que termine el entrenamiento
     if todo_cargado(getattr(asist, "cfg", None)):
         return False
     if LLAMADA["activa"]:

@@ -1,0 +1,616 @@
+"""Entrenar el oido (Whisper) con TU voz, en esta PC.
+
+1. Guion: frases que de verdad dices (tus nombres, lugares, tramites, frases mezcladas con ingles y preguntas que
+   le has hecho a Halo), sin ningun dato secreto de la boveda.
+2. Grabaciones: las lees en la pantalla "Entrenar mi voz" (app y web). Como el texto ya esta escrito, cada
+   grabacion queda con su respuesta correcta.
+3. Mientras el entrenamiento esta activo, las frases de tus llamadas tambien se guardan (sin borrarse a los
+   7 dias) para que corrijas las que Whisper entendio mal.
+4. De noche (2 a 5 am) se entrena una capa pequena encima del mismo Whisper (no olvida lo que ya sabe), se
+   compara con el actual en un 20% de tus grabaciones que no vio, y SOLO se cambia si gana. El original queda
+   para volver a el con un toque.
+
+Nada de esto sale de la PC ni va al repositorio. Solo tu voz: las notas de voz de otras personas nunca se guardan.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import logging
+import random
+import re
+import shutil
+import time
+import wave
+from datetime import datetime
+from pathlib import Path
+
+log = logging.getLogger("cerebro")
+
+TASA = 16000
+MINIMO = 150          # grabaciones para el primer entrenamiento
+NUEVAS_PARA_REPETIR = 100
+MAX_LLAMADAS = 3000
+MEJORA_MINIMA = 0.5   # puntos de error que tiene que bajar para cambiar de Whisper
+ESTADO = {"entrenando": False, "fase": "", "desde": 0.0}
+
+TERMINOS_FRASES = [
+    "Necesito revisar el estado de mi caso en la página de USCIS.",
+    "¿Ya llegó alguna carta de USCIS esta semana?",
+    "Busca el recibo del I-589 en mis documentos.",
+    "¿Cuándo vence el permiso de trabajo I-765?",
+    "Revisa si el I-131 ya fue aprobado.",
+    "Dime qué dice la última carta del I-485.",
+    "¿El I-130 sigue pendiente?",
+    "¿Tengo alguna cita con la corte de EOIR?",
+    "Busca la notificación de ICE en mis correos.",
+    "¿Cuándo se vence el parole?",
+    "Recuérdame la entrevista del asilo.",
+    "Revisa si la carta de Medicaid llegó al correo.",
+    "¿Qué cubre Medicare para mis padres?",
+    "Busca la carta del Social Security.",
+    "¿Dónde guardé la tarjeta del Seguro Social?",
+    "Busca mi A-Number en la bóveda.",
+    "Abre la nota de Google Keep de la compra.",
+    "Busca en Google Keep la nota de las contraseñas del banco.",
+    "Revisa mi Gmail a ver si me escribió la abogada.",
+    "Guarda este documento en Google Drive.",
+    "Mándale un WhatsApp a mi esposa.",
+    "Lee los mensajes nuevos de WhatsApp.",
+    "¿Cuánto me queda en la cuenta antes del pago por Zelle?",
+    "Halo, ¿qué tengo pendiente para hoy?",
+    "Halo, apunta esto en mis notas.",
+    "¿Cuándo es el próximo pago del préstamo?",
+    "Revisa el saldo de la cuenta del banco.",
+    "¿A qué hora abre el supermercado hoy?",
+]
+
+SPANGLISH = [
+    "Pásame por el Home Depot de Bird Road y después vamos al Publix.",
+    "Dile que el appointment es el Monday a las tres en el doctor's office.",
+    "Ponme un reminder para pagar el car insurance y revisar el email de Walgreens.",
+    "Tengo que hacer el check in del vuelo y bajar el boarding pass.",
+    "Busca un parking cerca del downtown que no sea muy caro.",
+    "Llama al customer service y pregunta por el refund.",
+    "Mándame el link del meeting por email.",
+    "Hay mucho traffic en el Palmetto, mejor coge la Turnpike.",
+    "Pide un Uber para el airport a las seis de la mañana.",
+    "¿El deadline del paperwork es este Friday o el próximo?",
+    "Ve al Walmart y compra el charger del phone.",
+    "Revisa el schedule de la escuela del niño.",
+    "Ponle gas al carro antes del weekend.",
+    "Haz la reservation para cuatro personas el Saturday a las ocho.",
+    "Dime cuál es el copay del urgent care.",
+    "El landlord dijo que el rent sube el mes que viene.",
+    "Cancela la subscription de Netflix y deja la de Spotify.",
+    "Pregúntale al manager si mañana hay overtime.",
+    "Necesito el tracking number del package de Amazon.",
+    "Busca la receipt de Costco del fin de semana.",
+    "Ponme la alarma para el early shift del Tuesday.",
+    "¿Ya pagaste el bill de FPL y el del internet?",
+    "Haz un follow up con el insurance sobre el claim.",
+    "Pon en el calendar la cita del dentist para el Thursday.",
+    "Avísame cuando llegue el delivery de la pharmacy.",
+    "Mira si el Target tiene el TV en stock.",
+    "Hazme una lista del grocery para el supermercado.",
+    "¿A qué hora es el pickup del niño en el after school?",
+    "Busca el tax return del año pasado en Google Drive.",
+    "El doctor dijo que haga un follow up appointment en dos semanas.",
+]
+
+NUMEROS_FRASES = [
+    "La cita es el quince de enero a las tres y media de la tarde.",
+    "Recuérdame el martes a las nueve de la mañana.",
+    "El pago es de doscientos cincuenta dólares el primero de cada mes.",
+    "Ponme una alarma a las seis y cuarenta y cinco.",
+    "Llama al siete ocho seis, cinco cinco cinco, uno dos tres cuatro.",
+    "Son cuarenta y tres dólares con noventa y nueve centavos.",
+    "Faltan veinte minutos para la reunión.",
+    "El código postal es tres tres uno cinco cinco.",
+    "La factura vence el veintiocho de este mes.",
+    "Mi turno empieza a las siete y termina a las tres y media.",
+    "El vuelo sale el doce de febrero a las cinco de la tarde.",
+    "Tengo que pagar mil doscientos de renta antes del día cinco.",
+    "La medicina es dos veces al día, en la mañana y en la noche.",
+    "Despiértame mañana a las cinco y media.",
+    "El paquete llega entre el lunes y el miércoles.",
+    "Gasté como ochenta dólares en la compra de hoy.",
+    "La reunión se movió para el jueves a las diez.",
+    "Faltan tres semanas para la fecha de la corte.",
+    "¿Cuántos días faltan para el cumpleaños de mi hijo?",
+    "El carro necesita el cambio de aceite a los cinco mil millas.",
+]
+
+PLANTILLAS_NOMBRE = [
+    "Llama a {n} y dile que ya voy para allá.",
+    "¿Qué me dijo {n} la última vez?",
+    "Recuérdame escribirle a {n} mañana temprano.",
+    "Mándale un mensaje a {n} diciendo que llego tarde.",
+    "¿Cuándo es la próxima cita con {n}?",
+    "Busca el número de teléfono de {n}.",
+]
+
+
+def base(carpeta) -> Path:
+    return Path(carpeta) / "voz_entreno"
+
+
+def activo(carpeta) -> bool:
+    return bool(carpeta) and (base(carpeta) / "activo").exists()
+
+
+def _leer(p: Path, defecto):
+    try:
+        return json.loads(p.read_text("utf-8"))
+    except Exception:
+        return defecto
+
+
+def _escribir(p: Path, datos):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(datos, ensure_ascii=False, indent=1), "utf-8")
+    tmp.replace(p)
+
+
+def _id(texto: str) -> str:
+    return hashlib.sha1(texto.strip().lower().encode("utf-8")).hexdigest()[:10]
+
+
+def _wav(ruta: Path, pcm16: bytes):
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(ruta), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(TASA)
+        w.writeframes(pcm16)
+
+
+def _pcm_util(pcm16: bytes) -> str:
+    """'' si sirve; si no, por que (muy corta, muy larga, sin voz)."""
+    import numpy as np
+    seg = len(pcm16) / (TASA * 2)
+    if seg < 0.6:
+        return "muy corta"
+    if seg > 30:
+        return "muy larga (máximo 30 s)"
+    a = np.frombuffer(pcm16[: len(pcm16) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768.0
+    if float(np.sqrt(np.mean(a ** 2))) < 0.003:
+        return "no se oye voz"
+    return ""
+
+
+# ---------------------------------------------------------------- guion
+def _apta(t: str, detectar) -> bool:
+    t = (t or "").strip()
+    palabras = t.split()
+    if not 4 <= len(palabras) <= 18 or len(t) > 140 or "\n" in t:
+        return False
+    if "‹" in t or "http" in t.lower() or "@" in t or re.search(r"\d{4,}", t) or t.startswith("/"):
+        return False
+    if not re.search(r"[a-záéíóúñ]{3}", t.lower()):
+        return False
+    with contextlib.suppress(Exception):
+        if detectar and detectar(t):
+            return False  # parece un dato secreto (SSN, A-Number, tarjeta, clave...)
+    return True
+
+
+def armar_guion(mem, detectar=None, terminos: list[str] | None = None, vocabulario: list[str] | None = None,
+                maximo: int = 260) -> list[dict]:
+    """Frases para leer: tramites, ingles mezclado, numeros, tus nombres y tus propias preguntas a Halo."""
+    rnd = random.Random(7)
+    frases: list[tuple[str, str]] = []
+    frases += [(t, "tramites") for t in TERMINOS_FRASES]
+    frases += [(t, "ingles") for t in SPANGLISH]
+    frases += [(t, "numeros") for t in NUMEROS_FRASES]
+    nombres = [n for n in (vocabulario or []) if n and "‹" not in n and len(n) <= 40][:30]
+    for i, n in enumerate(nombres):
+        for k in (0, 1):
+            frases.append((PLANTILLAS_NOMBRE[(2 * i + k) % len(PLANTILLAS_NOMBRE)].format(n=n), "nombres"))
+    propias: list[str] = []
+    with contextlib.suppress(Exception), mem._lock:
+        for (t,) in mem.db.execute(
+                "SELECT pregunta FROM conversaciones WHERE origen IN ('telefono','web','reloj','llamada','voz') "
+                "ORDER BY id DESC LIMIT 4000"):
+            if _apta(t, detectar):
+                propias.append(re.sub(r"\s+", " ", t.strip()))
+    claves = [w.lower() for w in (nombres + list(terminos or []))]
+    utiles = [t for t in propias if any(c in t.lower() for c in claves)]
+    resto = [t for t in propias if t not in utiles]
+    rnd.shuffle(resto)
+    for t in utiles + resto:
+        frases.append((t, "tuyas"))
+    out, vistas, inicios = [], set(), set()
+    for t, origen in frases:
+        k = re.sub(r"[^a-z0-9áéíóúñ ]", "", t.lower()).strip()
+        ini = " ".join(k.split()[:5])
+        if not k or k in vistas or (origen == "tuyas" and ini in inicios):
+            continue
+        vistas.add(k)
+        inicios.add(ini)
+        out.append({"id": _id(t), "texto": t, "origen": origen})
+        if len(out) >= maximo:
+            break
+    # mezcladas para que no sean 30 seguidas del mismo tipo, pero siempre en el mismo orden
+    rnd.shuffle(out)
+    return out
+
+
+def guion(carpeta) -> list[dict]:
+    return _leer(base(carpeta) / "guion.json", {}).get("frases", [])
+
+
+def poner_guion(carpeta, frases: list[dict]):
+    _escribir(base(carpeta) / "guion.json", {"creado": time.time(), "frases": frases})
+
+
+def activar(carpeta, si: bool = True):
+    b = base(carpeta)
+    b.mkdir(parents=True, exist_ok=True)
+    if si:
+        (b / "activo").write_text(str(time.time()), "utf-8")
+    else:
+        with contextlib.suppress(OSError):
+            (b / "activo").unlink()
+
+
+def _meta(carpeta) -> dict:
+    return _leer(base(carpeta) / "estado.json", {"saltadas": [], "pedido": False, "entrenadas": 0})
+
+
+def _poner_meta(carpeta, m: dict):
+    _escribir(base(carpeta) / "estado.json", m)
+
+
+def _grabadas(carpeta) -> set[str]:
+    d = base(carpeta) / "grab"
+    return {f.stem for f in d.glob("*.wav")} if d.exists() else set()
+
+
+def estado(carpeta, cfg_voz: dict | None = None) -> dict:
+    fr = guion(carpeta)
+    hechas = _grabadas(carpeta)
+    m = _meta(carpeta)
+    saltadas = set(m.get("saltadas", []))
+    siguiente = next((f for f in fr if f["id"] not in hechas and f["id"] not in saltadas), None)
+    if siguiente is None:  # se acabaron: vuelven las saltadas
+        siguiente = next((f for f in fr if f["id"] not in hechas), None)
+    ll = _llamadas(carpeta)
+    corregidas = sum(1 for x in ll if x.get("texto") and not x.get("descartada"))
+    hechas_guion = len([f for f in fr if f["id"] in hechas])
+    usable = hechas_guion + corregidas
+    r = _leer(base(carpeta) / "resultado.json", None)
+    actual = str((cfg_voz or {}).get("whisper", "large-v3-turbo"))
+    return {"activo": activo(carpeta), "total": len(fr), "hechas": hechas_guion, "saltadas": len(saltadas - hechas),
+            "siguiente": siguiente, "llamadas": len(ll), "llamadas_corregidas": corregidas,
+            "listas_para_entrenar": usable, "minimo": MINIMO, "pedido": bool(m.get("pedido")),
+            "entrenando": ESTADO["entrenando"], "fase": ESTADO["fase"], "resultado": r,
+            "usando_entrenado": "voz_entreno" in actual.replace("\\", "/")}
+
+
+def grabar(carpeta, id_: str, pcm16: bytes) -> str:
+    if id_ not in {f["id"] for f in guion(carpeta)}:
+        raise ValueError("esa frase no está en el guion")
+    malo = _pcm_util(pcm16)
+    if malo:
+        raise ValueError(malo)
+    _wav(base(carpeta) / "grab" / f"{id_}.wav", pcm16)
+    m = _meta(carpeta)
+    if id_ in m.get("saltadas", []):
+        m["saltadas"].remove(id_)
+        _poner_meta(carpeta, m)
+    return id_
+
+
+def saltar(carpeta, id_: str):
+    m = _meta(carpeta)
+    if id_ not in m.setdefault("saltadas", []):
+        m["saltadas"].append(id_)
+    _poner_meta(carpeta, m)
+
+
+def repetir(carpeta, id_: str) -> bool:
+    """Borra TU grabacion de esa frase para volver a leerla."""
+    f = base(carpeta) / "grab" / f"{id_}.wav"
+    if f.exists():
+        f.unlink()
+        return True
+    return False
+
+
+def pedir(carpeta, si: bool = True):
+    m = _meta(carpeta)
+    m["pedido"] = bool(si)
+    _poner_meta(carpeta, m)
+
+
+# ---------------------------------------------------------------- frases de llamadas
+def guardar_de_llamada(carpeta, pcm16: bytes, texto: str):
+    """Mientras el entrenamiento esta activo, cada frase TUYA de una llamada o dictado queda guardada (sin el
+    limite de 7 dias) con lo que entendio Whisper, para que la corrijas si salio mal."""
+    if not activo(carpeta) or len(pcm16) < TASA * 2 * 0.6:
+        return
+    d = base(carpeta) / "llamadas"
+    nombre = f"{int(time.time() * 1000)}"
+    _wav(d / f"{nombre}.wav", pcm16)
+    _escribir(d / f"{nombre}.json", {"whisper": texto or "", "texto": "", "descartada": False})
+    wavs = sorted(d.glob("*.wav"))
+    if len(wavs) > MAX_LLAMADAS:  # se van primero las mas viejas que no corregiste
+        for f in wavs[: len(wavs) - MAX_LLAMADAS]:
+            j = _leer(f.with_suffix(".json"), {})
+            if not j.get("texto"):
+                for g in (f, f.with_suffix(".json")):
+                    with contextlib.suppress(OSError):
+                        g.unlink()
+
+
+def _llamadas(carpeta) -> list[dict]:
+    d = base(carpeta) / "llamadas"
+    if not d.exists():
+        return []
+    out = []
+    for f in sorted(d.glob("*.json")):
+        j = _leer(f, {})
+        if f.with_suffix(".wav").exists():
+            out.append({"archivo": f.stem, **j})
+    return out
+
+
+def lista_llamadas(carpeta, n: int = 60) -> list[dict]:
+    out = []
+    for x in reversed(_llamadas(carpeta)):
+        with contextlib.suppress(ValueError):
+            x["cuando"] = datetime.fromtimestamp(int(x["archivo"]) / 1000).strftime("%d/%m %H:%M")
+        out.append(x)
+        if len(out) >= n:
+            break
+    return out
+
+
+def corregir(carpeta, archivo: str, texto: str = "", descartar: bool = False, bien: bool = False) -> dict:
+    archivo = Path(str(archivo)).name
+    f = base(carpeta) / "llamadas" / f"{archivo}.json"
+    if not f.exists():
+        raise ValueError("no existe esa frase")
+    j = _leer(f, {})
+    if descartar:
+        j.update(descartada=True, texto="")
+    else:
+        t = (j.get("whisper") or "") if bien else re.sub(r"\s+", " ", str(texto or "")).strip()
+        if not t:
+            raise ValueError("falta el texto")
+        j.update(texto=t[:400], descartada=False)
+    _escribir(f, j)
+    return {"archivo": archivo, **j}
+
+
+def audio(carpeta, tipo: str, nombre: str) -> Path | None:
+    nombre = Path(str(nombre)).name
+    p = base(carpeta) / ("grab" if tipo == "guion" else "llamadas") / f"{nombre}.wav"
+    return p if p.exists() else None
+
+
+# ---------------------------------------------------------------- datos y entrenamiento
+def datos(carpeta) -> tuple[list[dict], list[dict]]:
+    """(entreno, prueba). La prueba es fija por frase (1 de cada 5) para que la comparacion sea siempre justa."""
+    textos = {f["id"]: f["texto"] for f in guion(carpeta)}
+    pares = [{"wav": str(base(carpeta) / "grab" / f"{i}.wav"), "texto": textos[i], "clave": i}
+             for i in sorted(_grabadas(carpeta)) if i in textos]
+    pares += [{"wav": str(base(carpeta) / "llamadas" / f"{x['archivo']}.wav"), "texto": x["texto"],
+               "clave": x["archivo"]} for x in _llamadas(carpeta) if x.get("texto") and not x.get("descartada")]
+    entreno, prueba = [], []
+    for p in pares:
+        (prueba if int(hashlib.md5(p["clave"].encode()).hexdigest(), 16) % 5 == 0 else entreno).append(p)
+    return entreno, prueba
+
+
+def _leer_wav(ruta: str):
+    import numpy as np
+    with wave.open(ruta) as w:
+        a = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+        tasa = w.getframerate()
+    if tasa != TASA:
+        idx = np.linspace(0, len(a) - 1, int(len(a) * TASA / tasa))
+        a = np.interp(idx, np.arange(len(a)), a).astype(np.float32)
+    return a
+
+
+def evaluar(modelo, prueba: list[dict], prompt: str) -> dict:
+    """Error medio (WER) de un modelo faster-whisper ya cargado sobre las frases de prueba."""
+    from .comparar_whisper import wer
+    filas, total = [], 0.0
+    for p in prueba:
+        segs, _ = modelo.transcribe(_leer_wav(p["wav"]), language="es", beam_size=1, temperature=0.0,
+                                    condition_on_previous_text=False, initial_prompt=prompt or None,
+                                    without_timestamps=True, vad_filter=False)
+        t = " ".join(s.text.strip() for s in segs).strip()
+        w = wer(p["texto"], t)
+        total += w
+        filas.append({"texto": p["texto"], "oido": t, "wer": w})
+    return {"wer": round(total / max(1, len(prueba)), 2), "filas": filas}
+
+
+async def entrenar(e, forzar: bool = False, minimo: int | None = None, ensayo: dict | None = None) -> dict:
+    """Entrena, compara y cambia solo si gana. e = estado del servidor.
+    ensayo: prueba del proceso ({"base": modelo chico, "epocas": 1}): nunca cambia nada y borra lo que hizo."""
+    if ESTADO["entrenando"]:
+        return {"ok": False, "detalle": "ya está entrenando"}
+    carpeta = e.cfg.carpeta
+    if ensayo and ensayo.get("carpeta"):  # el ensayo usa sus propias frases, aparte de tus grabaciones
+        carpeta = Path(e.cfg.carpeta) / Path(str(ensayo.pop("carpeta"))).name
+    entreno, prueba = datos(carpeta)
+    necesita = MINIMO if minimo is None else minimo
+    if len(entreno) + len(prueba) < necesita and not forzar:
+        return {"ok": False, "detalle": f"faltan grabaciones ({len(entreno) + len(prueba)} de {necesita})"}
+    if len(prueba) < 3 or len(entreno) < 8:
+        return {"ok": False, "detalle": "muy pocas grabaciones para entrenar y comparar"}
+    from . import local_moe
+    from .preparar_llamada import TAREA
+    ESTADO.update(entrenando=True, fase="preparando", desde=time.time())
+    TAREA["entrenando"] = True
+    b = base(carpeta)
+    salida = b / "modelos" / datetime.now().strftime("whisper-%Y%m%d-%H%M")
+    res: dict = {"inicio": time.time(), "n_entreno": len(entreno), "n_prueba": len(prueba), "cambiado": False}
+    try:
+        if local_moe.corriendo():  # la tarjeta de video (8 GB) es para entrenar
+            local_moe.parar()
+            with contextlib.suppress(Exception):
+                await local_moe._vaciar_ollama()
+            await asyncio.sleep(3)
+        prompt = e.whisper._prompt() if e.whisper else ""
+        _escribir(b / "datos.json", {"entreno": entreno, "prueba": prueba, "prompt": prompt, **(ensayo or {})})
+        ESTADO["fase"] = "entrenando (1 a 2 horas)"
+        rc = await _correr_entreno(b, salida)
+        r = _leer(salida / "resultado_entreno.json", {})
+        res["entreno"] = r
+        if rc != 0 or not (salida / "model.bin").exists():
+            raise RuntimeError(r.get("error") or f"el entrenamiento terminó con código {rc}")
+        ESTADO["fase"] = "comparando con el actual"
+        res.update(await asyncio.to_thread(_comparar, e, salida, prueba, prompt))
+        if ensayo:
+            res["ensayo"] = True
+            with contextlib.suppress(OSError):
+                shutil.rmtree(salida)
+        elif res["wer_nuevo"] <= res["wer_actual"] - MEJORA_MINIMA:
+            await _cambiar(e, str(salida))
+            res["cambiado"] = True
+            _limpiar_modelos(b, conservar=salida)
+        else:
+            with contextlib.suppress(OSError):
+                shutil.rmtree(salida)  # no gano: no ocupa disco
+        if not ensayo:
+            m = _meta(carpeta)
+            m.update(pedido=False, entrenadas=len(entreno) + len(prueba))
+            _poner_meta(carpeta, m)
+    except Exception as ex:  # noqa: BLE001
+        res["error"] = f"{type(ex).__name__}: {ex}"[:500]
+        log.warning("[voz-entreno] %s", res["error"])
+        with contextlib.suppress(OSError):
+            if salida.exists() and not res["cambiado"]:
+                shutil.rmtree(salida)
+    finally:
+        TAREA["entrenando"] = False
+        ESTADO.update(entrenando=False, fase="")
+        res["fin"] = time.time()
+        _escribir(b / ("ensayo.json" if ensayo else "resultado.json"), res)
+        with contextlib.suppress(Exception):
+            from .preparar_llamada import en_llamada
+            if local_moe.definitivo(e.cfg) and not local_moe.corriendo() and not en_llamada(e.asistente):
+                await local_moe._liberar(e.asistente)
+                await local_moe.iniciar(e.asistente)
+    if not ensayo:
+        with contextlib.suppress(Exception):
+            await e.proactivo.avisar(_resumen(res), "🎤 Entrenamiento de tu voz")
+    return {"ok": "error" not in res, **res}
+
+
+def _resumen(res: dict) -> str:
+    if res.get("error"):
+        return f"No pude terminar de entrenar tu voz: {res['error'][:160]}"
+    a, n = res.get("wer_actual"), res.get("wer_nuevo")
+    if res.get("cambiado"):
+        return (f"Entrené a Whisper con {res['n_entreno']} grabaciones tuyas. En {res['n_prueba']} frases que no vio, "
+                f"el error bajó de {a}% a {n}%: ya está en uso. Si notas algo raro, en Entrenar mi voz puedes volver "
+                "al original.")
+    return (f"Entrené a Whisper con {res['n_entreno']} grabaciones tuyas, pero no mejoró lo suficiente "
+            f"({a}% → {n}%), así que sigue el de antes. Con más grabaciones lo vuelvo a intentar.")
+
+
+async def _correr_entreno(b: Path, salida: Path) -> int:
+    import shutil as _sh
+    uv = _sh.which("uv")
+    if not uv:
+        raise RuntimeError("no encuentro uv")
+    script = Path(__file__).resolve().parent / "entrenar_whisper.py"
+    log_f = open(b / "entreno.log", "w", encoding="utf-8")
+    try:
+        p = await asyncio.create_subprocess_exec(
+            uv, "run", "--no-project", "--python", "3.12", "--with", "torch", "--with", "transformers",
+            "--with", "peft", "--with", "accelerate", "--with", "ctranslate2", "--with", "huggingface_hub",
+            "--index", "https://download.pytorch.org/whl/cu128",
+            "python", str(script), str(b / "datos.json"), str(salida),
+            stdout=log_f, stderr=log_f, creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
+        try:
+            return await asyncio.wait_for(p.wait(), 5 * 3600)
+        except asyncio.TimeoutError:
+            p.kill()
+            raise RuntimeError("tardó más de 5 horas") from None
+    finally:
+        log_f.close()
+
+
+def _comparar(e, salida: Path, prueba: list[dict], prompt: str) -> dict:
+    from faster_whisper import WhisperModel
+    w = e.whisper
+    actual = w._cargar()
+    a = evaluar(actual, prueba, prompt)
+    nuevo = WhisperModel(str(salida), device="cuda", compute_type="int8_float16")
+    try:
+        n = evaluar(nuevo, prueba, prompt)
+    finally:
+        del nuevo
+    ejemplos = [{"texto": x["texto"], "actual": x["oido"], "nuevo": y["oido"]}
+                for x, y in zip(a["filas"], n["filas"]) if x["oido"] != y["oido"]][:12]
+    return {"wer_actual": a["wer"], "wer_nuevo": n["wer"], "ejemplos": ejemplos}
+
+
+async def _cambiar(e, modelo: str):
+    v = e.cfg["voz"]
+    if "voz_entreno" not in str(v.get("whisper", "")).replace("\\", "/"):
+        v["whisper_original"] = v.get("whisper", "large-v3-turbo")
+    v["whisper"] = modelo
+    e.cfg.guardar()
+    w = e.whisper
+    async with w._lock:
+        w._m, w._carga = None, None
+    await w.precargar()
+    entrenado = "voz_entreno" in modelo.replace("\\", "/")
+    if entrenado and Path(modelo).name not in str(getattr(w, "descripcion", "") or ""):
+        # no cargo en la tarjeta: vuelve al original para no quedarte con un oido peor
+        v["whisper"] = v.get("whisper_original") or "large-v3-turbo"
+        e.cfg.guardar()
+        async with w._lock:
+            w._m, w._carga = None, None
+        await w.precargar()
+        raise RuntimeError("el Whisper entrenado no cargó en la tarjeta; sigue el original")
+
+
+async def volver_original(e) -> dict:
+    v = e.cfg["voz"]
+    original = v.get("whisper_original") or "large-v3-turbo"
+    await _cambiar(e, original)
+    return {"whisper": original}
+
+
+def _limpiar_modelos(b: Path, conservar: Path):
+    """Se quedan el que esta en uso y el anterior entrenado; los mas viejos se borran (1,6 GB cada uno)."""
+    d = b / "modelos"
+    viejos = sorted([p for p in d.iterdir() if p.is_dir() and p != conservar])
+    for p in viejos[:-1]:
+        with contextlib.suppress(OSError):
+            shutil.rmtree(p)
+
+
+async def programar(e):
+    """Cada 10 min: de 2 a 5 am, si pediste entrenar o hay 100 grabaciones nuevas desde la ultima vez (y al
+    menos 150 en total), entrena. Nunca durante una llamada."""
+    await asyncio.sleep(120)
+    while True:
+        try:
+            carpeta = e.cfg.carpeta
+            if activo(carpeta) and not ESTADO["entrenando"] and 2 <= datetime.now().hour < 5:
+                from .preparar_llamada import en_llamada
+                entreno, prueba = datos(carpeta)
+                n = len(entreno) + len(prueba)
+                m = _meta(carpeta)
+                nuevas = n - int(m.get("entrenadas", 0))
+                if n >= MINIMO and (m.get("pedido") or nuevas >= NUEVAS_PARA_REPETIR) \
+                        and not en_llamada(e.asistente):
+                    log.info("[voz-entreno] empiezo: %d grabaciones (%d nuevas)", n, nuevas)
+                    await entrenar(e)
+        except Exception as ex:  # noqa: BLE001
+            log.warning("[voz-entreno] revisando: %s", ex)
+        await asyncio.sleep(600)

@@ -141,8 +141,10 @@ class Whisper:
         except Exception:
             return "es"
 
-    async def transcribir(self, pcm16: bytes, idioma: str | None = "config") -> str:
-        """idioma: "config" (el de los ajustes), None para detectarlo solo (notas de voz en ingles o espanol)."""
+    async def transcribir(self, pcm16: bytes, idioma: str | None = "config", guardar: bool = True) -> str:
+        """idioma: "config" (el de los ajustes), None para detectarlo solo (notas de voz en ingles o espanol).
+        Solo tu propia voz (idioma "config": llamadas y dictado) se guarda para pruebas y entrenamiento; las notas
+        de voz de otras personas (idioma None) nunca."""
         if len(pcm16) < TASA * 2 * 0.25:
             return ""
         audio = np.frombuffer(pcm16[: len(pcm16) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768.0
@@ -153,8 +155,12 @@ class Whisper:
         async with self._lock:
             await self.precargar()
             texto = await asyncio.to_thread(self._transcribir, audio, prompt, idioma, claves)
-        with contextlib.suppress(Exception):
-            self._guardar_muestra(pcm16, texto)
+        if guardar and idioma == "config":
+            with contextlib.suppress(Exception):
+                self._guardar_muestra(pcm16, texto)
+            with contextlib.suppress(Exception):
+                from . import entrenar_voz
+                entrenar_voz.guardar_de_llamada(self.carpeta, pcm16, texto)
         return texto
 
     def _guardar_muestra(self, pcm16: bytes, texto: str):
