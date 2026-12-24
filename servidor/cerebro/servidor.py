@@ -1717,7 +1717,11 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         if motor == "qwen":
             with contextlib.suppress(Exception):  # tus nombres y tramites: se quedan en la PC
                 (d / "contexto.txt").write_text("Palabras: " + estado.whisper._palabras_clave() + ".", "utf-8")
-            orden = ["--with", "qwen-asr", "python", "-m", "cerebro.comparar_qwen", str(cfg.carpeta)]
+            # torch con CUDA (el de PyPI en Windows es solo procesador), igual que la voz local: entorno aparte
+            # y el indice de PyTorch sin "unsafe-best-match" (con eso uv elegia el torch sin GPU)
+            orden = ["--no-project", "--python", "3.12", "--with", "qwen-asr", "--with", "soundfile",
+                     "--with", "torch", "--index", "https://download.pytorch.org/whl/cu128",
+                     "python", str(Path(__file__).resolve().parent / "comparar_qwen.py"), str(cfg.carpeta)]
         else:
             orden = ["--with", "transformers @ git+https://github.com/huggingface/transformers",
                      "--with", "librosa", "--with", "soundfile", "--with", "sentencepiece", "--with", "accelerate",
