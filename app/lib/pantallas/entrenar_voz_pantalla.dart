@@ -354,7 +354,7 @@ class _EntrenarVozPantallaState extends State<EntrenarVozPantalla> {
                         context: context,
                         builder: (c) => AlertDialog(
                           title: const Text('¿Entrenar ahora?'),
-                          content: const Text('Tarda una o dos horas. Mientras tanto contesta el modelo de '
+                          content: const Text('Tarda unos 15 a 30 minutos. Mientras tanto contesta el modelo de '
                               'respaldo y no conviene llamar a Halo.'),
                           actions: [
                             TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('No')),
