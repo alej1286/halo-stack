@@ -32,6 +32,7 @@ dependencies = [
     "edge-tts>=7.4.2",
     "miniaudio>=1.73",
     "cryptography>=43",          # boveda: datos confidenciales cifrados (AES-GCM)
+    "pillow-heif>=0.18",
 ]
 
 [project.optional-dependencies]

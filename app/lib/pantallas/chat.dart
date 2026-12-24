@@ -275,12 +275,67 @@ class _ChatPantallaState extends State<ChatPantalla> {
     await _cargarHistorial();
   }
 
+  /// En el telefono se elige: fotos de la galeria (una o varias) o tomar una con la camara. En la web, la galeria.
   Future<void> _camara() async {
-    final img = await ImagePicker().pickImage(
-        source: kIsWeb ? ImageSource.gallery : ImageSource.camera, maxWidth: 1280, maxHeight: 1280, imageQuality: 80);
-    if (img == null) return;
-    final bytes = await img.readAsBytes();
-    setState(() => _foto = bytes);
+    var desde = ImageSource.gallery;
+    if (!kIsWeb) {
+      final elegido = await showModalBottomSheet<ImageSource>(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Fotos de la galería'),
+              subtitle: const Text('Una o varias'),
+              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Tomar una foto'),
+              onTap: () => Navigator.pop(ctx, ImageSource.camera),
+            ),
+          ]),
+        ),
+      );
+      if (elegido == null) return;
+      desde = elegido;
+    }
+    try {
+      if (desde == ImageSource.camera) {
+        final img = await ImagePicker()
+            .pickImage(source: ImageSource.camera, maxWidth: 1600, maxHeight: 1600, imageQuality: 85);
+        if (img == null) return;
+        final bytes = await img.readAsBytes();
+        setState(() => _foto = bytes);
+        return;
+      }
+      // al achicarlas se guardan como JPG (las HEIC del Samsung tambien), asi la PC las puede ver
+      final fotos =
+          await ImagePicker().pickMultiImage(maxWidth: 1600, maxHeight: 1600, imageQuality: 85, limit: _maxArchivos);
+      if (fotos.isEmpty) return;
+      if (fotos.length == 1 && _archivos.isEmpty) {
+        final bytes = await fotos.first.readAsBytes();
+        setState(() => _foto = bytes);
+        return;
+      }
+      final leidas = <(String, Uint8List)>[];
+      for (final (i, f) in fotos.indexed) {
+        final nombre = f.name.toLowerCase().endsWith('.jpg') || f.name.toLowerCase().endsWith('.jpeg')
+            ? f.name
+            : 'foto_${i + 1}.jpg';
+        leidas.add((nombre, await f.readAsBytes()));
+      }
+      setState(() {
+        for (final a in leidas) {
+          if (_archivos.length < _maxArchivos) _archivos.add(a);
+        }
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('No pude abrir tus fotos: $e')));
+      }
+    }
   }
 
   static const _maxArchivos = 10, _maxUno = 150 * 1024 * 1024, _maxTotal = 300 * 1024 * 1024;
@@ -290,7 +345,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
   Future<void> _adjuntar() async {
     final r = await FilePicker.platform.pickFiles(
         type: FileType.custom,
-        allowedExtensions: const ['pdf', 'docx', 'xlsx', 'txt', 'csv', 'md', 'jpg', 'jpeg', 'png', 'webp', 'zip'],
+        allowedExtensions: const ['pdf', 'docx', 'xlsx', 'txt', 'csv', 'md', 'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'zip'],
         allowMultiple: true,
         withData: true);
     if (r == null || r.files.isEmpty) return;
@@ -606,8 +661,9 @@ class _ChatPantallaState extends State<ChatPantalla> {
         padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
         child: Row(children: [
           IconButton(
+              tooltip: 'Fotos (galería o cámara)',
               onPressed: conectado ? _camara : null,
-              icon: Icon(kIsWeb ? Icons.image_outlined : Icons.photo_camera_outlined)),
+              icon: const Icon(Icons.add_photo_alternate_outlined)),
           IconButton(
               tooltip: 'Adjuntar PDF, Word, Excel...',
               onPressed: conectado ? _adjuntar : null,
