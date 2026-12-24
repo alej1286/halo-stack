@@ -13,6 +13,8 @@ preguntando nada. Todo vive en la misma base SQLite (un solo archivo).
 """
 from __future__ import annotations
 
+import contextlib
+
 import json
 import re
 import time
@@ -1478,6 +1480,33 @@ class Conocimiento:
                 "SELECT nombre FROM entidades WHERE clave != ? AND tipo IN "
                 "('persona','lugar','organizacion','mascota','evento') ORDER BY usado DESC LIMIT ?",
                 (USUARIO, n))]
+
+    def vocabulario_voz(self, n: int = 40) -> list[str]:
+        """Palabras que Whisper debe conocer: tu nombre y tu familia primero, despues las personas, lugares y
+        organizaciones que mas usas, y los nombres propios que mas escribes en el chat."""
+        out: list[str] = []
+        with contextlib.suppress(Exception):
+            ident = self.identidades()
+            nombre = ident.get("usuario", {}).get("nombre") or ""
+            out += [nombre] if nombre else []
+            out += [str(f.get("nombre") or f.get("clave") or "").title() for f in ident.get("familia", {}).values()]
+        out += self.nombres_conocidos(n)
+        with contextlib.suppress(Exception), self.mem._lock:
+            conteo: dict[str, int] = {}
+            for (t,) in self.mem.db.execute(
+                    "SELECT pregunta FROM conversaciones WHERE origen IN ('telefono','web','reloj') "
+                    "ORDER BY id DESC LIMIT 600"):
+                for m in re.finditer(r"(?<=[a-záéíóúñ,] )([A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,}(?: [A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,})?)",
+                                     t or ""):
+                    conteo[m.group(1)] = conteo.get(m.group(1), 0) + 1
+            out += [w for w, c in sorted(conteo.items(), key=lambda x: -x[1]) if c >= 2][:20]
+        vistas, limpio = set(), []
+        for w in out:
+            w = (w or "").strip()
+            if w and "‹" not in w and w.lower() not in vistas:
+                vistas.add(w.lower())
+                limpio.append(w)
+        return limpio[:60]
 
     def estadisticas(self) -> dict:
         with self.mem._lock:

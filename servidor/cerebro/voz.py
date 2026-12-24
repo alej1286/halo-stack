@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
+import contextlib
 import glob
 import logging
 import os
@@ -40,9 +42,11 @@ def _preparar_cuda():
 
 
 class Whisper:
-    def __init__(self, cfg: dict, nombres=None):
+    def __init__(self, cfg: dict, nombres=None, vocabulario=None, carpeta=None):
         self.cfg = cfg
         self.nombres = nombres  # funcion que devuelve nombres conocidos (para escribirlos bien)
+        self.vocabulario = vocabulario  # funcion: tus palabras (familia, lugares, tramites) que Whisper debe conocer
+        self.carpeta = carpeta  # donde guardar las ultimas frases (para comparar motores de voz con tu voz real)
         self._m = None
         self.descripcion = "sin cargar"
         self._lock = asyncio.Lock()
@@ -98,10 +102,30 @@ class Whisper:
         base = ("Conversación en español latino con Halo, el asistente, en Miami. A veces digo nombres o frases "
                 "en inglés, por ejemplo: busca Home Depot en Bird Road, o Walgreens Pharmacy.")
         try:
-            nombres = [n for n in (self.nombres() if self.nombres else []) if n and n != "Tú"][:40]
+            nombres = [n for n in (self.nombres() if self.nombres else []) if n and n != "Tú"][:30]
         except Exception:
             nombres = []
         return base + (" Nombres: " + ", ".join(nombres) + "." if nombres else "")
+
+    # palabras de tramites y apps que se dicen en voz alta y Whisper escribia mal (siglas, formularios)
+    TERMINOS = ["USCIS", "I-589", "I-131", "I-765", "I-485", "I-130", "EOIR", "ICE", "parole", "asilo",
+                "Medicaid", "Medicare", "Social Security", "Seguro Social", "A-Number", "Google Keep", "Gmail",
+                "Google Drive", "WhatsApp", "Zelle", "Halo"]
+
+    def _palabras_clave(self) -> str:
+        """hotwords de Whisper: tus nombres (familia primero), lugares y tramites. Corto: Whisper solo mira ~200
+        tokens de pista."""
+        try:
+            propias = list(self.vocabulario() if self.vocabulario else [])
+        except Exception:
+            propias = []
+        vistas, out = set(), []
+        for w in propias + self.TERMINOS:
+            k = w.lower()
+            if w and k not in vistas:
+                vistas.add(k)
+                out.append(w)
+        return ", ".join(out)[:600]
 
     @staticmethod
     def _espanol_o_ingles(m, audio) -> str:
@@ -122,11 +146,38 @@ class Whisper:
         if float(np.sqrt(np.mean(audio ** 2))) < 0.002:  # silencio total
             return ""
         prompt = self._prompt()
+        claves = self._palabras_clave()
         async with self._lock:
             await self.precargar()
-            return await asyncio.to_thread(self._transcribir, audio, prompt, idioma)
+            texto = await asyncio.to_thread(self._transcribir, audio, prompt, idioma, claves)
+        with contextlib.suppress(Exception):
+            self._guardar_muestra(pcm16, texto)
+        return texto
 
-    def _transcribir(self, audio, prompt: str, idioma: str | None = "config") -> str:
+    def _guardar_muestra(self, pcm16: bytes, texto: str):
+        """Guarda las ultimas 40 frases (audio y lo que entendio Whisper), solo en esta PC y por 7 dias, para
+        probar otros motores de voz con tu voz real. Se apaga con voz.guardar_muestras = false."""
+        if not self.carpeta or not self.cfg.get("guardar_muestras", True) or len(pcm16) < TASA * 2:
+            return
+        import wave
+        d = Path(self.carpeta) / "voz_muestras"
+        d.mkdir(parents=True, exist_ok=True)
+        nombre = d / f"{int(time.time() * 1000)}"
+        with wave.open(str(nombre) + ".wav", "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(TASA)
+            w.writeframes(pcm16)
+        Path(str(nombre) + ".txt").write_text(texto or "", "utf-8")
+        viejas = sorted(d.glob("*.wav"))
+        limite = time.time() - 7 * 86400
+        for i, f in enumerate(viejas):
+            if i < len(viejas) - 40 or f.stat().st_mtime < limite:
+                for g in (f, f.with_suffix(".txt")):
+                    with contextlib.suppress(OSError):
+                        g.unlink()
+
+    def _transcribir(self, audio, prompt: str, idioma: str | None = "config", claves: str = "") -> str:
         t0 = time.perf_counter()
         m = self._cargar()
         lengua = (self.cfg.get("idioma") or None) if idioma == "config" else idioma
@@ -139,7 +190,8 @@ class Whisper:
             # el telefono ya recorta los silencios: sin VAD extra y en una sola pasada (temperature=0),
             # asi no hay re-decodificaciones que tripliquen el tiempo
             vad_filter=bool(self.cfg.get("vad", False)), temperature=0.0,
-            condition_on_previous_text=False, initial_prompt=prompt, without_timestamps=True)
+            condition_on_previous_text=False, initial_prompt=prompt, without_timestamps=True,
+            hotwords=claves or None)
         partes = []
         for s in segs:
             if s.no_speech_prob > 0.6 and s.avg_logprob < -1.0:
