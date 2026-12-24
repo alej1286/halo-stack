@@ -114,7 +114,9 @@ class Estado:
         self.finanzas = Finanzas(cfg)  # tus bancos por Plaid (solo lectura; llaves y accesos solo en esta PC)
         self.herramientas.finanzas = self.finanzas
         self.asistente.agente_celular = AgenteCelular(self)
-        self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos())
+        self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos(),
+                                          vocabulario=lambda: self.mem.grafo.vocabulario_voz(),
+                                          carpeta=cfg.carpeta)
         self.herramientas.whisper = self.whisper  # para escuchar notas de voz de WhatsApp
         self.habla = habla or Habla(cfg["voz"], cfg.carpeta)
         # la voz de Gemini usa la misma clave gratis de Gemini (se lee cada vez: si la cambias, vale al instante)
@@ -1698,6 +1700,39 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         with contextlib.suppress(Exception):
             rep["grafo"] = await asyncio.to_thread(estado.mem.grafo.depurar)
         return rep
+
+    @app.post("/interno/voz/comparar")
+    async def interno_voz_comparar(request: Request):
+        """Prueba Cohere Transcribe 2 Nano con tus ultimas frases guardadas, aparte (no cambia lo instalado)."""
+        _solo_esta_pc(request)
+        import shutil
+        uv = shutil.which("uv")
+        if not uv:
+            raise HTTPException(400, "no encuentro uv")
+        app_dir = Path(__file__).resolve().parent.parent
+        (cfg.carpeta / "voz_muestras").mkdir(parents=True, exist_ok=True)
+        log_f = open(cfg.carpeta / "voz_muestras" / "comparacion.log", "w", encoding="utf-8")
+        await asyncio.create_subprocess_exec(
+            uv, "run", "--with", "transformers @ git+https://github.com/huggingface/transformers",
+            "--with", "librosa", "--with", "soundfile", "--with", "sentencepiece", "--with", "accelerate",
+            "--with", "protobuf", "python", "-m", "cerebro.comparar_voz", str(cfg.carpeta),
+            cwd=str(app_dir), stdout=log_f, stderr=log_f,
+            creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
+        return {"ok": True, "muestras": len(list((cfg.carpeta / "voz_muestras").glob("*.wav")))}
+
+    @app.get("/interno/voz/comparacion")
+    async def interno_voz_comparacion(request: Request):
+        """Resultado de la prueba (lo que entendio cada motor), con los numeros tapados."""
+        _solo_esta_pc(request)
+        import json as _json
+        f = cfg.carpeta / "voz_muestras" / "comparacion.json"
+        if not f.exists():
+            return {"estado": "sin resultado"}
+        d = _json.loads(f.read_text("utf-8"))
+        for x in d.get("frases", []):
+            for k in ("whisper", "cohere_nano"):
+                x[k] = re.sub(r"\d", "#", x.get(k) or "")
+        return d
 
     @app.get("/interno/pc/memoria")
     async def interno_pc_memoria(request: Request):
