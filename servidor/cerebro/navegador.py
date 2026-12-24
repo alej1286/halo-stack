@@ -344,13 +344,15 @@ class Navegador:
             ".map((h, i) => { h.setAttribute('data-halo-i', String(i)); return [i, (h.innerText || '').trim()]; })"
             ".filter(x => x[1].length > 0);")
         leer = r"""() => {
-          const d = document.querySelector('[role="dialog"]');
-          if (!d) return '';
-          const partes = [...d.querySelectorAll('[contenteditable="true"]')].map(e => (e.innerText || '').trim())
-            .filter(t => t.length > 0);
-          return partes.join('\n');
+          // la nota abierta: el dialogo si hay; si no, los cuadros de texto editables que se ven (las tarjetas de
+          // la cuadricula no son editables, la nota abierta si)
+          const raiz = document.querySelector('[role="dialog"]') || document;
+          const vis = e => { const r = e.getBoundingClientRect(); return r.width > 20 && r.height > 5; };
+          const partes = [...raiz.querySelectorAll('[contenteditable="true"], [contenteditable=""]')]
+            .filter(vis).map(e => (e.innerText || '').trim()).filter(t => t.length > 0);
+          return {texto: partes.join('\n'), dialogo: !!document.querySelector('[role="dialog"]'),
+                  editables: document.querySelectorAll('[contenteditable]').length};
         }"""
-        abrir = "(i) => { const e = document.querySelector(`[data-halo-i=\"${i}\"]`); if (!e) return false; e.click(); return true; }"
         faltan = set(vistas)
         completas: dict[str, str] = {}
         with contextlib.suppress(Exception):
@@ -368,10 +370,18 @@ class Navegador:
                     continue
                 faltan.discard(corto)
                 try:
-                    if not await pag.evaluate(abrir, i):
+                    caja = await pag.query_selector(f'[data-halo-i="{i}"]')
+                    if not caja:
                         continue
-                    await asyncio.sleep(1.3)
-                    entero = (await pag.evaluate(leer)).strip()
+                    await caja.scroll_into_view_if_needed(timeout=3000)
+                    # clic de verdad en la esquina de arriba (titulo), nunca en el medio (casillas de una lista)
+                    await caja.click(position={"x": 12, "y": 8}, timeout=4000)
+                    await asyncio.sleep(1.4)
+                    r = await pag.evaluate(leer)
+                    if not completas and not r.get("texto"):
+                        log.info("[keep] la nota abierta no se pudo leer (dialogo=%s, editables=%s)",
+                                 r.get("dialogo"), r.get("editables"))
+                    entero = (r.get("texto") or "").strip()
                     await pag.keyboard.press("Escape")
                     await asyncio.sleep(0.8)
                     # se usa si es al menos tan largo como lo que se veia (si no, se abrio otra cosa)
