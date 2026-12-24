@@ -31,19 +31,43 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
   bool _cargando = true;
   String? _error;
   String _filtro = 'todos';
+  String _busca = '';
   Timer? _vigia;
 
   Conexion get _c => widget.s.conexion;
 
   static const _categorias = {
     'todos': 'Todos',
-    'nota': 'Notas',
-    'contrasena': 'Claves',
+    'identidad': 'Identidad',
     'cuenta': 'Cuentas',
     'tarjeta': 'Tarjetas',
-    'identidad': 'Identidad',
+    'contrasena': 'Claves',
+    'nota': 'Notas',
     'otro': 'Otros',
   };
+
+  static String _plano(String t) => t
+      .toLowerCase()
+      .replaceAll(RegExp('[áà]'), 'a')
+      .replaceAll(RegExp('[éè]'), 'e')
+      .replaceAll(RegExp('[íì]'), 'i')
+      .replaceAll(RegExp('[óò]'), 'o')
+      .replaceAll(RegExp('[úù]'), 'u');
+
+  /// "social", "ssn", "seguro" o "hijo": busca en los titulos (nunca en los valores, que no salen de la PC).
+  bool _coincide(Map<String, dynamic> d) {
+    final q = _plano(_busca.trim());
+    if (q.isEmpty) return true;
+    final t = _plano('${d['titulo']}');
+    final sinonimos = {
+      'social': ['seguro social', 'ssn'],
+      'ssn': ['seguro social'],
+      'seguro': ['seguro social'],
+      'a number': ['a-number'],
+      'anumber': ['a-number'],
+    };
+    return q.split(RegExp(r'\s+')).every((w) => t.contains(w) || (sinonimos[w] ?? []).any(t.contains));
+  }
 
   static const _iconos = {
     'nota': Icons.sticky_note_2_outlined,
@@ -534,7 +558,9 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
 
   @override
   Widget build(BuildContext context) {
-    final lista = _filtro == 'todos' ? _datos : _datos.where((d) => d['categoria'] == _filtro).toList();
+    final lista = (_filtro == 'todos' ? _datos : _datos.where((d) => d['categoria'] == _filtro))
+        .where(_coincide)
+        .toList();
     final corriendo = ['leyendo', 'clasificando'].contains(_keep['estado']);
     return Scaffold(
       appBar: AppBar(
@@ -594,8 +620,23 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
                       ),
                   ]),
                 ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                  child: TextField(
+                    decoration: const InputDecoration(
+                      prefixIcon: Icon(Icons.search),
+                      hintText: 'Buscar: seguro social, A-Number, pasaporte, hijo…',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onChanged: (v) => setState(() => _busca = v),
+                  ),
+                ),
                 if (lista.isEmpty)
-                  const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('Nada guardado aquí todavía.'))),
+                  Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Center(
+                          child: Text(_busca.isEmpty ? 'Nada guardado aquí todavía.' : 'Nada con "$_busca".'))),
                 for (final it in lista)
                   ListTile(
                     leading: Icon(_iconos[it['categoria']] ?? Icons.lock_outline),
