@@ -619,3 +619,17 @@ def test_boveda_titulo_largo_se_puede_abrir_y_la_copia_rota_se_reemplaza(entorno
     j = b.guardar("contenido de la nota 1", "Nota de Keep: nueva", "nota", "keep")
     assert b.valor(j) == "contenido de la nota 1" and not b.danados()
     assert bv.detectar("Social de Pedro: 123 45 6789")
+
+
+def test_boveda_apellido_compartido_no_decide(entorno, monkeypatch):
+    _, est, _, _ = entorno
+    b = est.boveda
+
+    class G:
+        def identidades(self):
+            return {"usuario": {"tokens": ["pedro", "ruiz"]},
+                    "familia": {"esposa": {"clave": "carla perez gomez"}, "hijo": {"clave": "pedro ruiz perez"}}}
+    monkeypatch.setattr(b.mem, "grafo", G(), raising=False)
+    fam = dict((e, p) for p, e in b._familia() if e in ("tu esposa", "tu hijo") and p - {"esposa", "hijo"})
+    assert "perez" not in fam.get("tu esposa", set()) and "carla" in fam["tu esposa"]
+    assert bv.Boveda._duenio("‹B3›", ["Carla Perez Gomez (A# ‹B3›)"], b._familia()) == "tu esposa"
