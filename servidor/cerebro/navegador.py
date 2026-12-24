@@ -316,15 +316,17 @@ class Navegador:
             if "accounts.google.com" in pag.url:
                 raise RuntimeError("Google Keep pide iniciar sesion")
             vistas: dict[str, None] = {}
-            for _ in range(30):  # Keep carga mas notas al bajar
-                for t in await pag.evaluate(js):
-                    vistas.setdefault(t, None)
+            quietas = 0
+            for _ in range(80):  # Keep carga mas notas al bajar (y quita las de arriba): pasos cortos, sin saltarse
                 antes = len(vistas)
-                await pag.mouse.wheel(0, 4000)
-                await asyncio.sleep(1.2)
                 for t in await pag.evaluate(js):
                     vistas.setdefault(t, None)
-                if len(vistas) == antes or len(vistas) >= maximo:
+                await pag.mouse.wheel(0, 1500)
+                await asyncio.sleep(1.0)
+                for t in await pag.evaluate(js):
+                    vistas.setdefault(t, None)
+                quietas = quietas + 1 if len(vistas) == antes else 0
+                if quietas >= 4 or len(vistas) >= maximo:  # 4 pasos seguidos sin notas nuevas: se llego al final
                     break
             # la cuadricula de Keep muestra cada nota RECORTADA (lo de abajo no se ve: ahi estaba el Seguro Social de
             # tu hijo). Se abre cada nota y se lee entera; si no se puede abrir, queda lo que se veia.
@@ -358,7 +360,7 @@ class Navegador:
         with contextlib.suppress(Exception):
             await pag.mouse.wheel(0, -100000)
             await asyncio.sleep(1.5)
-        for _ in range(40):
+        for _ in range(90):
             if not faltan:
                 break
             try:
@@ -375,7 +377,13 @@ class Navegador:
                         continue
                     await caja.scroll_into_view_if_needed(timeout=3000)
                     # clic de verdad en la esquina de arriba (titulo), nunca en el medio (casillas de una lista)
-                    await caja.click(position={"x": 12, "y": 8}, timeout=4000)
+                    try:
+                        await caja.click(position={"x": 12, "y": 8}, timeout=4000)
+                    except Exception:
+                        bb = await caja.bounding_box()  # algo la tapaba: clic directo en ese punto de la pantalla
+                        if not bb:
+                            raise
+                        await pag.mouse.click(bb["x"] + 12, bb["y"] + 8)
                     await asyncio.sleep(1.4)
                     r = await pag.evaluate(leer)
                     if not completas and not r.get("texto"):
@@ -391,7 +399,7 @@ class Navegador:
                     log.info("[keep] no pude abrir una nota: %s", e)
                     with contextlib.suppress(Exception):
                         await pag.keyboard.press("Escape")
-            await pag.mouse.wheel(0, 2500)
+            await pag.mouse.wheel(0, 1200)
             await asyncio.sleep(1.2)
         log.info("[keep] %d de %d notas leidas enteras", len(completas), len(vistas))
         return completas

@@ -180,14 +180,23 @@ async def reprocesar(estado) -> dict:
     # la recortada sobra
     notas = [(x["id"], (b.valor(x["id"]) or "").strip()) for x in b.lista()
              if x["categoria"] == "nota" and str(x["titulo"]).startswith("Nota de Keep")]
-    recortadas = [i for i, v in notas if v and any(j != i and len(w) > len(v) and w.startswith(v.rstrip("…. "))
-                                                    for j, w in notas)]
+    recortadas = [i for i, v in notas if v and any(j != i and es_recorte(v, w) for j, w in notas)]
     for i in recortadas:
         b.borrar(i)
     rep["copias_recortadas_quitadas"] = len(recortadas)
     if rotas:
         log.info("[keep] %d copias de notas que no se podian abrir quitadas (ya estan guardadas de nuevo)", len(rotas))
     return rep
+
+
+def es_recorte(corto: str, largo: str) -> bool:
+    """La nota "corto" es el principio de "largo" tal como lo mostraba la cuadricula de Keep (con otros saltos de
+    linea y "…" al final)."""
+    a = re.sub(r"\s+", " ", corto.replace("…", " ")).strip()
+    b = re.sub(r"\s+", " ", largo.replace("…", " ")).strip()
+    if not a or len(b) <= len(a):
+        return False
+    return b.startswith(a[:max(20, int(len(a) * 0.9))])
 
 
 def preparar(mem):
@@ -243,7 +252,7 @@ async def importar(estado, maximo: int = 300) -> dict:
     for x in b.lista():
         if x["categoria"] == "nota" and str(x["titulo"]).startswith("Nota de Keep"):
             v = (b.valor(x["id"]) or "").strip()
-            if v and v not in vistas and not any(len(w) > len(v) and w.startswith(v.rstrip("…. ")) for w in vistas):
+            if v and v not in vistas and not any(es_recorte(v, w) for w in vistas):
                 notas.append({"texto": v})
                 vistas.add(v)
     ESTADO.update({"estado": "clasificando", "total": len(notas), "leidas_de_keep": leidas, "por_tipo": {}})
