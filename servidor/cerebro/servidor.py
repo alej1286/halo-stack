@@ -225,6 +225,27 @@ async def _vigilar_trabas():
             log.warning("[cerebro] se trabo %.1f s (nada respondia mientras tanto)", retraso)
 
 
+def _limpiar_huerfanos() -> int:
+    """Procesos auxiliares de Python (lectura de documentos en otro proceso) cuyo cerebro ya no existe: con cada
+    reinicio quedaban vivos ocupando 1-2 GB cada uno. Solo los de este mismo Python y con el padre muerto."""
+    import sys
+    import psutil
+    mio = os.path.normcase(os.path.dirname(sys.executable))
+    n = 0
+    for pr in psutil.process_iter(["name", "cmdline", "exe"]):
+        with contextlib.suppress(Exception):
+            cmd = " ".join(pr.info["cmdline"] or [])
+            m = re.search(r"spawn_main\(parent_pid=(\d+)", cmd)
+            if not m or "python" not in (pr.info["name"] or "").lower():
+                continue
+            if os.path.normcase(os.path.dirname(pr.info["exe"] or "")) != mio:
+                continue  # de otro programa: no se toca
+            if not psutil.pid_exists(int(m.group(1))):
+                pr.kill()
+                n += 1
+    return n
+
+
 def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     cfg = estado.cfg
 
@@ -252,6 +273,9 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                                     "token": cfg["servidor"]["token"], "carpeta": str(cfg.carpeta)}
             with contextlib.suppress(Exception):
                 local_moe.limpiar_al_arrancar(cfg)  # una prueba cortada a mitad no deja nada raro
+            with contextlib.suppress(Exception):
+                if n := await asyncio.to_thread(_limpiar_huerfanos):
+                    log.warning("[cerebro] cerre %d proceso(s) huerfano(s) de un arranque anterior", n)
             async def calentar():
                 try:
                     voz = asyncio.create_task(estado.habla.precargar())  # proceso aparte: arranca en paralelo
@@ -368,6 +392,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 except Exception as e:
                     log.warning("[grafo] no pude ordenar: %s", e)
 
+            from . import preparar_llamada as _pl
             tareas = [asyncio.create_task(calentar()),
                       asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente)),
                       asyncio.create_task(estado.proactivo.programar()),
@@ -380,6 +405,9 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(estado.asistente.programar_optimizacion()),
                       asyncio.create_task(_vigilar_trabas()),
                       asyncio.create_task(_ev().programar(estado)),
+                      # la voz local se suelta a los 10 min sin hablar, salvo en llamada o con "dejar todo cargado"
+                      asyncio.create_task(estado.habla.local.vigilar(
+                          lambda: _pl.LLAMADA["activa"] or _pl.todo_cargado(cfg))),
                       asyncio.create_task(local_moe.vigilar(estado.asistente)),  # modelo local grande: arranca y se cuida solo
                       asyncio.create_task(_revisar_cuentas()),
                       asyncio.create_task(_revisar_catalogo()),  # el mejor modelo gratis de cada servicio

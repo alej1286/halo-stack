@@ -121,6 +121,18 @@ def _frases_y_codigos(texto: str) -> list[tuple[int, int, str, str]]:
     return out
 
 
+_PARIENTES = (r"hij[oa]s?|espos[oa]|mujer|marido|pareja|madre|mama|padre|papa|herman[oa]s?|suegr[oa]|abuel[oa]|"
+              r"ti[oa]|prim[oa]|sobrin[oa]|cunad[oa]|nuera|yerno|niet[oa]")
+
+
+def _sin_relacion(t: str) -> str:
+    """"hijo del usuario", "su esposa", "mi hijo": el pariente es el dueño, no el usuario. Se quita la palabra que
+    apunta al usuario para que no gane por estar mas cerca (antes "El SSN de Pedro, hijo del usuario, es ‹B1›"
+    quedaba como tuyo)."""
+    t = re.sub(rf"\b({_PARIENTES})\s+(?:del|de|al)\s+(?:usuario|ti)\b", r"\1", t)
+    return re.sub(rf"\b(?:mi|mis|su|sus|tu|tus)\s+(?=(?:{_PARIENTES})\b)", "", t)
+
+
 def _sin_acentos(t: str) -> str:
     import unicodedata
     return "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c))
@@ -743,6 +755,7 @@ class Boveda:
         """Para revisar la boveda sin ver nada: titulo, como es cada valor y si su titulo le corresponde."""
         finales = self._finales_ssn()
         out = []
+        digitos = {i: re.sub(r"\D", "", v) for i, v in self._valores().items()}
         for x in self.lista():
             if x["categoria"] == "nota":
                 continue
@@ -752,8 +765,12 @@ class Boveda:
             t = x["titulo"]
             cuadra = not ((re.search(r"(?i)a-?number", t) and f not in ("A-Number valido", "8-9 digitos sin la A"))
                           or (re.search(r"(?i)ssn|seguro social", t) and not (f == "SSN valido" or self.es_ssn(v))))
+            # casi igual a otro dato (1 o 2 cifras distintas, mismo largo): suele ser el mismo numero leido mal
+            # de un documento escaneado
+            parecido = [i for i, o in digitos.items() if i != x["id"] and len(d) >= 7 and len(o) == len(d)
+                        and 0 < sum(a != b for a, b in zip(o, d)) <= 2]
             out.append({"id": x["id"], "titulo": t, "categoria": x["categoria"], "forma": f, "cuadra": cuadra,
-                        "termina_como_tu_ssn": len(d) == 9 and d[-4:] in finales})
+                        "termina_como_tu_ssn": len(d) == 9 and d[-4:] in finales, "parecido_a": parecido})
         return out
 
     def _textos_notas(self) -> list[str]:
@@ -927,8 +944,8 @@ class Boveda:
                 en_memoria |= de_memoria
                 ini = max(0, m.start() - 160)
                 previo = [x.end() for x in re.finditer(r"‹B\d+›", low[ini:m.start()])]
-                antes = low[ini + (previo[-1] if previo else 0):m.start()]
-                despues = low[m.end():m.end() + 60]
+                antes = _sin_relacion(low[ini + (previo[-1] if previo else 0):m.start()])
+                despues = _sin_relacion(low[m.end():m.end() + 60])
                 if re.search(r"‹B\d+›", despues):
                     despues = ""  # el nombre de despues es del dato que sigue
                 mejor = None
