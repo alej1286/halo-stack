@@ -597,3 +597,11 @@ def test_boveda_dueno_en_formularios_y_sin_pistas():
     assert bv.Boveda._duenio("‹B5›", ["Lista: ‹B5› XXX"], fam, set(), 0) == "sin confirmar"
     assert bv.Boveda._duenio("‹B3›", ["Cárla Pérez tiene A-Number ‹B3›."], [({"cárla"}, "tu esposa")]) == "tu esposa"
     assert not bv.detectar("8 CFR sections 003.38.1003.39(d)") and not bv.Boveda.forma_ssn("123.45.6789")
+
+
+def test_registros_sin_secretos():
+    import logging
+    from cerebro.__main__ import _FormatoSinSecretos
+    r = logging.LogRecord("cerebro", 20, "", 0, "[habla] tu Seguro Social es 123-45-6789 y el A-Number A123456789", None, None)
+    t = _FormatoSinSecretos("%(message)s").format(r)
+    assert "6789" not in t and "A123456789" not in t and "‹dato›" in t

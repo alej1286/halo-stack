@@ -669,6 +669,7 @@ async def vigilar(asist):
     await asyncio.sleep(20)
     bajas, altas, respaldo_desde = 0, 0, None
     apagones, encendido_desde = 0, time.monotonic()  # para no prender y apagar sin parar
+    por_llamada = False  # apagado porque le hablabas a Halo: vuelve 10 min despues, no en horas
     while True:
         try:
             # mientras hablas con Halo (o hace menos de 10 min) no se prende: cargarlo se come la RAM y la PC
@@ -676,11 +677,16 @@ async def vigilar(asist):
             if definitivo(asist.cfg):
                 libre = ram()["libre_gb"]
                 if respaldo_desde is None:
-                    if not corriendo() and not hablando and libre >= RAM_PARA_VOLVER_GB:
+                    if corriendo() and hablando:
+                        # le hablas a Halo: la voz y Whisper necesitan esa RAM (cargado se entrecortaba el audio)
+                        log.info("[moe] estas hablando con Halo: apago el modelo grande y contesta el 9B")
+                        parar()
+                        respaldo_desde, altas, por_llamada = time.monotonic(), 0, True
+                    elif not corriendo() and not hablando and libre >= RAM_PARA_VOLVER_GB:
                         await iniciar(asist)
-                    elif libre < RAM_MINIMA_GB:
+                    elif corriendo() and libre < RAM_MINIMA_GB:
                         bajas += 1
-                        if bajas >= 2:
+                        if bajas >= 3:
                             # si se vuelve a quedar sin RAM al poco de volver, espera el doble antes de reintentar
                             apagones = apagones + 1 if time.monotonic() - encendido_desde < 6 * 3600 else 1
                             log.warning("[moe] RAM libre %.1f GB: apago el modelo grande y contesta el 9B "
@@ -691,13 +697,14 @@ async def vigilar(asist):
                         bajas = 0
                 else:
                     altas = altas + 1 if libre >= RAM_PARA_VOLVER_GB else 0
-                    if altas >= 6 and not hablando and time.monotonic() - respaldo_desde > _espera_volver(apagones):
+                    espera = 0 if por_llamada else _espera_volver(apagones)
+                    if altas >= 18 and not hablando and time.monotonic() - respaldo_desde > espera:
                         log.info("[moe] RAM de sobra otra vez (%.1f GB): vuelve el modelo grande", libre)
                         if await iniciar(asist):
-                            respaldo_desde, bajas, encendido_desde = None, 0, time.monotonic()
+                            respaldo_desde, bajas, encendido_desde, por_llamada = None, 0, time.monotonic(), False
         except Exception as e:
             log.warning("[moe] vigilante: %s", e)
-        await asyncio.sleep(30)
+        await asyncio.sleep(10)
 
 
 def limpiar_al_arrancar(cfg):
