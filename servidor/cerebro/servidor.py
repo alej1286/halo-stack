@@ -1815,6 +1815,21 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             return {"libre_gb": round(d.free / 2**30, 1), "total_gb": round(d.total / 2**30, 1), "carpetas_gb": out}
         return await asyncio.to_thread(medir)
 
+    @app.post("/interno/uv/limpiar")
+    async def interno_uv_limpiar(request: Request):
+        """Limpia la cache de paquetes de uv (lo que ya no usa ningun entorno; lo que haga falta se vuelve a bajar
+        solo). Solo desde esta PC y cuando el usuario lo pidio."""
+        _solo_esta_pc(request)
+        import shutil as _sh
+        uv = _sh.which("uv")
+        if not uv:
+            raise HTTPException(400, "no encuentro uv")
+        p = await asyncio.create_subprocess_exec(
+            uv, "cache", "prune", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
+        out, _ = await asyncio.wait_for(p.communicate(), 1800)
+        return {"codigo": p.returncode, "salida": out.decode(errors="replace")[-1500:]}
+
     @app.get("/interno/pc/memoria")
     async def interno_pc_memoria(request: Request):
         """Quien usa la RAM ahora (programas sumados por nombre) y cuanta queda. Solo desde esta PC."""
