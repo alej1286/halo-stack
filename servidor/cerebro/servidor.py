@@ -1755,6 +1755,36 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
                     x[k] = re.sub(r"\d", "#", x.get(k) or "")
         return d
 
+    @app.get("/interno/pc/disco")
+    async def interno_pc_disco(request: Request):
+        """Cuanto ocupa en disco lo que usa Halo (para encontrar lo que crece). Solo desde esta PC."""
+        _solo_esta_pc(request)
+
+        def tam(p: Path) -> float:
+            total = 0
+            with contextlib.suppress(Exception):
+                for raiz, _dirs, archivos in os.walk(p):
+                    for a in archivos:
+                        with contextlib.suppress(OSError):
+                            total += os.path.getsize(os.path.join(raiz, a))
+            return round(total / 2**30, 2)
+
+        def medir():
+            import shutil as _sh
+            casa = Path.home()
+            local = Path(os.environ.get("LOCALAPPDATA", casa / "AppData" / "Local"))
+            sitios = {"HaloStack": cfg.carpeta, "uv (cache de paquetes)": local / "uv" / "cache",
+                      "modelos de Hugging Face": casa / ".cache" / "huggingface",
+                      "Ollama": casa / ".ollama", "voz_entreno": cfg.carpeta / "voz_entreno",
+                      "llamacpp": cfg.carpeta / "llamacpp", "respaldos": cfg.carpeta / "respaldos"}
+            out = {k: tam(Path(v)) for k, v in sitios.items()}
+            with contextlib.suppress(Exception):
+                pf = Path("C:/pagefile.sys")
+                out["archivo de paginación"] = round(pf.stat().st_size / 2**30, 2)
+            d = _sh.disk_usage(str(cfg.carpeta))
+            return {"libre_gb": round(d.free / 2**30, 1), "total_gb": round(d.total / 2**30, 1), "carpetas_gb": out}
+        return await asyncio.to_thread(medir)
+
     @app.get("/interno/pc/memoria")
     async def interno_pc_memoria(request: Request):
         """Quien usa la RAM ahora (programas sumados por nombre) y cuanta queda. Solo desde esta PC."""
@@ -1772,9 +1802,19 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             v = psutil.virtual_memory()
             sw = psutil.swap_memory()
             top = sorted(por.items(), key=lambda x: -x[1][1])[:20]
+            # los procesos de Python por separado (cerebro, voz local, pruebas...): que hace cada uno
+            pys = []
+            for pr in psutil.process_iter(["name", "memory_info", "cmdline", "create_time"]):
+                with contextlib.suppress(Exception):
+                    if "python" in (pr.info["name"] or "").lower() and pr.info["memory_info"].rss > 150 * 2**20:
+                        cmd = " ".join(Path(x).name if ("\\" in x or "/" in x) else x
+                                       for x in (pr.info["cmdline"] or [])[1:6])
+                        pys.append({"pid": pr.pid, "mb": round(pr.info["memory_info"].rss / 2**20),
+                                    "orden": cmd[:120], "min": round((time.time() - pr.info["create_time"]) / 60)})
             return {"total_gb": round(v.total / 2**30, 1), "libre_gb": round(v.available / 2**30, 1),
                     "paginacion_usada_gb": round(sw.used / 2**30, 1),
-                    "programas": [{"nombre": n, "procesos": c, "mb": round(b / 2**20)} for n, (c, b) in top]}
+                    "programas": [{"nombre": n, "procesos": c, "mb": round(b / 2**20)} for n, (c, b) in top],
+                    "python": sorted(pys, key=lambda x: -x["mb"])}
         return await asyncio.to_thread(medir)
 
     @app.get("/interno/boveda/notas")
