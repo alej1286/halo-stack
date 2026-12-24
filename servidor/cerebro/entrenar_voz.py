@@ -132,14 +132,14 @@ PLANTILLAS = {
     "lugar": ["¿Cuánto se tarda en llegar a {n}?", "Llévame a {n}.", "¿Qué tiempo hace en {n}?",
               "Busca un restaurante cerca de {n}."],
     "mascota": ["¿Cuándo le toca la vacuna a {n}?", "Recuérdame comprarle comida a {n}."],
-    "otro": ["Busca lo que tengo guardado sobre {n}.", "¿Qué sabes de {n}?"],
 }
 
 
 def nombre_util(n: str) -> bool:
     """Un nombre que se dice en voz alta (no una direccion, una fecha ni una descripcion larga)."""
     n = (n or "").strip()
-    return bool(n) and "‹" not in n and not re.search(r"[\d(),/#@]", n) and len(n) <= 35 and len(n.split()) <= 4
+    return (bool(n) and n[0].isupper() and "‹" not in n and not re.search(r"[\d(),/#@]", n) and len(n) <= 35
+            and len(n.split()) <= 4)
 
 
 def base(carpeta) -> Path:
@@ -215,14 +215,17 @@ def armar_guion(mem, detectar=None, terminos: list[str] | None = None, vocabular
     frases += [(t, "tramites") for t in TERMINOS_FRASES]
     frases += [(t, "ingles") for t in SPANGLISH]
     frases += [(t, "numeros") for t in NUMEROS_FRASES]
-    nombres = [n for n in (vocabulario or []) if nombre_util(n)][:30]
+    nombres = [n for n in (vocabulario or []) if nombre_util(n)][:40]
     tipos: dict[str, str] = {}
     with contextlib.suppress(Exception), mem._lock:
         for nom, tipo in mem.db.execute("SELECT nombre, tipo FROM entidades"):
             tipos[str(nom).lower()] = tipo
     for i, n in enumerate(nombres):
         # tu familia (de tus datos) no siempre esta como entidad: por defecto, persona
-        pl = PLANTILLAS.get(tipos.get(n.lower(), "persona" if i < 6 else "otro"), PLANTILLAS["otro"])
+        tipo = tipos.get(n.lower(), "persona" if i < 6 else "")
+        if tipo not in PLANTILLAS or tipo == "otro":
+            continue  # sin saber que es, la frase saldria rara ("¿Qué sabes de lunes a viernes?")
+        pl = PLANTILLAS[tipo]
         for k in (0, 1):
             frases.append((pl[(2 * i + k) % len(pl)].format(n=n), "nombres"))
     propias: list[str] = []
