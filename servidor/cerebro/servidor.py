@@ -1722,11 +1722,16 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             orden = ["--no-project", "--python", "3.12", "--with", "qwen-asr", "--with", "soundfile",
                      "--with", "torch", "--index", "https://download.pytorch.org/whl/cu128",
                      "python", str(Path(__file__).resolve().parent / "comparar_qwen.py"), str(cfg.carpeta)]
+        elif motor == "whisper":  # versiones de Whisper con la misma pista que usa Halo
+            with contextlib.suppress(Exception):
+                (d / "prompt.txt").write_text(estado.whisper._prompt(), "utf-8")
+            orden = ["--with", "transformers", "--with", "peft", "--with", "torch", "python", "-m",
+                     "cerebro.comparar_whisper", str(cfg.carpeta)]
         else:
             orden = ["--with", "transformers @ git+https://github.com/huggingface/transformers",
                      "--with", "librosa", "--with", "soundfile", "--with", "sentencepiece", "--with", "accelerate",
                      "--with", "protobuf", "python", "-m", "cerebro.comparar_voz", str(cfg.carpeta)]
-        log_f = open(d / f"comparacion{'_qwen' if motor == 'qwen' else ''}.log", "w", encoding="utf-8")
+        log_f = open(d / f"comparacion{'' if motor == 'cohere' else '_' + motor}.log", "w", encoding="utf-8")
         await asyncio.create_subprocess_exec(
             uv, "run", *orden, cwd=str(app_dir), stdout=log_f, stderr=log_f,
             creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
@@ -1737,14 +1742,14 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         """Resultado de la prueba (lo que entendio cada motor), con los numeros tapados."""
         _solo_esta_pc(request)
         import json as _json
-        qwen = request.query_params.get("motor") == "qwen"
-        f = cfg.carpeta / "voz_muestras" / ("comparacion_qwen.json" if qwen else "comparacion.json")
+        motor = request.query_params.get("motor") or ""
+        f = cfg.carpeta / "voz_muestras" / (f"comparacion_{motor}.json" if motor in ("qwen", "whisper") else "comparacion.json")
         if not f.exists():
             return {"estado": "sin resultado"}
         d = _json.loads(f.read_text("utf-8"))
         for x in d.get("frases", []):
             for k in ("whisper", "cohere_nano", "qwen", "qwen_contexto"):
-                if k in x:
+                if isinstance(x.get(k), str):
                     x[k] = re.sub(r"\d", "#", x.get(k) or "")
         return d
 
