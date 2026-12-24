@@ -18,3 +18,18 @@ def test_guarda_las_ultimas_frases(tmp_path):
     w2 = Whisper({"guardar_muestras": False}, carpeta=tmp_path / "otro")
     w2._guardar_muestra(b"\x00\x01" * TASA, "x")
     assert not (tmp_path / "otro" / "voz_muestras").exists()
+
+
+def test_vocabulario_va_en_el_prompt_y_no_como_hotwords(tmp_path, monkeypatch):
+    # prompt + hotwords juntos cortaban la frase a la mitad: todo debe ir en una sola pista
+    w = Whisper({}, nombres=lambda: ["Ana Gil"], vocabulario=lambda: ["Pedro Ruiz"], carpeta=tmp_path)
+    p = w._prompt()
+    assert "Pedro Ruiz" in p and "Ana Gil" in p and "USCIS" in p and len(p) < 700
+    vistos = {}
+    monkeypatch.setattr(w, "_transcribir", lambda a, pr, i, c: vistos.update(c=c) or "hola")
+    monkeypatch.setattr(w, "precargar", lambda: __import__("asyncio").sleep(0))
+    import asyncio
+    import numpy as np
+    pcm = (np.sin(np.arange(TASA) / 5) * 8000).astype(np.int16).tobytes()
+    asyncio.run(w.transcribir(pcm))
+    assert vistos["c"] == ""

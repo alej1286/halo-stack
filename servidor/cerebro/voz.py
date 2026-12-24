@@ -98,14 +98,12 @@ class Whisper:
 
     def _prompt(self) -> str:
         # en Miami se mezclan nombres y frases en ingles: el ejemplo le ensena a Whisper a escribirlos en ingles
-        # (antes los nombres en ingles salian como palabras inventadas)
+        # (antes los nombres en ingles salian como palabras inventadas). Tus nombres y las palabras de tramites
+        # van aqui mismo: pasarlas ademas como hotwords cortaba la transcripcion a media frase (probado 24/12).
         base = ("Conversación en español latino con Halo, el asistente, en Miami. A veces digo nombres o frases "
                 "en inglés, por ejemplo: busca Home Depot en Bird Road, o Walgreens Pharmacy.")
-        try:
-            nombres = [n for n in (self.nombres() if self.nombres else []) if n and n != "Tú"][:30]
-        except Exception:
-            nombres = []
-        return base + (" Nombres: " + ", ".join(nombres) + "." if nombres else "")
+        lista = self._palabras_clave()
+        return base + (" Palabras: " + lista + "." if lista else "")
 
     # palabras de tramites y apps que se dicen en voz alta y Whisper escribia mal (siglas, formularios)
     TERMINOS = ["USCIS", "I-589", "I-131", "I-765", "I-485", "I-130", "EOIR", "ICE", "parole", "asilo",
@@ -113,19 +111,24 @@ class Whisper:
                 "Google Drive", "WhatsApp", "Zelle", "Halo"]
 
     def _palabras_clave(self) -> str:
-        """hotwords de Whisper: tus nombres (familia primero), lugares y tramites. Corto: Whisper solo mira ~200
-        tokens de pista."""
+        """Tus nombres (familia primero), lugares y tramites para la pista de Whisper. Corto: Whisper solo mira
+        ~220 tokens de pista y el resto se lo come la respuesta."""
         try:
             propias = list(self.vocabulario() if self.vocabulario else [])
         except Exception:
             propias = []
-        vistas, out = set(), []
-        for w in propias + self.TERMINOS:
-            k = w.lower()
-            if w and k not in vistas:
+        try:
+            nombres = [n for n in (self.nombres() if self.nombres else []) if n and n != "Tú"]
+        except Exception:
+            nombres = []
+        vistas, out, largo = set(), [], 0
+        for w in propias + nombres[:30] + self.TERMINOS:
+            k = (w or "").lower()
+            if w and k not in vistas and largo + len(w) + 2 <= 420:
                 vistas.add(k)
                 out.append(w)
-        return ", ".join(out)[:600]
+                largo += len(w) + 2
+        return ", ".join(out)
 
     @staticmethod
     def _espanol_o_ingles(m, audio) -> str:
@@ -146,7 +149,7 @@ class Whisper:
         if float(np.sqrt(np.mean(audio ** 2))) < 0.002:  # silencio total
             return ""
         prompt = self._prompt()
-        claves = self._palabras_clave()
+        claves = ""  # todo va en el prompt (ver _prompt)
         async with self._lock:
             await self.precargar()
             texto = await asyncio.to_thread(self._transcribir, audio, prompt, idioma, claves)
