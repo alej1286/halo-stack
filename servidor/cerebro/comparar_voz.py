@@ -37,13 +37,17 @@ def main(carpeta: str) -> None:
                 import librosa
                 audio = librosa.resample(np.asarray(audio), orig_sr=tasa, target_sr=16000)
             t1 = time.perf_counter()
-            try:
-                entrada = proc(audio, sampling_rate=16000, return_tensors="pt", language="es")
-            except TypeError:
-                entrada = proc(audio, sampling_rate=16000, return_tensors="pt")
+            # la version 2 necesita el pedido con idioma y modo (lo arma apply_transcription_request)
+            entrada = proc.apply_transcription_request(np.asarray(audio, dtype=np.float32), language="es")
+            trozos = entrada.pop("audio_chunk_index", None)
+            entrada = entrada.to("cpu") if hasattr(entrada, "to") else entrada
             with torch.inference_mode():
                 ids = modelo.generate(**entrada, max_new_tokens=256)
-            texto = proc.batch_decode(ids, skip_special_tokens=True)[0].strip()
+            try:
+                res = proc.decode(ids, skip_special_tokens=True, audio_chunk_index=trozos)
+            except TypeError:
+                res = proc.batch_decode(ids, skip_special_tokens=True)
+            texto = (res[0] if isinstance(res, list) else str(res)).strip()
             whisper = wav.with_suffix(".txt").read_text("utf-8") if wav.with_suffix(".txt").exists() else ""
             rep["frases"].append({"archivo": wav.name, "segundos": round(len(audio) / 16000, 1),
                                   "whisper": whisper, "cohere_nano": texto,
