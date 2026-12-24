@@ -1504,8 +1504,8 @@ class Conocimiento:
         for w in out:
             w = (w or "").strip()
             # sin direcciones, fechas ni descripciones largas: gastan la pista de Whisper y no se dicen asi
-            if w and "‹" not in w and w.lower() not in vistas and not re.search(r"[\d(),/#@]", w) \
-                    and len(w) <= 35 and len(w.split()) <= 4:
+            if w and w[0].isupper() and "‹" not in w and w.lower() not in vistas \
+                    and not re.search(r"[\d(),/#@]", w) and len(w) <= 35 and len(w.split()) <= 4:
                 vistas.add(w.lower())
                 limpio.append(w)
         return limpio[:60]
