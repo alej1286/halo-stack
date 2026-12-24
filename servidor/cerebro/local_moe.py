@@ -704,8 +704,11 @@ async def vigilar(asist):
         try:
             # mientras hablas con Halo (o hace menos de 10 min) no se prende: cargarlo se come la RAM y la PC
             # solo cuenta HABLAR (llamada o voz), no escribir en el chat: la voz y Whisper son los que necesitan RAM
-            hablando = time.monotonic() - float(getattr(asist, "_ultima", 0) or 0) < 600 and \
-                getattr(asist, "_ultimo_origen", "") in ("llamada", "voz", "halo")
+            from .preparar_llamada import ESTADO as _PREP, en_llamada
+            hablando = en_llamada(asist)
+            if _PREP.get("fase") == "volviendo":  # al colgar lo carga preparar_llamada: aqui no se toca
+                await asyncio.sleep(10)
+                continue
             if definitivo(asist.cfg):
                 libre = ram()["libre_gb"]
                 if respaldo_desde is None:
@@ -731,6 +734,8 @@ async def vigilar(asist):
                             respaldo_desde, altas = time.monotonic(), 0
                     else:
                         bajas = 0
+                elif corriendo():  # alguien ya lo volvio a cargar (al colgar una llamada): deja de esperar
+                    respaldo_desde, bajas, encendido_desde, por_llamada = None, 0, time.monotonic(), False
                 else:
                     altas = altas + 1 if libre >= RAM_PARA_VOLVER_GB else 0
                     espera = 0 if por_llamada else _espera_volver(apagones)

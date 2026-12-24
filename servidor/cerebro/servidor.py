@@ -2115,6 +2115,24 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         enlaces.pop(codigo, None)
         return await memoria_importar(request, modo)
 
+    @app.post("/llamada/preparar")
+    async def llamada_preparar():
+        """Antes de la llamada: aparta el modelo grande de la tarjeta, prepara tu voz y el oido. La app muestra
+        el avance (GET /llamada/preparacion) y la llamada empieza cuando todo esta listo."""
+        from . import preparar_llamada
+        return preparar_llamada.preparar(estado)
+
+    @app.post("/llamada/soltar")
+    async def llamada_soltar():
+        """Al colgar: suelta la voz y vuelve a cargar el modelo grande (la app muestra el avance)."""
+        from . import preparar_llamada
+        return preparar_llamada.soltar(estado)
+
+    @app.get("/llamada/preparacion")
+    async def llamada_preparacion():
+        from . import preparar_llamada
+        return preparar_llamada.estado()
+
     @app.post("/llamada/fin")
     async def llamada_fin(datos: dict = Body(...)):
         """El telefono colgo: se resume la llamada y se guardan los hechos que contaste."""
