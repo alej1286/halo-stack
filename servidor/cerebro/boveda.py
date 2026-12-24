@@ -772,10 +772,12 @@ class Boveda:
         for x in self.lista():
             if x["categoria"] != "nota":
                 continue
-            crudo = self.valor(x["id"]) or ""
-            for a, b, *_ in sorted(detectar(crudo), reverse=True):  # frases y claves enteras, aunque no esten guardadas
-                crudo = crudo[:a] + "▒" + crudo[b:]
-            t = self.tapar(crudo)
+            t = self.tapar(self.valor(x["id"]) or "")  # lo guardado: su marcador (y abajo, que es)
+            for a, b, *_ in sorted(detectar(t), reverse=True):  # lo demas que parece secreto, tapado
+                if not re.fullmatch(r"‹B\d+›", t[a:b]):
+                    t = t[:a] + "▒" + t[b:]
+            titulos = {f"‹B{y['id']}›": y["titulo"] for y in self.lista()}
+            t = re.sub(r"‹B\d+›", lambda m: f"{m.group(0)}{{{titulos.get(m.group(0), '?')}}}", t)
             lineas = []
             for linea in t.splitlines():
                 palabras = []
@@ -783,8 +785,8 @@ class Boveda:
                     lineas.append("▒")  # palabras sueltas en minuscula: puede ser parte de una frase de recuperacion
                     continue
                 for w in linea.split():
-                    if re.fullmatch(r"‹B\d+›[.,:;)]*", w):
-                        palabras.append(w)
+                    if "‹B" in w:
+                        palabras.append(re.sub(r"(‹B\d+›)|\d", lambda m: m.group(1) or "#", w))
                     elif re.search(r"\d", w):
                         palabras.append(re.sub(r"\d", "#", re.sub(r"[A-Za-z]", "x", w)) if re.search(r"[A-Za-z]", w)
                                         else re.sub(r"\d", "#", w))
