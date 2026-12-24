@@ -140,7 +140,17 @@ async def reprocesar(estado) -> dict:
                 t = f"Nota de Keep: {titulo_seguro(b.tapar(v), es_sensible(v))}"
                 if t != x["titulo"]:
                     b.renombrar(x["id"], t)
-    return await importar(estado)
+    rep = await importar(estado)
+    # copias viejas de notas de Keep que no se podian abrir (cifradas con otro titulo): la nota sigue en Keep y ya
+    # se volvio a guardar bien; la copia rota sobra
+    rotas = [i for i in b.danados() if any(x["id"] == i and x["categoria"] == "nota"
+                                            and str(x["titulo"]).startswith("Nota de Keep") for x in b.lista())]
+    for i in rotas:
+        b.borrar(i)
+    rep["copias_rotas_quitadas"] = len(rotas)
+    if rotas:
+        log.info("[keep] %d copias de notas que no se podian abrir quitadas (ya estan guardadas de nuevo)", len(rotas))
+    return rep
 
 
 def preparar(mem):

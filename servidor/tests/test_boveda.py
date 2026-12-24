@@ -605,3 +605,17 @@ def test_registros_sin_secretos():
     r = logging.LogRecord("cerebro", 20, "", 0, "[habla] tu Seguro Social es 123-45-6789 y el A-Number A123456789", None, None)
     t = _FormatoSinSecretos("%(message)s").format(r)
     assert "6789" not in t and "A123456789" not in t and "‹dato›" in t
+
+
+def test_boveda_titulo_largo_se_puede_abrir_y_la_copia_rota_se_reemplaza(entorno):
+    _, est, _, _ = entorno
+    b = est.boveda
+    largo = "Nota de Keep: " + "palabra " * 30
+    i = b.guardar("contenido de la nota 1", largo, "nota", "keep")
+    assert b.valor(i) == "contenido de la nota 1" and not b.danados()
+    with b.mem._lock:  # una copia vieja rota (cifrada con otro titulo)
+        b.mem.db.execute("UPDATE boveda SET titulo='otro titulo' WHERE id=?", (i,))
+    assert b.danados() == [i] and not b.tiene("contenido de la nota 1")
+    j = b.guardar("contenido de la nota 1", "Nota de Keep: nueva", "nota", "keep")
+    assert b.valor(j) == "contenido de la nota 1" and not b.danados()
+    assert bv.detectar("Social de Pedro: 123 45 6789")

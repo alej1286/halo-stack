@@ -1711,7 +1711,8 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         _solo_esta_pc(request)
         if estado.boveda is None:
             raise HTTPException(400, "sin boveda")
-        return {"datos": await asyncio.to_thread(estado.boveda.revision)}
+        return {"datos": await asyncio.to_thread(estado.boveda.revision),
+                "no_se_pueden_abrir": await asyncio.to_thread(estado.boveda.danados)}
 
     @app.post("/interno/boveda/ordenar")
     async def interno_boveda_ordenar(request: Request):

@@ -54,8 +54,9 @@ _DETECTORES = [
                              r"identificaci[oó]n de conductor|n[uú]mero de cuenta uscis|uscis online account)\b"
                              r"[^\n\d‹]{0,30}?\b((?=[A-Z0-9]*\d)[A-Z]{0,2}\d{6,12})\b")),
     # Seguro Social con su etiqueta, escrito como sea (591123456, 591 12 3456, 591.12.3456)
-    ("identidad", re.compile(r"(?i)\b(ssn|ss ?#|social security(?: number| no\.?| #)?|seguro social|soc\.? ?sec\.?)"
-                             r"(?!\w)[^\n\d‹]{0,20}?(\d{3}[-.\s]?\d{2}[-.\s]?\d{4})(?!\d)")),
+    ("identidad", re.compile(r"(?i)\b(ssn|ss ?#|social security(?: number| no\.?| #)?|seguro social|soc\.? ?sec\.?|"
+                             r"s\.s\.?|ss|social|seguro|security)"
+                             r"(?!\w)[^\n\d‹]{0,30}?(\d{3}[-.\s]?\d{2}[-.\s]?\d{4})(?![\d-])")),
     # SSN sin etiqueta (3-2-4 con guiones; un telefono es 3-3-4 y con puntos son secciones de leyes: 8 CFR 1003.38)
     ("identidad", re.compile(r"(?<![\d.§-])(\d{3}-\d{2}-\d{4})(?![\d-]|\.\d)")),
     # A-Number por su forma, sin etiqueta: la letra A y 8 o 9 digitos (A123456789, A-123-456-789, A 123 456 789)
@@ -401,27 +402,48 @@ class Boveda:
         huella = self._huella(valor)
         with self.mem._lock:
             f = self.mem.db.execute("SELECT id FROM boveda WHERE huella=?", (huella,)).fetchone()
-            if f:
+            if f and self.valor(f[0]) is not None:
                 return f[0]
+            if f:  # la copia vieja no se puede abrir (cifrada con otro titulo): se reemplaza por esta
+                self.mem.db.execute("DELETE FROM boveda WHERE id=?", (f[0],))
+                log.info("[boveda] dato %d que no se podia abrir reemplazado por una copia nueva", f[0])
+            # el titulo que se guarda es el mismo con el que se cifra (antes se cifraba con el titulo entero y se
+            # guardaba recortado a 120: las notas con titulo largo quedaban imposibles de abrir)
+            t = titulo.strip()[:120] or categoria
             nonce = os.urandom(12)
-            cif = self._abierta().encrypt(nonce, valor.encode("utf-8"), titulo.encode("utf-8"))
+            cif = self._abierta().encrypt(nonce, valor.encode("utf-8"), t.encode("utf-8"))
             rid = self.mem.db.execute(
                 "INSERT INTO boveda (titulo, categoria, nonce, cifrado, huella, origen, creado) VALUES (?,?,?,?,?,?,?)",
-                (titulo.strip()[:120] or categoria, categoria, nonce, cif, huella, origen, time.time())).lastrowid
+                (t, categoria, nonce, cif, huella, origen, time.time())).lastrowid
         self._cache = None
         return rid
 
     def tiene(self, valor: str) -> bool:
+        """Si ya esta guardado y se puede abrir (una copia rota no cuenta: se vuelve a guardar)."""
         with self.mem._lock:
-            return self.mem.db.execute("SELECT 1 FROM boveda WHERE huella=?", (self._huella(valor),)).fetchone() \
-                is not None
+            f = self.mem.db.execute("SELECT id FROM boveda WHERE huella=?", (self._huella(valor),)).fetchone()
+        return f is not None and self.valor(f[0]) is not None
 
     def valor(self, id_: int) -> str | None:
         with self.mem._lock:
             f = self.mem.db.execute("SELECT titulo, nonce, cifrado FROM boveda WHERE id=?", (id_,)).fetchone()
         if not f:
             return None
-        return self._abierta().decrypt(f["nonce"], f["cifrado"], f["titulo"].encode("utf-8")).decode("utf-8")
+        from cryptography.exceptions import InvalidTag
+        try:
+            return self._abierta().decrypt(f["nonce"], f["cifrado"], f["titulo"].encode("utf-8")).decode("utf-8")
+        except InvalidTag:
+            # guardado con el titulo entero y la base con el titulo recortado: se prueba con espacios de mas
+            for t in (f["titulo"] + " ", f["titulo"] + "\n", " " + f["titulo"]):
+                with contextlib.suppress(InvalidTag):
+                    return self._abierta().decrypt(f["nonce"], f["cifrado"], t.encode("utf-8")).decode("utf-8")
+            return None
+
+    def danados(self) -> list[int]:
+        """Datos que no se pueden abrir (se cifraron con un titulo distinto al guardado)."""
+        with self.mem._lock:
+            ids = [f[0] for f in self.mem.db.execute("SELECT id FROM boveda")]
+        return [i for i in ids if self.valor(i) is None]
 
     def lista(self) -> list[dict]:
         """Titulos y categorias (sin valores): lo que puede ver un modelo o la app sin abrir nada."""
