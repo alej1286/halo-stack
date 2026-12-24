@@ -663,3 +663,16 @@ def test_keep_es_recorte():
     from cerebro.importar_keep import es_recorte
     assert es_recorte("M\nPedro Ruiz\nSSN …", "M\n\nPedro Ruiz\n\nSSN 123\n\nLuis\n\n345678901")
     assert not es_recorte("Otra nota", "M\nPedro")
+
+
+def test_dato_dicho_en_el_chat_queda_con_nombre_y_dueno(entorno):
+    import time as _t
+    _, est, _, _ = entorno
+    b, m = est.boveda, est.mem
+    p, _ = b.tapar_nuevos("el ssn de mi hijo es 345-67-8901", "dicho en el chat", "chat")
+    m.guardar_intercambio(p, "Listo, lo guardé.", "telefono", "prueba")
+    for _ in range(50):
+        if any(x["titulo"] == "Seguro Social (SSN) (tu hijo)" for x in b.lista()):
+            break
+        _t.sleep(0.1)
+    assert any(x["titulo"] == "Seguro Social (SSN) (tu hijo)" for x in b.lista())

@@ -826,6 +826,10 @@ class Boveda:
         n = 0
         with self.mem._lock:
             textos = [f[0] for f in self.mem.db.execute("SELECT texto FROM recuerdos WHERE texto LIKE '%‹B%'")]
+        with self.mem._lock:  # lo que tu le dijiste en el chat o en una llamada: tus palabras, lo mas fiable
+            textos += [f[0] for f in self.mem.db.execute(
+                "SELECT pregunta FROM conversaciones WHERE pregunta LIKE '%‹B%' AND origen != 'aviso' "
+                "ORDER BY id DESC LIMIT 400")]
         textos += self._textos_notas()  # tus notas (Keep): lo que escribiste tu cuenta como tu memoria
         n_mem = len(textos)
         textos += self._textos_biblioteca()
