@@ -326,11 +326,65 @@ class Navegador:
                     vistas.setdefault(t, None)
                 if len(vistas) == antes or len(vistas) >= maximo:
                     break
+            # la cuadricula de Keep muestra cada nota RECORTADA (lo de abajo no se ve: ahi estaba el Seguro Social de
+            # tu hijo). Se abre cada nota y se lee entera; si no se puede abrir, queda lo que se veia.
+            completas = await self._keep_completas(pag, js, list(vistas)[:maximo])
             notas = []
             for t in list(vistas)[:maximo]:
+                t = completas.get(t) or t
                 lineas = [x for x in t.split("\n") if x.strip()]
                 notas.append({"titulo": lineas[0][:80] if lineas else "", "texto": t})
             return notas
+
+    async def _keep_completas(self, pag, js_tarjetas: str, vistas: list[str]) -> dict[str, str]:
+        """{texto recortado: texto entero}. Abre cada tarjeta con un clic en la tarjeta misma (nunca en una casilla
+        de lista, para no marcar nada), lee la nota abierta y la cierra con Escape sin cambiar nada."""
+        marcar = js_tarjetas.replace(
+            ".map(h => (h.innerText || '').trim()).filter(t => t.length > 0);",
+            ".map((h, i) => { h.setAttribute('data-halo-i', String(i)); return [i, (h.innerText || '').trim()]; })"
+            ".filter(x => x[1].length > 0);")
+        leer = r"""() => {
+          const d = document.querySelector('[role="dialog"]');
+          if (!d) return '';
+          const partes = [...d.querySelectorAll('[contenteditable="true"]')].map(e => (e.innerText || '').trim())
+            .filter(t => t.length > 0);
+          return partes.join('\n');
+        }"""
+        abrir = "(i) => { const e = document.querySelector(`[data-halo-i=\"${i}\"]`); if (!e) return false; e.click(); return true; }"
+        faltan = set(vistas)
+        completas: dict[str, str] = {}
+        with contextlib.suppress(Exception):
+            await pag.mouse.wheel(0, -100000)
+            await asyncio.sleep(1.5)
+        for _ in range(40):
+            if not faltan:
+                break
+            try:
+                tarjetas = await pag.evaluate(marcar)
+            except Exception:
+                break
+            for i, corto in tarjetas:
+                if corto not in faltan:
+                    continue
+                faltan.discard(corto)
+                try:
+                    if not await pag.evaluate(abrir, i):
+                        continue
+                    await asyncio.sleep(1.3)
+                    entero = (await pag.evaluate(leer)).strip()
+                    await pag.keyboard.press("Escape")
+                    await asyncio.sleep(0.8)
+                    # se usa si es al menos tan largo como lo que se veia (si no, se abrio otra cosa)
+                    if entero and len(entero) >= len(corto) * 0.8:
+                        completas[corto] = entero
+                except Exception as e:
+                    log.info("[keep] no pude abrir una nota: %s", e)
+                    with contextlib.suppress(Exception):
+                        await pag.keyboard.press("Escape")
+            await pag.mouse.wheel(0, 2500)
+            await asyncio.sleep(1.2)
+        log.info("[keep] %d de %d notas leidas enteras", len(completas), len(vistas))
+        return completas
 
     async def google_conectado(self) -> bool:
         """Hay sesion de Google en el navegador de Halo (galletas de sesion de google.com)."""
