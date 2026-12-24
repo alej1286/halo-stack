@@ -703,13 +703,16 @@ async def vigilar(asist):
     while True:
         try:
             # mientras hablas con Halo (o hace menos de 10 min) no se prende: cargarlo se come la RAM y la PC
-            hablando = time.monotonic() - float(getattr(asist, "_ultima", 0) or 0) < 600
+            # solo cuenta HABLAR (llamada o voz), no escribir en el chat: la voz y Whisper son los que necesitan RAM
+            hablando = time.monotonic() - float(getattr(asist, "_ultima", 0) or 0) < 600 and \
+                getattr(asist, "_ultimo_origen", "") in ("llamada", "voz", "halo")
             if definitivo(asist.cfg):
                 libre = ram()["libre_gb"]
                 if respaldo_desde is None:
-                    if corriendo() and hablando:
+                    if corriendo() and hablando and libre < 3.0:
                         # le hablas a Halo: la voz y Whisper necesitan esa RAM (cargado se entrecortaba el audio)
-                        log.info("[moe] estas hablando con Halo: apago el modelo grande y contesta el 9B")
+                        log.info("[moe] estas hablando con Halo y quedan %.1f GB: apago el modelo grande y "
+                                 "contesta el 9B", libre)
                         parar()
                         respaldo_desde, altas, por_llamada = time.monotonic(), 0, True
                     elif not corriendo() and not hablando and libre >= RAM_PARA_VOLVER_GB:
