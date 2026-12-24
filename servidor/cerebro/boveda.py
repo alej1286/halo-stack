@@ -623,6 +623,12 @@ class Boveda:
                     "'pareja_de','hijo_de','hija_de','madre_de','padre_de','hermano_de','hermana_de')"):
                 out.append(({w for w in nombre.split() if len(w) >= 3} - tuyos,
                             self._ROLES.get(tipo.split("_")[0], "")))
+        # un apellido que comparten dos familiares (tu hijo lleva el de su mama) no dice de quien es: se quita
+        por_quien: dict[str, set[str]] = {}
+        for p, e in out:
+            for w in p:
+                por_quien.setdefault(_sin_acentos(w.lower()), set()).add(e)
+        out = [({w for w in p if len(por_quien.get(_sin_acentos(w.lower()), ())) < 2}, e) for p, e in out]
         out += [({rol}, et) for rol, et in self._ROLES.items()]
         return [(p, e) for p, e in out if p and e]
 
