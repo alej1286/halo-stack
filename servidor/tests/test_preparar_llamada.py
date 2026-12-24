@@ -1,3 +1,4 @@
+from test_cerebro import entorno  # noqa: F401
 import time
 
 from cerebro import preparar_llamada as pl
@@ -41,3 +42,12 @@ def test_todo_cargado_no_aparta_nada():
     a.cfg = Cfg(voz={})
     assert pl.en_llamada(a)
     pl.LLAMADA["activa"] = False
+
+
+def test_config_voz_muestra_todo_cargado(entorno):
+    cfg, _, c, _ = entorno
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    r = c.get("/config/voz", headers=h).json()
+    assert r["todo_cargado"] is False
+    r = c.put("/config/voz", json={"todo_cargado": True}, headers=h).json()
+    assert r["todo_cargado"] is True

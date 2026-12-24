@@ -2154,7 +2154,8 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         return {"disponible": estado.habla.disponible, "voz": estado.habla.voz_elegida, "suena": estado.habla.voz,
                 "velocidad": float(v.get("velocidad", 1.05)), "voces": VOCES,
                 "dispositivo": estado.habla.dispositivo, "tiempos": estado.habla.tiempos,
-                "whisper": estado.whisper.descripcion if estado.whisper else None}
+                "whisper": getattr(estado.whisper, "descripcion", None),
+                "todo_cargado": bool(v.get("todo_cargado", False))}
 
     @app.get("/voz/gemini/voces")
     async def voz_gemini_voces(buscar: str = "", idioma: str = "es", limite: int = 200):
