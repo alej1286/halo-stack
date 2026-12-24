@@ -835,6 +835,9 @@ class Boveda:
         textos += self._textos_biblioteca()
         familia = self._familia()
         yo = self._tus_palabras(familia)
+        todos_tuyos: set[str] = set()
+        with contextlib.suppress(Exception):
+            todos_tuyos = {_sin_acentos(w) for w in self.mem.grafo.identidades()["usuario"]["tokens"] if len(w) >= 3}
         finales = self._finales_ssn()
         # los A-Number que se saben con seguridad (los que tu memoria nombra asi): esos nunca son un SSN
         anumeros = set()
@@ -879,7 +882,7 @@ class Boveda:
                     self.renombrar(x["id"], "Dato protegido (de tus documentos)")  # un nombre que estaba mal
                     n += 1
                 continue
-            quien = self._duenio(marca, textos, familia, yo, n_mem)
+            quien = self._duenio(marca, textos, familia, yo, n_mem, todos_tuyos)
             titulo = f"{nombre} ({quien})"
             if titulo != x["titulo"] and self.renombrar(x["id"], titulo):
                 n += 1
@@ -906,7 +909,7 @@ class Boveda:
 
     @staticmethod
     def _duenio(marca: str, textos: list[str], familia: list[tuple[set[str], str]], yo: set[str] | None = None,
-                n_mem: int | None = None) -> str:
+                n_mem: int | None = None, tuyos: set[str] | None = None) -> str:
         """De quien es un dato segun donde aparece. En cada aparicion manda el nombre mas cercano ANTES del dato
         (sin pasar otro dato protegido: "Pedro ‹B1› Ana ‹B2›" -> B1 de Pedro, B2 de Ana); despues del dato solo cuenta
         si no viene otro dato detras. Lo de tu memoria pesa mas que el texto leido de un documento. Sin ninguna
@@ -914,6 +917,7 @@ class Boveda:
         candidatos = [({_sin_acentos(w) for w in pal}, et) for pal, et in familia]
         candidatos.append(({"mi", "mis", "yo", "usuario"}, "tú"))
         yo = {_sin_acentos(w) for w in (yo or ())}
+        todos = {_sin_acentos(w) for w in (tuyos or ())} | yo
         votos: dict[str, float] = {}
         en_memoria = False
         for k, t in enumerate(textos):
@@ -936,10 +940,12 @@ class Boveda:
                         for h in re.finditer(rf"\b{re.escape(w)}\b", despues):
                             d = 30 + h.start() * 3
                             mejor = min(mejor or (d, et), (d, et))
-                # tu nombre cuenta solo completo (dos de tus nombres juntos): un apellido suelto puede ser de otro
-                tuyos = [(len(antes) - h.end(), w) for w in yo for h in re.finditer(rf"\b{re.escape(w)}\b", antes)]
-                if len({w for _, w in tuyos}) >= 2:
-                    d = min(x for x, _ in tuyos)
+                # tu nombre cuenta solo completo: dos de tus nombres juntos y al menos uno que nadie de tu familia
+                # comparte (nombre y segundo apellido tuyos si; el nombre y apellido que tambien lleva tu hijo, no)
+                vistos = [(len(antes) - h.end(), w) for w in (todos or yo)
+                          for h in re.finditer(rf"\b{re.escape(w)}\b", antes)]
+                if len({w for _, w in vistos}) >= 2 and any(w in yo for _, w in vistos):
+                    d = min(x for x, _ in vistos)
                     mejor = min(mejor or (d, "tú"), (d, "tú"))
                 if mejor:
                     votos[mejor[1]] = votos.get(mejor[1], 0) + (3 if de_memoria else 1) / (1 + mejor[0] / 40)

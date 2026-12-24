@@ -691,3 +691,11 @@ def test_nombre_compartido_con_el_hijo_no_lo_hace_tuyo(entorno, monkeypatch):
     yo = b._tus_palabras(fam)
     assert yo == {"pedro", "soler"}
     assert bv.Boveda._duenio("‹B9›", ["el ssn de mi hijo Luis Ruiz Perez es ‹B9›"], fam, yo) == "tu hijo"
+
+
+def test_tu_nombre_completo_aunque_un_apellido_sea_de_tu_hermana():
+    fam = [({"hijo"}, "tu hijo"), ({"gomez"}, "tu hermana")]
+    t = ["Form X PEDRO A RUIZ SOLER ‹B87› CARLA"]
+    assert bv.Boveda._duenio("‹B87›", t, fam, {"pedro"}, 0, {"pedro", "luis", "ruiz", "soler"}) == "tú"
+    t2 = ["el ssn de mi hijo Luis Ruiz Perez es ‹B9›"]
+    assert bv.Boveda._duenio("‹B9›", t2, fam, {"pedro"}, 0, {"pedro", "luis", "ruiz", "soler"}) == "tu hijo"
