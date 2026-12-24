@@ -657,3 +657,9 @@ def test_keep_ssn_debajo_del_nombre(entorno):
     b.guardar("123-45-6789", "Seguro Social (SSN) (tú)", "identidad", "keep")
     assert importar_keep.ssn_bajo_nombres(est)
     assert any(b.valor(x["id"]) == "345678901" for x in b.lista())
+
+
+def test_keep_es_recorte():
+    from cerebro.importar_keep import es_recorte
+    assert es_recorte("M\nPedro Ruiz\nSSN …", "M\n\nPedro Ruiz\n\nSSN 123\n\nLuis\n\n345678901")
+    assert not es_recorte("Otra nota", "M\nPedro")
