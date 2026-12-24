@@ -20,7 +20,14 @@ MAX_PAGINAS_COMPLETO = 800  # al archivar de fondo se lee el documento entero (u
 MAX_TEXTO_COMPLETO = 4_000_000
 SIGUE = "(... el documento sigue"
 AVISO_OCR = "(Texto leido con OCR de una imagen: puede confundir O/0, I/1/l o acentos; usalo con sentido comun.)"
-EXT_IMAGEN = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic"}
+EXT_IMAGEN = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif"}
+
+try:  # las fotos HEIC/HEIF del Samsung y del iPhone: sin esto Pillow no las abre
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+except Exception:  # noqa: BLE001
+    pass
 EXT_TEXTO = {".txt", ".md", ".csv", ".json", ".xml", ".html", ".htm", ".log", ".tsv"}
 
 # "hazme un pdf...", "en word", "genera un documento .docx"
