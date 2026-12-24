@@ -1,7 +1,7 @@
 """Prueba Qwen3-ASR-1.7B con tus ultimas frases guardadas (voz_muestras) y lo compara con lo que entendio
 Whisper. Corre aparte (con su propia version de transformers) para no tocar lo instalado:
 
-    uv run --with qwen-asr python -m cerebro.comparar_qwen <carpeta>
+    uv run --no-project --with qwen-asr --with torch --index <pytorch cu128> python comparar_qwen.py <carpeta>
 
 Cada frase se prueba dos veces: sin contexto y con tus nombres y palabras de tramites como contexto
 (voz_muestras/contexto.txt, lo escribe el cerebro; no sale de la PC). Usa la tarjeta de video si hay
@@ -39,6 +39,7 @@ def main(carpeta: str) -> None:
         from qwen_asr import Qwen3ASRModel
         contexto = (d / "contexto.txt").read_text("utf-8") if (d / "contexto.txt").exists() else ""
         libre = 0
+        rep["torch"] = f"{torch.__version__} cuda={torch.cuda.is_available()}"
         if torch.cuda.is_available():
             libre = torch.cuda.mem_get_info()[0] / 2**30
         gpu = libre >= 5
