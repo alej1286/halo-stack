@@ -230,7 +230,9 @@ def _limpiar_huerfanos() -> int:
     reinicio quedaban vivos ocupando 1-2 GB cada uno. Solo los de este mismo Python y con el padre muerto."""
     import sys
     import psutil
-    mio = os.path.normcase(os.path.dirname(sys.executable))
+    # en Windows un entorno virtual lanza el Python base: los procesos aparte corren con ese, no con el del entorno
+    mios = {os.path.normcase(os.path.dirname(x)) for x in
+            (sys.executable, getattr(sys, "_base_executable", ""), sys.base_prefix + os.sep + "python.exe") if x}
     n = 0
     for pr in psutil.process_iter(["name", "cmdline", "exe"]):
         with contextlib.suppress(Exception):
@@ -238,7 +240,7 @@ def _limpiar_huerfanos() -> int:
             m = re.search(r"spawn_main\(parent_pid=(\d+)", cmd)
             if not m or "python" not in (pr.info["name"] or "").lower():
                 continue
-            if os.path.normcase(os.path.dirname(pr.info["exe"] or "")) != mio:
+            if os.path.normcase(os.path.dirname(pr.info["exe"] or "")) not in mios:
                 continue  # de otro programa: no se toca
             if not psutil.pid_exists(int(m.group(1))):
                 pr.kill()
