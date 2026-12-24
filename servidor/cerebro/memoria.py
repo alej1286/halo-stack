@@ -139,6 +139,16 @@ def _nombre_seguro(nombre: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9._-]{1,120}", nombre)) and not nombre.startswith(".")
 
 
+def _titular_en_silencio(b):
+    import logging
+    log = logging.getLogger("cerebro")
+    try:
+        if n := b.titular():
+            log.info("[boveda] %d datos nuevos con nombre claro", n)
+    except Exception as e:  # noqa: BLE001
+        log.info("[boveda] no pude ponerles nombre: %s", e)
+
+
 class Memoria:
     def __init__(self, carpeta: Path, emb: Embeddings, lado_foto: int = 1024):
         self.carpeta = Path(carpeta)
@@ -703,9 +713,14 @@ class Memoria:
         if (b := getattr(self, "boveda", None)) is not None:
             pregunta, respuesta = b.tapar(pregunta), b.tapar(respuesta)
         with self._lock:
-            return self.db.execute(
+            rid = self.db.execute(
                 "INSERT INTO conversaciones (ts, origen, proveedor, pregunta, respuesta, foto, ms) VALUES (?,?,?,?,?,?,?)",
                 (time.time(), origen, proveedor, pregunta, respuesta, foto, ms)).lastrowid
+        # le dijiste un dato secreto ("el SSN de mi hijo es ..."): se le pone nombre y dueno YA, no esta noche
+        if b is not None and "‹B" in (pregunta or ""):
+            import threading
+            threading.Thread(target=_titular_en_silencio, args=(b,), daemon=True).start()
+        return rid
 
     def recientes(self, minutos: float, maximo: int = 8) -> list[dict]:
         """Ultimos intercambios para dar contexto. La ventana avanza a saltos (de 4 en 4)
