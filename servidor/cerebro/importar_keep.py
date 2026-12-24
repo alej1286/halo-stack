@@ -199,7 +199,17 @@ async def importar(estado, maximo: int = 300) -> dict:
     except Exception as e:
         ESTADO.update({"estado": "error", "error": str(e)[:200]})
         raise
-    ESTADO.update({"estado": "clasificando", "total": len(notas), "por_tipo": {}})
+    # Keep no siempre carga todas las notas al desplazarse (una vez 61, otra 46): las que ya estaban guardadas
+    # enteras en la boveda tambien se revisan, asi ninguna se pierde por una lectura incompleta
+    vistas = {n["texto"].strip() for n in notas}
+    leidas = len(notas)
+    for x in b.lista():
+        if x["categoria"] == "nota" and str(x["titulo"]).startswith("Nota de Keep"):
+            v = (b.valor(x["id"]) or "").strip()
+            if v and v not in vistas:
+                notas.append({"texto": v})
+                vistas.add(v)
+    ESTADO.update({"estado": "clasificando", "total": len(notas), "leidas_de_keep": leidas, "por_tipo": {}})
     preparar(mem)
     import hashlib
     for nota in notas:
