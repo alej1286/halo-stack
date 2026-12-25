@@ -579,14 +579,20 @@ async def refuerzo(e, maximo_palabras: int = 5, por_palabra: int = 8) -> dict:
     if not conf:
         return {"ok": False, "detalle": "no hay palabras que salgan mal ahora mismo"}
     fr = guion(carpeta)
+    hechas = _grabadas(carpeta)
+    palabras = {c["palabra"] for c in conf}
+    # las de practica de antes para estas mismas palabras que todavia no grabaste se cambian por las nuevas
+    fr = [f for f in fr if not (f.get("origen") == "refuerzo" and f.get("palabra") in palabras and f["id"] not in hechas)]
     existentes = {f["texto"].strip().lower() for f in fr}
     nuevas: list[dict] = []
     for c in conf:
         w = c["palabra"]
-        prompt = (f"Escribe {por_palabra} frases cortas y distintas en español latino (de 5 a 12 palabras), como "
-                  f"las diría una persona hablando con su asistente de voz, que usen la palabra exacta «{w}» con el "
-                  f"mismo sentido que en esta frase: «{c['frase']}». No uses la palabra «{c['oida']}». Sin nombres "
-                  f"de personas ni números largos. Responde solo con un JSON: {{\"frases\": [\"...\"]}}")
+        prompt = (f"Escribe {por_palabra + 4} frases cortas en español latino (de 4 a 12 palabras), como las diría "
+                  f"una persona en su día a día, que usen la palabra exacta «{w}». Que sean MUY distintas entre sí: "
+                  f"temas distintos (trabajo, casa, familia, compras, salud, carro), la palabra al principio, en medio "
+                  f"y al final, preguntas y afirmaciones; nunca dos que empiecen igual. Ejemplo de uso: «{c['frase']}». "
+                  f"No uses la palabra «{c['oida']}». Sin nombres de personas ni números largos. Responde solo con un "
+                  f"JSON: {{\"frases\": [\"...\"]}}")
         texto = ""
         with contextlib.suppress(Exception):
             texto = await e.asistente.completar(prompt, max_tokens=500, formato="json", solo_local=True)
@@ -594,8 +600,15 @@ async def refuerzo(e, maximo_palabras: int = 5, por_palabra: int = 8) -> dict:
         with contextlib.suppress(Exception):
             lista = json.loads(texto[texto.find("{"):texto.rfind("}") + 1]).get("frases", [])
         n = 0
+        conjuntos: list[set] = []
         for t in lista:
+            if n >= por_palabra:
+                break
             t = re.sub(r"\s+", " ", str(t)).strip()
+            c_t = set(re.findall(r"[\wáéíóúñ]+", t.lower()))
+            if any(len(c_t & o) / max(1, len(c_t | o)) >= 0.5 for o in conjuntos):
+                continue  # casi igual a otra: no ensena nada nuevo
+            conjuntos.append(c_t)
             if not re.search(rf"(?i)(?<![\wáéíóúñ]){re.escape(w)}(?![\wáéíóúñ])", t):
                 continue  # tiene que llevar la palabra exacta
             if t.lower() in existentes or not _apta(t, detectar) or len(t.split()) > 14:
