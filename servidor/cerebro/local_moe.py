@@ -261,6 +261,17 @@ def corriendo() -> bool:
     return _proc is not None and _proc.poll() is None
 
 
+def apartar() -> int:
+    """Saca el modelo grande de la tarjeta de video para una llamada o para entrenar tu voz: el nuestro y cualquier
+    llama-server de esta carpeta que haya quedado vivo sin que el cerebro lo tenga anotado (paso el 24/12: el
+    entrenamiento corrio con el modelo grande ocupando la tarjeta y fue 40 veces mas lento). Devuelve cuantos cerro."""
+    n = 1 if corriendo() else 0
+    parar()
+    with contextlib.suppress(Exception):
+        n += matar_sueltos()
+    return n
+
+
 async def arrancar(n_cpu_moe: int, hilos: int = 6) -> bool:
     """llama-server con este reparto. True si quedo listo. Primero sin mapear el archivo en memoria (lo que va a la
     tarjeta de video ya no ocupa tambien RAM: ~1-2 GB menos); si esta version de llama.cpp no conoce la opcion,

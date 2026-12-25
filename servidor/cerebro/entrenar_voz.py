@@ -481,11 +481,14 @@ async def entrenar(e, forzar: bool = False, minimo: int | None = None, ensayo: d
     salida = b / "modelos" / datetime.now().strftime("whisper-%Y%m%d-%H%M")
     res: dict = {"inicio": time.time(), "n_entreno": len(entreno), "n_prueba": len(prueba), "cambiado": False}
     try:
-        if local_moe.corriendo():  # la tarjeta de video (8 GB) es para entrenar
-            local_moe.parar()
-            with contextlib.suppress(Exception):
-                await local_moe._vaciar_ollama()
-            await asyncio.sleep(3)
+        # la tarjeta de video (8 GB) es para entrenar: fuera el modelo grande (aunque el cerebro no lo tenga
+        # anotado) y lo que Ollama tenga cargado
+        n = await asyncio.to_thread(local_moe.apartar)
+        with contextlib.suppress(Exception):
+            await local_moe._vaciar_ollama()
+        log.info("[voz-entreno] empiezo con %d grabaciones; modelo grande apartado (%d proceso(s))",
+                 len(entreno) + len(prueba), n)
+        await asyncio.sleep(3)
         prompt = e.whisper._prompt() if e.whisper else ""
         _escribir(b / "datos.json", {"entreno": entreno, "prueba": prueba, "prompt": prompt, **(ensayo or {})})
         ESTADO["fase"] = "entrenando (unos 15 a 30 minutos)"
