@@ -663,6 +663,24 @@ def datos(carpeta) -> tuple[list[dict], list[dict]]:
     return entreno, prueba
 
 
+def _con_peso(carpeta, entreno: list[dict]) -> list[dict]:
+    """Las frases de practica y las que salen mal se repiten 3 veces en el entrenamiento: una palabra dificil
+    ("llevo") necesita mas peso que las 200 frases que ya entiende bien."""
+    origen = {f["id"]: f.get("origen") for f in guion(carpeta)}
+    malas_ids = set(_revision(carpeta).get("malas", {}))
+    out = []
+    for p in entreno:
+        veces = 3 if (origen.get(p["clave"]) == "refuerzo" or p["clave"] in malas_ids) else 1
+        out += [p] * veces
+    return out
+
+
+def _dificiles(carpeta, entreno: list[dict]) -> list[dict]:
+    """Las grabaciones que hoy salen mal (con su texto correcto): con ellas se ve si el nuevo las arregla."""
+    malas_ids = set(_revision(carpeta).get("malas", {}))
+    return [p for p in entreno if p["clave"] in malas_ids]
+
+
 def _leer_wav(ruta: str):
     import numpy as np
     with wave.open(ruta) as w:
@@ -722,7 +740,8 @@ async def entrenar(e, forzar: bool = False, minimo: int | None = None, ensayo: d
         prompt = e.whisper._prompt() if e.whisper else ""
         with contextlib.suppress(OSError):
             (b / "progreso.json").unlink()
-        _escribir(b / "datos.json", {"entreno": entreno, "prueba": prueba, "prompt": prompt,
+        dificiles = _dificiles(carpeta, entreno)
+        _escribir(b / "datos.json", {"entreno": _con_peso(carpeta, entreno), "prueba": prueba, "prompt": prompt,
                                      "progreso": str(b / "progreso.json"), **(ensayo or {})})
         ESTADO["fase"] = "entrenando (unos 15 a 30 minutos)"
         rc = await _correr_entreno(b, salida)
@@ -732,12 +751,12 @@ async def entrenar(e, forzar: bool = False, minimo: int | None = None, ensayo: d
             raise RuntimeError(r.get("error") or f"el entrenamiento terminó con código {rc}")
         ESTADO["fase"] = "comparando con el actual"
         ESTADO["desde_fase"] = time.time()
-        res.update(await asyncio.to_thread(_comparar, e, salida, prueba, prompt))
+        res.update(await asyncio.to_thread(_comparar, e, salida, prueba, prompt, dificiles))
         if ensayo:
             res["ensayo"] = True
             with contextlib.suppress(OSError):
                 shutil.rmtree(salida)
-        elif res["wer_nuevo"] <= res["wer_actual"] - MEJORA_MINIMA:
+        elif _gana(res):
             await _cambiar(e, str(salida))
             res["cambiado"] = True
             _limpiar_modelos(b, conservar=salida)
@@ -782,9 +801,13 @@ def _resumen(res: dict) -> str:
         return f"No pude terminar de entrenar tu voz: {res['error'][:160]}"
     a, n = res.get("wer_actual"), res.get("wer_nuevo")
     if res.get("cambiado"):
+        arr = ""
+        if res.get("dificiles"):
+            arr = (f" De las {res['dificiles']} que salían mal, ahora fallan {res.get('dificiles_nuevo')} "
+                   f"(antes {res.get('dificiles_actual')}).")
         return (f"Entrené a Whisper con {res['n_entreno']} grabaciones tuyas. En {res['n_prueba']} frases que no vio, "
-                f"el error bajó de {a}% a {n}%: ya está en uso. Si notas algo raro, en Entrenar mi voz puedes volver "
-                "al original.")
+                f"el error quedó en {n}% (antes {a}%).{arr} Ya está en uso. Si notas algo raro, en Entrenar mi "
+                "voz puedes volver al original.")
     return (f"Entrené a Whisper con {res['n_entreno']} grabaciones tuyas, pero no mejoró lo suficiente "
             f"({a}% → {n}%), así que sigue el de antes. Con más grabaciones lo vuelvo a intentar.")
 
@@ -812,19 +835,35 @@ async def _correr_entreno(b: Path, salida: Path) -> int:
         log_f.close()
 
 
-def _comparar(e, salida: Path, prueba: list[dict], prompt: str) -> dict:
+def _gana(res: dict) -> bool:
+    """El nuevo se usa si en las frases que no vio no es peor (medio punto de margen) y ademas o mejora en ellas o
+    arregla frases que hoy salen mal. Antes solo contaba lo primero: con el actual ya en 0,35% de error era
+    imposible que un arreglo de una palabra ("llevo") llegara a usarse."""
+    a, n = res.get("wer_actual", 0), res.get("wer_nuevo", 100)
+    if n > a + MEJORA_MINIMA:
+        return False
+    mejora = n <= a - MEJORA_MINIMA
+    arregla = res.get("dificiles_nuevo", 0) < res.get("dificiles_actual", 0)
+    return mejora or arregla
+
+
+def _comparar(e, salida: Path, prueba: list[dict], prompt: str, dificiles: list[dict] | None = None) -> dict:
     from faster_whisper import WhisperModel
     w = e.whisper
     actual = w._cargar()
     a = evaluar(actual, prueba, prompt)
+    ad = evaluar(actual, dificiles, prompt) if dificiles else {"filas": []}
     nuevo = WhisperModel(str(salida), device="cuda", compute_type="int8_float16")
     try:
         n = evaluar(nuevo, prueba, prompt)
+        nd = evaluar(nuevo, dificiles, prompt) if dificiles else {"filas": []}
     finally:
         del nuevo
     ejemplos = [{"texto": x["texto"], "actual": x["oido"], "nuevo": y["oido"]}
-                for x, y in zip(a["filas"], n["filas"]) if x["oido"] != y["oido"]][:12]
-    return {"wer_actual": a["wer"], "wer_nuevo": n["wer"], "ejemplos": ejemplos}
+                for x, y in zip(ad["filas"] + a["filas"], nd["filas"] + n["filas"]) if x["oido"] != y["oido"]][:12]
+    return {"wer_actual": a["wer"], "wer_nuevo": n["wer"], "ejemplos": ejemplos, "dificiles": len(dificiles or []),
+            "dificiles_actual": sum(1 for x in ad["filas"] if x["wer"] > 0),
+            "dificiles_nuevo": sum(1 for x in nd["filas"] if x["wer"] > 0)}
 
 
 async def _cambiar(e, modelo: str):

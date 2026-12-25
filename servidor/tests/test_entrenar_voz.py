@@ -182,3 +182,15 @@ def test_refuerzo_para_palabra_que_sale_mal(tmp_path):
     g = ev.guion(tmp_path)
     assert g[0]["origen"] == "refuerzo" and ev.palabras_extra(tmp_path) == ["llevo"]
     assert ev.estado(tmp_path)["siguiente"]["origen"] == "refuerzo"
+
+
+def test_criterio_para_cambiar_y_peso(tmp_path):
+    # ya casi perfecto en las de prueba: igual se cambia si arregla frases que salian mal sin empeorar
+    assert ev._gana({"wer_actual": 0.35, "wer_nuevo": 0.6, "dificiles_actual": 7, "dificiles_nuevo": 1})
+    assert not ev._gana({"wer_actual": 0.35, "wer_nuevo": 1.16, "dificiles_actual": 7, "dificiles_nuevo": 0})
+    assert not ev._gana({"wer_actual": 0.35, "wer_nuevo": 0.35, "dificiles_actual": 2, "dificiles_nuevo": 2})
+    assert ev._gana({"wer_actual": 13.6, "wer_nuevo": 3.5})
+    fr = [{"id": "r1", "texto": "Llevo una hora aqui", "origen": "refuerzo"}, {"id": "n1", "texto": "hola que tal", "origen": "t"}]
+    ev.poner_guion(tmp_path, fr)
+    e = [{"clave": "r1", "wav": "x", "texto": "a"}, {"clave": "n1", "wav": "y", "texto": "b"}]
+    assert len(ev._con_peso(tmp_path, e)) == 4
