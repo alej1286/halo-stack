@@ -344,8 +344,10 @@ async def buscar_en_correos(google, mem, carpeta: Path, boveda=None, maximo: int
             if fuentes:
                 out[x["id"]] = fuentes
         except Exception as e:  # noqa: BLE001
-            log.info("[auditoria] no pude buscar en correos: %s", e)
-        await asyncio.sleep(0.05)
+            log.info("[auditoria] no pude buscar en correos: %s", str(e)[:120])
+            if "Quota exceeded" in str(e) or "429" in str(e):
+                await asyncio.sleep(60)  # cupo por minuto de Gmail: esperar y seguir con el siguiente
+        await asyncio.sleep(0.6)  # sin pasarse del cupo por minuto de Gmail
     return out
 
 
@@ -372,8 +374,8 @@ async def rescatar_cuarentena(mem, carpeta: Path, boveda=None, aplicar: bool = F
         if not t or re.match(r"^\w+_de_\w+:|^asistente \(\?\):", t):
             continue
         h = await asyncio.to_thread(lambda: corpus.respaldo(t) or corpus.por_anclas(t))
-        if not h:
-            continue
+        if not h or h[0].startswith("aviso"):
+            continue  # solo vuelve con una fuente original (un aviso es un resumen que escribio Halo)
         fuente = por_ref.get(h[0], h[1])
         if verdad.sin_respaldo(t, fuente):
             continue

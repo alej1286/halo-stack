@@ -549,7 +549,7 @@ class Memoria:
         from . import reglas
         with self._lock:
             filas = [dict(f) for f in self.db.execute(
-                "SELECT id, creado, usado, texto, tipo, origen, revisado FROM recuerdos WHERE confianza=? "
+                "SELECT id, creado, usado, texto, tipo, origen, revisado, ref, cita FROM recuerdos WHERE confianza=? "
                 + ("" if todos else "AND revisado IS NULL ") + "ORDER BY creado DESC LIMIT ?",
                 (reglas.POR_CONFIRMAR, int(limite)))]
             for f in filas:
@@ -633,7 +633,7 @@ class Memoria:
                 "SELECT texto FROM recuerdos WHERE fijo=1 ORDER BY creado LIMIT ?", (maximo,))]
 
     def listar(self, limite: int = 200, desde: int = 0, tipo: str | None = None) -> list[dict]:
-        sql = "SELECT id, creado, usado, texto, tipo, origen, peso, fijo, confianza FROM recuerdos"
+        sql = "SELECT id, creado, usado, texto, tipo, origen, peso, fijo, confianza, ref, cita FROM recuerdos"
         args: list = []
         if tipo:
             sql += " WHERE tipo=?"

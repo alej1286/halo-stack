@@ -127,6 +127,20 @@ async def ejecutar(cfg, mem, asistente) -> dict:
         from . import consolidar
         if asistente is not None:
             rep["consolidados"] = await consolidar.consolidar(asistente)
+    # cada noche: que cada dato diga de donde sale (se guardan fuente y cita; lo que no aparece en ninguna fuente
+    # pasa a "por confirmar" y lo que quedo detenido por error en la cuarentena vuelve con su fuente)
+    with contextlib.suppress(Exception):
+        from . import auditar_memoria as am
+        bov = getattr(asistente, "boveda", None) if asistente is not None else None
+        extra = None
+        google = getattr(getattr(asistente, "herramientas", None), "google", None)
+        if google is not None and getattr(google, "conectada", False):
+            extra = await am.buscar_en_correos(google, mem, cfg.carpeta, bov, maximo=60)
+        a = await asyncio.to_thread(am.auditar, mem, cfg.carpeta, bov, True, extra)
+        c = await am.rescatar_cuarentena(mem, cfg.carpeta, bov, True)
+        rep["auditoria"] = {"respaldados": a["estados"].get("respaldado", 0), "por_confirmar": len(a["inventados"]),
+                            "sin_comprobar": len(a["sin_comprobar"]), "rescatados": c["rescatados"]}
+        am.guardar_reporte(cfg.carpeta, {**a, "cuarentena": c, "noche": True})
     with mem._lock:
         mem.db.execute("PRAGMA incremental_vacuum")
         if mem.fts:

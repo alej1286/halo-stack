@@ -166,6 +166,34 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
   }
 
+  /// La fuente del dato y el pedazo que lo dice (lo guarda la memoria desde el 25/12).
+  void _deDonde(Map it) {
+    final ref = (it['ref'] ?? '').toString();
+    final cita = (it['cita'] ?? '').toString();
+    showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('¿De dónde sale?'),
+        content: SingleChildScrollView(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            Text(ref.isEmpty ? 'Este dato es de antes de que Halo guardara la fuente de cada dato.' : ref,
+                style: const TextStyle(fontWeight: FontWeight.bold)),
+            if (cita.isNotEmpty && cita != it['texto']) ...[
+              const SizedBox(height: 10),
+              Text('«$cita»', style: const TextStyle(fontStyle: FontStyle.italic)),
+            ],
+            if (it['confianza'] == 'por_confirmar') ...[
+              const SizedBox(height: 10),
+              const Text('Por confirmar: no encontré este dato en ninguna fuente que pueda leer. Si es cierto, '
+                  'mantén presionado para confirmarlo; si no, deslízalo para borrarlo.'),
+            ],
+          ]),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cerrar'))],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final st = _stats;
@@ -273,15 +301,27 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
                     title: Text(it['texto'] as String),
                     subtitle: Text([
                       if (diario) 'resumen del dia',
-                      if (it['origen'] == 'usuario') 'lo dijiste tu' else 'aprendido',
+                      if ((it['ref'] ?? '').toString().isNotEmpty)
+                        'De: ${it['ref']}'
+                      else if (it['origen'] == 'usuario')
+                        'lo dijiste tu'
+                      else
+                        'aprendido',
                       if (it['confianza'] == 'por_confirmar') '⚠ por confirmar (toca y mantén para confirmarlo)',
                     ].join(' · ')),
                     onLongPress: it['confianza'] == 'por_confirmar' ? () => _confirmar(it) : null,
-                    trailing: IconButton(
-                      icon: Icon(fijo ? Icons.push_pin : Icons.push_pin_outlined),
-                      tooltip: 'Fijar (siempre a mano y arriba)',
-                      onPressed: () => _fijar(it),
-                    ),
+                    trailing: Wrap(children: [
+                      IconButton(
+                        icon: const Icon(Icons.manage_search, size: 20),
+                        tooltip: '¿De dónde sale este dato?',
+                        onPressed: () => _deDonde(it),
+                      ),
+                      IconButton(
+                        icon: Icon(fijo ? Icons.push_pin : Icons.push_pin_outlined),
+                        tooltip: 'Fijar (siempre a mano y arriba)',
+                        onPressed: () => _fijar(it),
+                      ),
+                    ]),
                     onTap: () => _editar(item: it),
                   ),
                 );
