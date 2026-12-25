@@ -310,7 +310,10 @@ def estado(carpeta, cfg_voz: dict | None = None) -> dict:
     usable = hechas_guion + corregidas
     r = _leer(base(carpeta) / "resultado.json", None)
     actual = str((cfg_voz or {}).get("whisper", "large-v3-turbo"))
-    return {"activo": activo(carpeta), "total": len(fr), "hechas": hechas_guion, "saltadas": len(saltadas - hechas),
+    rv = _revision(carpeta)
+    return {"malas": len(malas(carpeta)), "revisado": rv.get("cuando", 0),
+            "llamadas_dudosas": sum(1 for x in ll if _dudosa(x)),
+            "activo": activo(carpeta), "total": len(fr), "hechas": hechas_guion, "saltadas": len(saltadas - hechas),
             "siguiente": siguiente, "llamadas": len(ll), "llamadas_corregidas": corregidas,
             "listas_para_entrenar": usable, "minimo": MINIMO, "pedido": bool(m.get("pedido")),
             "entrenando": ESTADO["entrenando"], "fase": ESTADO["fase"], "resultado": r,
@@ -354,7 +357,10 @@ def pedir(carpeta, si: bool = True):
 
 
 # ---------------------------------------------------------------- frases de llamadas
-def guardar_de_llamada(carpeta, pcm16: bytes, texto: str):
+DUDOSA = 0.55  # seguridad de Whisper por debajo de esto: la frase pudo salir mal y se te muestra para revisar
+
+
+def guardar_de_llamada(carpeta, pcm16: bytes, texto: str, seguridad: float | None = None):
     """Mientras el entrenamiento esta activo, cada frase TUYA de una llamada o dictado queda guardada (sin el
     limite de 7 dias) con lo que entendio Whisper, para que la corrijas si salio mal."""
     if not activo(carpeta) or len(pcm16) < TASA * 2 * 0.6:
@@ -362,7 +368,8 @@ def guardar_de_llamada(carpeta, pcm16: bytes, texto: str):
     d = base(carpeta) / "llamadas"
     nombre = f"{int(time.time() * 1000)}"
     _wav(d / f"{nombre}.wav", pcm16)
-    _escribir(d / f"{nombre}.json", {"whisper": texto or "", "texto": "", "descartada": False})
+    _escribir(d / f"{nombre}.json", {"whisper": texto or "", "texto": "", "descartada": False,
+                                      "seguridad": seguridad})
     wavs = sorted(d.glob("*.wav"))
     if len(wavs) > MAX_LLAMADAS:  # se van primero las mas viejas que no corregiste
         for f in wavs[: len(wavs) - MAX_LLAMADAS]:
@@ -385,9 +392,20 @@ def _llamadas(carpeta) -> list[dict]:
     return out
 
 
-def lista_llamadas(carpeta, n: int = 60) -> list[dict]:
+def _dudosa(x: dict) -> bool:
+    """Una frase de llamada que pudo salir mal: Whisper no estuvo seguro, no escribio nada o la revisaste ya no."""
+    if x.get("texto") or x.get("descartada") or x.get("bien"):
+        return False
+    s = x.get("seguridad")
+    return not (x.get("whisper") or "").strip() or (s is not None and s < DUDOSA)
+
+
+def lista_llamadas(carpeta, n: int = 60, solo_dudosas: bool = False) -> list[dict]:
     out = []
     for x in reversed(_llamadas(carpeta)):
+        x["dudosa"] = _dudosa(x)
+        if solo_dudosas and not x["dudosa"]:
+            continue
         with contextlib.suppress(ValueError):
             x["cuando"] = datetime.fromtimestamp(int(x["archivo"]) / 1000).strftime("%d/%m %H:%M")
         out.append(x)
@@ -408,7 +426,7 @@ def corregir(carpeta, archivo: str, texto: str = "", descartar: bool = False, bi
         t = (j.get("whisper") or "") if bien else re.sub(r"\s+", " ", str(texto or "")).strip()
         if not t:
             raise ValueError("falta el texto")
-        j.update(texto=t[:400], descartada=False)
+        j.update(texto=t[:400], descartada=False, bien=bool(bien))
     _escribir(f, j)
     return {"archivo": archivo, **j}
 
@@ -417,6 +435,104 @@ def audio(carpeta, tipo: str, nombre: str) -> Path | None:
     nombre = Path(str(nombre)).name
     p = base(carpeta) / ("grab" if tipo == "guion" else "llamadas") / f"{nombre}.wav"
     return p if p.exists() else None
+
+
+# ---------------------------------------------------------------- frases que salen mal
+def _revision(carpeta) -> dict:
+    return _leer(base(carpeta) / "revision.json", {"cuando": 0, "modelo": "", "malas": {}})
+
+
+def malas(carpeta) -> list[dict]:
+    """Tus grabaciones del guion que el Whisper en uso todavia entiende mal (de la ultima revision), sin las que
+    ya arreglaste. Cada una: lo que leiste, lo que entendio y que tan mal (porcentaje de palabras)."""
+    r = _revision(carpeta)
+    textos = {f["id"]: f for f in guion(carpeta)}
+    hechas = _grabadas(carpeta)
+    m = _meta(carpeta)
+    ok = set(m.get("revisadas_ok", []))
+    out = []
+    for i, x in r.get("malas", {}).items():
+        f = textos.get(i)
+        if not f or i not in hechas or i in ok or f["texto"] != x.get("texto"):
+            continue  # ya no esta, la regrabaste o le cambiaste el texto: se ve en la proxima revision
+        out.append({"id": i, "texto": f["texto"], "oido": x.get("oido", ""), "wer": x.get("wer", 0)})
+    return sorted(out, key=lambda x: -x["wer"])
+
+
+def _revisar(e, carpeta) -> dict:
+    """Pasa todas tus grabaciones del guion por el Whisper en uso y anota las que no entiende bien."""
+    from .comparar_whisper import wer
+    w = e.whisper
+    modelo = w._cargar()
+    prompt = w._prompt()
+    textos = {f["id"]: f["texto"] for f in guion(carpeta)}
+    resultado: dict[str, dict] = {}
+    n = 0
+    for i in sorted(_grabadas(carpeta)):
+        if i not in textos:
+            continue
+        segs, _ = modelo.transcribe(_leer_wav(str(base(carpeta) / "grab" / f"{i}.wav")), language="es", beam_size=1,
+                                    temperature=0.0, condition_on_previous_text=False, initial_prompt=prompt or None,
+                                    without_timestamps=True, vad_filter=False)
+        oido = " ".join(sg.text.strip() for sg in segs).strip()
+        n += 1
+        x = wer(textos[i], oido)
+        if x > 0:
+            resultado[i] = {"texto": textos[i], "oido": oido, "wer": x}
+    r = {"cuando": time.time(), "modelo": str(e.cfg["voz"].get("whisper", "")), "revisadas": n, "malas": resultado}
+    _escribir(base(carpeta) / "revision.json", r)
+    m = _meta(carpeta)
+    m["revisadas_ok"] = []  # con un Whisper nuevo se vuelve a mirar todo
+    _poner_meta(carpeta, m)
+    return {"revisadas": n, "malas": len(resultado)}
+
+
+async def revisar(e) -> dict:
+    if ESTADO["entrenando"]:
+        return {"ok": False, "detalle": "está entrenando"}
+    w = e.whisper
+    async with w._lock:
+        await w.precargar()
+        r = await asyncio.to_thread(_revisar, e, e.cfg.carpeta)
+    return {"ok": True, **r}
+
+
+def actualizar_revision(carpeta, id_: str, oido: str):
+    """Al regrabar una frase: si el Whisper en uso ya la entiende, sale de la lista; si no, queda con lo nuevo."""
+    from .comparar_whisper import wer
+    r = _revision(carpeta)
+    f = next((x for x in guion(carpeta) if x["id"] == id_), None)
+    if not f or not r.get("cuando"):
+        return
+    x = wer(f["texto"], oido or "")
+    if x > 0:
+        r.setdefault("malas", {})[id_] = {"texto": f["texto"], "oido": oido, "wer": x}
+    else:
+        r.get("malas", {}).pop(id_, None)
+    _escribir(base(carpeta) / "revision.json", r)
+
+
+def marcar_bien(carpeta, id_: str):
+    """La frase esta bien como la dijiste aunque Whisper la escriba distinto (por ejemplo "10" por "diez")."""
+    m = _meta(carpeta)
+    if id_ not in m.setdefault("revisadas_ok", []):
+        m["revisadas_ok"].append(id_)
+    _poner_meta(carpeta, m)
+
+
+def cambiar_texto(carpeta, id_: str, texto: str) -> dict:
+    """Leiste otra cosa (cambiaste una palabra): el texto de esa grabacion pasa a ser lo que de verdad dijiste."""
+    t = re.sub(r"\s+", " ", str(texto or "")).strip()
+    if not t or len(t) > 300:
+        raise ValueError("falta el texto")
+    fr = guion(carpeta)
+    for f in fr:
+        if f["id"] == id_:
+            f["texto"] = t
+            f["corregida"] = True
+            poner_guion(carpeta, fr)
+            return f
+    raise ValueError("esa frase no está en el guion")
 
 
 # ---------------------------------------------------------------- datos y entrenamiento
@@ -514,6 +630,12 @@ async def entrenar(e, forzar: bool = False, minimo: int | None = None, ensayo: d
             m = _meta(carpeta)
             m.update(pedido=False, entrenadas=len(entreno) + len(prueba))
             _poner_meta(carpeta, m)
+            ESTADO["fase"] = "buscando las frases que todavía salen mal"
+            with contextlib.suppress(Exception):
+                w = e.whisper
+                async with w._lock:
+                    await w.precargar()
+                    res["revision"] = await asyncio.to_thread(_revisar, e, carpeta)
     except Exception as ex:  # noqa: BLE001
         res["error"] = f"{type(ex).__name__}: {ex}"[:500]
         log.warning("[voz-entreno] %s", res["error"])

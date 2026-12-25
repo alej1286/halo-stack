@@ -155,12 +155,13 @@ class Whisper:
         async with self._lock:
             await self.precargar()
             texto = await asyncio.to_thread(self._transcribir, audio, prompt, idioma, claves)
+            seguridad = getattr(self, "_seguridad", None)
         if guardar and idioma == "config":
             with contextlib.suppress(Exception):
                 self._guardar_muestra(pcm16, texto)
             with contextlib.suppress(Exception):
                 from . import entrenar_voz
-                entrenar_voz.guardar_de_llamada(self.carpeta, pcm16, texto)
+                entrenar_voz.guardar_de_llamada(self.carpeta, pcm16, texto, seguridad)
         return texto
 
     def _guardar_muestra(self, pcm16: bytes, texto: str):
@@ -202,7 +203,9 @@ class Whisper:
             condition_on_previous_text=False, initial_prompt=prompt or None, without_timestamps=True,
             hotwords=claves or None)
         partes = []
+        probs = []
         for s in segs:
+            probs.append(s.avg_logprob)
             if s.no_speech_prob > 0.6 and s.avg_logprob < -1.0:
                 continue  # Whisper no esta seguro de que haya voz
             t = s.text.strip()
@@ -211,6 +214,8 @@ class Whisper:
         texto = " ".join(partes).strip()
         if texto and texto.strip(" .,¿?¡!") == "":
             texto = ""
+        # que tan seguro estuvo Whisper (0 a 1): sirve para mostrarte solo las frases que pudieron salir mal
+        self._seguridad = round(float(np.exp(min(probs))), 2) if probs else 0.0
         log.info("[voz] %.0f ms (%.1f s de audio): %s", (time.perf_counter() - t0) * 1000, len(audio) / TASA,
                  texto[:80])
         return texto

@@ -86,3 +86,57 @@ def test_prueba_fija_uno_de_cada_cinco(tmp_path):
     entreno, prueba = ev.datos(tmp_path)
     assert len(entreno) + len(prueba) == 100 and 8 <= len(prueba) <= 35
     assert ev.datos(tmp_path)[1] == prueba  # siempre las mismas
+
+
+def test_solo_las_que_salen_mal(tmp_path):
+    class Seg:
+        def __init__(self, t):
+            self.text = t
+
+    class Modelo:
+        def transcribe(self, audio, **k):
+            # la de "Carla" la entiende mal; las demas bien
+            return iter([Seg(Modelo.siguiente.pop(0))]), None
+
+    class W:
+        def _cargar(self):
+            return Modelo()
+
+        def _prompt(self):
+            return ""
+
+    class E:
+        whisper = W()
+        cfg = {"voz": {"whisper": "x"}}
+
+    fr = [{"id": "a1", "texto": "Llama a Carla mañana", "origen": "t"},
+          {"id": "a2", "texto": "Revisa el correo de hoy", "origen": "t"}]
+    ev.poner_guion(tmp_path, fr)
+    for f in fr:
+        ev._wav(ev.base(tmp_path) / "grab" / f"{f['id']}.wav", _pcm(1.0))
+    Modelo.siguiente = ["Llama a Carlos mañana", "Revisa el correo de hoy"]
+    r = ev._revisar(E(), tmp_path)
+    assert r == {"revisadas": 2, "malas": 1}
+    m = ev.malas(tmp_path)
+    assert len(m) == 1 and m[0]["id"] == "a1" and m[0]["oido"] == "Llama a Carlos mañana"
+    ev.actualizar_revision(tmp_path, "a1", "Llama a Carla mañana")  # la regrabo y ya la entiende
+    assert ev.malas(tmp_path) == []
+    ev.actualizar_revision(tmp_path, "a2", "Revisa el corre de hoy")
+    assert [x["id"] for x in ev.malas(tmp_path)] == ["a2"]
+    ev.marcar_bien(tmp_path, "a2")
+    assert ev.malas(tmp_path) == []
+    ev.cambiar_texto(tmp_path, "a1", "Llama a Carla pasado mañana")
+    assert next(f for f in ev.guion(tmp_path) if f["id"] == "a1")["texto"] == "Llama a Carla pasado mañana"
+
+
+def test_llamadas_dudosas(tmp_path):
+    ev.activar(tmp_path, True)
+    ev.guardar_de_llamada(tmp_path, _pcm(), "hola que tal", 0.9)
+    time.sleep(0.01)
+    ev.guardar_de_llamada(tmp_path, _pcm(), "busca en google kit", 0.3)
+    time.sleep(0.01)
+    ev.guardar_de_llamada(tmp_path, _pcm(), "", 0.8)
+    d = ev.lista_llamadas(tmp_path, solo_dudosas=True)
+    assert [x["whisper"] for x in d] == ["", "busca en google kit"]
+    ev.corregir(tmp_path, d[1]["archivo"], "busca en Google Keep")
+    assert len(ev.lista_llamadas(tmp_path, solo_dudosas=True)) == 1
