@@ -173,6 +173,12 @@ class Memoria:
             self.db.execute("ALTER TABLE recuerdos ADD COLUMN confianza TEXT NOT NULL DEFAULT 'confirmado'")
         if "revisado" not in cols:  # cuando decidiste dejar un dato "por confirmar" (sale de la lista de pendientes)
             self.db.execute("ALTER TABLE recuerdos ADD COLUMN revisado REAL")
+        # de donde salio cada dato: la fuente (tu mensaje, el correo, el documento, la nota de Keep) y el pedazo que
+        # lo dice; asi cualquier dato se puede comprobar
+        if "ref" not in cols:
+            self.db.execute("ALTER TABLE recuerdos ADD COLUMN ref TEXT")
+        if "cita" not in cols:
+            self.db.execute("ALTER TABLE recuerdos ADD COLUMN cita TEXT")
         self.db.execute("CREATE TABLE IF NOT EXISTS cuarentena (id INTEGER PRIMARY KEY, ts REAL NOT NULL, "
                         "texto TEXT NOT NULL, origen TEXT, motivo TEXT)")
         try:
@@ -228,9 +234,11 @@ class Memoria:
 
     # ------------------------------------------------------------ recuerdos
     async def agregar(self, texto: str, origen: str = "auto", tipo: str = "hecho", fijo: bool = False,
-                      fuente: str | None = None) -> int | None:
+                      fuente: str | None = None, ref: str | None = None) -> int | None:
         """fuente: de donde lo saco un modelo (el correo, el documento, la conversacion). Si el dato trae un nombre,
-        una fecha o una cifra que no esta en la fuente, el modelo lo invento: no se guarda (queda en cuarentena)."""
+        una fecha o una cifra que no esta en la fuente, el modelo lo invento: no se guarda (queda en cuarentena).
+        ref: que fuente es ("documento: I-485", "lo dijiste en el chat"); con la fuente se guarda tambien el pedazo
+        que lo dice (cita), para poder comprobar el dato siempre."""
         from . import reglas, verdad
         if (b := getattr(self, "boveda", None)) is not None:  # un valor de la boveda nunca queda en claro
             texto = b.tapar(texto)
@@ -295,10 +303,19 @@ class Memoria:
                         self._indice_agregar(pid, vec8)
                         return pid
                     # parecido pero con un detalle distinto: se guarda aparte para no perderlo
+            cita = None
+            if fuente:
+                from .auditar_memoria import _cita
+                cita = _cita(texto, fuente)[:400]
+            elif origen == "usuario":
+                cita = texto[:400]  # lo dijiste tu: el dato es tu propia frase
+            ref = ref or {"usuario": "lo dijiste tú", "habitos": "deducido de tus preguntas (hábito)",
+                          "keep": "Keep", "archivo": "documento", "fuente": "lo que Halo leyó"}.get(origen, origen)
             cur = self.db.execute(
-                "INSERT INTO recuerdos (creado, usado, texto, tipo, origen, fijo, modelo_vec, vec, confianza) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
-                (ahora, ahora, texto, tipo, origen, int(fijo), self.emb.nombre if vec8 else None, vec8, confianza))
+                "INSERT INTO recuerdos (creado, usado, texto, tipo, origen, fijo, modelo_vec, vec, confianza, ref, "
+                "cita) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (ahora, ahora, texto, tipo, origen, int(fijo), self.emb.nombre if vec8 else None, vec8, confianza,
+                 ref[:120] if ref else None, cita))
             if vec8:
                 self._indice_agregar(cur.lastrowid, vec8)
             return cur.lastrowid

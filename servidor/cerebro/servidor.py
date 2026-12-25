@@ -1329,7 +1329,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     @app.post("/memorias")
     async def memorias_crear(datos: dict = Body(...)):
         id_ = await estado.mem.agregar(str(datos.get("texto", "")), origen="usuario",
-                                       fijo=bool(datos.get("fijo")))
+                                       fijo=bool(datos.get("fijo")), ref="lo escribiste en Memoria")
         estado.asistente.despertar()
         return {"id": id_}
 
@@ -1789,6 +1789,17 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
                 if isinstance(x.get(k), str):
                     x[k] = re.sub(r"\d", "#", x.get(k) or "")
         return d
+
+    @app.post("/interno/memoria/auditar")
+    async def interno_memoria_auditar(request: Request, datos: dict = Body(default={})):
+        """Revisa que cada recuerdo tenga de donde salir. aplicar=true guarda la fuente y la cita de cada uno y pasa
+        a la cuarentena (se puede rescatar) lo que no tiene respaldo. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        from . import auditar_memoria as am
+        rep = await asyncio.to_thread(am.auditar, estado.mem, cfg.carpeta, getattr(estado, "boveda", None),
+                                      bool((datos or {}).get("aplicar")))
+        am.guardar_reporte(cfg.carpeta, rep)
+        return {k: v for k, v in rep.items() if k != "sin_respaldo"} | {"sin_respaldo": len(rep["sin_respaldo"])}
 
     @app.get("/interno/pc/disco")
     async def interno_pc_disco(request: Request):

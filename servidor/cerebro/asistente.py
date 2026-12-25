@@ -1617,7 +1617,8 @@ class Asistente:
         # cada dato tiene que estar escrito en lo que se leyo (o en lo que ya sabe): si no, el modelo lo invento
         respaldo = f"{pregunta}\n{texto}\n" + "\n".join(c["texto"] for c in conocidos)
         for h in [str(x).strip() for x in (d.get("hechos") or []) if str(x).strip()][:12]:
-            if await self.mem.agregar(h, "fuente", "hecho", fuente=respaldo) is not None:
+            if await self.mem.agregar(h, "fuente", "hecho", fuente=respaldo,
+                                      ref=", ".join(sorted({x for x, _ in nuevas}))[:120]) is not None:
                 n += 1
         if n:
             log.info("[memoria] %d datos nuevos o actualizados de %s", n, ", ".join(sorted({x for x, _ in nuevas})))
@@ -1715,7 +1716,8 @@ class Asistente:
             # cada dato dice de quien es: "Su telefono es ..." suelto termina pegado a otro (o al usuario)
             if len(h) >= 12 and not g.nombre_en(nombre, h):
                 h = f"{nombre}: {h[0].lower() + h[1:] if h[:2].istitle() else h}"
-            if len(h) >= 12 and await self.mem.agregar(h, "fuente", "hecho", fuente=respaldo) is not None:
+            if len(h) >= 12 and await self.mem.agregar(h, "fuente", "hecho", fuente=respaldo,
+                                                       ref=f"investigación sobre {nombre}"[:120]) is not None:
                 rep["guardados"] += 1
         log.info("[investigar] %s: es %s, %d datos guardados (%s)", nombre, rep["es"], rep["guardados"],
                  "; ".join(fuentes)[:200])
@@ -2196,7 +2198,8 @@ class Asistente:
             respaldo = f"{cual}\n{trozo}\n" + "\n".join(c["texto"] for c in conocidos)
             for h in [str(h).strip() for h in (d.get("hechos") or []) if str(h).strip()][:20]:
                 guardados.append(h)
-                if await self.mem.agregar(h, "archivo", "hecho", fuente=respaldo) is not None:
+                if await self.mem.agregar(h, "archivo", "hecho", fuente=respaldo,
+                                          ref=f"documento: {cual}"[:120]) is not None:
                     n += 1
             if len(trozos) > 1:
                 log.info("[documentos] %s: %d datos hasta ahora", cual, n)
@@ -2472,7 +2475,8 @@ class Asistente:
         m = RE_RECUERDA.match(p)
         if m:
             texto = pregunta[m.start(1):].strip().rstrip(".")
-            await self.mem.agregar(texto[:1].upper() + texto[1:], origen="usuario")
+            await self.mem.agregar(texto[:1].upper() + texto[1:], origen="usuario", fuente=pregunta,
+                                   ref="lo dijiste en el chat")
             self.despertar()
             return f"Anotado: {texto}."
         m = RE_OLVIDA.match(p)
@@ -2772,13 +2776,15 @@ class Asistente:
         # lo que dijo el asistente no es un dato: los datos salen de lo que dijo el usuario (o ya estaba en su memoria)
         del_usuario = " ".join(t["pregunta"] for t in turnos) + "\n" + "\n".join(r["texto"] for r in conocidos)
         for h in hechos[:12]:
-            if await self.mem.agregar(h, origen="auto", fuente=del_usuario):
+            if await self.mem.agregar(h, origen="auto", fuente=del_usuario,
+                                      ref=f"lo dijiste en la llamada del {fecha:%d/%m/%Y}"):
                 rep["recuerdos_nuevos"] += 1
         if resumenes and (hechos or len(turnos) >= 3):
             resumen = " ".join(resumenes)[:600]
             charla_toda = "\n".join(lineas) + "\n" + del_usuario + f"\n{fecha:%d/%m/%Y %H:%M} {minutos}"
             rid = await self.mem.agregar(f"Llamada del {fecha:%d/%m/%Y %H:%M} ({minutos} min): {resumen}",
-                                         origen="auto", tipo="nota", fuente=charla_toda)
+                                         origen="auto", tipo="nota", fuente=charla_toda,
+                                         ref=f"llamada del {fecha:%d/%m/%Y}")
             if rid:
                 rep["recuerdos_nuevos"] += 1
             rep["resumen"] = resumen
@@ -2837,7 +2843,8 @@ class Asistente:
                 if int(rid) in por_id and self.mem.borrar(int(rid), motivo=motivo):
                     hecho.append(f"borrado: {por_id[int(rid)]}")
         for n in [x for x in (datos.get("nuevos") or []) if isinstance(x, str) and x.strip()][:4]:
-            if await self.mem.agregar(n.strip(), origen="usuario", fuente=respaldo) is not None:
+            if await self.mem.agregar(n.strip(), origen="usuario", fuente=respaldo,
+                                      ref="lo dijiste en el chat") is not None:
                 hecho.append(f"nuevo: {n.strip()}")
         return hecho
 
@@ -3105,7 +3112,7 @@ class Asistente:
                     log.info("[memoria] actualizado %s: %s -> %s", rid, por_id[rid][:60], nuevo[:60])
             respaldo = pregunta + "\n" + "\n".join(por_id.values())
             for hecho in [h for h in hechos or [] if isinstance(h, str) and h.strip()][:5]:
-                await self.mem.agregar(hecho, origen="auto", fuente=respaldo)
+                await self.mem.agregar(hecho, origen="auto", fuente=respaldo, ref="de tu conversación")
             return True
         except asyncio.CancelledError:
             raise
