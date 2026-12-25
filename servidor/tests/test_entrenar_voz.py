@@ -140,3 +140,16 @@ def test_llamadas_dudosas(tmp_path):
     assert [x["whisper"] for x in d] == ["", "busca en google kit"]
     ev.corregir(tmp_path, d[1]["archivo"], "busca en Google Keep")
     assert len(ev.lista_llamadas(tmp_path, solo_dudosas=True)) == 1
+
+
+def test_barra_de_progreso(tmp_path):
+    assert ev.progreso(tmp_path) is None
+    ev.ESTADO.update(entrenando=True, fase="entrenando (unos 15 a 30 minutos)")
+    try:
+        ev._escribir(ev.base(tmp_path) / "progreso.json", {"fraccion": 0.5, "texto": "vuelta 2 de 4", "falta_s": 300})
+        p = ev.progreso(tmp_path)
+        assert 0.4 < p["fraccion"] < 0.5 and p["texto"] == "vuelta 2 de 4" and p["falta_s"] == 450
+        ev.ESTADO.update(fase="comparando con el actual", desde_fase=time.time())
+        assert 0.85 <= ev.progreso(tmp_path)["fraccion"] < 0.93
+    finally:
+        ev.ESTADO.update(entrenando=False, fase="")

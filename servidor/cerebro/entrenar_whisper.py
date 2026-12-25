@@ -48,6 +48,21 @@ def secuencia(tok, texto: str, prompt: str | None) -> tuple[list[int], int]:
     return pre + inicio + cuerpo, len(pre) + len(inicio)
 
 
+_PROGRESO: dict = {"ruta": None}
+
+
+def avance(fraccion: float, texto: str, falta_s: float | None = None):
+    """Escribe por donde va (0 a 1) para la barra de progreso de la app."""
+    if not _PROGRESO["ruta"]:
+        return
+    try:
+        Path(_PROGRESO["ruta"]).write_text(json.dumps(
+            {"fraccion": round(max(0.0, min(1.0, fraccion)), 3), "texto": texto,
+             "falta_s": None if falta_s is None else round(falta_s), "t": time.time()}, ensure_ascii=False), "utf-8")
+    except OSError:
+        pass
+
+
 def main(ruta_datos: str, salida: str) -> int:
     salida_p = Path(salida)
     salida_p.mkdir(parents=True, exist_ok=True)
@@ -58,6 +73,8 @@ def main(ruta_datos: str, salida: str) -> int:
         from transformers import WhisperForConditionalGeneration, WhisperProcessor
 
         d = json.loads(Path(ruta_datos).read_text("utf-8"))
+        _PROGRESO["ruta"] = d.get("progreso")
+        avance(0.01, "cargando Whisper")
         entreno, prompt = d["entreno"], d.get("prompt") or ""
         base = d.get("base") or BASE  # (para pruebas se puede usar uno chico)
         if torch.cuda.is_available():
@@ -81,6 +98,7 @@ def main(ruta_datos: str, salida: str) -> int:
             if q.requires_grad:
                 q.data = q.data.float()
         modelo.print_trainable_parameters()
+        avance(0.03, "preparando tus grabaciones")
         modelo.to(dev)
         if dev == "cuda":
             modelo.gradient_checkpointing_enable()
@@ -97,6 +115,8 @@ def main(ruta_datos: str, salida: str) -> int:
         epocas = int(d.get("epocas") or (4 if len(muestras) < 400 else 3))
         lote, acumular = 2, 4  # 8 frases por paso sin pasarse de la memoria de la tarjeta
         pasos_total = math.ceil(len(muestras) / lote) * epocas // acumular
+        lotes_total = math.ceil(len(muestras) / lote) * epocas
+        hechos = 0
         opt = torch.optim.AdamW([q for q in modelo.parameters() if q.requires_grad], lr=3e-4, weight_decay=0.01)
         calentar = max(5, pasos_total // 10)
         sched = torch.optim.lr_scheduler.LambdaLR(
@@ -130,6 +150,11 @@ def main(ruta_datos: str, salida: str) -> int:
                 escala.scale(perdida).backward()
                 perdidas.append(float(out.loss.detach()))
                 lotes = i // lote + 1
+                hechos += 1
+                if hechos % 3 == 0 or hechos == lotes_total:
+                    paso_s = (time.perf_counter() - t0) / hechos
+                    avance(0.05 + 0.85 * hechos / lotes_total, f"aprendiendo tu voz: vuelta {ep + 1} de {epocas}",
+                           paso_s * (lotes_total - hechos) + 90)
                 if lotes in (1, 5) or lotes % 25 == 0:
                     print(f"[entreno] epoca {ep + 1} lote {lotes}: {time.perf_counter() - t0:.0f} s, "
                           f"memoria {torch.cuda.max_memory_allocated() / 2**30 if dev == 'cuda' else 0:.1f} GB",
@@ -149,6 +174,7 @@ def main(ruta_datos: str, salida: str) -> int:
                    segundos_entreno=round(time.perf_counter() - t0))
 
         # unir la capa al modelo y pasarlo al formato de faster-whisper
+        avance(0.91, "guardando el Whisper entrenado", 80)
         modelo = modelo.merge_and_unload()
         modelo.to("cpu").to(torch.float16)
         unido = salida_p.parent / (salida_p.name + "-unido")
@@ -164,6 +190,7 @@ def main(ruta_datos: str, salida: str) -> int:
         gc.collect()
         torch.cuda.empty_cache()
         import ctranslate2
+        avance(0.95, "convirtiéndolo para usarlo", 40)
         ctranslate2.converters.TransformersConverter(
             str(unido), copy_files=["tokenizer.json", "preprocessor_config.json"], load_as_float16=True,
         ).convert(str(salida_p), quantization="float16", force=True)

@@ -41,8 +41,12 @@ class _EntrenarVozPantallaState extends State<EntrenarVozPantalla> {
   void initState() {
     super.initState();
     unawaited(_leer());
-    _vigia = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (!_grabando && !_subiendo) unawaited(_leer());
+    // cada 3 s mientras entrena (para la barra de progreso); si no, cada 30 s
+    var vueltas = 0;
+    _vigia = Timer.periodic(const Duration(seconds: 3), (_) {
+      vueltas++;
+      final entrenando = _e?['entrenando'] == true;
+      if (!_grabando && !_subiendo && (entrenando || vueltas % 10 == 0)) unawaited(_leer());
     });
   }
 
@@ -335,6 +339,25 @@ class _EntrenarVozPantallaState extends State<EntrenarVozPantalla> {
     );
   }
 
+  /// Barra de progreso del entrenamiento: que esta haciendo, porcentaje y cuanto falta mas o menos.
+  List<Widget> _barra(dynamic p) {
+    final fr = p is Map ? ((p['fraccion'] ?? 0) as num).toDouble() : 0.0;
+    final texto = p is Map ? (p['texto'] ?? '').toString() : 'empezando';
+    final falta = p is Map ? p['falta_s'] as num? : null;
+    String resto = '';
+    if (falta != null) {
+      final min = (falta / 60).ceil();
+      resto = min <= 1 ? ' · falta menos de 1 min' : ' · faltan unos $min min';
+    }
+    return [
+      Text('Entrenando: $texto'),
+      const SizedBox(height: 8),
+      LinearProgressIndicator(value: fr <= 0 ? null : fr, minHeight: 8),
+      const SizedBox(height: 6),
+      Text('${(fr * 100).round()}%$resto', style: Theme.of(context).textTheme.bodySmall),
+    ];
+  }
+
   Widget _entrenamientoCard(Map e) {
     final r = e['resultado'];
     final listas = (e['listas_para_entrenar'] ?? 0) as int;
@@ -355,7 +378,7 @@ class _EntrenarVozPantallaState extends State<EntrenarVozPantalla> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('Entrenamiento', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 6),
-          Text(entrenando ? 'Entrenando ahora: ${e['fase'] ?? ''}' : ultimo),
+          if (entrenando) ..._barra(e['progreso']) else Text(ultimo),
           if (e['usando_entrenado'] == true)
             const Padding(
                 padding: EdgeInsets.only(top: 6), child: Text('Halo está usando tu Whisper entrenado.')),

@@ -35,6 +35,8 @@ NUEVAS_PARA_REPETIR = 100
 MAX_LLAMADAS = 3000
 MEJORA_MINIMA = 0.5   # puntos de error que tiene que bajar para cambiar de Whisper
 ESTADO = {"entrenando": False, "fase": "", "desde": 0.0}
+# la barra de progreso del entrenamiento: el entrenamiento en si va de 3% a 85%; despues comparar y revisar
+_TRAMOS = {"preparando": (0.0, 0.03), "entrenando": (0.03, 0.85), "comparando": (0.85, 0.93), "revisando": (0.93, 1.0)}
 
 TERMINOS_FRASES = [
     "Necesito revisar el estado de mi caso en la página de USCIS.",
@@ -296,6 +298,30 @@ def _grabadas(carpeta) -> set[str]:
     return {f.stem for f in d.glob("*.wav")} if d.exists() else set()
 
 
+def progreso(carpeta) -> dict | None:
+    """Por donde va el entrenamiento: fraccion (0 a 1), que esta haciendo y cuanto falta mas o menos."""
+    if not ESTADO["entrenando"]:
+        return None
+    f = ESTADO["fase"]
+    ahora = time.time()
+    if f.startswith("entrenando"):
+        p = _leer(base(carpeta) / "progreso.json", {})
+        a, z = _TRAMOS["entrenando"]
+        falta = p.get("falta_s")
+        return {"fraccion": round(a + (z - a) * float(p.get("fraccion", 0)), 3),
+                "texto": p.get("texto") or "empezando", "falta_s": None if falta is None else falta + 150}
+    if f.startswith("comparando"):
+        a, z = _TRAMOS["comparando"]
+        x = min(1.0, (ahora - ESTADO.get("desde_fase", ahora)) / 60)
+        return {"fraccion": round(a + (z - a) * x, 3), "texto": "comparando con el Whisper de ahora", "falta_s": 120}
+    if f.startswith("buscando"):
+        a, z = _TRAMOS["revisando"]
+        x = min(1.0, (ahora - ESTADO.get("desde_fase", ahora)) / 100)
+        return {"fraccion": round(a + (z - a) * x, 3), "texto": "buscando las frases que todavía salen mal",
+                "falta_s": max(10, round(100 * (1 - x)))}
+    return {"fraccion": 0.01, "texto": "apartando el modelo grande", "falta_s": None}
+
+
 def estado(carpeta, cfg_voz: dict | None = None) -> dict:
     fr = guion(carpeta)
     hechas = _grabadas(carpeta)
@@ -311,7 +337,7 @@ def estado(carpeta, cfg_voz: dict | None = None) -> dict:
     r = _leer(base(carpeta) / "resultado.json", None)
     actual = str((cfg_voz or {}).get("whisper", "large-v3-turbo"))
     rv = _revision(carpeta)
-    return {"malas": len(malas(carpeta)), "revisado": rv.get("cuando", 0),
+    return {"progreso": progreso(carpeta), "malas": len(malas(carpeta)), "revisado": rv.get("cuando", 0),
             "llamadas_dudosas": sum(1 for x in ll if _dudosa(x)),
             "activo": activo(carpeta), "total": len(fr), "hechas": hechas_guion, "saltadas": len(saltadas - hechas),
             "siguiente": siguiente, "llamadas": len(ll), "llamadas_corregidas": corregidas,
@@ -606,7 +632,10 @@ async def entrenar(e, forzar: bool = False, minimo: int | None = None, ensayo: d
                  len(entreno) + len(prueba), n)
         await asyncio.sleep(3)
         prompt = e.whisper._prompt() if e.whisper else ""
-        _escribir(b / "datos.json", {"entreno": entreno, "prueba": prueba, "prompt": prompt, **(ensayo or {})})
+        with contextlib.suppress(OSError):
+            (b / "progreso.json").unlink()
+        _escribir(b / "datos.json", {"entreno": entreno, "prueba": prueba, "prompt": prompt,
+                                     "progreso": str(b / "progreso.json"), **(ensayo or {})})
         ESTADO["fase"] = "entrenando (unos 15 a 30 minutos)"
         rc = await _correr_entreno(b, salida)
         r = _leer(salida / "resultado_entreno.json", {})
@@ -614,6 +643,7 @@ async def entrenar(e, forzar: bool = False, minimo: int | None = None, ensayo: d
         if rc != 0 or not (salida / "model.bin").exists():
             raise RuntimeError(r.get("error") or f"el entrenamiento terminó con código {rc}")
         ESTADO["fase"] = "comparando con el actual"
+        ESTADO["desde_fase"] = time.time()
         res.update(await asyncio.to_thread(_comparar, e, salida, prueba, prompt))
         if ensayo:
             res["ensayo"] = True
@@ -631,6 +661,7 @@ async def entrenar(e, forzar: bool = False, minimo: int | None = None, ensayo: d
             m.update(pedido=False, entrenadas=len(entreno) + len(prueba))
             _poner_meta(carpeta, m)
             ESTADO["fase"] = "buscando las frases que todavía salen mal"
+            ESTADO["desde_fase"] = time.time()
             with contextlib.suppress(Exception):
                 w = e.whisper
                 async with w._lock:
