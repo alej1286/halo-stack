@@ -19,7 +19,7 @@ def test_auditoria_respaldo_y_cuarentena(entorno, tmp_path):  # noqa: F811
     b = asyncio.run(mem.agregar("El usuario compra leche en Publix.", origen="keep"))
     c = asyncio.run(mem.agregar("La hermana del usuario vive en Orlando con Marta.", origen="fuente"))
     rep = am.auditar(mem, tmp_path, aplicar=False)
-    ids_malos = [x["id"] for x in rep["sin_respaldo"]]
+    ids_malos = [x["id"] for x in rep["inventados"]]
     assert c in ids_malos and a not in ids_malos and b not in ids_malos
     am.auditar(mem, tmp_path, aplicar=True)
     with mem._lock:
