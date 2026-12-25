@@ -143,6 +143,7 @@ class _PorConfirmarPantallaState extends State<PorConfirmarPantalla> {
               'De: ${it['de'] ?? '?'}',
               _fecha(it['creado']),
               if (motivo.isNotEmpty) motivo,
+              if ('${it['ref'] ?? ''}'.isNotEmpty) '${it['ref']}',
               if (dejado) 'ya lo dejaste por confirmar',
             ].where((x) => x.isNotEmpty).join(' · '),
             style: const TextStyle(fontSize: 11, color: Colors.white60),
