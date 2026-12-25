@@ -237,6 +237,11 @@ def _limpiar_huerfanos() -> int:
     for pr in psutil.process_iter(["name", "cmdline", "exe"]):
         with contextlib.suppress(Exception):
             cmd = " ".join(pr.info["cmdline"] or [])
+            if "python" in (pr.info["name"] or "").lower() and re.search(
+                    r"(entrenar_whisper|comparar_qwen|comparar_whisper|comparar_voz)\.py|cerebro\.(comparar_\w+)", cmd):
+                pr.kill()  # entrenamiento o prueba de voz de un cerebro anterior: nadie va a usar su resultado
+                n += 1
+                continue
             m = re.search(r"spawn_main\(parent_pid=(\d+)", cmd)
             if not m or "python" not in (pr.info["name"] or "").lower():
                 continue

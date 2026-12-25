@@ -80,8 +80,7 @@ async def _preparar(e):
     try:
         if todo_cargado(e.cfg):
             _hecho(0, "todo queda cargado (Ajustes)")
-        elif local_moe.corriendo():
-            local_moe.parar()
+        elif local_moe.apartar():
             await local_moe._vaciar_ollama()
             await asyncio.sleep(2)  # que la tarjeta suelte la memoria
             _hecho(0, "apartado")
