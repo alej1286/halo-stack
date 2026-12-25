@@ -32,6 +32,10 @@ VACIAS = set("""el la los las un una unos unas de del al a en y o u que se su su
 esta este esto estos estas ese esa eso para por con sin sobre como mas pero ya le les lo no si al usuario usuaria
 tiene tienen tenia hay entre desde hasta cuando donde quien cual cuales muy tambien otro otra otros otras dijo
 segun fecha numero nombre caso dato datos parte""".split())
+# palabras con mayuscula que el modelo traduce del ingles (Border Patrol -> Patrulla Fronteriza): no son nombres
+TRADUCIDAS = {"patrulla", "tecnologias", "correcciones", "solicitud", "aviso", "recibo", "permiso", "trabajo",
+              "licencia", "pasaporte", "acta", "nacimiento", "matrimonio", "certificado", "formulario", "orden",
+              "liberacion", "ley", "ajuste", "cubano", "cubana", "salud", "refugiados", "seguro", "social"}
 VENTANA = 700
 PASO = 350
 
@@ -51,7 +55,7 @@ def anclas(texto: str) -> list[str]:
     out = re.findall(r"‹B\d+›|[\w.+-]+@[\w-]+\.[\w.]+|https?://\S+|\b\d{1,2}/\d{1,2}/\d{2,4}\b", t)
     out += [x for x in re.findall(r"\d[\d,.]{2,}\d|\d{3,}", t)]
     out += [m for m in verdad.nombres_sin_respaldo(t, "")
-            if not re.match(r"\d", m)]  # contra un contexto vacio: devuelve todos sus nombres y fechas
+            if not re.match(r"\d", m) and verdad.plano(m).lower() not in TRADUCIDAS]
     vistos = []
     for x in out:
         if x not in vistos:
@@ -59,15 +63,25 @@ def anclas(texto: str) -> list[str]:
     return vistos
 
 
-_FORMAS: dict[str, tuple[str, str]] = {}
+_FORMAS: dict[str, tuple[str, str, list[str]]] = {}
 
 
-def _forma(a: str) -> tuple[str, str]:
-    """(digitos si es una cifra de 3+, forma plana en minusculas)."""
+def _forma(a: str) -> tuple[str, str, list[str]]:
+    """(digitos si es una cifra de 3+, forma plana en minusculas, formas de escribir la fecha si es una fecha).
+    Una fecha se busca de todas las formas (31/12/2025, 12/31/2025, December 31, 2025, 31 de diciembre...): los
+    documentos de EE. UU. ponen el mes primero."""
     f = _FORMAS.get(a)
     if f is None:
+        formas: list[str] = []
+        m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{2,4})", a)
+        if m:
+            x, y, an = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            an = an + 2000 if an < 100 else an
+            for d, mes in ((x, y), (y, x)):
+                if 1 <= d <= 31 and 1 <= mes <= 12:
+                    formas += [verdad.plano(z).lower() for z in verdad._formas_de_fecha(d, mes, an)]
         d = re.sub(r"\D", "", a)
-        f = _FORMAS[a] = (d if len(d) >= 3 else "", verdad.plano(a).lower())
+        f = _FORMAS[a] = ("" if formas else (d if len(d) >= 3 else ""), verdad.plano(a).lower(), formas)
     return f
 
 
@@ -82,8 +96,11 @@ class Fuente:
     def podria(self, anc: list[str]) -> bool:
         """Filtro rapido antes de la comprobacion fina: cada ancla esta (como texto o como digitos)."""
         for a in anc:
-            d, p = _forma(a)
-            if d:
+            d, p, fechas = _forma(a)
+            if fechas:
+                if not any(z in self.plano for z in fechas):
+                    return False
+            elif d:
                 if d not in self.digitos:
                     return False
             elif p not in self.plano:
