@@ -538,6 +538,81 @@ def actualizar_revision(carpeta, id_: str, oido: str):
     _escribir(base(carpeta) / "revision.json", r)
 
 
+_COMUNES = {"de", "la", "el", "los", "las", "y", "a", "en", "que", "un", "una", "mi", "mis", "me", "se", "lo", "al",
+            "del", "por", "con", "para", "es", "yo", "tu", "su"}
+
+
+def confusiones(carpeta) -> list[dict]:
+    """Palabras que Whisper sigue cambiando por otra en tus grabaciones ("llevo" -> "llego"), con la frase donde pasa."""
+    import difflib
+    from .comparar_whisper import normal
+    out, vistas = [], set()
+    for m in malas(carpeta):
+        ref_orig = re.findall(r"[\wáéíóúñü'-]+", m["texto"].lower())
+        r, h = normal(m["texto"]), normal(m["oido"])
+        if len(ref_orig) != len(r):
+            ref_orig = r
+        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(a=r, b=h, autojunk=False).get_opcodes():
+            if op != "replace":
+                continue
+            for k in range(i1, i2):
+                w = ref_orig[k]
+                oido = " ".join(h[j1:j2])
+                if len(w) >= 3 and w not in _COMUNES and w not in vistas:
+                    vistas.add(w)
+                    out.append({"palabra": w, "oida": oido, "frase": m["texto"]})
+    return out
+
+
+def palabras_extra(carpeta) -> list[str]:
+    """Palabras que estas practicando: tambien van en la pista de Whisper."""
+    return list(_leer(base(carpeta) / "palabras.json", {}).get("palabras", []))
+
+
+async def refuerzo(e, maximo_palabras: int = 5, por_palabra: int = 8) -> dict:
+    """Para cada palabra que Whisper sigue entendiendo mal, frases nuevas que la usan (escritas por el modelo LOCAL
+    a partir de tu frase, sin datos tuyos), al principio del guion para que las grabes; y la palabra va en la pista
+    de Whisper. Una sola frase repetida no le alcanza para aprender una palabra; varias distintas si."""
+    from .boveda import detectar
+    carpeta = e.cfg.carpeta
+    conf = confusiones(carpeta)[:maximo_palabras]
+    if not conf:
+        return {"ok": False, "detalle": "no hay palabras que salgan mal ahora mismo"}
+    fr = guion(carpeta)
+    existentes = {f["texto"].strip().lower() for f in fr}
+    nuevas: list[dict] = []
+    for c in conf:
+        w = c["palabra"]
+        prompt = (f"Escribe {por_palabra} frases cortas y distintas en español latino (de 5 a 12 palabras), como "
+                  f"las diría una persona hablando con su asistente de voz, que usen la palabra exacta «{w}» con el "
+                  f"mismo sentido que en esta frase: «{c['frase']}». No uses la palabra «{c['oida']}». Sin nombres "
+                  f"de personas ni números largos. Responde solo con un JSON: {{\"frases\": [\"...\"]}}")
+        texto = ""
+        with contextlib.suppress(Exception):
+            texto = await e.asistente.completar(prompt, max_tokens=500, formato="json", solo_local=True)
+        lista: list = []
+        with contextlib.suppress(Exception):
+            lista = json.loads(texto[texto.find("{"):texto.rfind("}") + 1]).get("frases", [])
+        n = 0
+        for t in lista:
+            t = re.sub(r"\s+", " ", str(t)).strip()
+            if not re.search(rf"(?i)(?<![\wáéíóúñ]){re.escape(w)}(?![\wáéíóúñ])", t):
+                continue  # tiene que llevar la palabra exacta
+            if t.lower() in existentes or not _apta(t, detectar) or len(t.split()) > 14:
+                continue
+            existentes.add(t.lower())
+            nuevas.append({"id": _id(t), "texto": t, "origen": "refuerzo", "palabra": w})
+            n += 1
+        c["agregadas"] = n
+    if nuevas:
+        poner_guion(carpeta, nuevas + fr)  # primero las de practica
+        extra = sorted(set(palabras_extra(carpeta)) | {c["palabra"] for c in conf if c.get("agregadas")})
+        _escribir(base(carpeta) / "palabras.json", {"palabras": extra[-30:]})
+    return {"ok": bool(nuevas), "agregadas": len(nuevas),
+            "palabras": [{"palabra": c["palabra"], "oida": c["oida"], "frases": c.get("agregadas", 0)} for c in conf],
+            "detalle": "" if nuevas else "el modelo local no pudo escribir frases ahora"}
+
+
 def marcar_bien(carpeta, id_: str):
     """La frase esta bien como la dijiste aunque Whisper la escriba distinto (por ejemplo "10" por "diez")."""
     m = _meta(carpeta)
