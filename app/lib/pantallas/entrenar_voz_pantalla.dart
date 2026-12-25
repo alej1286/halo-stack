@@ -688,6 +688,36 @@ class _MalasPantallaState extends State<_MalasPantalla> {
     }
   }
 
+  bool _practicando = false;
+
+  /// Una sola frase repetida no le alcanza a Whisper para aprender una palabra: frases nuevas con esa palabra.
+  Future<void> _practicar() async {
+    setState(() => _practicando = true);
+    try {
+      final r = await _c.post('/voz/entreno/refuerzo', {}, espera: const Duration(minutes: 3));
+      if (r is Map && r['ok'] == true) {
+        final pals = [for (final p in (r['palabras'] as List)) '«${(p as Map)['palabra']}»'].join(', ');
+        if (mounted) {
+          await showDialog<void>(
+            context: context,
+            builder: (c) => AlertDialog(
+              title: const Text('Frases para practicar'),
+              content: Text('Agregué ${r['agregadas']} frases nuevas con $pals al principio de tu guion. '
+                  'Léelas en la pantalla de Entrenar mi voz y después entrena otra vez.'),
+              actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('Ir a leerlas'))],
+            ),
+          );
+          if (mounted) Navigator.pop(context);
+        }
+      } else {
+        _aviso(((r is Map ? r['detalle'] : null) ?? 'No pude crear frases ahora').toString());
+      }
+    } catch (e) {
+      _aviso('$e');
+    }
+    if (mounted) setState(() => _practicando = false);
+  }
+
   Future<void> _bien(Map f) async {
     try {
       _poner(await _c.post('/voz/entreno/bien', {'id': f['id']}));
@@ -731,11 +761,25 @@ class _MalasPantallaState extends State<_MalasPantalla> {
                       separatorBuilder: (_, __) => const Divider(height: 1),
                       itemBuilder: (_, i) {
                         if (i == 0) {
-                          return const Padding(
-                            padding: EdgeInsets.all(16),
-                            child: Text('Si se oye mal, grábala otra vez. Si leíste otra cosa, toca el lápiz y '
-                                'escribe lo que dijiste. Si dice lo mismo con otras palabras (por ejemplo "10" '
-                                'por "diez"), márcala bien. Lo arreglado se usa en el próximo entrenamiento.'),
+                          return Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              const Text('Si se oye mal, grábala otra vez. Si leíste otra cosa, toca el lápiz y '
+                                  'escribe lo que dijiste. Si dice lo mismo con otras palabras (por ejemplo "10" '
+                                  'por "diez"), márcala bien. Lo arreglado se usa en el próximo entrenamiento.'),
+                              const SizedBox(height: 10),
+                              const Text('¿Una palabra sigue saliendo mal aunque la repitas? Practícala con frases '
+                                  'nuevas: con varias frases distintas Whisper sí la aprende.'),
+                              const SizedBox(height: 8),
+                              FilledButton.tonalIcon(
+                                icon: _practicando
+                                    ? const SizedBox(
+                                        width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                                    : const Icon(Icons.fitness_center),
+                                label: const Text('Practicar las palabras que salen mal'),
+                                onPressed: _practicando ? null : _practicar,
+                              ),
+                            ]),
                           );
                         }
                         final f = _frases[i - 1];

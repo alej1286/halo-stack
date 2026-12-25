@@ -2546,6 +2546,11 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         """Vuelve a pasar todas tus grabaciones por el Whisper en uso (1 a 2 minutos)."""
         return await _ev().revisar(estado)
 
+    @app.post("/voz/entreno/refuerzo")
+    async def voz_entreno_refuerzo():
+        """Frases nuevas para practicar las palabras que Whisper sigue entendiendo mal (van primero en el guion)."""
+        return await _ev().refuerzo(estado)
+
     @app.post("/voz/entreno/bien")
     async def voz_entreno_bien(datos: dict = Body(...)):
         """Esa frase esta bien (Whisper la escribe distinto pero dice lo mismo)."""

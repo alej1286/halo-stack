@@ -153,3 +153,32 @@ def test_barra_de_progreso(tmp_path):
         assert 0.85 <= ev.progreso(tmp_path)["fraccion"] < 0.93
     finally:
         ev.ESTADO.update(entrenando=False, fase="")
+
+
+def test_refuerzo_para_palabra_que_sale_mal(tmp_path):
+    import asyncio
+    import json as _json
+    fr = [{"id": "z1", "texto": "Cuanto tiempo llevo yo esperando mis lentes", "origen": "t"}]
+    ev.poner_guion(tmp_path, fr)
+    ev._wav(ev.base(tmp_path) / "grab" / "z1.wav", _pcm(1.0))
+    ev._escribir(ev.base(tmp_path) / "revision.json", {"cuando": 1, "malas": {"z1": {
+        "texto": fr[0]["texto"], "oido": "Cuanto tiempo llego yo esperando mis lentes", "wer": 12.5}}})
+    c = ev.confusiones(tmp_path)
+    assert c[0]["palabra"] == "llevo" and c[0]["oida"] == "llego"
+
+    class A:
+        async def completar(self, prompt, **k):
+            assert "llevo" in prompt and "llego" in prompt
+            return _json.dumps({"frases": ["Llevo una hora esperando el bus", "¿Cuánto llevo pagado este mes?",
+                                           "Hoy llego tarde a casa", "Llevo 123456789 en la cuenta"]})
+
+    class E:
+        asistente = A()
+
+        class cfg:
+            carpeta = tmp_path
+    r = asyncio.run(ev.refuerzo(E()))
+    assert r["agregadas"] == 2  # sin "llevo" o con numeros largos no entran
+    g = ev.guion(tmp_path)
+    assert g[0]["origen"] == "refuerzo" and ev.palabras_extra(tmp_path) == ["llevo"]
+    assert ev.estado(tmp_path)["siguiente"]["origen"] == "refuerzo"

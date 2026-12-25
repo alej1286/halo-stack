@@ -121,8 +121,13 @@ class Whisper:
             nombres = [n for n in (self.nombres() if self.nombres else []) if n and n != "Tú"]
         except Exception:
             nombres = []
+        extra: list[str] = []
+        with contextlib.suppress(Exception):
+            if self.carpeta:
+                from . import entrenar_voz
+                extra = entrenar_voz.palabras_extra(self.carpeta)  # las que estas practicando ("llevo")
         vistas, out, largo = set(), [], 0
-        for w in propias + nombres[:30] + self.TERMINOS:
+        for w in extra + propias + nombres[:30] + self.TERMINOS:
             k = (w or "").lower()
             if w and k not in vistas and largo + len(w) + 2 <= 420:
                 vistas.add(k)
