@@ -2531,7 +2531,35 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         if estado.whisper:
             with contextlib.suppress(Exception):
                 oido = await estado.whisper.transcribir(pcm, guardar=False)
+            with contextlib.suppress(Exception):
+                ev.actualizar_revision(cfg.carpeta, id_, oido)  # si era una de las que salian mal
         return {"ok": True, "id": id_, "oido": oido, "estado": ev.estado(cfg.carpeta, cfg["voz"])}
+
+    @app.get("/voz/entreno/malas")
+    async def voz_entreno_malas():
+        """Solo tus grabaciones que el Whisper en uso todavia entiende mal, para arreglarlas."""
+        ev = _ev()
+        return {"frases": ev.malas(cfg.carpeta), "revisado": ev._revision(cfg.carpeta).get("cuando", 0)}
+
+    @app.post("/voz/entreno/revisar")
+    async def voz_entreno_revisar():
+        """Vuelve a pasar todas tus grabaciones por el Whisper en uso (1 a 2 minutos)."""
+        return await _ev().revisar(estado)
+
+    @app.post("/voz/entreno/bien")
+    async def voz_entreno_bien(datos: dict = Body(...)):
+        """Esa frase esta bien (Whisper la escribe distinto pero dice lo mismo)."""
+        _ev().marcar_bien(cfg.carpeta, str(datos.get("id") or ""))
+        return {"frases": _ev().malas(cfg.carpeta)}
+
+    @app.post("/voz/entreno/texto")
+    async def voz_entreno_texto(datos: dict = Body(...)):
+        """Leiste otra cosa: el texto de esa grabacion pasa a ser lo que de verdad dijiste."""
+        try:
+            f = _ev().cambiar_texto(cfg.carpeta, str(datos.get("id") or ""), str(datos.get("texto") or ""))
+        except ValueError as ex:
+            raise HTTPException(400, str(ex)) from None
+        return {"frase": f, "frases": _ev().malas(cfg.carpeta)}
 
     @app.post("/voz/entreno/saltar")
     async def voz_entreno_saltar(datos: dict = Body(...)):
@@ -2545,8 +2573,9 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         return _ev().estado(cfg.carpeta, cfg["voz"])
 
     @app.get("/voz/entreno/llamadas")
-    async def voz_entreno_llamadas():
-        return {"frases": _ev().lista_llamadas(cfg.carpeta)}
+    async def voz_entreno_llamadas(solo_dudosas: bool = False):
+        """Frases de tus llamadas; con solo_dudosas, solo las que Whisper no estuvo seguro de entender."""
+        return {"frases": _ev().lista_llamadas(cfg.carpeta, 100 if solo_dudosas else 60, solo_dudosas)}
 
     @app.post("/voz/entreno/corregir")
     async def voz_entreno_corregir(datos: dict = Body(...)):

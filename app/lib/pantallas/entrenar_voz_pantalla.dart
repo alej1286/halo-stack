@@ -170,6 +170,8 @@ class _EntrenarVozPantallaState extends State<EntrenarVozPantalla> {
                   _frase(e),
                   if (_ultima != null) _resultadoUltima(),
                   const SizedBox(height: 16),
+                  _malasCard(e),
+                  const SizedBox(height: 12),
                   _llamadasCard(e),
                   const SizedBox(height: 12),
                   _entrenamientoCard(e),
@@ -289,15 +291,39 @@ class _EntrenarVozPantallaState extends State<EntrenarVozPantalla> {
     );
   }
 
+  Widget _malasCard(Map e) {
+    final malas = (e['malas'] ?? 0) as int;
+    final revisado = (e['revisado'] ?? 0) as num;
+    return Card(
+      child: ListTile(
+        leading: Icon(Icons.rule, color: malas > 0 ? Colors.orange : null),
+        title: const Text('Frases que salen mal'),
+        subtitle: Text(revisado == 0
+            ? 'Toca para revisar todas tus grabaciones con el Whisper de ahora (1 a 2 minutos).'
+            : malas == 0
+                ? 'Ninguna: el Whisper de ahora entiende bien todas tus grabaciones.'
+                : '$malas que todavía entiende mal. Arréglalas: escúchalas, grábalas otra vez o corrige el texto.'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () async {
+          await Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => _MalasPantalla(widget.s, _escuchar, revisar: revisado == 0)));
+          await _leer();
+        },
+      ),
+    );
+  }
+
   Widget _llamadasCard(Map e) {
     final total = (e['llamadas'] ?? 0) as int;
     final corregidas = (e['llamadas_corregidas'] ?? 0) as int;
+    final dudosas = (e['llamadas_dudosas'] ?? 0) as int;
     return Card(
       child: ListTile(
-        leading: const Icon(Icons.call_outlined),
+        leading: Icon(Icons.call_outlined, color: dudosas > 0 ? Colors.orange : null),
         title: const Text('Frases de tus llamadas'),
         subtitle: Text(e['activo'] == true
-            ? '$total guardadas · $corregidas revisadas. Corrige las que Whisper entendió mal.'
+            ? '$total guardadas · $corregidas revisadas'
+                '${dudosas > 0 ? ' · $dudosas que pudieron salir mal' : ''}.'
             : 'En pausa: no se están guardando.'),
         trailing: const Icon(Icons.chevron_right),
         onTap: () async {
@@ -396,6 +422,7 @@ class _LlamadasPantallaState extends State<_LlamadasPantalla> {
   Conexion get _c => widget.s.conexion;
   List<Map<String, dynamic>> _frases = [];
   bool _cargando = true;
+  bool _soloDudosas = true; // por defecto solo las que pudieron salir mal
 
   @override
   void initState() {
@@ -405,7 +432,7 @@ class _LlamadasPantallaState extends State<_LlamadasPantalla> {
 
   Future<void> _leer() async {
     try {
-      final r = await _c.get('/voz/entreno/llamadas');
+      final r = await _c.get('/voz/entreno/llamadas', {if (_soloDudosas) 'solo_dudosas': 'true'});
       if (mounted) {
         final lista = (r as Map)['frases'] as List;
         setState(() => _frases = [for (final x in lista) Map<String, dynamic>.from(x as Map)]);
@@ -447,13 +474,29 @@ class _LlamadasPantallaState extends State<_LlamadasPantalla> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Frases de tus llamadas')),
+      appBar: AppBar(title: const Text('Frases de tus llamadas'), actions: [
+        Row(children: [
+          const Text('Solo dudosas'),
+          Switch(
+            value: _soloDudosas,
+            onChanged: (v) {
+              setState(() {
+                _soloDudosas = v;
+                _cargando = true;
+              });
+              unawaited(_leer());
+            },
+          ),
+        ]),
+      ]),
       body: _cargando
           ? const Center(child: CircularProgressIndicator())
           : _frases.isEmpty
-              ? const Center(child: Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Text('Todavía no hay frases. Se guardan cuando hablas con Halo en una llamada.')))
+              ? Center(child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(_soloDudosas
+                      ? 'No hay frases dudosas: Whisper estuvo seguro de todo lo que entendió.'
+                      : 'Todavía no hay frases. Se guardan cuando hablas con Halo en una llamada.')))
               : ListView.separated(
                   itemCount: _frases.length,
                   separatorBuilder: (_, __) => const Divider(height: 1),
@@ -490,6 +533,224 @@ class _LlamadasPantallaState extends State<_LlamadasPantalla> {
                     );
                   },
                 ),
+    );
+  }
+}
+
+
+/// Solo tus grabaciones del guion que el Whisper de ahora entiende mal. Para cada una: escucharla, grabarla otra
+/// vez (si se oyo mal), decir lo que de verdad dijiste (si leiste otra cosa) o marcarla bien.
+class _MalasPantalla extends StatefulWidget {
+  final Servicios s;
+  final Future<void> Function(String tipo, String nombre) escuchar;
+  final bool revisar;
+  const _MalasPantalla(this.s, this.escuchar, {this.revisar = false});
+
+  @override
+  State<_MalasPantalla> createState() => _MalasPantallaState();
+}
+
+class _MalasPantallaState extends State<_MalasPantalla> {
+  Conexion get _c => widget.s.conexion;
+  final _mic = Microfono();
+  final BytesBuilder _audio = BytesBuilder(copy: false);
+  List<Map<String, dynamic>> _frases = [];
+  bool _cargando = true;
+  bool _revisando = false;
+  String? _grabando; // id de la frase que se esta grabando
+  String? _subiendo;
+  Timer? _tope;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(widget.revisar ? _revisar() : _leer());
+  }
+
+  @override
+  void dispose() {
+    _tope?.cancel();
+    unawaited(_mic.liberar());
+    super.dispose();
+  }
+
+  void _aviso(String t) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
+  }
+
+  void _poner(dynamic r) {
+    final lista = (r as Map)['frases'] as List;
+    setState(() => _frases = [for (final x in lista) Map<String, dynamic>.from(x as Map)]);
+  }
+
+  Future<void> _leer() async {
+    try {
+      final r = await _c.get('/voz/entreno/malas');
+      if (mounted) _poner(r);
+    } catch (e) {
+      _aviso('$e');
+    } finally {
+      if (mounted) setState(() => _cargando = false);
+    }
+  }
+
+  Future<void> _revisar() async {
+    setState(() => _revisando = true);
+    try {
+      final r = await _c.post('/voz/entreno/revisar', {}, espera: const Duration(minutes: 6));
+      if (r is Map && r['ok'] == false) _aviso((r['detalle'] ?? '').toString());
+    } catch (e) {
+      _aviso('$e');
+    }
+    if (mounted) setState(() => _revisando = false);
+    await _leer();
+  }
+
+  Future<void> _grabar(Map f) async {
+    final id = f['id'].toString();
+    if (_grabando == id) {
+      _tope?.cancel();
+      await _mic.cerrar();
+      setState(() {
+        _grabando = null;
+        _subiendo = id;
+      });
+      try {
+        final r = await _c.post('/voz/entreno/grabar', {'id': id, 'audio': base64Encode(_audio.takeBytes())},
+            espera: const Duration(minutes: 1));
+        final oido = (r is Map ? r['oido'] : '') ?? '';
+        _aviso(oido.toString().isEmpty ? 'Guardada' : 'Guardada. Whisper ahora entiende: «$oido»');
+      } catch (e) {
+        _aviso('$e'.replaceFirst('Exception: ', ''));
+      }
+      if (mounted) setState(() => _subiendo = null);
+      await _leer();
+      return;
+    }
+    if (_grabando != null || _subiendo != null) return;
+    if (!await _mic.permiso()) {
+      _aviso('Hace falta el permiso del micrófono');
+      return;
+    }
+    _audio.clear();
+    try {
+      await _mic.abrir((b) => _audio.add(b));
+    } catch (e) {
+      _aviso('No pude abrir el micrófono: $e');
+      return;
+    }
+    setState(() => _grabando = id);
+    _tope?.cancel();
+    _tope = Timer(const Duration(seconds: 30), () => _grabar(f));
+  }
+
+  Future<void> _otroTexto(Map f) async {
+    final ctl = TextEditingController(text: f['texto'].toString());
+    final t = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('¿Qué dijiste de verdad?'),
+        content: TextField(controller: ctl, maxLines: 3, autofocus: true),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(c, ctl.text), child: const Text('Guardar')),
+        ],
+      ),
+    );
+    if (t == null || t.trim().isEmpty) return;
+    try {
+      _poner(await _c.post('/voz/entreno/texto', {'id': f['id'], 'texto': t.trim()}));
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  Future<void> _bien(Map f) async {
+    try {
+      _poner(await _c.post('/voz/entreno/bien', {'id': f['id']}));
+    } catch (e) {
+      _aviso('$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Frases que salen mal'), actions: [
+        IconButton(
+          tooltip: 'Revisar todo otra vez',
+          icon: const Icon(Icons.refresh),
+          onPressed: _revisando ? null : _revisar,
+        ),
+      ]),
+      body: _revisando
+          ? const Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  CircularProgressIndicator(),
+                  SizedBox(height: 16),
+                  Text('Pasando todas tus grabaciones por el Whisper de ahora… (1 a 2 minutos)',
+                      textAlign: TextAlign.center),
+                ]),
+              ))
+          : _cargando
+              ? const Center(child: CircularProgressIndicator())
+              : _frases.isEmpty
+                  ? const Center(
+                      child: Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Text('Ninguna frase sale mal. Si quieres, toca ⟳ para revisar otra vez.',
+                              textAlign: TextAlign.center)))
+                  : ListView.separated(
+                      padding: const EdgeInsets.only(bottom: 24),
+                      itemCount: _frases.length + 1,
+                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      itemBuilder: (_, i) {
+                        if (i == 0) {
+                          return const Padding(
+                            padding: EdgeInsets.all(16),
+                            child: Text('Si se oye mal, grábala otra vez. Si leíste otra cosa, toca el lápiz y '
+                                'escribe lo que dijiste. Si dice lo mismo con otras palabras (por ejemplo "10" '
+                                'por "diez"), márcala bien. Lo arreglado se usa en el próximo entrenamiento.'),
+                          );
+                        }
+                        final f = _frases[i - 1];
+                        final id = f['id'].toString();
+                        final grabando = _grabando == id;
+                        return ListTile(
+                          title: Text(f['texto'].toString()),
+                          subtitle: Text('Entiende: «${f['oido']}» · ${f['wer']}% mal',
+                              style: const TextStyle(color: Colors.orange)),
+                          isThreeLine: true,
+                          trailing: Wrap(children: [
+                            IconButton(
+                              tooltip: 'Escuchar tu grabación',
+                              icon: const Icon(Icons.play_arrow),
+                              onPressed: () => widget.escuchar('guion', id),
+                            ),
+                            IconButton(
+                              tooltip: grabando ? 'Terminar' : 'Grabar otra vez',
+                              icon: _subiendo == id
+                                  ? const SizedBox(
+                                      width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                                  : Icon(grabando ? Icons.stop : Icons.mic, color: grabando ? Colors.red : null),
+                              onPressed: _subiendo != null ? null : () => _grabar(f),
+                            ),
+                            IconButton(
+                              tooltip: 'Dije otra cosa',
+                              icon: const Icon(Icons.edit),
+                              onPressed: () => _otroTexto(f),
+                            ),
+                            IconButton(
+                              tooltip: 'Está bien',
+                              icon: const Icon(Icons.check),
+                              onPressed: () => _bien(f),
+                            ),
+                          ]),
+                        );
+                      },
+                    ),
     );
   }
 }
