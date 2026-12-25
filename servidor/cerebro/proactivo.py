@@ -257,6 +257,10 @@ def _plano(t: str) -> str:
     return " ".join("".join(c for c in t if not unicodedata.combining(c)).split())
 
 
+SOBRE_HALO = re.compile(r"entrenamiento de tu voz|entren[eé] a whisper|copia de seguridad|actualizaci[oó]n de halo|"
+                        r"nueva versi[oó]n|mantenimiento|tu memoria desde|frases que salen mal|modelo grande",
+                        re.IGNORECASE)
+
 class Proactivo:
     def __init__(self, estado):
         from .triaje import Triaje
@@ -439,8 +443,12 @@ class Proactivo:
         self.datos.setdefault("entregas", []).append(time.time())
         self._guardar()
         self.e.mem.guardar_intercambio(titulo, texto, "aviso", "aviso", None, 0)
-        with contextlib.suppress(Exception):  # lo que te aviso tambien queda en tu memoria
-            asyncio.create_task(self.e.asistente._aprender_de_fuentes(titulo, [(f"aviso: {titulo}", texto)]))
+        # lo que te aviso tambien queda en tu memoria, salvo los avisos de Halo sobre si mismo (entrenamiento de
+        # tu voz, copias, actualizaciones, mantenimiento): no son datos tuyos (quedaba "el entrenamiento de Whisper
+        # redujo el error..." como recuerdo)
+        if not SOBRE_HALO.search(f"{titulo}\n{texto[:200]}"):
+            with contextlib.suppress(Exception):
+                asyncio.create_task(self.e.asistente._aprender_de_fuentes(titulo, [(f"aviso: {titulo}", texto)]))
         extra = {**({"remitente": remitente} if remitente else {}), **({"silencioso": True} if silencioso else {})}
         with contextlib.suppress(Exception):
             await self.e.avisar("chat", origen="aviso")

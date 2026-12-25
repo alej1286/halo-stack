@@ -40,6 +40,44 @@ def _norm(t: str) -> str:
     return plano(t).lower()
 
 
+# el modelo resume en espanol documentos en ingles: un nombre traducido o abreviado sigue siendo el mismo
+# ("Policía" = "Police", "La Habana" = "Havana", "Texas" = "TX")
+TRADUCCIONES = {
+    "policia": ["police"], "suplemento": ["supplement"], "habana": ["havana"], "tecnologias": ["technolog"],
+    "tecnologia": ["technolog"], "politecnico": ["polytechnic"], "ciencias": ["science"], "ciencia": ["science"],
+    "informatica": ["informatic", "computer"], "ingenieria": ["engineer"], "ingeniero": ["engineer"],
+    "universidad": ["university"], "escuela": ["school"], "hospital": ["hospital"], "banco": ["bank"],
+    "cuba": ["cuba"], "mexico": ["mexico"], "espana": ["spain"], "estadounidense": ["american", "u.s."],
+    "patrulla": ["patrol"], "frontera": ["border"], "aduana": ["customs"], "condado": ["county"],
+    "ciudad": ["city"], "corte": ["court"], "notificacion": ["notice"], "aviso": ["notice"], "recibo": ["receipt"],
+    "permiso": ["permit", "authorization"], "residencia": ["residence"], "asilo": ["asylum"],
+    "parole": ["parole"], "seguro": ["security", "insurance"], "salud": ["health"], "refugiados": ["refugee"],
+    "terraza": ["ter", "terrace"], "term": ["ter", "terrace"], "avenida": ["ave", "avenue"], "calle": ["st", "street"],
+}
+ESTADOS_EEUU = {"alabama": "al", "alaska": "ak", "arizona": "az", "arkansas": "ar", "california": "ca",
+                "colorado": "co", "connecticut": "ct", "delaware": "de", "florida": "fl", "georgia": "ga",
+                "hawai": "hi", "hawaii": "hi", "idaho": "id", "illinois": "il", "indiana": "in", "iowa": "ia",
+                "kansas": "ks", "kentucky": "ky", "luisiana": "la", "louisiana": "la", "maine": "me",
+                "maryland": "md", "massachusetts": "ma", "michigan": "mi", "minnesota": "mn", "misisipi": "ms",
+                "mississippi": "ms", "misuri": "mo", "missouri": "mo", "montana": "mt", "nebraska": "ne",
+                "nevada": "nv", "ohio": "oh", "oklahoma": "ok", "oregon": "or", "pensilvania": "pa",
+                "pennsylvania": "pa", "tennessee": "tn", "texas": "tx", "utah": "ut", "vermont": "vt",
+                "virginia": "va", "washington": "wa", "wisconsin": "wi", "wyoming": "wy"}
+
+
+def _esta(palabra: str, ctx: str) -> bool:
+    """La palabra (o su traduccion, su abreviatura de estado de EE. UU.) aparece en el contexto."""
+    p = _norm(palabra)
+    if re.search(rf"\b{re.escape(p)}\b", ctx):
+        return True
+    for t in TRADUCCIONES.get(p, []):
+        if re.search(rf"\b{re.escape(t)}", ctx):
+            return True
+    if (ab := ESTADOS_EEUU.get(p)) and re.search(rf"\b{ab}\b", ctx):
+        return True
+    return False
+
+
 def nombres_sin_respaldo(texto: str, contexto: str) -> list[str]:
     """Palabras con mayuscula a mitad de frase (nombres de personas, lugares, empresas) que no aparecen en ningun
     lado del contexto: senal de que el modelo las invento. Tambien fechas que no estan en el contexto."""
@@ -52,7 +90,7 @@ def nombres_sin_respaldo(texto: str, contexto: str) -> list[str]:
         palabra = m.group(1)
         if _norm(palabra) in NO_SON_NOMBRES:
             continue
-        if not re.search(rf"\b{re.escape(_norm(palabra))}\b", ctx):
+        if not _esta(palabra, ctx):
             raros.append(palabra)
     return raros + fechas_sin_respaldo(texto, ctx)
 

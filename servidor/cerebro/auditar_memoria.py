@@ -275,10 +275,13 @@ def auditar(mem, carpeta: Path, boveda=None, aplicar: bool = False, extra: dict 
             for x in rep["sin_comprobar"]:
                 mem.db.execute("UPDATE recuerdos SET ref=? WHERE id=?",
                                ("sin fuente guardada: no se pudo comprobar", x["id"]))
-        for x in rep["inventados"]:
-            mem.a_cuarentena(x["texto"], x["origen"], "auditoría: " + ", ".join(x["faltan"][:6]) +
-                             " no aparece en ninguna fuente (tus mensajes, avisos, Keep, documentos, correos)")
-            mem.borrar(x["id"], motivo="auditoría: datos que no están en ninguna fuente; pasó a la cuarentena")
+            # no se borran: su fuente puede ser algo que la auditoria no puede releer (tus contactos, un correo
+            # viejo, un mensaje de WhatsApp). Pasan a "por confirmar": Halo no los da por seguros y te aparecen en
+            # Memoria para que digas si son ciertos.
+            for x in rep["inventados"]:
+                mem.db.execute("UPDATE recuerdos SET confianza='por_confirmar', revisado=NULL, ref=? WHERE id=?",
+                               (("no encontré en ninguna fuente: " + ", ".join(x["faltan"][:4]))[:120], x["id"]))
+                mem._motivo(x["id"], "actualizado", "auditoría: por confirmar (datos sin fuente encontrada)")
         rep["aplicado"] = True
     return rep
 
@@ -306,14 +309,29 @@ async def buscar_en_correos(google, mem, carpeta: Path, boveda=None, maximo: int
 
     for x in pendientes[:maximo]:
         a = [y for y in anclas(x["texto"]) if not y.startswith("‹") and not re.match(r"\d{1,2}/\d", y)]
-        a = sorted(a, key=len, reverse=True)[:2]
+        a = sorted(a, key=len, reverse=True)[:3]
         if not a:
             continue
-        q = " ".join(f'"{y}"' for y in a)
         try:
-            r = await google.api("GET", f"{gmail}/messages", params={"q": q, "maxResults": 3})
-            ids = [m["id"] for m in r.json().get("messages", [])]
+            ids: list[str] = []
+            # primero las dos anclas juntas; si no aparece nada, cada una por separado
+            for q in [" ".join(f'"{y}"' for y in a[:2])] + [f'"{y}"' for y in a]:
+                r = await google.api("GET", f"{gmail}/messages", params={"q": q, "maxResults": 3})
+                ids = [m["id"] for m in r.json().get("messages", [])]
+                if ids:
+                    break
             fuentes = []
+            # tu calendario (citas, cumpleanos, aniversarios)
+            for y in a[:2]:
+                with __import__("contextlib").suppress(Exception):
+                    ev = (await google.api("GET", "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+                                           params={"q": y, "maxResults": 5, "singleEvents": "true",
+                                                   "timeMin": "2015-01-01T00:00:00Z"})).json()
+                    for e in ev.get("items", []):
+                        inicio = (e.get("start") or {}).get("dateTime") or (e.get("start") or {}).get("date") or ""
+                        t = f"{e.get('summary', '')}\n{e.get('description', '')}\n{e.get('location', '')}\n{inicio}"
+                        fuentes.append(Fuente(f"calendario: {e.get('summary', '')[:50]} ({inicio[:10]})",
+                                              boveda.tapar(t) if boveda is not None else t))
             for i in ids:
                 m = (await google.api("GET", f"{gmail}/messages/{i}", params={"format": "full"})).json()
                 h = {z["name"]: z["value"] for z in m.get("payload", {}).get("headers", [])}
@@ -333,3 +351,38 @@ async def buscar_en_correos(google, mem, carpeta: Path, boveda=None, maximo: int
 
 def guardar_reporte(carpeta: Path, rep: dict):
     (Path(carpeta) / "auditoria_memoria.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), "utf-8")
+
+
+async def rescatar_cuarentena(mem, carpeta: Path, boveda=None, aplicar: bool = False) -> dict:
+    """Datos que quedaron en la cuarentena por "no esta en la fuente" cuando la revision no reconocia nombres
+    traducidos ("Policía" por "Police"), abreviados ("Texas" por "TX") o fechas en orden de EE. UU.: si ahora SI
+    estan respaldados en una fuente, vuelven a la memoria con su fuente y su cita."""
+    import asyncio
+    corpus = await asyncio.to_thread(armar_corpus, mem, carpeta, boveda)
+    por_ref = {}
+    for f in corpus.fuentes:
+        por_ref.setdefault(f.ref, f.texto)
+    with mem._lock:
+        filas = mem.db.execute("SELECT id, texto, origen, motivo FROM cuarentena WHERE motivo LIKE "
+                               "'no esta en la fuente%'").fetchall()
+    rep = {"revisados": len(filas), "rescatables": 0, "rescatados": 0, "ejemplos": []}
+    for r in filas:
+        t = (r["texto"] or "").strip()
+        # formatos internos que no son una frase para la memoria
+        if not t or re.match(r"^\w+_de_\w+:|^asistente \(\?\):", t):
+            continue
+        h = await asyncio.to_thread(lambda: corpus.respaldo(t) or corpus.por_anclas(t))
+        if not h:
+            continue
+        fuente = por_ref.get(h[0], h[1])
+        if verdad.sin_respaldo(t, fuente):
+            continue
+        rep["rescatables"] += 1
+        if len(rep["ejemplos"]) < 8:
+            rep["ejemplos"].append({"texto": t[:140], "fuente": h[0]})
+        if aplicar:
+            await mem.agregar(t, r["origen"] or "archivo", fuente=fuente, ref=h[0])
+            with mem._lock:
+                mem.db.execute("DELETE FROM cuarentena WHERE id=?", (r["id"],))
+            rep["rescatados"] += 1
+    return rep
