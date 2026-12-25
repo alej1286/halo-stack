@@ -12,10 +12,10 @@ def test_auditoria_respaldo_y_cuarentena(entorno, tmp_path):  # noqa: F811
     with mem._lock:
         mem.db.executescript(importar_keep.ESQUEMA)
         mem.db.execute("INSERT INTO conversaciones(ts, origen, pregunta, respuesta) VALUES (?,?,?,?)",
-                       (time.time(), "telefono", "mi barbero se llama Eddie y trabaja en Kendall", "ok"))
+                       (time.time(), "telefono", "mi carpintero se llama Ramiro y trabaja en Springfield", "ok"))
         mem.db.execute("INSERT INTO keep_notas(huella, tipo, titulo, resumen, texto, vigente, creado) "
                        "VALUES ('h','nota','Compras','','Comprar leche y pan en Publix el sabado',1,0)")
-    a = asyncio.run(mem.agregar("El barbero del usuario se llama Eddie y trabaja en Kendall.", origen="auto"))
+    a = asyncio.run(mem.agregar("El carpintero del usuario se llama Ramiro y trabaja en Springfield.", origen="auto"))
     b = asyncio.run(mem.agregar("El usuario compra leche en Publix.", origen="keep"))
     c = asyncio.run(mem.agregar("La hermana del usuario vive en Orlando con Marta.", origen="fuente"))
     rep = am.auditar(mem, tmp_path, aplicar=False)
@@ -24,9 +24,10 @@ def test_auditoria_respaldo_y_cuarentena(entorno, tmp_path):  # noqa: F811
     am.auditar(mem, tmp_path, aplicar=True)
     with mem._lock:
         fila = mem.db.execute("SELECT ref, cita FROM recuerdos WHERE id=?", (a,)).fetchone()
-        assert "lo dijiste" in fila["ref"] and "Eddie" in fila["cita"]
-        assert mem.db.execute("SELECT count(*) FROM recuerdos WHERE id=?", (c,)).fetchone()[0] == 0
-        assert mem.db.execute("SELECT count(*) FROM cuarentena WHERE texto LIKE '%Orlando%'").fetchone()[0] == 1
+        assert "lo dijiste" in fila["ref"] and "Ramiro" in fila["cita"]
+        # no se borra: queda "por confirmar" con lo que no se encontro
+        f = mem.db.execute("SELECT confianza, ref FROM recuerdos WHERE id=?", (c,)).fetchone()
+        assert f["confianza"] == "por_confirmar" and "Orlando" in f["ref"]
 
 
 def test_agregar_guarda_fuente_y_cita(entorno):  # noqa: F811
@@ -38,3 +39,26 @@ def test_agregar_guarda_fuente_y_cita(entorno):  # noqa: F811
     with mem._lock:
         f = mem.db.execute("SELECT ref, cita FROM recuerdos WHERE id=?", (rid,)).fetchone()
     assert f["ref"] == "documento: factura" and "Pedro Gil" in f["cita"]
+
+
+def test_verdad_acepta_traducciones_y_estados():
+    from cerebro import verdad
+    src = "Miami-Dade Police Department: No Local Record. Born in Havana. Address: 123 SW 42nd Ter, Del Rio, TX"
+    assert verdad.nombres_sin_respaldo("Según la Policía de Miami, nació en La Habana, cerca de Del Rio, Texas", src) == []
+    assert verdad.nombres_sin_respaldo("Lo detuvo la Policía de Orlando", src) == ["Orlando"]
+
+
+def test_rescatar_de_cuarentena(entorno, tmp_path):  # noqa: F811
+    cfg, est, cliente, _ = entorno
+    mem = est.mem
+    (tmp_path / "biblioteca").mkdir()
+    import gzip
+    with gzip.open(tmp_path / "biblioteca" / "carta-policia.txt.gz", "wt", encoding="utf-8") as f:
+        f.write("Miami-Dade Police Department. Records search for Juan Perez: No Local Record. Date 07/16/2024.")
+    mem.a_cuarentena("La Policía de Miami-Dade indicó el 16/07/2024 que Juan Perez no tiene registros locales.",
+                     "archivo", "no esta en la fuente (posible invento): Policía")
+    r = asyncio.run(am.rescatar_cuarentena(mem, tmp_path, aplicar=True))
+    assert r["rescatados"] == 1
+    with mem._lock:
+        f = mem.db.execute("SELECT ref, cita FROM recuerdos WHERE texto LIKE '%Juan Perez%'").fetchone()
+    assert f and "carta-policia" in f["ref"] and "Police" in f["cita"]

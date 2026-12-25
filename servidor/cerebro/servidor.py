@@ -1803,6 +1803,9 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         rep = await asyncio.to_thread(am.auditar, estado.mem, cfg.carpeta, bov, bool((datos or {}).get("aplicar")),
                                       extra)
         rep["correos_revisados"] = len(extra or {})
+        if (datos or {}).get("rescatar", True):
+            rep["cuarentena"] = await am.rescatar_cuarentena(estado.mem, cfg.carpeta, bov,
+                                                             bool((datos or {}).get("aplicar")))
         am.guardar_reporte(cfg.carpeta, rep)
         return {k: v for k, v in rep.items() if k not in ("inventados", "sin_comprobar")} | {
             "inventados": len(rep["inventados"]), "sin_comprobar": len(rep["sin_comprobar"])}
