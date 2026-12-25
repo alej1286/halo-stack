@@ -306,7 +306,8 @@ async def importar(estado, maximo: int = 300) -> dict:
             continue
         for x in (d.get("datos") or [])[:12]:
             if isinstance(x, str) and len(x) >= 12:
-                if await mem.agregar(x.strip(), origen="keep", fuente=tapada) is not None:
+                if await mem.agregar(x.strip(), origen="keep", fuente=tapada,
+                                     ref=f"Keep: {str(d.get('titulo') or titulo)[:60]}") is not None:
                     ESTADO["datos"] += 1
     with contextlib.suppress(Exception):  # numeros sin etiqueta que se reconocen por lo que ya se sabe (tu SSN)
         ESTADO["reconocidos"] = numeros_reconocidos(estado)

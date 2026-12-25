@@ -67,7 +67,8 @@ async def ejecutar(cfg, mem, asistente) -> dict:
             break
         if resumen and "NADA" not in resumen.upper()[:10]:
             # el resumen solo puede contar lo que esta en las conversaciones de ese dia
-            rid = await mem.agregar(f"{dia}: {resumen}", origen="auto", tipo="diario", fuente=f"{dia}\n{charla}")
+            rid = await mem.agregar(f"{dia}: {resumen}", origen="auto", tipo="diario", fuente=f"{dia}\n{charla}",
+                                    ref=f"tus conversaciones del {dia}")
             if rid:
                 with mem._lock:  # fecha real del dia, no la de hoy
                     ts = datetime.strptime(dia, "%Y-%m-%d").timestamp()
