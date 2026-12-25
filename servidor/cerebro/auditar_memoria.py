@@ -65,6 +65,18 @@ class Fuente:
     def __init__(self, ref: str, texto: str):
         self.ref, self.texto = ref, texto
         self.plano = verdad.plano(texto).lower()
+        self.digitos = re.sub(r"\D", "", texto)
+
+    def podria(self, anc: list[str]) -> bool:
+        """Filtro rapido antes de la comprobacion fina: cada ancla esta (como texto o como digitos)."""
+        for a in anc:
+            d = re.sub(r"\D", "", a)
+            if d and len(d) >= 3:
+                if d not in self.digitos:
+                    return False
+            elif verdad.plano(a).lower() not in self.plano:
+                return False
+        return True
 
 
 class Corpus:
@@ -116,7 +128,7 @@ class Corpus:
             return None
         mejor = None
         for f in (extra or []) + self.fuentes:
-            if not verdad.sin_respaldo(texto, f.texto):
+            if f.podria(a) and not verdad.sin_respaldo(texto, f.texto):
                 cerca = _cita(texto, f.texto)
                 p = len(_clave(texto) & _clave(f.texto)) / max(1, len(_clave(texto)))
                 if mejor is None or p > mejor[2]:
@@ -125,8 +137,13 @@ class Corpus:
 
     def faltan_en_todas(self, texto: str) -> list[str]:
         """Nombres, fechas y cifras del dato que no aparecen en NINGUNA fuente (senal de invento)."""
-        todo = "\n".join(f.texto for f in self.fuentes)
-        return verdad.sin_respaldo(texto, todo)
+        if not getattr(self, "_todo", None):
+            self._todo = "\n".join(f.texto for f in self.fuentes)
+        # solo lo que de verdad falta: primero el filtro rapido por cada ancla
+        faltan = [a for a in anclas(texto) if not any(f.podria([a]) for f in self.fuentes)]
+        if not faltan:
+            return []
+        return verdad.sin_respaldo(texto, self._todo)
 
 
 def _cita(texto: str, trozo: str, largo: int = 280) -> str:
@@ -247,7 +264,7 @@ async def buscar_en_correos(google, mem, carpeta: Path, boveda=None, maximo: int
     raros y devuelve {id_recuerdo: [Fuente(correo)]} para comprobarlos contra el correo completo."""
     import asyncio
     import base64
-    rep = auditar(mem, carpeta, boveda, aplicar=False)
+    rep = await asyncio.to_thread(auditar, mem, carpeta, boveda, False)  # sin trabar el cerebro
     pendientes = rep["inventados"] + rep["sin_comprobar"]
     out: dict[int, list[Fuente]] = {}
     gmail = "https://gmail.googleapis.com/gmail/v1/users/me"
