@@ -44,17 +44,42 @@ def _clave(t: str) -> set[str]:
     return {w for w in _pal(t) if (len(w) >= 4 or w.isdigit()) and w not in VACIAS}
 
 
+def anclas(texto: str) -> list[str]:
+    """Lo que hace comprobable un dato: nombres propios, cifras de 3+ digitos, fechas, marcadores de la boveda,
+    correos y enlaces. (Un dato sin anclas, como "el usuario habla español", no se puede comprobar solo.)"""
+    t = texto or ""
+    out = re.findall(r"‹B\d+›|[\w.+-]+@[\w-]+\.[\w.]+|https?://\S+|\b\d{1,2}/\d{1,2}/\d{2,4}\b", t)
+    out += [x for x in re.findall(r"\d[\d,.]{2,}\d|\d{3,}", t)]
+    out += [m for m in verdad.nombres_sin_respaldo(t, "")
+            if not re.match(r"\d", m)]  # contra un contexto vacio: devuelve todos sus nombres y fechas
+    vistos = []
+    for x in out:
+        if x not in vistos:
+            vistos.append(x)
+    return vistos
+
+
+class Fuente:
+    """Una fuente completa (un documento, una nota, un aviso, un mensaje tuyo)."""
+
+    def __init__(self, ref: str, texto: str):
+        self.ref, self.texto = ref, texto
+        self.plano = verdad.plano(texto).lower()
+
+
 class Corpus:
     """Todas las fuentes en pedazos con un indice de palabras (para no comparar cada recuerdo con todo)."""
 
     def __init__(self):
         self.trozos: list[tuple[str, str]] = []  # (ref, texto)
         self.indice: dict[str, set[int]] = {}
+        self.fuentes: list[Fuente] = []
 
     def agregar(self, ref: str, texto: str):
         texto = (texto or "").strip()
         if not texto:
             return
+        self.fuentes.append(Fuente(ref, texto))
         pasos = range(0, max(1, len(texto) - VENTANA // 2), PASO) if len(texto) > VENTANA else [0]
         for i in pasos:
             t = texto[i:i + VENTANA]
@@ -81,6 +106,27 @@ class Corpus:
             if not verdad.sin_respaldo(texto, t):
                 return ref, _cita(texto, t), round(parecido, 2)
         return None
+
+
+    def por_anclas(self, texto: str, extra: list[Fuente] | None = None) -> tuple[str, str, float] | None:
+        """Para datos traducidos o resumidos (un documento en ingles, un correo): la fuente completa donde estan
+        TODOS sus nombres, fechas y cifras (al menos 2). Devuelve (ref, cita, parecido) o None."""
+        a = anclas(texto)
+        if len(a) < 2:
+            return None
+        mejor = None
+        for f in (extra or []) + self.fuentes:
+            if not verdad.sin_respaldo(texto, f.texto):
+                cerca = _cita(texto, f.texto)
+                p = len(_clave(texto) & _clave(f.texto)) / max(1, len(_clave(texto)))
+                if mejor is None or p > mejor[2]:
+                    mejor = (f.ref, cerca, round(p, 2))
+        return mejor
+
+    def faltan_en_todas(self, texto: str) -> list[str]:
+        """Nombres, fechas y cifras del dato que no aparecen en NINGUNA fuente (senal de invento)."""
+        todo = "\n".join(f.texto for f in self.fuentes)
+        return verdad.sin_respaldo(texto, todo)
 
 
 def _cita(texto: str, trozo: str, largo: int = 280) -> str:
@@ -114,6 +160,13 @@ def armar_corpus(mem, carpeta: Path, boveda=None) -> Corpus:
             c.agregar(f"lo dijiste el {fecha} ({r['origen']})", tapar(r["pregunta"]))
     for r in keep:
         c.agregar(f"Keep: {(r['titulo'] or 'nota')[:60]}", r["texto"])
+    if boveda is not None:
+        import contextlib
+        with contextlib.suppress(Exception):
+            for x in boveda.lista():
+                if x.get("categoria") == "nota":
+                    c.agregar(f"nota guardada: {(x.get('titulo') or '')[:50]}",
+                              boveda.tapar(boveda.valor(x["id"]) or ""))
     bib = Path(carpeta) / "biblioteca"
     if bib.exists():
         for f in sorted(bib.glob("*.txt.gz")):
@@ -125,58 +178,116 @@ def armar_corpus(mem, carpeta: Path, boveda=None) -> Corpus:
     return c
 
 
-def auditar(mem, carpeta: Path, boveda=None, aplicar: bool = False) -> dict:
+def _clasificar(r, corpus: Corpus, extra: list[Fuente] | None = None) -> tuple[str, str, str, list]:
+    """(estado, ref, cita, faltan). estado: respaldado | tuyo | deducido | inventado | sin_comprobar."""
+    o, texto = r["origen"] or "?", r["texto"]
+    if o == "habitos" or r["tipo"] == "habito":
+        return "deducido", "deducido de tus preguntas (hábito)", "", []
+    t = texto.split(":", 1)[-1] if r["tipo"] == "diario" else texto
+    h = corpus.respaldo(t) or corpus.por_anclas(t, extra)
+    if h is None and len(t) > 160:
+        frases = [f for f in re.split(r"(?<=[.;])\s+", t) if len(f) > 20]
+        partes = [corpus.respaldo(f) or corpus.por_anclas(f, extra) for f in frases]
+        if partes and all(partes):
+            h = (partes[0][0], " … ".join(p[1][:120] for p in partes[:3]), 0.5)
+    if h:
+        return "respaldado", h[0], h[1], []
+    if o == "usuario":
+        cuando = datetime.fromtimestamp(r["creado"]).strftime("%d/%m/%Y") if r["creado"] else ""
+        return "tuyo", f"lo dijiste tú (guardado el {cuando})", texto, []
+    faltan = corpus.faltan_en_todas(t)
+    if faltan:
+        return "inventado", "", "", faltan
+    return "sin_comprobar", "", "", []
+
+
+def auditar(mem, carpeta: Path, boveda=None, aplicar: bool = False, extra: dict | None = None) -> dict:
     """Revisa todos los recuerdos. Con aplicar=True guarda la referencia y la cita de los respaldados y pasa a la
     cuarentena los que no tienen respaldo en ninguna fuente."""
     t0 = time.time()
     corpus = armar_corpus(mem, carpeta, boveda)
     with mem._lock:
-        filas = mem.db.execute("SELECT id, texto, origen, tipo, ref, cita FROM recuerdos").fetchall()
-    rep = {"total": len(filas), "respaldados": 0, "ya_tenian": 0, "deducidos": 0, "sin_respaldo": [],
-           "por_origen": {}, "trozos": len(corpus.trozos)}
+        filas = mem.db.execute("SELECT id, texto, origen, tipo, ref, cita, creado FROM recuerdos").fetchall()
+    rep = {"total": len(filas), "trozos": len(corpus.trozos), "fuentes": len(corpus.fuentes), "estados": {},
+           "por_origen": {}, "inventados": [], "sin_comprobar": [], "ya_tenian": 0}
     cambios: list[tuple[int, str, str]] = []
     for r in filas:
         o = r["origen"] or "?"
-        po = rep["por_origen"].setdefault(o, {"total": 0, "respaldados": 0, "sin_respaldo": 0})
-        po["total"] += 1
-        if r["ref"] and r["cita"]:
+        if r["ref"] and r["cita"] and not str(r["ref"]).startswith(("lo que Halo leyó", "documento", "Keep")):
             rep["ya_tenian"] += 1
-            po["respaldados"] += 1
             continue
-        if o == "habitos" or r["tipo"] in ("habito",):
-            rep["deducidos"] += 1
-            po["respaldados"] += 1
-            cambios.append((r["id"], "deducido de tus preguntas (hábito)", ""))
-            continue
-        texto = r["texto"]
-        if r["tipo"] == "diario":
-            # "24/12/2026: resumen del dia": el resumen de tus conversaciones de ese dia
-            texto = texto.split(":", 1)[-1]
-        hallado = corpus.respaldo(texto)
-        if hallado is None and len(texto) > 160:
-            # recuerdos largos: alcanza con que cada frase este respaldada
-            frases = [f for f in re.split(r"(?<=[.;])\s+", texto) if len(f) > 20]
-            partes = [corpus.respaldo(f) for f in frases]
-            if partes and all(partes):
-                hallado = (partes[0][0], " … ".join(p[1][:120] for p in partes[:3]), 0.5)
-        if hallado:
-            rep["respaldados"] += 1
-            po["respaldados"] += 1
-            cambios.append((r["id"], hallado[0], hallado[1]))
+        est, ref, cita, faltan = _clasificar(r, corpus, (extra or {}).get(r["id"]))
+        rep["estados"][est] = rep["estados"].get(est, 0) + 1
+        po = rep["por_origen"].setdefault(o, {})
+        po[est] = po.get(est, 0) + 1
+        if est in ("respaldado", "tuyo", "deducido"):
+            cambios.append((r["id"], ref, cita))
+        elif est == "inventado":
+            rep["inventados"].append({"id": r["id"], "origen": o, "texto": r["texto"], "faltan": faltan})
         else:
-            po["sin_respaldo"] += 1
-            rep["sin_respaldo"].append({"id": r["id"], "origen": o, "texto": r["texto"]})
+            rep["sin_comprobar"].append({"id": r["id"], "origen": o, "texto": r["texto"]})
     rep["segundos"] = round(time.time() - t0, 1)
     if aplicar:
         with mem._lock:
             for id_, ref, cita in cambios:
-                mem.db.execute("UPDATE recuerdos SET ref=?, cita=? WHERE id=?", (ref[:120], cita[:400], id_))
-        for x in rep["sin_respaldo"]:
-            mem.a_cuarentena(x["texto"], x["origen"], "auditoría: no encontré de dónde sale (ni en tus mensajes, "
-                                                     "avisos, Keep ni documentos)")
-            mem.borrar(x["id"], motivo="auditoría: sin respaldo en ninguna fuente; pasó a la cuarentena")
+                mem.db.execute("UPDATE recuerdos SET ref=?, cita=? WHERE id=?", (ref[:120], (cita or "")[:400], id_))
+            for x in rep["sin_comprobar"]:
+                mem.db.execute("UPDATE recuerdos SET ref=? WHERE id=?",
+                               ("sin fuente guardada: no se pudo comprobar", x["id"]))
+        for x in rep["inventados"]:
+            mem.a_cuarentena(x["texto"], x["origen"], "auditoría: " + ", ".join(x["faltan"][:6]) +
+                             " no aparece en ninguna fuente (tus mensajes, avisos, Keep, documentos, correos)")
+            mem.borrar(x["id"], motivo="auditoría: datos que no están en ninguna fuente; pasó a la cuarentena")
         rep["aplicado"] = True
     return rep
+
+
+async def buscar_en_correos(google, mem, carpeta: Path, boveda=None, maximo: int = 120) -> dict:
+    """Para los datos que no se encontraron en la PC: busca en tus correos (Gmail) por sus nombres y cifras mas
+    raros y devuelve {id_recuerdo: [Fuente(correo)]} para comprobarlos contra el correo completo."""
+    import asyncio
+    import base64
+    rep = auditar(mem, carpeta, boveda, aplicar=False)
+    pendientes = rep["inventados"] + rep["sin_comprobar"]
+    out: dict[int, list[Fuente]] = {}
+    gmail = "https://gmail.googleapis.com/gmail/v1/users/me"
+
+    def texto(parte: dict) -> str:
+        if parte.get("mimeType") == "text/plain" and parte.get("body", {}).get("data"):
+            return base64.urlsafe_b64decode(parte["body"]["data"]).decode("utf-8", "ignore")
+        for p in parte.get("parts", []) or []:
+            if t := texto(p):
+                return t
+        if parte.get("mimeType") == "text/html" and parte.get("body", {}).get("data"):
+            html = base64.urlsafe_b64decode(parte["body"]["data"]).decode("utf-8", "ignore")
+            return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+        return ""
+
+    for x in pendientes[:maximo]:
+        a = [y for y in anclas(x["texto"]) if not y.startswith("‹") and not re.match(r"\d{1,2}/\d", y)]
+        a = sorted(a, key=len, reverse=True)[:2]
+        if not a:
+            continue
+        q = " ".join(f'"{y}"' for y in a)
+        try:
+            r = await google.api("GET", f"{gmail}/messages", params={"q": q, "maxResults": 3})
+            ids = [m["id"] for m in r.json().get("messages", [])]
+            fuentes = []
+            for i in ids:
+                m = (await google.api("GET", f"{gmail}/messages/{i}", params={"format": "full"})).json()
+                h = {z["name"]: z["value"] for z in m.get("payload", {}).get("headers", [])}
+                cuerpo = texto(m.get("payload", {}))
+                t = f"{h.get('Subject', '')}\n{h.get('From', '')}\n{h.get('Date', '')}\n{cuerpo}"
+                if boveda is not None:
+                    t = boveda.tapar(t)
+                fuentes.append(Fuente(f"correo: {h.get('Subject', '(sin asunto)')[:60]} ({h.get('Date', '')[:16]})",
+                                      t[:20000]))
+            if fuentes:
+                out[x["id"]] = fuentes
+        except Exception as e:  # noqa: BLE001
+            log.info("[auditoria] no pude buscar en correos: %s", e)
+        await asyncio.sleep(0.05)
+    return out
 
 
 def guardar_reporte(carpeta: Path, rep: dict):

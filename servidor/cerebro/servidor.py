@@ -1796,10 +1796,16 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         a la cuarentena (se puede rescatar) lo que no tiene respaldo. Solo desde esta PC."""
         _solo_esta_pc(request)
         from . import auditar_memoria as am
-        rep = await asyncio.to_thread(am.auditar, estado.mem, cfg.carpeta, getattr(estado, "boveda", None),
-                                      bool((datos or {}).get("aplicar")))
+        bov = getattr(estado, "boveda", None)
+        extra = None
+        if (datos or {}).get("correos", True) and estado.google.conectada:
+            extra = await am.buscar_en_correos(estado.google, estado.mem, cfg.carpeta, bov)
+        rep = await asyncio.to_thread(am.auditar, estado.mem, cfg.carpeta, bov, bool((datos or {}).get("aplicar")),
+                                      extra)
+        rep["correos_revisados"] = len(extra or {})
         am.guardar_reporte(cfg.carpeta, rep)
-        return {k: v for k, v in rep.items() if k != "sin_respaldo"} | {"sin_respaldo": len(rep["sin_respaldo"])}
+        return {k: v for k, v in rep.items() if k not in ("inventados", "sin_comprobar")} | {
+            "inventados": len(rep["inventados"]), "sin_comprobar": len(rep["sin_comprobar"])}
 
     @app.get("/interno/pc/disco")
     async def interno_pc_disco(request: Request):
