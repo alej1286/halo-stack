@@ -411,6 +411,9 @@ class Boveda:
             for i, v in self._valores().items():
                 if self._igual(v) == k:
                     return i
+        if categoria == "identidad" and (i := self.mal_leido(valor)) is not None:
+            log.info("[boveda] numero casi igual al dato %d (lectura mala de un escaneo): se usa ese", i)
+            return i
         huella = self._huella(valor)
         with self.mem._lock:
             f = self.mem.db.execute("SELECT id FROM boveda WHERE huella=?", (huella,)).fetchone()
@@ -429,6 +432,60 @@ class Boveda:
                 (t, categoria, nonce, cif, huella, origen, time.time())).lastrowid
         self._cache = None
         return rid
+
+    def mal_leido(self, valor: str) -> int | None:
+        """El id de un dato de identidad ya guardado del que este numero es una mala lectura de un escaneo: mismo
+        largo y 1 o 2 cifras distintas en el medio. Si solo cambian las ultimas cifras no cuenta: dos numeros
+        seguidos (los de una familia tramitada junta) son datos distintos."""
+        d = re.sub(r"\D", "", valor or "")
+        if len(d) < 8:
+            return None
+        ids = {x["id"] for x in self.lista() if x["categoria"] == "identidad"}
+        for i, v in self._valores().items():
+            o = re.sub(r"\D", "", v)
+            if i not in ids or len(o) != len(d) or o == d:
+                continue
+            dif = [k for k, (a, b) in enumerate(zip(o, d)) if a != b]
+            if len(dif) <= 2 and min(dif) < len(d) - 2:
+                return i
+        return None
+
+    def descartar(self, cambios: dict[int, str]) -> dict:
+        """Saca de la boveda datos que estaban mal (una mala lectura, el numero de otra persona). Cada marcador se
+        cambia en todos los textos por lo que se indique: otro marcador (el dato bueno) o un texto como
+        "[numero ilegible]". Nunca vuelve el valor en claro. Un recuerdo que dependia de un dato descartado (sin
+        dato bueno que lo reemplace) se borra con su motivo."""
+        hecho = {"descartados": [], "recuerdos_borrados": 0, "recuerdos_corregidos": 0}
+        for id_, poner in cambios.items():
+            marca = self.marcador(int(id_))
+            if not any(x["id"] == int(id_) for x in self.lista()):
+                continue
+            es_marca = bool(MARCA.fullmatch(poner))
+            with self.mem._lock:
+                db = self.mem.db
+                filas = db.execute("SELECT id, texto FROM recuerdos WHERE instr(texto, ?) > 0", (marca,)).fetchall()
+                for tabla, col in (("conversaciones", "pregunta"), ("conversaciones", "respuesta"),
+                                   ("cuarentena", "texto"), ("entidades", "nombre")):
+                    with contextlib.suppress(Exception):
+                        db.execute(f"UPDATE {tabla} SET {col}=replace({col}, ?, ?) WHERE instr({col}, ?) > 0",
+                                   (marca, poner, marca))
+                with contextlib.suppress(Exception):
+                    db.execute("UPDATE keep_notas SET texto=replace(texto, ?, ?) WHERE instr(texto, ?) > 0",
+                               (marca, poner, marca))
+            for f in filas:
+                if es_marca:
+                    with self.mem._lock:
+                        self.mem.db.execute("UPDATE recuerdos SET texto=? WHERE id=?",
+                                            (f["texto"].replace(marca, poner), f["id"]))
+                    hecho["recuerdos_corregidos"] += 1
+                elif self.mem.borrar(f["id"], f"dependia de un dato de la boveda que estaba mal ({marca})"):
+                    hecho["recuerdos_borrados"] += 1
+            self._quitar_de_biblioteca(marca, poner)
+            if self.borrar(int(id_)):
+                hecho["descartados"].append(int(id_))
+        if hecho["descartados"]:
+            log.info("[boveda] descartados %s", hecho)
+        return hecho
 
     def tiene(self, valor: str) -> bool:
         """Si ya esta guardado y se puede abrir (una copia rota no cuenta: se vuelve a guardar)."""
@@ -877,13 +934,26 @@ class Boveda:
             marca = self.marcador(x["id"])
             bruto = self.valor(x["id"]) or ""
             frase = next((t for t in textos if marca in t), "")
-            # 1) la forma del valor lo dice sola: A + 8/9 digitos es un A-Number; 3-2-4 digitos es un SSN
-            nombre = "A-Number" if self.forma_anumber(bruto) else \
-                "Seguro Social (SSN)" if self.forma_ssn(bruto) else None
+            antes = frase[:frase.find(marca)][-90:].lower() if frase else ""
+            cerca_txt = frase[max(0, frase.find(marca) - 60):frase.find(marca) + 60] if frase else ""
+            # de otra persona: viene en una lista de antecedentes (APELLIDO,NOMBRE ... XXX-XX-1234) sin tu nombre
+            if frase and (len(re.findall(r"\b[A-Z]{3,},[A-Z]{3,}\b", cerca_txt)) >= 2
+                          or re.search(r"X{3}-\s?X{2}-", cerca_txt)) \
+                    and not (todos_tuyos and len({w for w in todos_tuyos
+                                                 if re.search(rf"\b{re.escape(w)}\b", _sin_acentos(cerca_txt.lower()))}) >= 2):
+                if x["titulo"] != "Número de otra persona (documento)" and \
+                        self.renombrar(x["id"], "Número de otra persona (documento)"):
+                    n += 1
+                continue
+            # 1) la forma ayuda (A + 8/9 digitos, 3-2-4 digitos) pero sola no basta: muchas cosas empiezan con A y
+            # siguen numeros (y un escaneo malo inventa numeros). Hace falta la etiqueta cerca, o un recuerdo tuyo
+            etiqueta_a = bool(re.search(r"a-?number|n[uú]mero a\b|\ba\s?#|a-?file|alien|file ?no", antes))
+            etiqueta_s = bool(re.search(r"seguro social|ssn|social security", antes))
+            nombre = "A-Number" if self.forma_anumber(bruto) and etiqueta_a else \
+                "Seguro Social (SSN)" if self.forma_ssn(bruto) and (etiqueta_s or not etiqueta_a) else None
             if not nombre and not frase:
                 continue  # sin forma clara ni una frase que diga que es, no se adivina
             if not nombre:
-                antes = frase[:frase.find(marca)][-90:].lower()
                 # 2) la etiqueta mas cercana (en "A-Number: ... SSN: ‹B5›" el dato es el SSN, no el A-Number)
                 cerca = [(max(m.end() for m in re.finditer(p, antes)), e) for p, e in self._ETIQUETAS
                          if re.search(p, antes)]

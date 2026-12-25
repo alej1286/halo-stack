@@ -1902,6 +1902,16 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         return {"datos": await asyncio.to_thread(estado.boveda.revision),
                 "no_se_pueden_abrir": await asyncio.to_thread(estado.boveda.danados)}
 
+    @app.post("/interno/boveda/descartar")
+    async def interno_boveda_descartar(request: Request, datos: dict = Body(...)):
+        """Saca de la boveda datos que estaban mal: {"cambios": {id: "‹B8›" o "[texto]"}}. El marcador se cambia en
+        todos los textos por eso (nunca vuelve el valor en claro). Solo desde esta PC."""
+        _solo_esta_pc(request)
+        if estado.boveda is None:
+            raise HTTPException(400, "sin boveda")
+        cambios = {int(k): str(v) for k, v in (datos.get("cambios") or {}).items()}
+        return await asyncio.to_thread(estado.boveda.descartar, cambios)
+
     @app.post("/interno/boveda/ordenar")
     async def interno_boveda_ordenar(request: Request):
         """Limpia lo que no era secreto, protege la biblioteca y pone nombres claros, ya (sin reiniciar)."""

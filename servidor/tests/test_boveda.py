@@ -709,3 +709,49 @@ def test_boveda_hijo_del_usuario_es_del_hijo():
     assert bv.Boveda._duenio("‹B184›", t, fam, {"juan"}, 2) == "tu hijo"
     assert bv.Boveda._duenio("‹B3›", ["La esposa del usuario tiene el A-Number ‹B3›."], fam) == "tu esposa"
     assert bv.Boveda._duenio("‹B4›", ["El usuario dio su A-Number ‹B4›."], fam) == "tú"
+
+
+def test_mala_lectura_de_un_escaneo_usa_el_dato_bueno(entorno):
+    _, est, _, _ = entorno
+    b = est.boveda
+    bueno = b.guardar("123456789", "A-Number (tú)", "identidad", "documento")
+    assert b.guardar("A123856709", "A-Number (de tus documentos)", "identidad", "documento") == bueno  # 2 cifras mal
+    # dos numeros seguidos (una familia tramitada junta) no son la misma cosa
+    assert b.guardar("123456790", "A-Number (de tus documentos)", "identidad", "documento") != bueno
+    assert b.guardar("987654321", "A-Number (de tus documentos)", "identidad", "documento") != bueno
+
+
+def test_descartar_datos_mal_guardados(entorno):
+    import gzip
+    _, est, _, _ = entorno
+    b, m = est.boveda, est.mem
+    bueno = b.guardar("123456789", "A-Number (tú)", "identidad", "documento")
+    malo = b.guardar("A555000111", "A-Number (sin confirmar)", "identidad", "documento")
+    otro = b.guardar("A777000222", "A-Number (sin confirmar)", "identidad", "documento")
+    r1 = asyncio.run(m.agregar(f"El escaneo dice File No {b.marcador(malo)} en la orden del 2021.", "archivo"))
+    r2 = asyncio.run(m.agregar(f"El A-Number del usuario es {b.marcador(otro)} segun el formulario.", "archivo"))
+    carpeta = b.carpeta / "biblioteca"
+    carpeta.mkdir(exist_ok=True)
+    (carpeta / "doc.txt.gz").write_bytes(gzip.compress(f"File No: {b.marcador(malo)} y {b.marcador(otro)}".encode()))
+    h = b.descartar({malo: b.marcador(bueno), otro: "[número ilegible]"})
+    assert set(h["descartados"]) == {malo, otro} and h["recuerdos_borrados"] == 1
+    t1 = m.db.execute("SELECT texto FROM recuerdos WHERE id=?", (r1,)).fetchone()[0]
+    assert b.marcador(bueno) in t1 and m.db.execute("SELECT 1 FROM recuerdos WHERE id=?", (r2,)).fetchone() is None
+    doc = gzip.decompress((carpeta / "doc.txt.gz").read_bytes()).decode()
+    assert doc == f"File No: {b.marcador(bueno)} y [número ilegible]" and "A777000222" not in doc
+
+
+def test_titulo_a_number_necesita_su_etiqueta_y_no_de_otra_persona(entorno):
+    _, est, _, _ = entorno
+    b, m = est.boveda, est.mem
+    i = b.guardar("A111222333", "Dato protegido (de tus documentos)", "identidad", "documento")
+    asyncio.run(m.agregar(f"En la hoja del escaneo salen numeros sueltos {b.marcador(i)} 42 sin etiqueta.", "archivo"))
+    j = b.guardar("A444555666", "Dato protegido (de tus documentos)", "identidad", "documento")
+    asyncio.run(m.agregar(f"Coincidencias: PEREZ,RAMIRO {b.marcador(j)} XXX-XX-1234 GOMEZ,LUIS otra persona.",
+                          "archivo"))
+    k = b.guardar("A777888999", "Dato protegido (de tus documentos)", "identidad", "documento")
+    asyncio.run(m.agregar(f"La orden dice A-Number {b.marcador(k)} del usuario.", "archivo"))
+    b.titular()
+    t = {x["id"]: x["titulo"] for x in b.lista()}
+    assert not t[i].startswith("A-Number") and t[j] == "Número de otra persona (documento)"
+    assert t[k].startswith("A-Number")
