@@ -59,6 +59,18 @@ def anclas(texto: str) -> list[str]:
     return vistos
 
 
+_FORMAS: dict[str, tuple[str, str]] = {}
+
+
+def _forma(a: str) -> tuple[str, str]:
+    """(digitos si es una cifra de 3+, forma plana en minusculas)."""
+    f = _FORMAS.get(a)
+    if f is None:
+        d = re.sub(r"\D", "", a)
+        f = _FORMAS[a] = (d if len(d) >= 3 else "", verdad.plano(a).lower())
+    return f
+
+
 class Fuente:
     """Una fuente completa (un documento, una nota, un aviso, un mensaje tuyo)."""
 
@@ -70,11 +82,11 @@ class Fuente:
     def podria(self, anc: list[str]) -> bool:
         """Filtro rapido antes de la comprobacion fina: cada ancla esta (como texto o como digitos)."""
         for a in anc:
-            d = re.sub(r"\D", "", a)
-            if d and len(d) >= 3:
+            d, p = _forma(a)
+            if d:
                 if d not in self.digitos:
                     return False
-            elif verdad.plano(a).lower() not in self.plano:
+            elif p not in self.plano:
                 return False
         return True
 
@@ -137,13 +149,8 @@ class Corpus:
 
     def faltan_en_todas(self, texto: str) -> list[str]:
         """Nombres, fechas y cifras del dato que no aparecen en NINGUNA fuente (senal de invento)."""
-        if not getattr(self, "_todo", None):
-            self._todo = "\n".join(f.texto for f in self.fuentes)
-        # solo lo que de verdad falta: primero el filtro rapido por cada ancla
-        faltan = [a for a in anclas(texto) if not any(f.podria([a]) for f in self.fuentes)]
-        if not faltan:
-            return []
-        return verdad.sin_respaldo(texto, self._todo)
+        # cada nombre, fecha o cifra que no esta escrito en ninguna fuente (ni como texto ni como digitos)
+        return [a for a in anclas(texto) if not any(f.podria([a]) for f in self.fuentes)]
 
 
 def _cita(texto: str, trozo: str, largo: int = 280) -> str:
