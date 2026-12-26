@@ -99,6 +99,11 @@ ESTILO = {
                 "terminaste, calla y deja que el hable. Nunca agregues al final una lista de fuentes ni la palabra 'Sources'."),
 }
 
+# "¿cuanto debo?", "¿me alcanza?", "¿cuanto tengo?": se contesta con los saldos del banco (de menos de 1 hora), sin
+# mandar al agente a planear (3 rondas con el modelo local: ~40 s)
+SALDO_PREG = re.compile(r"\b(debo|saldo|saldos|cuanto tengo|tengo en|me alcanza|alcanza|me falta|me queda|cuanto hay|"
+                        r"cuanto me queda|cuanto falta)\b")
+
 # respuestas que no dicen nada ("no se dispone", "consulte el documento"): un revisor no puede cambiar a esto
 NO_SE_SABE = re.compile(r"no se (?:dispone|puede determinar|puede saber)|no (?:tengo|hay|dispongo de) (?:ese |esa |la |el )?"
                         r"(?:dato|informacion|fecha)|no (?:lo )?encuentro|no encontre|consulte|contacte "
@@ -750,6 +755,11 @@ class Asistente:
         orden = cuentas_claude_en_orden(claude, activos, cuota.plan if cuota is not None else (lambda c: None))
         return {k: v for k, v in listos.items() if v["tipo"] != "claude_code"} | {k: listos[k] for k in orden}
 
+    def _finanzas(self):
+        """Los bancos conectados (solo lectura), o None."""
+        fin = getattr(self.herramientas, "finanzas", None) if self.herramientas is not None else None
+        return fin if fin is not None and getattr(fin, "conectado", False) else None
+
     # ------------------------------------------------------------------ rapidez medida de cada modelo
     def _rapidez(self) -> dict:
         if getattr(self, "_rapidez_cache", None) is None:
@@ -1136,7 +1146,8 @@ class Asistente:
         sobre_ti = mejor >= float(self.cfg["memoria"].get("similitud_sobre_ti", 0.6))
         if (adjunto is None and not foto and not formato and self.herramientas is not None
                 and origen != "investigacion" and self.cfg["modelo"].get("agente", True)
-                and agente_mod.vale_investigar(pregunta, mejor) and not calculo.resolver(pregunta)):
+                and agente_mod.vale_investigar(pregunta, mejor) and not calculo.resolver(pregunta)
+                and not (SALDO_PREG.search(p_plano) and self._finanzas() is not None)):
             # pregunta de tu vida que pide averiguar: planea, busca a la vez, revisa y repite hasta saberlo
             memoria = "\n".join(f"- {r['texto']}" for r in self._previos[1][:8])
             if self._previos[2]:
@@ -2668,6 +2679,11 @@ class Asistente:
                          if _pl.PALABRAS_PAGO.search(_pl._plano(r["texto"]))
                          and re.search(r"\bdia \d{1,2}\b", _pl._plano(r["texto"]))]
                 prox = _pl.proximos(_pl.leer_recuerdos(self.mem), ahora.date(), 31)
+                fin = self._finanzas()
+                if fin is not None and SALDO_PREG.search(plano(pregunta).lower()):
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(fin.actualizar(si_mas_viejo_que=3600), 8)
+                    contexto += "\n" + fin.texto_saldos()
                 if fijos:
                     contexto += ("\nSus pagos de cada mes (de sus movimientos del banco o de lo que dijo):\n"
                                  + "\n".join(f"- {t}" for t in fijos[:15]))
