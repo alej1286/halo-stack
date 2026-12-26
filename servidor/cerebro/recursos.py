@@ -16,6 +16,8 @@ GB = 2**30
 def _que_es(nombre: str, cmd: str, carpeta: str) -> tuple[str, bool]:
     """(parte, es_de_halo) de un proceso."""
     n, c = nombre.lower(), cmd.lower()
+    if n.startswith("dwm"):
+        return "Windows (pantalla)", False
     if n.startswith("llama-server"):
         return "Modelo grande (Gemma)", True
     if n.startswith("ollama"):

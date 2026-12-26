@@ -77,3 +77,17 @@ def test_recursos_reparte_procesos_de_halo():
     assert pr[1] == ("Cerebro de Halo", True) and pr[2] == ("Voz y otros procesos de Halo", True)
     assert pr[4] == ("Navegador de Halo (WhatsApp, Discord)", True) and pr[5] == ("chrome", False)
     assert pr[6][0] == "Modelo grande (Gemma)"
+
+
+def test_aviso_no_es_fuente_y_primero_la_propia():
+    from cerebro import auditar_memoria as am
+    c = am.Corpus()
+    c.agregar("aviso del 18/12/2026: grupos", "El usuario cumple años en diciembre y Ramiro escribio en el grupo.")
+    c.agregar("documento: expediente", "Los jefes en Springfield Tools son Ramiro Lopez y su padre Tomas Lopez.")
+    c.agregar("lo dijiste el 14/12/2026 (chat)", "mis jefes en Springfield Tools son Ramiro Lopez y su padre Tomas Lopez")
+    r = {"origen": "keep", "tipo": "hecho", "texto": "El usuario cumple años en diciembre.", "creado": 0}
+    est, ref, _, _ = am._clasificar(r, c)
+    assert est != "respaldado" and not ref.startswith("aviso")
+    r = {"origen": "usuario", "tipo": "hecho", "creado": 0,
+         "texto": "Los jefes del usuario en Springfield Tools son Ramiro Lopez y su padre Tomas Lopez."}
+    assert am._clasificar(r, c)[1].startswith("lo dijiste")

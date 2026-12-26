@@ -129,8 +129,8 @@ class Corpus:
             for w in _clave(t):
                 self.indice.setdefault(w, set()).add(n)
 
-    def respaldo(self, texto: str) -> tuple[str, str, float] | None:
-        """(ref, cita, parecido) del mejor pedazo que respalda el texto, o None."""
+    def respaldo(self, texto: str, vale=None) -> tuple[str, str, float] | None:
+        """(ref, cita, parecido) del mejor pedazo que respalda el texto, o None. vale(ref) filtra las fuentes."""
         claves = _clave(texto)
         if not claves:
             return None
@@ -144,12 +144,14 @@ class Corpus:
             if parecido < 0.5:
                 break
             ref, t = self.trozos[n]
+            if vale is not None and not vale(ref):
+                continue
             if not verdad.sin_respaldo(texto, t):
                 return ref, _cita(texto, t), round(parecido, 2)
         return None
 
 
-    def por_anclas(self, texto: str, extra: list[Fuente] | None = None) -> tuple[str, str, float] | None:
+    def por_anclas(self, texto: str, extra: list[Fuente] | None = None, vale=None) -> tuple[str, str, float] | None:
         """Para datos traducidos o resumidos (un documento en ingles, un correo): la fuente completa donde estan
         TODOS sus nombres, fechas y cifras (al menos 2). Devuelve (ref, cita, parecido) o None."""
         a = anclas(texto)
@@ -157,6 +159,8 @@ class Corpus:
             return None
         mejor = None
         for f in (extra or []) + self.fuentes:
+            if vale is not None and not vale(f.ref):
+                continue
             if f.podria(a) and not verdad.sin_respaldo(texto, f.texto):
                 cerca = _cita(texto, f.texto)
                 p = len(_clave(texto) & _clave(f.texto)) / max(1, len(_clave(texto)))
@@ -256,18 +260,35 @@ def _extracto(texto: str, ref: str, corpus: Corpus, limite: int = 8) -> str:
     return "\n…\n".join(elegidos[:limite])
 
 
+# de donde viene cada dato segun quien lo guardo: ahi se busca primero su fuente
+ORIGEN_FUENTE = {"usuario": ("lo dijiste",), "keep": ("Keep:",), "archivo": ("documento:",)}
+# referencias que no dicen de donde salio el dato: se vuelven a buscar en cada revision
+REF_A_REHACER = ("lo que Halo leyó", "documento", "Keep", "aviso", "nota guardada", "investigaci", "no encontr",
+                 "sin fuente", "calendario_ver", "drive_leer", "gmail_buscar")
+
+
 def _clasificar(r, corpus: Corpus, extra: list[Fuente] | None = None) -> tuple[str, str, str, list]:
     """(estado, ref, cita, faltan). estado: respaldado | tuyo | deducido | inventado | sin_comprobar."""
     o, texto = r["origen"] or "?", r["texto"]
     if o == "habitos" or r["tipo"] == "habito":
         return "deducido", "deducido de tus preguntas (hábito)", "", []
     t = texto.split(":", 1)[-1] if r["tipo"] == "diario" else texto
-    h = corpus.respaldo(t) or corpus.por_anclas(t, extra)
-    if h is None and len(t) > 160:
-        frases = [f for f in re.split(r"(?<=[.;])\s+", t) if len(f) > 20]
-        partes = [corpus.respaldo(f) or corpus.por_anclas(f, extra) for f in frases]
-        if partes and all(partes):
-            h = (partes[0][0], " … ".join(p[1][:120] for p in partes[:3]), 0.5)
+
+    def buscar(vale):
+        h = corpus.respaldo(t, vale) or corpus.por_anclas(t, extra, vale)
+        if h is None and len(t) > 160:
+            frases = [f for f in re.split(r"(?<=[.;])\s+", t) if len(f) > 20]
+            partes = [corpus.respaldo(f, vale) or corpus.por_anclas(f, extra, vale) for f in frases]
+            if partes and all(partes):
+                h = (partes[0][0], " … ".join(p[1][:120] for p in partes[:3]), 0.5)
+        return h
+
+    # primero la fuente de donde vino (lo que dijiste, tu nota de Keep, el documento); despues cualquier fuente
+    # original. Un aviso de Halo NO es fuente: es un resumen que escribio Halo (antes un dato tuyo podia quedar
+    # "De: aviso de tus grupos de WhatsApp", o un dato del trabajo "De: un expediente de inmigracion" que no lo dice)
+    propia = ORIGEN_FUENTE.get(o)
+    h = (buscar(lambda ref: ref.startswith(propia)) if propia else None) or \
+        buscar(lambda ref: not ref.startswith("aviso"))
     if h:
         return "respaldado", h[0], h[1], []
     if o == "usuario":
@@ -331,7 +352,8 @@ def _calcular(fuentes: list[tuple[str, str]], carpeta: str, filas: list[dict], e
     corpus = corpus_de(fuentes, Path(carpeta))
     res = {}
     for r in filas:
-        if r["ref"] and r["cita"] and not str(r["ref"]).startswith(("lo que Halo leyó", "documento", "Keep")):
+        ref = str(r["ref"] or "")
+        if ref and r["cita"] and not ref.startswith(REF_A_REHACER) and "_ver" not in ref and "_buscar" not in ref:
             continue
         ext = [Fuente(a, b) for a, b in extra.get(r["id"], extra.get(str(r["id"]), []))]
         res[r["id"]] = _clasificar(r, corpus, ext)
