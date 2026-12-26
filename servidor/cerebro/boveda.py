@@ -138,6 +138,19 @@ def _sin_acentos(t: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c))
 
 
+_FECHA = re.compile(r"\d{1,2}[-/.]\d{1,2}[-/.](?:\d{4}|\d{2})|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}")
+
+
+def _es_fecha(valor: str) -> bool:
+    """03-17-2025, 2025-03-17, 3/17/25: una fecha no es un secreto (en un estado del IRS sale junto a "account")."""
+    v = (valor or "").strip()
+    if not _FECHA.fullmatch(v):
+        return False
+    p = [int(x) for x in re.split(r"[-/.]", v)]
+    m, d = (p[1], p[2]) if p[0] > 31 else (p[0], p[1])
+    return (1 <= m <= 12 and 1 <= d <= 31) or (1 <= d <= 12 and 1 <= m <= 31)
+
+
 def detectar(texto: str) -> list[tuple[int, int, str, str]]:
     """[(inicio, fin, categoria, etiqueta)] de cada secreto encontrado (el valor, sin la etiqueta)."""
     halla = list(_frases_y_codigos(texto))
@@ -149,6 +162,8 @@ def detectar(texto: str) -> list[tuple[int, int, str, str]]:
             etiqueta = m.group(1) if g >= 2 else cat
             if cat == "tarjeta" and not _luhn(valor):
                 continue
+            if cat != "contrasena" and _es_fecha(valor):
+                continue  # una fecha ("Credit to your account 03-17-2025") no es un numero de cuenta
             d = re.sub(r"\D", "", valor)
             if d and set(d) == {"0"}:
                 continue  # un formulario en blanco ("000-000-000") no es un secreto
@@ -772,6 +787,7 @@ class Boveda:
             d = re.sub(r"\D", "", v)
             texto = len(re.findall(r"[A-Za-zÁÉÍÓÚáéíóúñÑ]{2,}", v)) >= 1 and len(d) < 6  # palabras, no un numero
             falso = (d and set(d) == {"0"}) or len(v.strip()) < 4 or (
+                x["categoria"] in ("identidad", "cuenta") and _es_fecha(v)) or (
                 x["categoria"] == "identidad" and re.fullmatch(r"\d{3}\.\d{2}\.\d{4}", v.strip())) or (
                 x["categoria"] in ("identidad", "cuenta") and len(d) < 4 and not re.search(r"[A-Za-z]{2}", v)) or (
                 x["categoria"] == "identidad" and re.search(r"(?i)a-?number|\ba#|n[uú]mero a\b", x["titulo"])
@@ -1014,7 +1030,11 @@ class Boveda:
                 en_memoria |= de_memoria
                 ini = max(0, m.start() - 160)
                 previo = [x.end() for x in re.finditer(r"‹B\d+›", low[ini:m.start()])]
-                antes = _sin_relacion(low[ini + (previo[-1] if previo else 0):m.start()])
+                antes = low[ini + (previo[-1] if previo else 0):m.start()]
+                # solo la misma oracion: en "fue con su esposa al banco. Datos: numero ‹B1›" la esposa no es la duena
+                # del numero (un recuerdo largo no le pasa a un familiar un numero que es tuyo)
+                corte = [x.end() for x in re.finditer(r"[.!?;]\s+(?=[a-záéíóúñ¿¡])", antes)]
+                antes = _sin_relacion(antes[corte[-1]:] if corte else antes)
                 despues = _sin_relacion(low[m.end():m.end() + 60])
                 if re.search(r"‹B\d+›", despues):
                     despues = ""  # el nombre de despues es del dato que sigue
