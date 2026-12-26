@@ -25,7 +25,8 @@ CUANTAS = 50
 
 PROMPT = """Con SOLO este dato, escribe la pregunta corta y natural, en primera persona, que el usuario le haria a \
 su asistente para saberlo, PERO con otras palabras: usa sinonimos o como lo diria en la calle, y no copies las \
-palabras importantes del dato (ni nombres propios). Tiene que entenderse sola y no puede contestarse con si o no.
+palabras importantes del dato (ni nombres propios). Tiene que entenderse sola, sin "ese", "esa", "eso" ni "ese \
+documento" (di de que se trata), y no puede contestarse con si o no.
 Responde solo JSON: {{"pregunta": "..."}}
 
 Dato: {dato}"""
@@ -50,6 +51,17 @@ def historial(carpeta) -> list[dict]:
         return []
 
 
+# "¿que dice ese documento?", "¿cuando se firmo eso?": no se entienden solas (ni una persona sabria cual)
+AMBIGUA = re.compile(r"\b(ese|esa|eso|esos|esas|este|esta|esto|aquel|aquella|dicho|dicha|mencionad[oa]s?|"
+                     r"anterior|lo de|el mismo|la misma)\b")
+
+
+def ambigua(pregunta: str) -> bool:
+    p = re.sub(r"\b(este|esta) (mes|semana|ano|año|noche|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b",
+               "", _plano(pregunta))
+    return bool(AMBIGUA.search(p)) or len(p.split()) < 4
+
+
 def _copia_demasiado(pregunta: str, dato: str) -> bool:
     """Si la pregunta repite casi todas sus palabras largas del dato, no prueba la busqueda por significado."""
     largas = [w for w in _plano(pregunta).split() if len(w) > 4]
@@ -69,7 +81,7 @@ def _mismo_dato(a: str, b: str) -> bool:
 async def generar(mem, completar, carpeta, cuantas: int = CUANTAS) -> list[dict]:
     actuales = cargar(carpeta)
     vivos = {f["id"] for f in _elegibles(mem)}
-    actuales = [p for p in actuales if p.get("manual") or p.get("dato_id") in vivos]
+    actuales = [p for p in actuales if p.get("manual") or (p.get("dato_id") in vivos and not ambigua(p["pregunta"]))]
     usados = {p.get("dato_id") for p in actuales}
     candidatos = [f for f in _elegibles(mem) if f["id"] not in usados]
     random.Random(len(candidatos)).shuffle(candidatos)
@@ -85,7 +97,7 @@ async def generar(mem, completar, carpeta, cuantas: int = CUANTAS) -> list[dict]
         except Exception as e:  # noqa: BLE001
             log.info("[examen-busqueda] no pude armar una pregunta: %s", str(e)[:100])
             continue
-        if len(pregunta) < 8 or _copia_demasiado(pregunta, f["texto"]):
+        if len(pregunta) < 8 or ambigua(pregunta) or _copia_demasiado(pregunta, f["texto"]):
             continue
         actuales.append({"pregunta": pregunta, "dato_id": f["id"], "dato": f["texto"]})
     (Path(carpeta) / ARCHIVO).write_text(json.dumps(actuales, ensure_ascii=False, indent=1), encoding="utf-8")
