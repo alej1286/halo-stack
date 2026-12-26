@@ -237,7 +237,9 @@ def formatear(lista: list[dict], hoy: date, periodo: str, que: str = "pagos ni p
         t = re.sub(r"^(?:el usuario|El usuario|El)\s+", "", t)
         t = re.sub(r"\s*\((?:correo|segun|según|pag|pág|movimientos)[^)]*\)", "", t)
         # la fecha ya va al lado: "cerca del dia 2 de cada mes" o "el dia 8" sobra
-        t = re.sub(r",?\s*(?:cerca del|el) d[ií]a \d{1,2}(?: de cada mes)?", "", t)
+        t = re.sub(r",?\s*(?:aproximadamente |alrededor del? |cerca del? )?(?:el )?d[ií]a \d{1,2}(?: de cada mes)?", "", t)
+        t = re.sub(r",?\s*aproximadamente(?=[.;]|$)", "", t)
+        t = re.sub(r"\s+cada mes(?=[.;]|$)", "", t)  # la lista ya es de pagos de cada mes
         t = t[0].upper() + t[1:] if t else t
         return t if len(t) <= 160 else t[:157].rsplit(" ", 1)[0] + "…"
 
@@ -269,5 +271,7 @@ def formatear(lista: list[dict], hoy: date, periodo: str, que: str = "pagos ni p
 
 
 def _monto(texto: str) -> float | None:
-    m = re.search(r"(\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\d+(?:\.\d{2})?) d[oó]lares", texto)
+    """'245.10 dolares' o '$245.10' (el mantenimiento a veces reescribe el formato)."""
+    m = (re.search(r"\$\s?(\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\d+(?:\.\d{2})?)", texto)
+         or re.search(r"(\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\d+(?:\.\d{2})?) d[oó]lares", texto))
     return float(m.group(1).replace(",", "")) if m else None
