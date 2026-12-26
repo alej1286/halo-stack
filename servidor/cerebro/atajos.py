@@ -236,6 +236,8 @@ def formatear(lista: list[dict], hoy: date, periodo: str, que: str = "pagos ni p
         t = re.sub(r"^En (?:" + "|".join(MESES_ES) + r") de \d{4},?\s+", "", t.strip(), flags=re.I)
         t = re.sub(r"^(?:el usuario|El usuario|El)\s+", "", t)
         t = re.sub(r"\s*\((?:correo|segun|según|pag|pág|movimientos)[^)]*\)", "", t)
+        # la fecha ya va al lado: "cerca del dia 2 de cada mes" o "el dia 8" sobra
+        t = re.sub(r",?\s*(?:cerca del|el) d[ií]a \d{1,2}(?: de cada mes)?", "", t)
         t = t[0].upper() + t[1:] if t else t
         return t if len(t) <= 160 else t[:157].rsplit(" ", 1)[0] + "…"
 
@@ -259,4 +261,13 @@ def formatear(lista: list[dict], hoy: date, periodo: str, que: str = "pagos ni p
     cap = periodo.capitalize() if periodo in ("hoy", "mañana") else f"En {periodo}"
     if len(filas) == 1:
         return f"{cap} tienes una: {filas[0]}"
-    return f"{cap} tienes {len(lista)}{extra}:\n" + "\n".join(f"- {f}" for f in filas)
+    # el total de lo que se paga, si cada pago dice su monto (lo que una persona sumaria)
+    montos = [_monto(x["texto"]) for x in lista if x["tipo"] in ("pago", "estimado")]
+    total = (f"\nEn total, unos {sum(montos):,.2f} dólares."
+             if len(montos) >= 2 and all(m is not None for m in montos) else "")
+    return f"{cap} tienes {len(lista)}{extra}:\n" + "\n".join(f"- {f}" for f in filas) + total
+
+
+def _monto(texto: str) -> float | None:
+    m = re.search(r"(\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\d+(?:\.\d{2})?) d[oó]lares", texto)
+    return float(m.group(1).replace(",", "")) if m else None
