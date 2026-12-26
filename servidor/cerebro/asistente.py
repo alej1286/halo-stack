@@ -1542,9 +1542,16 @@ class Asistente:
     async def _completar_nube(self, prompt: str, max_tokens: int = 2500, espera: float = 150) -> str:
         """Una respuesta entera (sin streaming) del mejor modelo libre, de fondo; el local si los demas fallan."""
         mensajes = [{"role": "user", "content": prompt}]
+        from . import tope_fondo
+        tope = int(self.cfg["modelo"].get("tope_fondo_dia", tope_fondo.TOPE))
         for nombre in [n for n in self._orden_con_cuota("complejo", "fondo") if n not in ENTRENAN_CON_DATOS][:6]:
             # lo de fondo lleva tus datos (documentos, correos, notas): nunca a los que entrenan con lo que reciben
             _, p = self.proveedor(nombre)
+            gratis = p.get("tipo") not in ("claude_code", "ollama")
+            if gratis and not tope_fondo.puede(self.cfg.carpeta, nombre, tope):
+                continue  # de dia su cupo gratis queda para tus preguntas; esto lo hace otro o el local
+            if gratis:
+                tope_fondo.contar(self.cfg.carpeta, nombre)
             if p.get("tipo") == "claude_code":  # lo de fondo escribe tu memoria y revisa tus datos: Sonnet
                 p = {**p, "modelo": self.cuota.modelo("complejo", "sonnet", critico=True)}
             partes: list[str] = []

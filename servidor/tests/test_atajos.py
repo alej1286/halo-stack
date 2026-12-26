@@ -302,3 +302,41 @@ def test_ambiguas_fuera_del_examen_del_buscador():
     from cerebro.examen_busqueda import ambigua
     assert ambigua("¿Qué dice ese documento sobre la residencia?")
     assert not ambigua("¿Cuánto pago este mes de renta?")
+
+
+def test_tope_fondo_de_dia_y_madrugada(tmp_path):
+    from datetime import datetime
+    from cerebro import tope_fondo as tf
+    dia = datetime(2030, 5, 4, 14, 0)
+    noche = datetime(2030, 5, 4, 3, 0)
+    for _ in range(2):
+        assert tf.puede(tmp_path, "gemini", 2, dia)
+        tf.contar(tmp_path, "gemini", dia)
+    assert not tf.puede(tmp_path, "gemini", 2, dia)      # de dia se acabo su tope de fondo
+    assert tf.puede(tmp_path, "groq", 2, dia)            # cada modelo lleva su cuenta
+    assert tf.puede(tmp_path, "gemini", 2, noche)        # de madrugada no hay tope
+    tf.contar(tmp_path, "gemini", noche)
+    assert tf.usados(tmp_path, "gemini", dia) == 2       # lo de madrugada no gasta el tope del dia
+    assert tf.puede(tmp_path, "gemini", -1, dia)         # tope negativo: sin tope
+    assert tf.usados(tmp_path, "gemini", datetime(2030, 5, 5, 9, 0)) == 0  # otro dia empieza de cero
+
+
+def test_examen_a_mano_no_llama_al_modelo(tmp_path):
+    import asyncio, json
+    from cerebro import examen_busqueda as eb
+
+    class Mem:
+        def __init__(self):
+            self.datos = [{"id": 1, "texto": "Ramiro vive en Springfield desde hace diez anos"}]
+
+    viejas = [{"pregunta": "¿Donde vive Ramiro ahora?", "dato_id": 1, "dato": "x"},
+              {"pregunta": "¿Cual era el dato borrado?", "dato_id": 99, "dato": "y"}]
+    (tmp_path / eb.ARCHIVO).write_text(json.dumps(viejas), encoding="utf-8")
+    orig = eb._elegibles
+    eb._elegibles = lambda mem: [{"id": 1, "texto": "Ramiro vive en Springfield"},
+                                 {"id": 2, "texto": "Marta Ruiz Pino trabaja en Springfield CU"}]
+    try:
+        r = asyncio.run(eb.generar(Mem(), None, tmp_path, cuantas=0))  # completar=None: si llamara, fallaria
+    finally:
+        eb._elegibles = orig
+    assert [p["dato_id"] for p in r] == [1]  # limpio la del dato borrado y no armo nuevas
