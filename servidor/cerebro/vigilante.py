@@ -102,6 +102,10 @@ class Vigilante:
                     "ON CONFLICT(firma) DO UPDATE SET veces=veces+excluded.veces, ultimo=excluded.ultimo, "
                     "ejemplo=excluded.ejemplo, estado=CASE WHEN estado='resuelto' THEN 'abierto' ELSE estado END",
                     (f, ej, n, ahora, ahora))
+            # lo que no volvio a pasar en 2 dias queda resuelto (si vuelve, se reabre solo): antes quedaban
+            # abiertos para siempre y la lista no decia que seguia fallando de verdad
+            self.mem.db.execute("UPDATE problemas SET estado='resuelto' WHERE estado='abierto' AND ultimo < ?",
+                                (ahora - 2 * 86400,))
         return {f: tuple(v) for f, v in vistos.items()}
 
     async def actuar(self, vistos: dict) -> list[str]:

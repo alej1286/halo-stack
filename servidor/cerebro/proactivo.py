@@ -307,7 +307,8 @@ class Proactivo:
             except asyncio.CancelledError:
                 raise
             except Exception as ex:
-                log.warning("[proactivo] %s", ex)
+                # con el tipo y la traza: un error sin texto (un tiempo agotado) dejaba solo "[proactivo] " en el log
+                log.warning("[proactivo] la ronda fallo: %s: %s", type(ex).__name__, ex, exc_info=True)
             await asyncio.sleep(60)
 
     async def ronda(self, forzar: bool = False):
