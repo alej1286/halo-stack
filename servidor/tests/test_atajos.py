@@ -429,3 +429,76 @@ def test_ficha_sin_buscadores_no_cuenta_como_revisada():
     f.h = H()
     rep = asyncio.run(f.completar_uno("Ana Ruiz Pino"))
     assert "no respondieron" in rep["motivo"] and marcados == []
+
+
+def test_fichas_propuestas_y_varias_direcciones():
+    import sqlite3, threading
+    from datetime import datetime
+    from cerebro import fichas as fx
+    f = fx.Fichas.__new__(fx.Fichas)
+
+    class Mem:
+        db = sqlite3.connect(":memory:", check_same_thread=False)
+        _lock = threading.RLock()
+    Mem.db.row_factory = sqlite3.Row
+    Mem.db.executescript(fx.ESQUEMA)
+    for v, est in (("Calle 1, Springfield", "propuesta"), ("Calle 2, Springfield", "propuesta"),
+                   ("Clinica Sol", "aceptada")):
+        Mem.db.execute("INSERT INTO fichas (sujeto, clave, campo, valor, fuente, cita, ancla, estado, creado) "
+                       "VALUES (?,?,?,?,?,?,?,?,?)", ("Marta Ruiz Pino", "marta ruiz pino",
+                       "trabajo" if v == "Clinica Sol" else "direccion", v, "ejemplo.org", v, "nombre", est, 1.0))
+    f.mem = Mem()
+    # la pregunta no dice el nombre, pero el recuerdo hallado si
+    t = f.para_el_modelo("¿Donde atiende la dermatologa?", "La dermatologa es la doctora Marta Ruiz Pino.")
+    assert "Clinica Sol" in t and "Calle 1" in t and "Calle 2" in t
+    assert t.count("PROPUESTA sin confirmar") == 2 and "hay 2 distintos" in t
+    assert f.para_el_modelo("¿Donde atiende la dermatologa?", "") == ""
+    assert fx.varios_valores([{"sujeto": "Marta", "propuestos": ["Dirección A (x)", "Dirección B (y)", "Cargo C"]}]) \
+        == [("Marta", "direcciones", 2)]
+    assert fx.hasta_la_madrugada(datetime(2030, 1, 1, 14, 0)) == 14 * 3600
+    assert fx.hasta_la_madrugada(datetime(2030, 1, 1, 3, 0)) == 3600
+
+
+def test_armonia_base_de_datos():
+    import sqlite3
+    from cerebro import armonia
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+    CREATE TABLE recuerdos (id INTEGER PRIMARY KEY, texto TEXT, ref TEXT, vec BLOB, modelo_vec TEXT);
+    CREATE TABLE entidades (id INTEGER PRIMARY KEY, nombre TEXT);
+    CREATE TABLE relaciones (id INTEGER PRIMARY KEY, origen INT, tipo TEXT, destino INT, recuerdo INT);
+    CREATE TABLE menciones (recuerdo INT, entidad INT);
+    INSERT INTO recuerdos VALUES (1,'Ramiro vive en Springfield','chat',x'00','e5'),
+                                 (2,'La cuenta es ‹B3›','documento',x'00','e5');
+    INSERT INTO entidades VALUES (1,'Ramiro'),(2,'Springfield');
+    INSERT INTO relaciones VALUES (1,1,'vive_en',2,1);
+    INSERT INTO menciones VALUES (1,1);
+    """)
+    bien = {c["nombre"]: c["ok"] for c in armonia.revisar_bd(db, {3}, "e5")}
+    assert all(bien.values()), bien
+    db.executescript("""
+    INSERT INTO recuerdos VALUES (3,'ramiro vive en springfield ',NULL,NULL,NULL);
+    INSERT INTO relaciones VALUES (2,1,'trabaja_en',9,1);
+    """)
+    mal = {c["nombre"]: c["ok"] for c in armonia.revisar_bd(db, set(), "e5")}
+    assert not mal["bd: cada dato con su fuente"] and not mal["bd: sin datos repetidos"]
+    assert not mal["bd: todo con su vector (buscador)"] and not mal["bd: grafo sin piezas sueltas"]
+    assert not mal["bd: marcadores de la bóveda válidos"]
+
+
+def test_armonia_privacidad_y_registro(tmp_path):
+    from cerebro import armonia
+    url = "https://generativelanguage.googleapis.com/v1beta/openai"
+    activos = {"claude_pro": {"tipo": "claude_code"}, "gemini": {"url": url, "tipo": "openai"},
+               "groq": {"url": "https://api.groq.com/openai/v1", "tipo": "openai"},
+               "local": {"url": "http://127.0.0.1:8090", "tipo": "ollama"}}
+    assert armonia.revisar_privacidad(activos, activos)[0]["ok"]
+    (tmp_path / "logs").mkdir()
+    import time as _t
+    hoy = _t.strftime("%Y-%m-%d %H:%M:%S")
+    (tmp_path / "logs" / "cerebro.log").write_text(
+        f"{hoy},1 INFO cerebro: listo\n{hoy},2 WARNING x 429 busy\n2000-01-01 00:00:00,1 ERROR viejo\n", "utf-8")
+    assert armonia.errores_del_registro(tmp_path)[0]["ok"]
+    with (tmp_path / "logs" / "cerebro.log").open("a", encoding="utf-8") as f:
+        f.write(f"{hoy},3 ERROR cerebro: algo se rompio\n")
+    assert not armonia.errores_del_registro(tmp_path)[0]["ok"]

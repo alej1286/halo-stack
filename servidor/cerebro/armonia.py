@@ -1,0 +1,257 @@
+"""Chequeo general: TODO lo acordado, comprobado a la vez sobre el sistema real.
+
+Cada mejora tiene su prueba, pero una mejora nueva puede romper otra sin que nadie lo note. Este chequeo junta en un
+solo lugar las especificaciones que el usuario fue pidiendo y las mira todas juntas, con sus datos reales:
+
+1. base de datos sana (integridad, sin repetidos, sin huerfanos, cada dato con su fuente, todo con su vector);
+2. privacidad (tus datos nunca van a un modelo que entrena con ellos; el trabajo de fondo tampoco);
+3. rapidez (buscar en la memoria, el modelo local, tu Claude Pro);
+4. calidad (los examenes de respuestas y del buscador, recientes y sobre el minimo);
+5. servicios (WhatsApp y Discord vinculados, al menos un modelo de la nube o Claude, el modelo local);
+6. la PC (RAM y tarjeta de video con margen, un solo modelo grande cargado);
+7. acuerdos (web y app de la misma version, trabajo pesado de madrugada, tope de fondo, sin errores en el registro).
+
+Solo lee: no cambia nada. De noche corre solo y avisa unicamente si algo no cumple.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import re
+import time
+from pathlib import Path
+
+log = logging.getLogger("cerebro")
+
+MINIMO_EXAMEN = 80        # % de respuestas correctas
+MINIMO_BUSCADOR = 80      # % de datos encontrados con otras palabras
+RAM_LIBRE_GB = 2.0
+VRAM_LIBRE_GB = 0.4
+BUSQUEDA_MAX_S = 1.5
+LOCAL_PRIMERA_MAX_S = 5.0
+CLAUDE_PRIMERA_MAX_S = 8.0
+
+
+def _c(nombre: str, ok: bool, detalle: str, grave: bool = True) -> dict:
+    return {"nombre": nombre, "ok": bool(ok), "detalle": detalle, "grave": grave}
+
+
+# ---------------------------------------------------------------------------------------------- 1. base de datos
+def revisar_bd(db, ids_boveda: set[int] | None, modelo_vec: str) -> list[dict]:
+    out = []
+    r = db.execute("PRAGMA quick_check").fetchone()[0]
+    out.append(_c("bd: integridad", r == "ok", r))
+    total = db.execute("SELECT count(*) FROM recuerdos").fetchone()[0]
+    cols = {f[1] for f in db.execute("PRAGMA table_info(recuerdos)")}
+    if "ref" in cols:
+        sin_ref = db.execute("SELECT count(*) FROM recuerdos WHERE ref IS NULL OR trim(ref)=''").fetchone()[0]
+        out.append(_c("bd: cada dato con su fuente", sin_ref == 0, f"{sin_ref} de {total} sin fuente"))
+    rep = db.execute("SELECT count(*) FROM (SELECT texto FROM recuerdos GROUP BY lower(trim(texto)) "
+                     "HAVING count(*) > 1)").fetchone()[0]
+    out.append(_c("bd: sin datos repetidos", rep == 0, f"{rep} textos repetidos"))
+    sin_vec = db.execute("SELECT count(*) FROM recuerdos WHERE vec IS NULL OR modelo_vec IS NOT ?",
+                         (modelo_vec,)).fetchone()[0]
+    out.append(_c("bd: todo con su vector (buscador)", sin_vec == 0, f"{sin_vec} sin vector del modelo actual"))
+    tablas = {f[0] for f in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if {"relaciones", "menciones", "entidades"} <= tablas:
+        rel = db.execute("SELECT count(*) FROM relaciones r WHERE r.recuerdo NOT IN (SELECT id FROM recuerdos) "
+                         "OR r.origen NOT IN (SELECT id FROM entidades) "
+                         "OR r.destino NOT IN (SELECT id FROM entidades)").fetchone()[0]
+        men = db.execute("SELECT count(*) FROM menciones m WHERE m.recuerdo NOT IN (SELECT id FROM recuerdos) "
+                         "OR m.entidad NOT IN (SELECT id FROM entidades)").fetchone()[0]
+        out.append(_c("bd: grafo sin piezas sueltas", rel + men == 0,
+                      f"{rel} relaciones y {men} menciones que apuntan a algo borrado"))
+    if ids_boveda is not None:
+        usados: set[int] = set()
+        for (t,) in db.execute("SELECT texto FROM recuerdos WHERE texto LIKE '%‹B%'"):
+            usados |= {int(n) for n in re.findall(r"‹B(\d+)›", t)}
+        rotos = sorted(usados - ids_boveda)
+        out.append(_c("bd: marcadores de la bóveda válidos", not rotos,
+                      f"{len(rotos)} marcadores sin dato en la bóveda" + (f" ({rotos[:5]})" if rotos else "")))
+    out.append(_c("bd: recuerdos", total > 0, f"{total} recuerdos", grave=False))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- 2. privacidad
+def revisar_privacidad(activos: dict, proveedores: dict) -> list[dict]:
+    from . import selector
+    from .config import entrena_con_datos
+    malos = []
+    for tipo in sorted(selector.PRIVADOS):
+        for origen in ("telefono", "voz", "llamada"):
+            malos += [f"{tipo}/{origen}: {n}" for n in selector.alternativas(tipo, activos, origen)
+                      if entrena_con_datos(n, proveedores)]
+    for tipo in ("complejo", "normal", "pesado"):
+        malos += [f"{tipo}/fondo: {n}" for n in selector.alternativas(tipo, activos, "fondo")
+                  if entrena_con_datos(n, proveedores)]
+    return [_c("privacidad: tus datos solo a modelos que no entrenan", not malos,
+               "ninguno" if not malos else "; ".join(malos[:6]))]
+
+
+# ---------------------------------------------------------------------------------------------- 4. calidad
+def revisar_calidad(carpeta) -> list[dict]:
+    from . import examen, examen_busqueda
+    out = []
+    for nombre, hist, minimo in (("calidad: examen de respuestas", examen.historial(Path(carpeta)), MINIMO_EXAMEN),
+                                 ("calidad: examen del buscador", examen_busqueda.historial(carpeta),
+                                  MINIMO_BUSCADOR)):
+        ult = hist[-1] if hist else None
+        if not ult or ult.get("pct") is None:
+            out.append(_c(nombre, False, "todavía no se ha hecho", grave=False))
+            continue
+        horas = (time.time() - float(ult.get("cuando", 0))) / 3600
+        out.append(_c(nombre, ult["pct"] >= minimo and horas < 36,
+                      f"{ult['pct']}% ({ult.get('bien')}/{ult.get('total')}), hace {horas:.0f} h; mínimo {minimo}%"))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- 6. la PC
+def revisar_pc(rec: dict) -> list[dict]:
+    out = []
+    ram = rec.get("ram") or {}
+    if ram:
+        out.append(_c("PC: RAM con margen", float(ram.get("libre_gb", 0)) >= RAM_LIBRE_GB,
+                      f"{ram.get('libre_gb')} GB libres de {ram.get('total_gb')} (mínimo {RAM_LIBRE_GB})"))
+    gpu = rec.get("gpu") or {}
+    if gpu.get("total_gb"):
+        out.append(_c("PC: tarjeta de video con margen", float(gpu.get("libre_gb", 0)) >= VRAM_LIBRE_GB,
+                      f"{gpu.get('libre_gb')} GB libres de {gpu.get('total_gb')}"))
+    grandes = [m for m in rec.get("modelos") or [] if "gemma" in str(m.get("nombre", "")).lower()]
+    out.append(_c("PC: un solo modelo grande cargado", len(grandes) <= 1, f"{len(grandes)} cargado(s)"))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- 7. acuerdos
+def revisar_acuerdos(cfg, carpeta) -> list[dict]:
+    from . import tope_fondo
+    out = []
+    carpeta = Path(carpeta)
+    hora = int(cfg["memoria"].get("hora_mantenimiento", 3))
+    out.append(_c("acuerdo: trabajo pesado de madrugada", hora in tope_fondo.MADRUGADA,
+                  f"mantenimiento a las {hora}:00"))
+    tope = int(cfg["modelo"].get("tope_fondo_dia", tope_fondo.TOPE))
+    out.append(_c("acuerdo: tope de fondo de día", tope != 0, f"{tope} tareas por modelo gratis"
+                  + (" (sin tope)" if tope < 0 else ""), grave=False))
+    v = (cfg.datos.get("voz") or {}) if hasattr(cfg, "datos") else {}
+    out.append(_c("acuerdo: 'todo cargado en la tarjeta' apagado salvo que lo prendas",
+                  True, "prendido por ti" if v.get("todo_cargado") else "apagado (por defecto)", grave=False))
+    apk, web = carpeta / "app" / "HaloStack.apk", carpeta / "web" / "main.dart.js"
+    if apk.exists() and web.exists():
+        dif = abs(apk.stat().st_mtime - web.stat().st_mtime) / 60
+        version = ""
+        with contextlib.suppress(OSError):
+            version = (carpeta / "app" / "version.txt").read_text().strip()
+        out.append(_c("acuerdo: web y app de la misma versión", dif < 30,
+                      f"app {version}; instaladas con {dif:.0f} min de diferencia"))
+    return out
+
+
+def errores_del_registro(carpeta, horas: float = 24) -> list[dict]:
+    """Errores de verdad (Traceback/ERROR) del cerebro en las ultimas horas. Los 429/503 de modelos gratis no
+    cuentan: son cupos ajenos y ya hay respaldo."""
+    ruta = Path(carpeta) / "logs" / "cerebro.log"
+    if not ruta.exists():
+        return []
+    desde = time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() - horas * 3600))
+    errores = []
+    with contextlib.suppress(OSError):
+        with ruta.open("r", encoding="utf-8", errors="ignore") as f:
+            for linea in f:
+                if linea[:16] < desde:
+                    continue
+                if (" ERROR " in linea or "Traceback" in linea) and not re.search(r"\b(429|503)\b", linea):
+                    errores.append(linea.strip()[:200])
+    return [_c("registro: sin errores en 24 h", not errores,
+               f"{len(errores)} error(es)" + (f"; último: {errores[-1]}" if errores else ""))]
+
+
+# ---------------------------------------------------------------------------------------------- todo junto
+async def revisar(estado, sesiones=None) -> dict:
+    """Corre todo. `estado` es el del servidor (cfg, mem, asistente, boveda); `sesiones` una corrutina opcional que
+    devuelve el estado de WhatsApp/Discord."""
+    t0 = time.monotonic()
+    cfg, mem = estado.cfg, estado.mem
+    checks: list[dict] = []
+
+    async def parte(nombre, fn):
+        try:
+            r = fn()
+            r = await r if asyncio.iscoroutine(r) else r
+            checks.extend(r)
+        except Exception as e:  # noqa: BLE001
+            checks.append(_c(nombre, False, f"no se pudo revisar: {str(e)[:150]}"))
+
+    def bd():
+        ids = None
+        b = getattr(estado, "boveda", None)
+        with mem._lock:
+            if b is not None:
+                ids = {f[0] for f in mem.db.execute("SELECT id FROM boveda")}
+            return revisar_bd(mem.db, ids, mem.emb.nombre)
+    await parte("bd", bd)
+    await parte("privacidad", lambda: revisar_privacidad(cfg.proveedores_activos(), cfg["proveedores"]))
+
+    async def rapidez():
+        out = []
+        t = time.perf_counter()
+        await mem.buscar_hibrido("¿cuándo vence el contrato de la casa?", 6, pesos={})
+        s = time.perf_counter() - t
+        out.append(_c("rapidez: buscar en la memoria", s <= BUSQUEDA_MAX_S, f"{s:.2f} s (máximo {BUSQUEDA_MAX_S})"))
+        from . import catalogo
+        local = cfg["modelo"].get("local_preferido", "local")
+        activos = cfg.proveedores_activos()
+        nombre_local = next((n for n in (local, "local_moe", "local") if n in activos), None)
+        if nombre_local:
+            r = await catalogo.probar(activos[nombre_local], activos[nombre_local].get("modelo") or "")
+            pw = r.get("primera_palabra_s") or r.get("segundos") or 99
+            out.append(_c("rapidez: modelo local", bool(r.get("ok")) and pw <= LOCAL_PRIMERA_MAX_S,
+                          f"primera palabra {pw:.1f} s" if r.get("ok") else f"no contestó: {str(r.get('error'))[:80]}"))
+        a = getattr(estado, "asistente", None)
+        if a is not None:
+            d = a._rapidez()
+            claude = {n: v for n, v in d.items() if n.startswith("claude_pro") and (v or [0, 0])[1] >= 3}
+            if claude:
+                mejor = min(v[0] for v in claude.values()) / 1000
+                out.append(_c("rapidez: tu Claude Pro", mejor <= CLAUDE_PRIMERA_MAX_S,
+                              f"primera palabra ~{mejor:.1f} s (promedio medido)"))
+        return out
+    await parte("rapidez", rapidez)
+    await parte("calidad", lambda: revisar_calidad(cfg.carpeta))
+
+    async def servicios():
+        from . import salud_modelos
+        out = []
+        if sesiones is not None:
+            s = await sesiones()
+            for v in s.values():
+                out.append(_c(f"servicio: {v['nombre']} vinculado", not v.get("caducado"), v.get("estado", "")))
+        sm = salud_modelos.leer(cfg.carpeta).get("modelos") or {}
+        bien = [n for n, v in sm.items() if v.get("ok")]
+        claude = [n for n, v in cfg.proveedores_activos().items() if v.get("tipo") == "claude_code"]
+        out.append(_c("servicio: hay modelo de la nube o Claude", bool(bien or claude),
+                      f"nube que funciona: {', '.join(bien) or 'ninguna'}; Claude Pro: {len(claude)} cuenta(s)"))
+        return out
+    await parte("servicios", servicios)
+
+    async def pc():
+        from . import recursos
+        d = await asyncio.get_running_loop().run_in_executor(recursos.proceso(), recursos.medir, str(cfg.carpeta))
+        return revisar_pc(d)
+    await parte("pc", pc)
+    await parte("acuerdos", lambda: revisar_acuerdos(cfg, cfg.carpeta))
+    await parte("registro", lambda: errores_del_registro(cfg.carpeta))
+    fallas = [c for c in checks if not c["ok"] and c["grave"]]
+    res = {"cuando": time.time(), "ok": not fallas, "fallas": len(fallas), "total": len(checks),
+           "segundos": round(time.monotonic() - t0, 1), "checks": checks}
+    with contextlib.suppress(OSError):
+        (Path(cfg.carpeta) / "armonia.json").write_text(json.dumps(res, ensure_ascii=False, indent=1),
+                                                         encoding="utf-8")
+    return res
+
+
+def aviso(res: dict) -> tuple[str, str]:
+    malos = [c for c in res["checks"] if not c["ok"] and c["grave"]]
+    texto = "Esto no cumple lo acordado:\n" + "\n".join(f"• {c['nombre']}: {c['detalle']}" for c in malos[:8])
+    return "🛠️ Chequeo general", texto

@@ -427,6 +427,18 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                         await salud_modelos.revisar(cfg, estado.proactivo.avisar)
                     await asyncio.sleep(salud_modelos.CADA)
 
+            async def _armonia_nocturna():
+                """Cada dia a las 5:30 (despues del mantenimiento y los examenes): el chequeo general de todo lo
+                acordado. Solo avisa si algo no cumple."""
+                from . import armonia, fichas as _fx
+                while True:
+                    await asyncio.sleep(_fx.hasta_la_madrugada(hora=5) + 1800)
+                    with contextlib.suppress(Exception):
+                        r = await armonia.revisar(estado, _sesiones)
+                        if not r["ok"]:
+                            titulo, texto = armonia.aviso(r)
+                            await estado.proactivo.avisar(texto, titulo)
+
             async def _precalentar_recursos():
                 """Deja listo el proceso que mide la PC (y su memoria de video): la primera vez que abres "Uso de la PC"
                 tardaba 15 s; despues del arranque (sin estorbarlo) se mide una vez detras."""
@@ -534,6 +546,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(_vigilar_sesiones()),
                       asyncio.create_task(_precalentar_recursos()),
                       asyncio.create_task(_revisar_modelos()),
+                      asyncio.create_task(_armonia_nocturna()),
                       asyncio.create_task(_revisar_catalogo()),  # el mejor modelo gratis de cada servicio
                       asyncio.create_task(_correcciones()),
                       asyncio.create_task(_proteger_viejos()),
@@ -2147,6 +2160,16 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             n = max(1, len(datos.get("preguntas") or []))
             out.append({"pesos": w, "acierto": round(ok / n, 2), "mrr": round(rr / n, 3), "puestos": puestos})
         return {"k": k, "resultados": sorted(out, key=lambda x: (-x["acierto"], -x["mrr"]))}
+
+    @app.get("/interno/armonia")
+    async def interno_armonia(ultimo: bool = False):
+        """El chequeo general (todo lo acordado a la vez, con datos reales). ?ultimo=1: el resultado guardado."""
+        from . import armonia
+        if ultimo:
+            with contextlib.suppress(Exception):
+                return json.loads((cfg.carpeta / "armonia.json").read_text(encoding="utf-8"))
+            return {"cuando": 0, "checks": []}
+        return await armonia.revisar(estado, _sesiones)
 
     @app.post("/interno/pagos-fijos")
     async def interno_pagos_fijos(request: Request):

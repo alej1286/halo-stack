@@ -2709,7 +2709,7 @@ class Asistente:
                                               for x in prox[:12]))
         if (fic := getattr(self, "fichas", None)) is not None:
             with contextlib.suppress(Exception):
-                contexto += fic.para_el_modelo(pregunta)
+                contexto += fic.para_el_modelo(pregunta, contexto)  # tambien las personas de los recuerdos hallados
         with contextlib.suppress(Exception):  # sus notas de Keep ordenadas por tipo (con marcadores)
             from . import importar_keep
             contexto += importar_keep.para_el_modelo(self.mem, pregunta)

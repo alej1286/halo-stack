@@ -196,18 +196,33 @@ class Fichas:
                 " ORDER BY CASE estado WHEN 'propuesta' THEN 0 ELSE 1 END, creado DESC LIMIT 300"
             return [dict(f) for f in self.mem.db.execute(q, (estado,) if estado else ())]
 
-    def para_el_modelo(self, pregunta: str) -> str:
-        """Lo aceptado de las personas que nombra la pregunta (con su fuente)."""
+    def para_el_modelo(self, pregunta: str, extra: str = "") -> str:
+        """Fichas de las personas que nombra la pregunta, o que nombran los recuerdos hallados para ella (`extra`):
+        "¿donde atiende la dermatologa?" no dice el nombre, pero el recuerdo hallado si. Lo aceptado va como dato;
+        lo propuesto (encontrado, sin tu aprobacion) va marcado para decirlo asi y ofrecer guardarlo; si hay varios
+        valores distintos del mismo campo (dos direcciones), para preguntarte cual."""
         p = set(_clave(pregunta).split())
+        en_extra = set(_clave(extra).split()) if extra else set()
         if not p:
             return ""
-        filas = [f for f in self.lista() if f["estado"] in ("aceptada", "en_contacto")
-                 and set(f["clave"].split()) & p]
+
+        def nombrada(f):
+            ws = set(f["clave"].split())
+            return bool(ws & p) or (len(ws) >= 2 and ws <= en_extra)
+        filas = [f for f in self.lista() if f["estado"] in ("aceptada", "en_contacto", "propuesta") and nombrada(f)]
         if not filas:
             return ""
-        return "\nFichas de contactos (datos comprobados en su fuente):\n" + "\n".join(
-            f"- {f['sujeto']}: {CAMPOS.get(f['campo'], f['campo'])} {f['valor']} (fuente: {f['fuente']})"
-            for f in filas[:12])
+        valores: dict[tuple, set] = {}
+        for f in filas:
+            valores.setdefault((f["clave"], f["campo"]), set()).add(f["valor"])
+        lineas = []
+        for f in filas[:14]:
+            marca = "" if f["estado"] != "propuesta" else " [PROPUESTA sin confirmar: dilo asi y ofrece guardarla]"
+            if len(valores[(f["clave"], f["campo"])]) > 1:
+                marca += f" [hay {len(valores[(f['clave'], f['campo'])])} distintos: di todos y pregunta cual es]"
+            lineas.append(f"- {f['sujeto']}: {CAMPOS.get(f['campo'], f['campo'])} {f['valor']} "
+                          f"(fuente: {f['fuente']}){marca}")
+        return "\nFichas de contactos (comprobadas en su fuente):\n" + "\n".join(lineas)
 
     def decidir(self, id_: int, decision: str) -> bool:
         estado = {"aceptar": "aceptada", "rechazar": "rechazada", "contacto": "en_contacto"}.get(decision)
@@ -494,6 +509,12 @@ class Fichas:
             return
         with self.mem._lock:
             fid = self.mem.db.execute("SELECT max(id) FROM fichas").fetchone()[0]
+            f = self.mem.db.execute("SELECT clave, campo, valor FROM fichas WHERE id=?", (fid,)).fetchone()
+            otros = self.mem.db.execute(
+                "SELECT count(*) FROM fichas WHERE clave=? AND campo=? AND valor<>? AND estado<>'rechazada'",
+                (f[0], f[1], f[2])).fetchone()[0] if f else 0
+        if otros:
+            return  # hay otro valor del mismo campo (dos direcciones): eso lo decides tu
         self.decidir(fid, "aceptar")
         rep.setdefault("por_aprobar", []).append(fid)
 
@@ -627,18 +648,48 @@ class Fichas:
         import asyncio
         await asyncio.sleep(900)
         while True:
+            espera = cada
             try:
                 if self.auto:
                     reps = await self.completar(maximo=2)
                     nuevos = [f"{r['sujeto']}: {p}" for r in reps for p in r.get("propuestos", [])]
+                    varios = varios_valores(reps)
                     if nuevos and avisar is not None:
                         await avisar("Encontré datos que faltaban, comprobados en su fuente:\n" +
                                      "\n".join(f"• {x}" for x in nuevos[:6]) +
+                                     "".join(f"\n{sujeto} tiene {n} {campo} distintas: ¿a cuál vas tú?"
+                                             for sujeto, campo, n in varios) +
                                      "\nRevísalos en Memoria > Fichas (aceptar, rechazar o agregar al contacto).",
                                      titulo="📇 Completé datos de tus contactos y citas")
+                    if any("no respondieron" in (r.get("motivo") or "") for r in reps):
+                        espera = hasta_la_madrugada()  # los buscadores bloquean de dia: se reintenta de madrugada
             except Exception as e:
                 log.info("[fichas] no pude completar: %s", e)
-            await asyncio.sleep(cada)
+            await asyncio.sleep(espera)
+
+
+def varios_valores(reps: list[dict]) -> list[tuple[str, str, int]]:
+    """(sujeto, campo en plural, cuantos) cuando una vuelta propuso varios valores del mismo campo."""
+    out = []
+    for r in reps:
+        cuenta: dict[str, int] = {}
+        for p in r.get("propuestos", []):
+            m = re.match(r"(Dirección|Teléfono|Horario|Trabaja en)\b", p)
+            if m:
+                cuenta[m.group(1)] = cuenta.get(m.group(1), 0) + 1
+        plural = {"Dirección": "direcciones", "Teléfono": "teléfonos", "Horario": "horarios", "Trabaja en": "lugares de trabajo"}
+        out += [(r["sujeto"], plural[c], n) for c, n in cuenta.items() if n > 1]
+    return out
+
+
+def hasta_la_madrugada(ahora=None, hora: int = 4) -> float:
+    """Segundos hasta la proxima madrugada (4:00), cuando los buscadores casi no bloquean."""
+    from datetime import datetime, timedelta
+    ahora = ahora or datetime.now()
+    meta = ahora.replace(hour=hora, minute=0, second=0, microsecond=0)
+    if meta <= ahora:
+        meta += timedelta(days=1)
+    return (meta - ahora).total_seconds()
 
 
 def _host(fuente: str) -> str:

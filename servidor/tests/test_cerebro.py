@@ -4113,3 +4113,13 @@ def test_confirmar_facturacion_de_gemini(entorno):
     assert cfg["proveedores"]["gemini"]["facturacion_confirmada"] is False  # otra clave: hay que reconfirmar
     r = c.get("/uso-modelos", headers=h).json()
     assert "estimado" in r and "claude_pro_usos_30d" in r["estimado"]
+
+
+def test_chequeo_general_responde(entorno):
+    cfg, _, c, _ = entorno
+    r = c.get("/interno/armonia", headers={"Authorization": f"Bearer {cfg['servidor']['token']}"})
+    assert r.status_code == 200
+    d = r.json()
+    nombres = {x["nombre"] for x in d["checks"]}
+    assert "bd: integridad" in nombres and "privacidad: tus datos solo a modelos que no entrenan" in nombres
+    assert not [x for x in d["checks"] if "no se pudo revisar" in x["detalle"]], d["checks"]
