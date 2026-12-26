@@ -53,3 +53,10 @@ def test_examen_no_inventa_ni_ensucia(entorno, tmp_path):
     m.guardar_intercambio("¿Dónde trabaja Ramiro?", "En Springfield", "examen", "x")
     assert m.db.execute("SELECT count(*) FROM conversaciones").fetchone()[0] == antes
     assert examen.empeoro([{"pct": 95}, {"pct": 80}]) and not examen.empeoro([{"pct": 90}, {"pct": 85}])
+
+
+def test_nombrar_un_pdf_no_es_pedir_uno():
+    from cerebro import documentos as d
+    assert d.formato_pedido("¿Qué documentos aparecen en el expediente Springfield_2_of_2.pdf?") is None
+    assert d.formato_pedido("¿qué dice el pdf que te mandé?") is None
+    assert d.formato_pedido("hazme un pdf con mis citas") == "pdf" and d.formato_pedido("pásalo a word") == "docx"

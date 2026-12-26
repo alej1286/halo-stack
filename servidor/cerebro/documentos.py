@@ -37,7 +37,9 @@ PIDE_PDF = re.compile(r"\b(pdf)\b", re.I)
 PIDE_WORD = re.compile(r"\b(word|docx|\.docx|documento de word)\b", re.I)
 PIDE_CREAR = re.compile(r"\b(haz|hazme|crea|creame|genera|generame|prepara|preparame|redacta|redactame|escribe|"
                         r"escribeme|pasa|pasalo|pasame|convierte|conviertelo|exporta|exportalo|dame|quiero|necesito|"
-                        r"guarda|guardalo|ponlo|en)\b", re.I)
+                        r"guarda|guardalo|ponlo|en (?:un |formato |archivo )?(?:pdf|word))\b", re.I)
+# un nombre de archivo ("ResponsiveRecord_2_of_2.pdf") no es pedir un PDF
+ARCHIVO_NOMBRADO = re.compile(r"\S+\.(?:pdf|docx?)\b", re.I)
 
 
 def _plano(t: str) -> str:
@@ -47,7 +49,7 @@ def _plano(t: str) -> str:
 
 def formato_pedido(pregunta: str) -> str | None:
     """'pdf' o 'docx' si la pregunta pide crear un archivo; si no, None."""
-    p = _plano(pregunta)
+    p = ARCHIVO_NOMBRADO.sub(" ", _plano(pregunta))
     if not PIDE_CREAR.search(p):
         return None
     if PIDE_WORD.search(p):
