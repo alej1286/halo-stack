@@ -33,6 +33,7 @@ def configurar(carpeta):
         _datos.setdefault("dias", {})
         _datos.setdefault("limites", {})
         _datos.setdefault("tokens", {})
+        _datos.setdefault("historial", {})
         _cabeceras.clear()
 
 
@@ -90,14 +91,22 @@ def intentar(url, modelo, tope_tokens=None, estimados=0):
             log.warning("No se pudo guardar el contador local")
 
 
-def sumar_tokens(url, modelo, n):
-    """Tokens que el proveedor dijo haber usado en un pedido (entrada + salida)."""
+def sumar_tokens(url, modelo, n, salida=0):
+    """Tokens que el proveedor dijo haber usado en un pedido (entrada + salida; `salida`: los de la respuesta).
+    Tambien suma al historial de 31 dias (todos los modelos de nube juntos) para estimar lo que costaria pagar."""
     if _ruta is None or not nube(url) or not n:
         return
     k = clave(url, modelo)
     with _lock:
         hoy = _datos["tokens"].setdefault(_dia(), {})
         hoy[k] = int(hoy.get(k, 0)) + int(n)
+        hist = _datos.setdefault("historial", {})
+        d = hist.setdefault(_dia(), {"entrada": 0, "salida": 0})
+        sal = max(0, min(int(salida or 0), int(n)))
+        d["entrada"] = int(d.get("entrada", 0)) + int(n) - sal
+        d["salida"] = int(d.get("salida", 0)) + sal
+        for viejo in sorted(hist)[:-31]:
+            del hist[viejo]
         try:
             _guardar()
         except OSError:
@@ -148,3 +157,17 @@ def estado(url, modelo):
         return {"solicitudes": _datos["dias"].get(_dia(), {}).get(k, 0),
                 "tokens_hoy": _datos["tokens"].get(_dia(), {}).get(k, 0),
                 "limite_local": _datos["limites"].get(k), "tokens_proveedor": h}
+
+
+def estimado(precio_entrada: float, precio_salida: float) -> dict:
+    """Lo que costaria al mes pagar por uso lo que Halo mando a la nube (promedio de los dias contados, x30).
+    Precios en dolares por millon de tokens. Es una estimacion, no la factura de nadie."""
+    with _lock:
+        hist = dict(_datos.get("historial", {}))
+    if not hist:
+        return {"dias": 0}
+    ent = sum(int(d.get("entrada", 0)) for d in hist.values()) / len(hist)
+    sal = sum(int(d.get("salida", 0)) for d in hist.values()) / len(hist)
+    dia = (ent * precio_entrada + sal * precio_salida) / 1e6
+    return {"dias": len(hist), "tokens_dia": round(ent + sal), "salida_dia": round(sal),
+            "dolares_dia": round(dia, 2), "dolares_mes": round(dia * 30, 2)}

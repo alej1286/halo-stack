@@ -276,6 +276,16 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     }
   }
 
+  /// "Si pagaras Gemini 3.8 Flash por lo que Halo mandó a la nube: ~$2.10/día, ~$63/mes (promedio de 5 días)."
+  String? _textoEstimado() {
+    final e = _usoModelos?['estimado'];
+    if (e is! Map || (e['dias'] ?? 0) == 0) return null;
+    final claude = e['claude_pro_usos_30d'] ?? 0;
+    return 'Si pagaras ${e['referencia']} por lo que Halo mandó a la nube: ~\$${e['dolares_dia']}/día, '
+        '~\$${e['dolares_mes']}/mes (promedio de ${e['dias']} día(s), estimado; precio: ${e['fuente']}). '
+        'Tu Claude Pro resolvió $claude pedidos en 30 días por su precio fijo.';
+  }
+
   Widget _tarjetaUsoModelos() {
     final filas = _usoModelos?['modelos'];
     if (filas is! List) {
@@ -298,6 +308,11 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
             onChanged: _planificacion,
           ),
           const Text('Uso de modelos en la nube', style: TextStyle(fontWeight: FontWeight.bold)),
+          if (_textoEstimado() != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 4),
+              child: Text(_textoEstimado()!, style: Theme.of(context).textTheme.bodySmall),
+            ),
           const Text('Consultas de chat de Halo por día UTC. Los límites locales no garantizan costo cero.',
               style: TextStyle(fontSize: 12)),
           for (final m in filas.whereType<Map>())
@@ -873,6 +888,10 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     final esGratis = gratis.containsKey(nombre);
     final cuentaCf = TextEditingController(text: (p['cuenta_id'] ?? '').toString());
     var sinFacturacion = p['confirmo_gratis'] == true;
+    // Gemini con clave propia: sin facturacion, Google usa lo que recibe para entrenar y Halo no le manda tus datos
+    final esGoogle = (p['url'] ?? '').toString().contains('generativelanguage.googleapis.com') &&
+        !esGratis && p['clave_de'] == null;
+    var conFacturacion = p['facturacion_confirmada'] == true;
     final tope = TextEditingController(text: (p['tope_tokens_dia'] ?? '').toString());
 
     Future<void> cargarModelos(StateSetter set) async {
@@ -945,6 +964,16 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                   subtitle: Text(gratis[nombre]![1]),
                   value: sinFacturacion,
                   onChanged: (v) => set(() => sinFacturacion = v ?? false),
+                ),
+              if (esGoogle)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('El proyecto de esta clave tiene la facturación activa'),
+                  subtitle: const Text('Con facturación, Google no usa lo que le mandas para entrenar y Gemini '
+                      'puede contestar con tus datos. Sin confirmar, solo recibe preguntas sin datos tuyos. Revísalo '
+                      'en aistudio.google.com (Billing).'),
+                  value: conFacturacion,
+                  onChanged: (v) => set(() => conFacturacion = v ?? false),
                 ),
               if (nombre == 'openai_gratis')
                 TextField(
@@ -1019,6 +1048,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                     if (!(automatizable && auto)) 'modelo': modelo,
                     if (automatizable) 'modelo_auto': auto,
                     if (esGratis) 'confirmo_gratis': sinFacturacion,
+                    if (esGoogle) 'facturacion_confirmada': conFacturacion,
                     if (nombre == 'cloudflare_gratis' && cuentaCf.text.trim().isNotEmpty)
                       'cuenta_id': cuentaCf.text.trim(),
                     if (nombre == 'openai_gratis' && int.tryParse(tope.text.trim()) != null)

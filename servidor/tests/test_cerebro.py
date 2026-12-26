@@ -4101,3 +4101,15 @@ def test_salud_de_modelos_responde(entorno):
     r = c.get("/salud/modelos", headers={"Authorization": f"Bearer {cfg['servidor']['token']}"})
     assert r.status_code == 200
     assert "tope_fondo" in r.json() and "usados" in r.json()["tope_fondo"]
+
+
+def test_confirmar_facturacion_de_gemini(entorno):
+    cfg, _, c, _ = entorno
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    assert c.put("/config/proveedor/gemini", json={"facturacion_confirmada": "si"}, headers=h).status_code == 400
+    assert c.put("/config/proveedor/gemini", json={"facturacion_confirmada": True}, headers=h).status_code == 200
+    assert cfg["proveedores"]["gemini"]["facturacion_confirmada"] is True
+    c.put("/config/proveedor/gemini", json={"api_key": "otra-clave-de-prueba"}, headers=h)
+    assert cfg["proveedores"]["gemini"]["facturacion_confirmada"] is False  # otra clave: hay que reconfirmar
+    r = c.get("/uso-modelos", headers=h).json()
+    assert "estimado" in r and "claude_pro_usos_30d" in r["estimado"]

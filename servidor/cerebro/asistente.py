@@ -18,7 +18,7 @@ from typing import AsyncIterator
 from . import boveda as boveda_mod
 from . import agente as agente_mod
 from . import calculo, catalogo, documentos, proveedores, selector
-from .config import CARACTER, ENTRENAN_CON_DATOS
+from .config import CARACTER, entrena_con_datos
 from .cuota import Cuota
 from .celular_agente import PIDE_CELULAR
 from .herramientas import PIDE_LEER, PIDE_SU_DIA, PREGUNTA_POR_ALGUIEN, SOBRE_SUS_DOCUMENTOS
@@ -840,6 +840,14 @@ class Asistente:
         pos = locales[0] if locales else len(resto)
         return resto[:pos] + claude + resto[pos:]
 
+    def _entrena(self, nombre: str) -> bool:
+        """¿Ese perfil usa lo que recibe para entrenar? (entonces no recibe tus datos)"""
+        try:
+            provs = self.cfg["proveedores"]
+        except (KeyError, TypeError):
+            provs = self.cfg.proveedores_activos()
+        return entrena_con_datos(nombre, provs)
+
     def proveedor(self, nombre: str | None) -> tuple[str, dict]:
         activos = self.cfg.proveedores_activos()
         nombre = nombre or self.cfg["modelo"]["principal"]
@@ -1544,7 +1552,7 @@ class Asistente:
         mensajes = [{"role": "user", "content": prompt}]
         from . import tope_fondo
         tope = int(self.cfg["modelo"].get("tope_fondo_dia", tope_fondo.TOPE))
-        for nombre in [n for n in self._orden_con_cuota("complejo", "fondo") if n not in ENTRENAN_CON_DATOS][:6]:
+        for nombre in [n for n in self._orden_con_cuota("complejo", "fondo") if not self._entrena(n)][:6]:
             # lo de fondo lleva tus datos (documentos, correos, notas): nunca a los que entrenan con lo que reciben
             _, p = self.proveedor(nombre)
             gratis = p.get("tipo") not in ("claude_code", "ollama")
@@ -2450,8 +2458,8 @@ class Asistente:
         doc = getattr(self, "_doc", None) or {}
         if doc.get("adjunto") or doc.get("formato"):
             # un documento, tus chats o lo que investigo en tus cuentas: nunca a un plan que entrena con eso
-            siguientes = [x for x in siguientes if x not in ENTRENAN_CON_DATOS]
-            if nombre in ENTRENAN_CON_DATOS and siguientes:
+            siguientes = [x for x in siguientes if not self._entrena(x)]
+            if self._entrena(nombre) and siguientes:
                 nombre, p = siguientes[0], activos.get(siguientes[0], p)
                 siguientes = siguientes[1:]
         if not siguientes and locales and nombre not in locales:
@@ -2484,7 +2492,7 @@ class Asistente:
                         dijo = dijo or isinstance(trozo, str)
                         yield trozo
                     return
-                privado = actual in ENTRENAN_CON_DATOS
+                privado = self._entrena(actual)
                 async for trozo in proveedores.responder(prov, self._sin_datos_personales(mensajes) if privado
                                                          else mensajes, None if privado else foto, self._tokens(),
                                                          float(m["temperatura"]), herramientas=herr):
@@ -2841,7 +2849,7 @@ class Asistente:
         contestado (sin cupo, sin respuesta) y perdia 30 s."""
         activos = self.cfg.proveedores_activos()
         d = self._rapidez()
-        candidatos = [n for n, p in activos.items() if n not in ENTRENAN_CON_DATOS and p.get("tipo") != "ollama"
+        candidatos = [n for n, p in activos.items() if not entrena_con_datos(n, activos) and p.get("tipo") != "ollama"
                       and (d.get(n) or [0, 0])[1] >= 3 and not proveedores.en_pausa(n)]
         candidatos.sort(key=lambda n: d[n][0])
         hasta = time.monotonic() + espera

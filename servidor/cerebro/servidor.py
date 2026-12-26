@@ -633,6 +633,15 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 if type(v) is not int or not 10000 <= v <= 10000000:
                     raise HTTPException(400, "El tope debe ser un entero entre 10000 y 10000000")
                 provs[nombre]["tope_tokens_dia"] = v
+        if "generativelanguage.googleapis.com" in str(provs[nombre].get("url", "")) and nombre not in GRATIS:
+            # Gemini: con facturacion activa en el proyecto de la clave, Google no entrena con lo que recibe y
+            # puede recibir tus datos; sin confirmar, solo preguntas sin datos tuyos. Otra clave: hay que reconfirmar
+            if "facturacion_confirmada" in datos and type(datos["facturacion_confirmada"]) is not bool:
+                raise HTTPException(400, "Confirmación inválida")
+            if "api_key" in datos and datos["api_key"] != provs[nombre].get("api_key"):
+                provs[nombre]["facturacion_confirmada"] = False
+            if "facturacion_confirmada" in datos:
+                provs[nombre]["facturacion_confirmada"] = datos["facturacion_confirmada"]
         if nombre == "cloudflare_gratis" and "cuenta_id" in datos:
             cuenta = str(datos.pop("cuenta_id") or "").strip().lower()
             if not re.fullmatch(r"[0-9a-f]{32}", cuenta):
@@ -729,7 +738,15 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                           "tope_tokens_dia": p.get("tope_tokens_dia"),
                           **uso_modelos.estado(p["url"], p.get("modelo") or "")})
         # el interruptor de Ajustes enciende o apaga el agente (investiga en tus cuentas antes de responder)
-        return {"modelos": filas, "dia": "UTC", "planificar_consultas": bool(cfg["modelo"].get("agente", True))}
+        ref = cfg["modelo"].get("precio_referencia") or {}
+        est = uso_modelos.estimado(float(ref.get("entrada", 1.5)), float(ref.get("salida", 7.5)))
+        claude = 0
+        with contextlib.suppress(Exception):  # cuantas preguntas resolvio tu Claude Pro en 30 dias (precio fijo)
+            usos = json.loads((cfg.carpeta / "cuota_claude.json").read_text(encoding="utf-8")).get("usos", [])
+            claude = sum(1 for u in usos if time.time() - float(u) < 30 * 86400)
+        return {"modelos": filas, "dia": "UTC", "planificar_consultas": bool(cfg["modelo"].get("agente", True)),
+                "estimado": {**est, "referencia": ref.get("nombre", ""), "fuente": ref.get("fuente", ""),
+                             "claude_pro_usos_30d": claude}}
 
     @app.put("/funciones/planificar-consultas")
     async def configurar_planificacion(datos: dict = Body(...)):

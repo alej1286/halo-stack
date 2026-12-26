@@ -89,6 +89,20 @@ GRATIS = ("gemini_gratis", "mistral_gratis", "openai_gratis", "cloudflare_gratis
 # OpenRouter gratis: cada modelo :free lo sirve otro proveedor, que puede guardar lo que recibe; Z.ai dice que no
 # entrena con la API, pero por precaucion tampoco recibe tu vida
 ENTRENAN_CON_DATOS = ("mistral_gratis", "openai_gratis", "openrouter_gratis", "zai_gratis")
+
+
+def entrena_con_datos(nombre: str, proveedores: dict | None = None) -> bool:
+    """¿Este perfil puede usar lo que le mandas para entrenar? Los de la lista de arriba siempre. Gemini (la API de
+    Google) tambien, mientras no confirmes en Ajustes que el proyecto de esa clave tiene la facturacion activa: en
+    el plan gratis Google usa lo que recibe para mejorar sus productos; con facturacion, no."""
+    if nombre in ENTRENAN_CON_DATOS:
+        return True
+    provs = proveedores or {}
+    p = provs.get(nombre) or {}
+    if "generativelanguage.googleapis.com" not in str(p.get("url", "")):
+        return False
+    dueno = provs.get(p.get("clave_de") or nombre) or {}
+    return not (p.get("facturacion_confirmada") or dueno.get("facturacion_confirmada"))
 # gratis por como funcionan (Halo solo usa sus modelos de $0): no hace falta confirmar nada
 SIN_COSTO = ("openrouter_gratis", "zai_gratis")
 # todos los de respaldo gratis, en el orden en que se prueban
@@ -109,6 +123,9 @@ DEFAULTS: dict = {
         "reglas": REGLAS_VERDAD,     # reglas de verdad y fuentes del usuario (siempre se aplican)
         "buscar_siempre": True,      # preguntas de hechos: se verifican en internet antes de responder
         "preferir_gemini": True,
+        # para estimar cuanto costaria pagar por uso lo que Halo manda a la nube (dolares por millon de tokens)
+        "precio_referencia": {"nombre": "Gemini 3.8 Flash pagado", "entrada": 1.5, "salida": 7.5,
+                              "fuente": "ai.google.dev/pricing (precio desde el 1/1/2027)"},
         "local_preferido": "local",  # modo automatico: un solo modelo local (9B, el mas preciso) sin cambios     # al poner la API key de Gemini pasa a ser el modelo principal
         "max_tokens": 700,
         "temperatura": 0.3,

@@ -340,3 +340,30 @@ def test_examen_a_mano_no_llama_al_modelo(tmp_path):
     finally:
         eb._elegibles = orig
     assert [p["dato_id"] for p in r] == [1]  # limpio la del dato borrado y no armo nuevas
+
+
+def test_gemini_sin_facturacion_no_recibe_tus_datos():
+    from cerebro.config import entrena_con_datos
+    from cerebro import selector
+    url = "https://generativelanguage.googleapis.com/v1beta/openai"
+    activos = {"gemini": {"url": url, "tipo": "openai"}, "gemini_rapido": {"url": url, "tipo": "openai",
+               "clave_de": "gemini"}, "groq": {"url": "https://api.groq.com/openai/v1", "tipo": "openai"},
+               "local": {"url": "http://127.0.0.1:8090", "tipo": "ollama"}}
+    assert entrena_con_datos("gemini", activos) and entrena_con_datos("gemini_rapido", activos)
+    assert not entrena_con_datos("groq", activos) and entrena_con_datos("zai_gratis", activos)
+    assert "gemini" not in selector.alternativas("personal", activos)        # tus datos: no
+    assert "gemini" in selector.alternativas("actual", activos)              # internet sin datos tuyos: si
+    activos["gemini"]["facturacion_confirmada"] = True                       # confirmas la facturacion
+    assert not entrena_con_datos("gemini_rapido", activos)                   # la clave es la misma
+    assert "gemini" in selector.alternativas("personal", activos)
+
+
+def test_estimado_de_costo(tmp_path):
+    from cerebro import uso_modelos as um
+    um.configurar(tmp_path)
+    assert um.estimado(1.5, 7.5) == {"dias": 0}
+    um.sumar_tokens("https://ejemplo.com/v1", "m", 1_000_000, 200_000)
+    um.sumar_tokens("http://127.0.0.1:8090", "m", 5_000_000, 0)  # el local no cuenta
+    e = um.estimado(1.5, 7.5)
+    assert e["dias"] == 1 and e["tokens_dia"] == 1_000_000
+    assert e["dolares_dia"] == round(0.8 * 1.5 + 0.2 * 7.5, 2) and e["dolares_mes"] == round(e["dolares_dia"] * 30, 2)

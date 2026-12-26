@@ -440,7 +440,8 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
                 if isinstance(d.get("usage"), dict):  # el proveedor dice cuanto se gasto (llega al final)
                     u = d["usage"]
                     uso_modelos.sumar_tokens(p["url"], p["modelo"], int(u.get("total_tokens") or 0) or
-                                             int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0))
+                                             int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0),
+                                             int(u.get("completion_tokens") or 0))
                 for ch in d.get("choices") or []:
                     delta = ch.get("delta") or {}
                     if delta.get("extra_content"):

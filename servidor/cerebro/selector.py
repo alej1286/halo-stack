@@ -16,7 +16,7 @@ import unicodedata
 
 from .herramientas import (NECESITA_EXPEDIENTE, NECESITA_FINANZAS, NECESITA_GOOGLE, PIDE_SU_DIA,
                            PREGUNTA_POR_ALGUIEN)
-from .config import ENTRENAN_CON_DATOS, RESPALDOS_GRATIS
+from .config import RESPALDOS_GRATIS, entrena_con_datos
 from .herramientas import NECESITA_INTERNET, NECESITA_TELEFONO
 
 
@@ -101,13 +101,14 @@ def alternativas(tipo: str, activos: dict, origen: str = "telefono", local: str 
         nombre = elegido_local if nombre == "LOCAL" else nombre
         if nombre in ("gemini", "gemini_rapido", "gemini_pro") and nombre not in activos:
             nombre = "gemini_gratis"
-        if nombre and nombre in activos and nombre not in salida and nombre != sin:
-            salida.append(nombre)
+        if nombre and nombre in activos and nombre not in salida and nombre != sin and not (
+                (tipo in PRIVADOS or origen == "fondo") and entrena_con_datos(nombre, activos)):
+            salida.append(nombre)  # tus datos nunca van a un plan que entrena con ellos (Gemini sin facturacion)
     # respaldos gratis (si los confirmaste): antes del modelo local, despues de los de siempre. Los que entrenan
     # con lo que reciben no se usan con tus datos (tu vida, tus cuentas, tus fotos, resumenes de tus chats, ni el
     # trabajo de fondo con tus documentos y correos)
     extra = [n for n in RESPALDOS_GRATIS if n in activos and n not in salida and n != sin
-             and not (n in ENTRENAN_CON_DATOS and (tipo in PRIVADOS or origen == "fondo"))]
+             and not (entrena_con_datos(n, activos) and (tipo in PRIVADOS or origen == "fondo"))]
     if extra:
         i = next((k for k, n in enumerate(salida) if activos[n].get("tipo") == "ollama"), len(salida))
         salida[i:i] = extra
