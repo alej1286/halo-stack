@@ -527,6 +527,14 @@ class Memoria:
                      confianza: str | None = None, fuente: str | None = None) -> bool:
         """fuente: con que corrigio un modelo este recuerdo; si la correccion trae algo que no esta ahi, no se aplica."""
         from . import reglas, verdad
+        if origen != "usuario":
+            # los pagos fijos los escribe el codigo con los movimientos del banco (dia y monto reales): un modelo que
+            # "mejora la redaccion" les cambiaba el formato. Solo los cambian tu (en la app) o el banco (se reemplazan)
+            with self._lock:
+                fila = self.db.execute("SELECT ref FROM recuerdos WHERE id=?", (id_,)).fetchone()
+            if fila and (fila["ref"] or "").startswith("movimientos del banco"):
+                print(f"[memoria] no se reescribe el pago fijo {id_} (viene del banco)")
+                return False
         if (b := getattr(self, "boveda", None)) is not None:
             # quien edita (tu en la app, un modelo) puede escribir el numero real: vuelve a quedar el marcador
             with contextlib.suppress(Exception):

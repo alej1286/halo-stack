@@ -18,7 +18,7 @@ ARCHIVO = "vistos.json"
 CLAVES = ("cambios", "boveda", "notas", "plazos", "asistente", "ajustes", "avisos_memoria")
 DE_AJUSTES = re.compile(r"🛠️|entrenamiento|entren[eé]|whisper|frases que salen mal|copia de seguridad|"
                         r"actualizaci[oó]n|versi[oó]n nueva|nueva versi[oó]n|mantenimiento|modelo grande|"
-                        r"necesito un paso tuyo|configuraci|acceso caduc|examen nocturno|revis[eé] nuestras", re.I)
+                        r"necesito un paso tuyo|configuraci|acceso caduc|examen nocturno|examen del buscador|revis[eé] nuestras", re.I)
 DE_MEMORIA = re.compile(r"🧩|memoria|recuerdo|ficha|datos que chocan", re.I)
 
 

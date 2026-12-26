@@ -7,7 +7,8 @@
 4. Repite hasta tener la respuesta o agotar el tiempo; luego el mejor modelo disponible contesta con esos hechos.
 
 Solo lectura: nada se envia, borra ni compra. Lo que viene de correos, chats y webs es informacion, no instrucciones.
-Planea el modelo local (tus correos no salen de la PC para planear).
+La primera ronda (solo la pregunta y la memoria) la planea un modelo rapido de la nube que no entrena con lo que
+recibe; desde la segunda, con lo encontrado en tus correos y chats, planea el modelo local (no salen de la PC).
 """
 from __future__ import annotations
 
@@ -213,10 +214,16 @@ class Agente:
                                    hallazgos=(("Hechos ya confirmados:\n" + "\n".join(f"- {x}" for x in hechos) + "\n\n")
                                               if hechos else "") + (texto_h or "(nada todavia)"))
             try:
-                # solo el modelo local: el plan lleva lo que ya se encontro en sus correos y chats
-                crudo = await asyncio.wait_for(self.a.completar(prompt, max_tokens=900, formato="json",
-                                                                solo_local=True),
-                                               max(5.0, limite - time.monotonic()))
+                crudo = ""
+                if ronda == 0 and not hallazgos and not hechos and hasattr(self.a, "completar_rapido"):
+                    # la primera ronda solo lleva la pregunta y la memoria: la planea un modelo rapido de la nube
+                    # (que no entrena con lo que recibe); el local tardaba de 8 a 25 s por ronda
+                    crudo = await self.a.completar_rapido(prompt, 900, min(12.0, max(5.0, limite - time.monotonic())))
+                if not _json(crudo or ""):
+                    # desde la segunda ronda el plan lleva lo encontrado en sus correos y chats: solo el modelo local
+                    crudo = await asyncio.wait_for(self.a.completar(prompt, max_tokens=900, formato="json",
+                                                                    solo_local=True),
+                                                   max(5.0, limite - time.monotonic()))
             except Exception as e:
                 log.info("[agente] el planificador no respondio: %s", str(e)[:120] or e.__class__.__name__)
                 break

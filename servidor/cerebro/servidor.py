@@ -2169,6 +2169,32 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         return {"preguntas": len(examen.cargar(cfg.carpeta)), "ultimo": hist[-1] if hist else None,
                 "notas": [h.get("pct") for h in hist[-14:]], **_EXAMEN}
 
+    @app.get("/examen/busqueda")
+    async def ver_examen_busqueda():
+        """El examen del buscador: cuantas preguntas hay, la ultima nota y las de los ultimos dias."""
+        from . import examen_busqueda as eb
+        hist = eb.historial(cfg.carpeta)
+        return {"preguntas": len(eb.cargar(cfg.carpeta)), "ultimo": hist[-1] if hist else None,
+                "notas": [h.get("pct") for h in hist[-14:]], "corriendo": bool(_EXAMEN.get("busqueda"))}
+
+    @app.post("/examen/busqueda/tomar")
+    async def tomar_examen_busqueda():
+        """Arma las preguntas que falten y hace el examen del buscador ahora (de fondo, unos minutos la primera vez)."""
+        from . import examen_busqueda as eb
+        if _EXAMEN.get("busqueda"):
+            return {"ok": True, "ya_corria": True}
+        _EXAMEN["busqueda"] = True
+
+        async def correr():
+            try:
+                await eb.generar(estado.mem, lambda p: estado.asistente._completar_nube(p, max_tokens=200,
+                                                                                         espera=60), cfg.carpeta)
+                await eb.tomar(estado.mem, cfg.carpeta)
+            finally:
+                _EXAMEN["busqueda"] = False
+        estado._tarea_examen_busqueda = asyncio.create_task(correr())
+        return {"ok": True}
+
     @app.post("/examen/tomar")
     async def tomar_examen():
         """Hace el examen ahora (de fondo: tarda unos minutos). Si faltan preguntas, primero las arma."""
