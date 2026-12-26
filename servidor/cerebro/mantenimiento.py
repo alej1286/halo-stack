@@ -147,9 +147,9 @@ async def ejecutar(cfg, mem, asistente) -> dict:
         entrenando = bool(preparar_llamada.TAREA.get("entrenando"))  # la tarjeta esta ocupada entrenando tu voz
         if asistente is not None and cfg["memoria"].get("examen_nocturno", True) and not entrenando:
             from . import examen
-            if len(examen.cargar(cfg.carpeta)) < examen.CUANTAS:
-                await examen.generar(mem, lambda p: asistente._completar_nube(p, max_tokens=300, espera=60),
-                                     cfg.carpeta)
+            # siempre: quita las preguntas mal hechas o de datos borrados y completa las que falten
+            await examen.generar(mem, lambda p: asistente._completar_nube(p, max_tokens=300, espera=60),
+                                 cfg.carpeta)
             r = await examen.tomar(asistente, cfg.carpeta)
             rep["examen"] = {"bien": r["bien"], "total": r["total"], "pct": r["pct"]}
             if examen.empeoro(examen.historial(cfg.carpeta)) and getattr(asistente, "avisar", None):
