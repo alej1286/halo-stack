@@ -19,6 +19,9 @@ CLAVES = ("cambios", "boveda", "notas", "plazos", "asistente", "ajustes", "aviso
 DE_AJUSTES = re.compile(r"🛠️|entrenamiento|entren[eé]|whisper|frases que salen mal|copia de seguridad|"
                         r"actualizaci[oó]n|versi[oó]n nueva|nueva versi[oó]n|mantenimiento|modelo grande|"
                         r"necesito un paso tuyo|configuraci|acceso caduc|examen nocturno|examen del buscador|revis[eé] nuestras", re.I)
+# lo que hace Halo solo para mantener ordenada la memoria (no es algo nuevo para ti)
+ORDEN_INTERNO = re.compile(r"repetido|unido con otro|movido a la boveda|pago fijo actualizado|auditoria|fusion|"
+                           r"consolid|reordenad|limpieza|formato", re.I)
 DE_MEMORIA = re.compile(r"🧩|memoria|recuerdo|ficha|datos que chocan", re.I)
 
 
@@ -65,10 +68,21 @@ def calcular(mem, boveda, carpeta) -> dict:
     ts, ids = d["ts"], {k: set(map(str, v)) for k, v in d["ids"].items()}
     out: dict = {"memoria": {}, "visto": ts}
     m = out["memoria"]
-    b = mem.bitacora(ts["cambios"], 1)
-    m["cambios"] = int(b.get("creados", 0) + b.get("actualizados", 0) + b.get("borrados", 0))
+    # el numerito cuenta lo que importa: datos nuevos que siguen en tu memoria y cambios de verdad. El orden que hace
+    # Halo solo (unir repetidos, mover un numero a la boveda, reemplazar un pago del banco) no suma: llegaba a 99+
+    b = mem.bitacora(ts["cambios"], 3000)
+    cambios = b.get("cambios") or []
+    with mem._lock:
+        vivos = {f[0] for f in mem.db.execute("SELECT id FROM recuerdos")}
+    nuevos = {c["recuerdo"] for c in cambios if c.get("accion") == "creado" and c.get("recuerdo") in vivos}
+    de_verdad = [c for c in cambios if c.get("accion") != "creado" and c.get("recuerdo") not in nuevos
+                 and not ORDEN_INTERNO.search(str(c.get("motivo") or ""))]
+    actualizados = len({c["recuerdo"] for c in de_verdad if c.get("accion") == "actualizado"})
+    borrados = len({c["recuerdo"] for c in de_verdad if c.get("accion") == "borrado"})
+    m["cambios"] = len(nuevos) + actualizados + borrados
     m["cambios_desde"] = ts["cambios"]
-    m["cambios_detalle"] = {k: int(b.get(k, 0)) for k in ("creados", "actualizados", "borrados")}
+    m["cambios_detalle"] = {"creados": len(nuevos), "actualizados": actualizados, "borrados": borrados}
+    m["orden_interno"] = len(cambios) - len(de_verdad) - sum(1 for c in cambios if c.get("accion") == "creado")
     nuevos = []
     if boveda is not None:
         for x in boveda.lista():

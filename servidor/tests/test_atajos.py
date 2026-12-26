@@ -268,3 +268,37 @@ def test_examen_buscador_acepta_el_mismo_dato_repetido():
     from cerebro.examen_busqueda import _mismo_dato
     assert _mismo_dato("El usuario trabaja en Springfield Tools.", "El usuario trabaja en Springfield Tools.")
     assert not _mismo_dato("Ramiro vive en Springfield.", "El usuario trabaja en Springfield Tools desde 2023.")
+
+
+def test_modelos_que_fallan_quedan_en_pausa(tmp_path, monkeypatch):
+    import asyncio
+    from cerebro import catalogo, proveedores, salud_modelos
+
+    class Cfg:
+        carpeta = tmp_path
+
+        def proveedores_activos(self):
+            return {"bueno": {"tipo": "openai", "nombre": "Modelo Ramiro", "modelo": "x"},
+                    "malo": {"tipo": "openai", "nombre": "Modelo Marta", "modelo": "y"},
+                    "local": {"tipo": "ollama"}}
+
+    async def probar(p, modelo):
+        return {"ok": True, "estado": "comprobado"} if modelo == "x" else {"ok": False, "estado": "sin_cupo_gratis"}
+    monkeypatch.setattr(catalogo, "probar", probar)
+    avisos = []
+
+    async def avisar(texto, titulo):
+        avisos.append((titulo, texto))
+    d = asyncio.run(salud_modelos.revisar(Cfg(), avisar))
+    assert proveedores.en_pausa("malo") and not proveedores.en_pausa("bueno") and "local" not in d["modelos"]
+    assert avisos and "Modelo Marta: sin cupo" in avisos[0][1]
+    avisos.clear()
+    asyncio.run(salud_modelos.revisar(Cfg(), avisar))  # misma lista: no vuelve a avisar
+    assert not avisos
+    proveedores._PAUSA.pop("malo", None)
+
+
+def test_ambiguas_fuera_del_examen_del_buscador():
+    from cerebro.examen_busqueda import ambigua
+    assert ambigua("¿Qué dice ese documento sobre la residencia?")
+    assert not ambigua("¿Cuánto pago este mes de renta?")

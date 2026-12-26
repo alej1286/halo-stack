@@ -415,6 +415,18 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                         log.info("[sesiones] no pude revisar: %s", e)
                     await asyncio.sleep(300)
 
+            async def _revisar_modelos():
+                """Cada 6 h: que modelos de la nube funcionan; los que no, en pausa hasta la proxima (ver
+                salud_modelos). Los que fallaron antes del reinicio siguen en pausa."""
+                from . import salud_modelos
+                with contextlib.suppress(Exception):
+                    salud_modelos.aplicar_al_arrancar(cfg.carpeta)
+                await asyncio.sleep(300)
+                while True:
+                    with contextlib.suppress(Exception):
+                        await salud_modelos.revisar(cfg, estado.proactivo.avisar)
+                    await asyncio.sleep(salud_modelos.CADA)
+
             async def _precalentar_recursos():
                 """Deja listo el proceso que mide la PC (y su memoria de video): la primera vez que abres "Uso de la PC"
                 tardaba 15 s; despues del arranque (sin estorbarlo) se mide una vez detras."""
@@ -521,6 +533,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(_revisar_cuentas()),
                       asyncio.create_task(_vigilar_sesiones()),
                       asyncio.create_task(_precalentar_recursos()),
+                      asyncio.create_task(_revisar_modelos()),
                       asyncio.create_task(_revisar_catalogo()),  # el mejor modelo gratis de cada servicio
                       asyncio.create_task(_correcciones()),
                       asyncio.create_task(_proteger_viejos()),
@@ -1408,6 +1421,17 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         del cfg.datos["proveedores"][proveedor]
         cfg.guardar()
         return {"ok": True, "cuentas": _cuentas_claude()}
+
+    @app.get("/modelos/salud")
+    async def modelos_salud():
+        """La ultima revision: que modelos de la nube funcionan y cuales estan en pausa (y por que)."""
+        from . import salud_modelos
+        return salud_modelos.leer(cfg.carpeta)
+
+    @app.post("/modelos/salud/revisar")
+    async def modelos_salud_revisar():
+        from . import salud_modelos
+        return await salud_modelos.revisar(cfg, estado.proactivo.avisar)
 
     @app.post("/probar/{nombre}")
     async def probar(nombre: str):

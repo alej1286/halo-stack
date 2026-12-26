@@ -260,7 +260,7 @@ def _plano(t: str) -> str:
 SOBRE_HALO = re.compile(r"entrenamiento de tu voz|entren[eé] a whisper|copia de seguridad|actualizaci[oó]n de halo|"
                         r"nueva versi[oó]n|mantenimiento|tu memoria desde|frases que salen mal|modelo grande|"
                         # avisos que Halo arma con tu propia memoria (volver a aprenderlos los repetiria)
-                        r"⏳ plazo|examen nocturno|examen del buscador|acceso caduc|"
+                        r"⏳ plazo|examen nocturno|examen del buscador|modelos en pausa|modelos: todos|acceso caduc|"
                         # la respuesta que no alcanzo a llegar en la llamada: ya quedo guardada como conversacion
                         r"lo que me preguntaste en la llamada|tu semana: pagos|un cargo que se repite cada mes",
                         re.IGNORECASE)
