@@ -261,7 +261,7 @@ def _extracto(texto: str, ref: str, corpus: Corpus, limite: int = 8) -> str:
 
 
 # de donde viene cada dato segun quien lo guardo: ahi se busca primero su fuente
-ORIGEN_FUENTE = {"usuario": ("lo dijiste",), "keep": ("Keep:",), "archivo": ("documento:",)}
+ORIGEN_FUENTE = {"usuario": ("lo dijiste",), "keep": ("Keep:", "nota guardada:"), "archivo": ("documento:",)}
 # referencias que no dicen de donde salio el dato: se vuelven a buscar en cada revision
 REF_A_REHACER = ("lo que Halo leyó", "documento", "Keep", "aviso", "nota guardada", "investigaci", "no encontr",
                  "sin fuente", "calendario_ver", "drive_leer", "gmail_buscar")
@@ -289,10 +289,12 @@ def _clasificar(r, corpus: Corpus, extra: list[Fuente] | None = None) -> tuple[s
     propia = ORIGEN_FUENTE.get(o)
     h = buscar(lambda ref: ref.startswith(propia)) if propia else None
     # lo que dijiste tu se respalda con tus palabras: un documento que comparte un apellido no es su fuente
-    if h is None and o != "usuario":
+    if h is None and o not in ("usuario", "keep"):
         h = buscar(lambda ref: not ref.startswith("aviso"))
     if h:
         return "respaldado", h[0], h[1], []
+    if o == "keep":  # vino de tus notas de Keep aunque no se encuentre el pedazo exacto (la nota cambio)
+        return "tuyo", "de tus notas de Keep", texto, []
     if o == "usuario":
         cuando = datetime.fromtimestamp(r["creado"]).strftime("%d/%m/%Y") if r["creado"] else ""
         return "tuyo", f"lo dijiste tú (guardado el {cuando})", texto, []

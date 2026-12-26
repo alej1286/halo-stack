@@ -240,9 +240,15 @@ class Memoria:
         ref: que fuente es ("documento: I-485", "lo dijiste en el chat"); con la fuente se guarda tambien el pedazo
         que lo dice (cita), para poder comprobar el dato siempre."""
         from . import reglas, verdad
+        # una etiqueta que el modelo pega al final ("... estilista. (Memoria)") no es parte del dato
+        texto = re.sub(r"\.?\s*\((?:Memoria|Recuerdo)\)\s*\.?\s*$", ".", texto.strip())
         if (b := getattr(self, "boveda", None)) is not None:  # un valor de la boveda nunca queda en claro
             texto = b.tapar(texto)
             fuente = b.tapar(fuente) if fuente else fuente
+            # el modelo copio un marcador sin sus signos ("es B8"): si la fuente lo trae como ‹B8›, vuelve a serlo
+            if fuente:
+                for n in set(re.findall(r"‹B(\d+)›", fuente)):
+                    texto = re.sub(rf"(?<![‹\w])B{n}(?![\w›])", f"‹B{n}›", texto)
         if fuente is not None and (raro := _marcadores_ajenos(texto, fuente)):
             # un modelo copio el marcador de otro dato protegido (dijo que el numero de ponchar era el A-Number de la
             # esposa): eso no lo dice la fuente
