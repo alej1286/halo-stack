@@ -111,6 +111,16 @@ VACIAS = {"del", "los", "las", "que", "con", "por", "para", "como", "donde", "qu
           "cuanta", "cuantos", "cuantas", "que", "dime", "sabes", "algo", "todo", "nada", "porque", "les",
           "nos", "ella", "ellos", "usted", "ustedes", "aqui", "alli", "ahora", "hoy", "ayer", "the", "and"}
 
+# palabras de la vida diaria que se dicen de varias formas (la busqueda por palabras exactas no las une sola)
+_GRUPOS_SIN = [("renta", "alquiler", "arrendamiento", "rent", "lease", "arrendador"),
+               ("trabajo", "empleo", "empleador", "trabaja"),
+               ("carro", "auto", "vehiculo", "coche"),
+               ("medico", "doctor", "doctora"),
+               ("sueldo", "salario", "nomina", "brutos"),
+               ("abogado", "abogada", "bufete"),
+               ("casa", "vivienda", "apartamento", "direccion")]
+SINONIMOS = {w: tuple(x for x in g if x != w) for g in _GRUPOS_SIN for w in g}
+
 DUPLICADO = 0.90
 MINIMO = 0.30
 RRF_K = 60
@@ -428,6 +438,17 @@ class Memoria:
             return []
         if self.fts:
             try:
+                # sinonimos de la vida diaria: "renta" tambien encuentra "arrendamiento" o "alquiler"
+                extra = [x for p in palabras for x in SINONIMOS.get(_plano(p).lower(), ())]
+                palabras = list(dict.fromkeys(palabras + extra))
+                # las palabras que salen en casi todo ("pago", "año") tapaban la que importa ("renta"): si hay
+                # palabras raras, se busca solo con esas
+                total = max(1, self.db.execute("SELECT count(*) FROM recuerdos").fetchone()[0])
+                df = {p: self.db.execute("SELECT count(*) FROM recuerdos_fts WHERE recuerdos_fts MATCH ?",
+                                         (f'"{p}"',)).fetchone()[0] for p in palabras}
+                raras = [p for p in palabras if 0 < df[p] <= max(4, total * 0.06)]
+                if raras and len(raras) < len([p for p in palabras if df[p]]):
+                    palabras = raras + [p for p in palabras if p in extra and p not in raras]
                 q = " OR ".join(f'"{p}"' for p in palabras)
                 return [f[0] for f in self.db.execute(
                     "SELECT rowid FROM recuerdos_fts WHERE recuerdos_fts MATCH ? ORDER BY rank LIMIT ?", (q, k))]
