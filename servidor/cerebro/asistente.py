@@ -745,8 +745,9 @@ class Asistente:
         if not claude or origen == "llamada":
             return lista  # en llamada manda la rapidez (la ruta de llamada ya lo decide)
         resto = [k for k in lista if k not in claude]
-        if origen == "fondo":
-            # el trabajo de fondo (archivero, grafo, memoria) va primero con los gratis: tu Claude queda para ti;
+        if origen in ("fondo", "examen"):
+            # el trabajo de fondo (archivero, grafo, memoria, el examen nocturno) va primero con los gratis: tu
+            # Claude queda para ti;
             # tu cuenta personal nunca se gasta en trabajo de fondo
             claude = [k for k in claude if activos.get(k, {}).get("rol") != "personal"]
             locales = [i for i, k in enumerate(resto) if activos.get(k, {}).get("tipo") == "ollama"]

@@ -23,6 +23,22 @@ try {
     Start-Sleep -Seconds 2
     Ok "listo"
 
+    # la version que estaba funcionando queda guardada en HaloStack\anterior: con "Volver a la version anterior"
+    # (Ajustes, o volver.ps1) se reinstala en un minuto si la nueva salio mal
+    Paso "Guardando la version actual por si hay que volver"
+    $anterior = Join-Path $base "anterior"
+    if (Test-Path (Join-Path $app "cerebro")) {
+        robocopy $app (Join-Path $anterior "cerebro-app") /MIR /XD .venv __pycache__ /NFL /NDL /NJH /NJS /NP | Out-Null
+        if (Test-Path (Join-Path $base "web\index.html")) {
+            robocopy (Join-Path $base "web") (Join-Path $anterior "web") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+        }
+        $verApp = ""
+        try { $verApp = (Get-Content (Join-Path $base "app\version.txt") -Raw).Trim() } catch { }
+        Set-Content (Join-Path $anterior "info.txt") "$(Get-Date -Format 'yyyy-MM-dd HH:mm')|$verApp" -Encoding utf8
+        $global:LASTEXITCODE = 0
+        Ok "guardada en $anterior"
+    }
+
     Paso "Copiando la version nueva del cerebro"
     robocopy (Join-Path $origen "servidor") $app /MIR /XD .venv __pycache__ tests /NFL /NDL /NJH /NJS /NP | Out-Null
     $uvLog = Join-Path $base "uv.log"

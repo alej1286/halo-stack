@@ -60,3 +60,27 @@ def test_nombrar_un_pdf_no_es_pedir_uno():
     assert d.formato_pedido("¿Qué documentos aparecen en el expediente Springfield_2_of_2.pdf?") is None
     assert d.formato_pedido("¿qué dice el pdf que te mandé?") is None
     assert d.formato_pedido("hazme un pdf con mis citas") == "pdf" and d.formato_pedido("pásalo a word") == "docx"
+
+
+def test_datos_que_chocan(entorno):
+    from cerebro import contradicciones as co
+    cfg, est, c, _ = entorno
+    m = est.mem
+    a = asyncio.run(m.agregar("La dirección actual del usuario es 100 Springfield Ave, Unit 5, Shelbyville.", "usuario",
+                              fijo=True))
+    b = asyncio.run(m.agregar("El usuario vive en 742 Evergreen Terrace, Springfield.", "usuario", fijo=True))
+    asyncio.run(m.agregar("Antes el usuario vivía en 31 Spooner Street, Quahog.", "usuario", fijo=True))
+    asyncio.run(m.agregar("El médico de cabecera del usuario es Julius Hibbert.", "usuario", fijo=True))
+    rec = [{"id": a, "texto": m.db.execute("SELECT texto FROM recuerdos WHERE id=?", (a,)).fetchone()[0]},
+           {"id": b, "texto": m.db.execute("SELECT texto FROM recuerdos WHERE id=?", (b,)).fetchone()[0]}]
+    assert len(co.candidatos(rec, set())) == 1
+
+    async def si(_p):
+        return '{"contradicen": true, "por_que": "dos direcciones actuales"}'
+
+    r = asyncio.run(co.buscar(m, si))
+    assert r["nuevas"] == 1 and asyncio.run(co.buscar(m, si))["revisadas"] == 0  # no se repite
+    ab = co.abiertas(m)
+    assert len(ab) == 1 and {ab[0]["a"], ab[0]["b"]} == {a, b}
+    assert co.decidir(m, ab[0]["id"], "a")["borrado"] == max(a, b) if ab[0]["a"] == min(a, b) else True
+    assert co.abiertas(m) == [] and m.estadisticas()["contradicciones"] == 0

@@ -707,6 +707,13 @@ class Memoria:
                 borrados.add(va)
             return len(borrados)
 
+    def _contradicciones_abiertas(self) -> int:
+        try:
+            with self._lock:
+                return self.db.execute("SELECT count(*) FROM contradicciones WHERE estado='abierta'").fetchone()[0]
+        except Exception:  # noqa: BLE001
+            return 0  # todavia no se busco ninguna
+
     async def preparar(self):
         """Al arrancar: si cambio el modelo de embeddings, recalcula vectores."""
         with self._lock:
@@ -804,6 +811,7 @@ class Memoria:
         return {
             "recuerdos": r[0], "fijos": r[1], "por_tipo": tipos, "sin_vector": sin_vector,
             "por_confirmar": por_confirmar,  # lo que espera tu revision (sale como numerito en la app)
+            "contradicciones": self._contradicciones_abiertas(),
             "embeddings_error": getattr(self.emb, "ultimo_error", None) if sin_vector else None,
             "conversaciones": c[0], "dias_archivados": a[0], "conversaciones_archivadas": a[1],
             "fotos": n_fotos,
