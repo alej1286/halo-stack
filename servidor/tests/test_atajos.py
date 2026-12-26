@@ -173,3 +173,11 @@ def test_nombres_del_banco_como_persona():
                       "TEL18095550101 TRN: 99ES 12/16")
     assert t == "transferencia internacional a Banco de Ramiro" and "TEL" not in t
     assert nombre_humano("CONSUMER ONLINE USD INTL WIRE FEE") == "cargo del banco por transferencia internacional"
+
+
+def test_cuentas_encadenadas_no_son_invento():
+    from cerebro.verdad import numeros_sin_respaldo
+    ctx = "Cafe Marta 1.99, estado 3.50, prestamo 245.10, Springfield Bank 2,000.00"
+    r = "Suman 250.59 dólares: 1.99, 3.50 y 245.10. Tienes 2,000.00, te quedan unos 1,749.41."
+    assert numeros_sin_respaldo(r, ctx) == []
+    assert numeros_sin_respaldo("Te quedan 5,000.00.", ctx) == ["5,000.00"]
