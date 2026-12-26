@@ -121,3 +121,9 @@ def test_sin_asteriscos_de_negrita():
         "Vence el 30 de junio de 2027."
     f = SinNegritas()
     assert "".join(f.pasar(x) for x in ["2 * 3 = 6", " y *", " nada"]) + f.resto() == "2 * 3 = 6 y * nada"
+
+
+def test_cuenta_a_la_vista_no_es_invento():
+    from cerebro.verdad import numeros_sin_respaldo
+    assert numeros_sin_respaldo("Pagas 17,400 dólares al año: 1,450 al mes por 12 meses.", "renta de 1,450") == []
+    assert numeros_sin_respaldo("Pagas 25,000 dólares al año.", "renta de 1,450") == ["25,000"]
