@@ -235,10 +235,13 @@ class Agente:
                 x = str(x).strip()
                 # un "hecho" del plan tiene que estar en lo que se encontro (o en la pregunta): si trae un nombre,
                 # fecha o cifra que no aparece, el modelo lo invento y no se da por confirmado
-                if x and x not in hechos and not sin_respaldo(x, f"{pregunta}\n{memoria}\n" + "\n".join(hallazgos)):
+                # la fecha y hora de hoy tambien son respaldo (el plan dice "hoy es sabado 26/12/2026")
+                base = (f"{pregunta}\n{memoria}\n{ahora:%d/%m/%Y %H:%M} {ahora:%Y-%m-%d}\n" + "\n".join(hallazgos))
+                raros = sin_respaldo(x, base) if x else []
+                if x and x not in hechos and not raros:
                     hechos.append(x)
                 elif x and x not in hechos:
-                    log.info("[agente] hecho sin respaldo descartado: %s", x[:160])
+                    log.info("[agente] hecho sin respaldo descartado (%s): %s", ", ".join(raros[:4]), x[:140])
             falta = str(d.get("falta") or "").strip()
             pasos = []
             for p in (d.get("pasos") or [])[:maximo]:
