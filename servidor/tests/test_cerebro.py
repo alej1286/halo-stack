@@ -4059,3 +4059,21 @@ def test_orden_de_modelos_a_mano_por_credito_y_por_inteligencia(entorno):
     # automatico otra vez
     r = c.put("/modelos/orden", json={"criterio": "auto"}, headers=h).json()
     assert not r["manual"] and a._orden_con_cuota("normal", "telefono") == base
+
+
+def test_sesiones_avisa_si_whatsapp_pide_qr(entorno):
+    cfg, est, c, _ = entorno
+    tok = cfg["servidor"]["token"]
+
+    class Falso:
+        def __init__(self, e):
+            self.conf, self._e = {"activo": True}, e
+
+        async def estado(self):
+            return {"estado": self._e}
+
+    est.whatsapp, est.discord = Falso("esperando_qr"), Falso("vinculado")
+    r = c.get(f"/sesiones?token={tok}").json()
+    assert r["whatsapp"]["caducado"] is True and r["discord"]["caducado"] is False
+    est.discord.conf["activo"] = False
+    assert "discord" not in c.get(f"/sesiones?token={tok}").json()

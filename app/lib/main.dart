@@ -14,6 +14,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'pantallas/chat.dart';
 import 'pantallas/llamada_pantalla.dart';
 import 'pantallas/memoria_pantalla.dart';
+import 'pantallas/vincular_sesion.dart';
 import 'servicios/actualizador.dart';
 import 'servicios/ajustes.dart';
 import 'servicios/conexion.dart';
@@ -113,6 +114,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   // version web: huella de la compilacion que esta corriendo; si la PC tiene otra, la pagina se recarga sola
   String? _huellaWeb;
   Timer? _relojWeb;
+  Timer? _relojSesiones; // WhatsApp y Discord: ¿su acceso sigue vigente?
 
   /// La web se pone al dia sola, igual que la app del telefono: cuando la PC instala una version nueva, la pagina
   /// abierta se recarga (si no, seguia mostrando la version vieja hasta recargarla a mano).
@@ -167,6 +169,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
       if (que == 'boveda' && !kIsWeb && mounted) unawaited(aprobarPedidosBoveda(context, widget.s));
       // revision automatica de la corte y USCIS (la pide la PC): se hace sola, detras de la pantalla
       if (que == 'consulta_auto' && !kIsWeb) unawaited(revisionAutomatica(widget.s));
+      if (que == 'sesiones') unawaited(leerSesiones(widget.s));
       if (que == 'app') {
         widget.s.actualizador.revisar(widget.s.conexion, instalarSola: widget.s.ajustes.actualizarSola);
         // la PC termina de copiar la web unos segundos despues
@@ -174,6 +177,9 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
       }
     });
     widget.s.actualizador.vigilar(widget.s.conexion, () => widget.s.ajustes.actualizarSola);
+    _relojSesiones = Timer.periodic(const Duration(minutes: 5), (_) {
+      if (widget.s.conexion.estado == EstadoConexion.conectado) unawaited(leerSesiones(widget.s));
+    });
     if (!widget.s.ajustes.configurado) _pestana = 2;
   }
 
@@ -230,7 +236,10 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
         _ultimaRevision = DateTime.now();
         unawaited(widget.s.actualizador.revisar(widget.s.conexion, instalarSola: widget.s.ajustes.actualizarSola));
       }
-      if (widget.s.conexion.estado == EstadoConexion.conectado) unawaited(_cambiosDeMemoria());
+      if (widget.s.conexion.estado == EstadoConexion.conectado) {
+        unawaited(_cambiosDeMemoria());
+        unawaited(leerSesiones(widget.s));
+      }
       if (!kIsWeb && widget.s.conexion.estado == EstadoConexion.conectado) {
         unawaited(aprobarPedidosBoveda(context, widget.s));
         unawaited(revisionAutomatica(widget.s)); // si toca la revision del dia, se hace al volver a la app
@@ -242,6 +251,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _relojWeb?.cancel();
+    _relojSesiones?.cancel();
     _avisos?.cancel();
     _sync?.cancel();
     _acciones?.cancel();
@@ -292,6 +302,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
       _anunciado = true;
       unawaited(anunciarTelefono());
       unawaited(_cambiosDeMemoria());
+      unawaited(leerSesiones(widget.s));
     }
     if (kIsWeb || _revisado || widget.s.conexion.estado != EstadoConexion.conectado) return;
     _revisado = true;
@@ -386,7 +397,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
               selectedIcon: const Icon(Icons.psychology),
               label: 'Memoria'),
           NavigationDestination(
-              icon: _conNumero(const Icon(Icons.settings_outlined), ins.ajustes + (hayVersion ? 1 : 0)),
+              icon: _conNumero(const Icon(Icons.settings_outlined), ins.ajustes + ins.caducadas.length + (hayVersion ? 1 : 0)),
               selectedIcon: const Icon(Icons.settings),
               label: 'Ajustes'),
         ],

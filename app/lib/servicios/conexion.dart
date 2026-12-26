@@ -373,6 +373,12 @@ class Conexion extends ChangeNotifier {
     return _respuesta(r);
   }
 
+  /// Una imagen u otro archivo de la PC (el QR de WhatsApp o Discord). null si no hay (404).
+  Future<Uint8List?> bytes(String ruta) async {
+    final r = await http.get(_http(ruta), headers: _cabeceras).timeout(const Duration(seconds: 20));
+    return r.statusCode == 200 ? r.bodyBytes : null;
+  }
+
   Future<dynamic> put(String ruta, Map<String, dynamic> datos) async {
     final r = await http.put(_http(ruta), headers: _cabeceras, body: jsonEncode(datos))
         .timeout(const Duration(seconds: 20));
