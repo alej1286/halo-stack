@@ -30,9 +30,13 @@ dato los necesita, copialos exactamente igual; nunca los cambies ni adivines lo 
 1) "tipo": que clase de informacion es, UNA de: {tipos}.
 2) "titulo": de que trata, en pocas palabras. "resumen": una frase con lo esencial.
 3) "vigente": false si es pasajera o ya paso (lista de compras vieja, recordatorio vencido, apunte sin sentido).
-4) "datos": SOLO datos duraderos y utiles sobre el usuario y su vida (personas y su relacion con el, lugares, \
-cuentas o servicios por nombre, fechas importantes, tramites, metas, preferencias). Cada dato en una frase completa \
-que empiece con "El usuario" o con el nombre de la persona. Solo lo que la nota dice, sin deducir ni completar.
+4) "datos": SOLO datos duraderos y utiles sobre el usuario y su vida (personas y su relacion con el, lugares \
+donde vive o vivio, cuentas o servicios por nombre, fechas importantes, tramites). Maximo 6, cada uno en una frase \
+completa. Solo lo que la nota dice, sin deducir ni completar. La nota puede ser vieja: lo que puede haber cambiado \
+(planes, deseos, pendientes, cuantos dias faltan, si tiene o no tiene algo) va como lo que la nota dice, no como \
+algo de hoy ("En una nota de Keep, el usuario anoto que queria estudiar una maestria"). NO son datos: informacion \
+general que no es de su vida (direcciones, horarios, telefonos o paginas de negocios con los que no tiene relacion, \
+coordenadas, comandos de programacion, enlaces, recetas, apuntes de estudio, precios de una lista vieja).
 Responde solo JSON: {{"tipo": "...", "titulo": "...", "resumen": "...", "vigente": true, "datos": ["..."]}}
 
 NOTA:
