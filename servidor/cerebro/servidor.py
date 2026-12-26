@@ -340,13 +340,10 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 while True:
                     try:
                         ahora = await _sesiones()
-                        caidas = {k for k, v in ahora.items() if v.get("caducado")}
                         if ahora != antes:
-                            await estado.avisar("sesiones", sesiones=ahora)
-                        for k in caidas - {k for k, v in antes.items() if v.get("caducado")}:
-                            await estado.avisar(
-                                "aviso", titulo=f"🛠️ {ahora[k]['nombre']}: el acceso caducó",
-                                texto=f"Halo ya no puede leer {ahora[k]['nombre']}. Vuelve a vincularlo en Ajustes.")
+                            await estado.avisar("sesiones")  # la app vuelve a leer /sesiones
+                        # la notificacion la manda proactivo.revisar_sesiones (confirmada en dos revisiones): aqui
+                        # solo se avisa a las apps para el numerito, sin repetir la notificacion
                         antes = ahora
                     except Exception as e:  # noqa: BLE001
                         log.info("[sesiones] no pude revisar: %s", e)
@@ -1941,6 +1938,27 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         out, _ = await asyncio.wait_for(p.communicate(), 1800)
         return {"codigo": p.returncode, "salida": out.decode(errors="replace")[-1500:]}
 
+    @app.get("/novedades")
+    async def ver_novedades():
+        """Lo nuevo sin ver, por seccion (para los numeritos de la app y la web; igual en los dos)."""
+        from . import novedades
+        return await asyncio.to_thread(novedades.calcular, estado.mem, estado.boveda, cfg.carpeta)
+
+    @app.post("/novedades/visto")
+    async def novedades_visto(datos: dict = Body(...)):
+        """{"clave": "cambios"|"boveda"|"notas"|"plazos"|"asistente"|"ajustes"|"avisos_memoria"|"avisos",
+        "ids": [...]} : viste eso (todo, o solo esos ids). Los demas dispositivos se enteran al instante."""
+        from . import novedades
+        clave = str(datos.get("clave") or "")
+        if clave not in novedades.CLAVES + ("avisos",):
+            raise HTTPException(400, "clave desconocida")
+        ids = [str(x) for x in (datos.get("ids") or [])][:500]
+        if clave == "plazos" and not ids:
+            ids = await asyncio.to_thread(novedades.ids_plazos, estado.mem)
+        await asyncio.to_thread(novedades.marcar, cfg.carpeta, clave, ids or None)
+        await estado.avisar("novedades")
+        return {"ok": True}
+
     @app.get("/memoria/contradicciones")
     async def ver_contradicciones():
         from . import contradicciones
@@ -1960,7 +1978,7 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         if e not in ("a", "b", "ambos"):
             raise HTTPException(400, "eleccion: a, b o ambos")
         r = await asyncio.to_thread(contradicciones.decidir, estado.mem, id_, e)
-        await estado.avisar("sync", que="memoria")
+        await estado.avisar("memoria")
         return r
 
     @app.get("/sistema/version")

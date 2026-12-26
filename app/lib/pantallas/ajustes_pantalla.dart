@@ -8,6 +8,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../main.dart';
+import 'aviso_dialogo.dart';
 import '../servicios/conexion.dart';
 import '../servicios/recargar_web.dart';
 import '../servicios/halo.dart';
@@ -83,14 +84,17 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         for (final x in ins.deAjustes.take(4))
           ListTile(
             dense: true,
-            leading: const Icon(Icons.notifications_none),
+            leading: const Badge(smallSize: 8, child: Icon(Icons.notifications_none)),
             title: Text('${x['titulo'] ?? 'Aviso'}', maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: Text('${x['texto'] ?? ''}'.split('\n').first, maxLines: 2, overflow: TextOverflow.ellipsis),
+            onTap: () => verAviso(context, widget.s, x),
             trailing: IconButton(
-                tooltip: 'Quitar', icon: const Icon(Icons.close), onPressed: () => ins.quitar(ins.deAjustes, x)),
+                tooltip: 'Ya lo vi', icon: const Icon(Icons.close), onPressed: () => ins.quitar(_c, ins.deAjustes, x)),
           ),
         if (ins.deAjustes.length > 4)
-          TextButton(onPressed: () => ins.quitar(ins.deAjustes), child: Text('Quitar los ${ins.deAjustes.length} avisos')),
+          TextButton(
+              onPressed: () => ins.quitar(_c, ins.deAjustes),
+              child: Text('Ya vi los ${ins.deAjustes.length} avisos')),
       ]),
     );
   }
