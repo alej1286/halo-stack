@@ -2826,6 +2826,36 @@ class Asistente:
                                                            max_tokens, 0.1)]
         return "".join(partes)
 
+    async def completar_rapido(self, prompt: str, max_tokens: int = 900, espera: float = 12) -> str:
+        """Una respuesta corta del modelo de la nube que de verdad contesta mas rapido (medido), entre los que NO
+        entrenan con lo que reciben. Para planear la primera ronda del agente: lleva solo la pregunta y lo que ya
+        sabe la memoria (lo mismo que recibe el modelo que contesta), nunca lo leido de sus correos o chats.
+        Devuelve "" si ninguno contesto a tiempo (entonces planea el local)."""
+        activos = self.cfg.proveedores_activos()
+        d = self._rapidez()
+        candidatos = [n for n, p in activos.items() if n not in ENTRENAN_CON_DATOS
+                      and p.get("tipo") not in ("ollama", "claude_code") and not proveedores.en_pausa(n)]
+        candidatos.sort(key=lambda n: (d.get(n) or [1e9])[0])
+        for nombre in candidatos[:2]:
+            _, p = self.proveedor(nombre)
+            partes: list[str] = []
+            try:
+                async def leer():
+                    async for t in proveedores.responder(p, [{"role": "user", "content": prompt}], None,
+                                                         max_tokens, 0.1):
+                        if isinstance(t, str):
+                            partes.append(t)
+                await asyncio.wait_for(leer(), espera)
+            except Exception as e:  # noqa: BLE001
+                proveedores.pausar_si_toca(nombre, e)
+                log.info("[agente] plan rapido con %s no pudo: %s", nombre, str(e)[:100])
+                continue
+            texto = re.sub(r"<think>.*?</think>", "", "".join(partes), flags=re.S).strip()
+            if texto:
+                log.info("[agente] plan rapido con %s", nombre)
+                return texto
+        return ""
+
     async def esperar_calma(self):
         """Lo pesado de fondo (revisar Keep, completar fichas) espera a que no estes hablando con Halo: en llamada,
         2 minutos sin preguntas (Whisper, la voz y los modelos comparten la PC); si no, unos segundos."""

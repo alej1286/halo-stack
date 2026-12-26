@@ -223,3 +223,42 @@ def test_pagos_con_el_formato_reescrito_por_el_mantenimiento():
            {"texto": "El usuario paga a Ramiro Seguros unos 150.00 dólares cerca del día 28 de cada mes."}]
     r = atajos.proximos("¿Qué pagos tengo la semana que viene?", rec, date(2026, 12, 26))
     assert "aproximadamente." not in r and r.endswith("En total, unos 395.10 dólares.")
+
+
+def test_examen_del_buscador(tmp_path):
+    import asyncio
+    import json
+    from cerebro import examen_busqueda as eb
+    assert eb._copia_demasiado("¿Dónde trabaja Ramiro en Springfield?", "Ramiro trabaja en Springfield Tools.")
+    assert not eb._copia_demasiado("¿Quién le paga el sueldo a mi vecino?", "Ramiro trabaja en Springfield Tools.")
+    (tmp_path / eb.ARCHIVO).write_text(json.dumps([{"pregunta": "a", "dato_id": 1, "dato": "x"},
+                                                   {"pregunta": "b", "dato_id": 2, "dato": "y"}]), encoding="utf-8")
+
+    class Mem:
+        async def buscar_hibrido(self, q, k, pesos=None):
+            assert pesos == {}  # el examen no cuenta como uso
+            return ([{"id": 1}] if q == "a" else [{"id": 9}]), []
+    r = asyncio.run(eb.tomar(Mem(), tmp_path))
+    assert r["bien"] == 1 and r["pct"] == 50
+    assert not eb.empeoro(eb.historial(tmp_path))  # menos de 10 preguntas: no avisa
+
+
+def test_el_mantenimiento_no_reescribe_pagos_del_banco(tmp_path):
+    import asyncio
+    from cerebro.memoria import Memoria
+
+    class SinVectores:
+        nombre, ultimo_error = "x", None
+
+        async def vectores(self, t, consulta=False):
+            return None
+    m = Memoria(tmp_path, SinVectores(), 1024)
+
+    async def correr():
+        rid = await m.agregar("El usuario paga a Springfield Cu unos 245.10 dólares cerca del día 2 de cada mes.",
+                              "usuario", ref="movimientos del banco (Plaid)")
+        auto = await m.editar(rid, "El usuario paga $245.10 cada mes, aproximadamente el día 2.", origen="auto")
+        tuyo = await m.editar(rid, "El usuario paga a Springfield Cu 245.10 dólares el día 2.", origen="usuario")
+        return auto, tuyo
+    auto, tuyo = asyncio.run(correr())
+    assert auto is False and tuyo is True

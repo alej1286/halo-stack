@@ -155,6 +155,16 @@ async def ejecutar(cfg, mem, asistente) -> dict:
             if examen.empeoro(examen.historial(cfg.carpeta)) and getattr(asistente, "avisar", None):
                 titulo, texto = examen.aviso(r)
                 await asistente.avisar(texto, titulo)
+    # examen del buscador: ¿encuentra el dato cuando preguntas con otras palabras? (avisa si un cambio lo empeoro)
+    with contextlib.suppress(Exception):
+        if asistente is not None and cfg["memoria"].get("examen_nocturno", True):
+            from . import examen_busqueda as eb
+            await eb.generar(mem, lambda p: asistente._completar_nube(p, max_tokens=200, espera=60), cfg.carpeta)
+            r = await eb.tomar(mem, cfg.carpeta)
+            rep["examen_busqueda"] = {"bien": r["bien"], "total": r["total"], "pct": r["pct"]}
+            if eb.empeoro(eb.historial(cfg.carpeta)) and getattr(asistente, "avisar", None):
+                titulo, texto = eb.aviso(r)
+                await asistente.avisar(texto, titulo)
     # datos que chocan entre si (dos direcciones "actuales"...): el modelo confirma y tu decides en Memoria
     with contextlib.suppress(Exception):
         if asistente is not None:
