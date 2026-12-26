@@ -23,6 +23,17 @@ def prefijos(modelo: str) -> tuple[str, str]:
 
 
 def probar(carpeta: str, modelos: list[str], preguntas: list[dict], hilos: int = 4) -> dict:
+    import io
+    import os
+    import sys
+
+    # en un proceso sin consola (la PC arranca a Halo sin ventana) la barra de descarga escribia en "nada" y fallaba
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    os.environ.setdefault("TQDM_DISABLE", "1")
+    if sys.stdout is None:
+        sys.stdout = io.StringIO()
+    if sys.stderr is None:
+        sys.stderr = io.StringIO()
     import numpy as np
     from fastembed import TextEmbedding
 

@@ -195,3 +195,11 @@ def test_cargos_evitables_con_su_costo_al_anio():
     t = [texto_cargo(c) for c in cargos_evitables(movs, date(2026, 12, 26))]
     assert t[0].startswith("Cada transferencia internacional de 300.00 dólares te cuesta 25.00 de cargo (8.3 %)")
     assert "24.00 al año" in t[1] and "electrónicos" in t[1]
+
+
+def test_respuesta_vaga_detectada():
+    from cerebro.asistente import NO_SE_SABE
+    from cerebro.verdad import plano
+    assert NO_SE_SABE.search(plano("No se dispone de la fecha de vencimiento en la información proporcionada.").lower())
+    assert NO_SE_SABE.search(plano("Para conocer la fecha, consulte el documento.").lower())
+    assert not NO_SE_SABE.search(plano("Vence el 30 de junio de 2027.").lower())
