@@ -4094,3 +4094,10 @@ def test_arreglar_memoria_conserva_el_origen(entorno):
     assert r["editados"] == [i] and r["borrados"] == [j] and r["por_confirmar"] == [k]
     f = est.mem.db.execute("SELECT origen, texto FROM recuerdos WHERE id=?", (i,)).fetchone()
     assert f["origen"] == "keep" and f["texto"].startswith("En una nota de Keep")
+
+
+def test_salud_de_modelos_responde(entorno):
+    cfg, _, c, _ = entorno
+    r = c.get("/salud/modelos", headers={"Authorization": f"Bearer {cfg['servidor']['token']}"})
+    assert r.status_code == 200
+    assert "tope_fondo" in r.json() and "usados" in r.json()["tope_fondo"]
