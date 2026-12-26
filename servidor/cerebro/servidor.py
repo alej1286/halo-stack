@@ -48,6 +48,8 @@ log = logging.getLogger("cerebro")
 INCOMPLETA = re.compile(r"(\b(y|o|pero|que|de|del|el|la|los|las|un|una|en|con|para|por|porque|como|cuando|si|mi|tu|su|a|al|ni|pues|entonces|o sea|este|eh|em)|,|\.\.\.|…)\s*$", re.I)
 
 VERSION = "1.0.0"
+# en una llamada, si a los 22 s no hay respuesta, Halo lo dice y la manda por mensaje al terminar
+TOPE_LLAMADA = 22.0
 REDES_TAILSCALE = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
 MAX_AUDIO = 16000 * 2 * 120  # 2 minutos de PCM
 MAX_ARCHIVOS = 10  # archivos que se leen de una vez
@@ -62,6 +64,70 @@ def ip_permitida(ip: str, acceso: str) -> bool:
     if a.is_loopback or any(a in r for r in REDES_TAILSCALE):
         return True
     return "lan" in acceso and a.is_private
+
+
+
+_TAREAS_LLAMADA: set = set()
+
+
+async def con_tope_de_llamada(eventos, pregunta: str, avisar, tope: float | None = None):
+    """En una llamada nadie espera callado un minuto: si a los `tope` s todavia no hay respuesta (sin contar
+    el "dame un segundo"), Halo lo dice, la llamada sigue, y la respuesta te llega como mensaje al terminar."""
+    tope = TOPE_LLAMADA if tope is None else tope
+    cola_ev: asyncio.Queue = asyncio.Queue()
+
+    async def bombear():
+        try:
+            async for e in eventos:
+                await cola_ev.put(e)
+        except Exception as e:  # noqa: BLE001
+            await cola_ev.put({"t": "error", "mensaje": str(e) or e.__class__.__name__})
+        await cola_ev.put(None)
+
+    bomba = asyncio.create_task(bombear())
+    limite = time.monotonic() + tope
+    respondio = False
+    try:
+        while True:
+            falta = limite - time.monotonic()
+            if respondio or falta > 0:
+                try:
+                    e = await (cola_ev.get() if respondio else asyncio.wait_for(cola_ev.get(), falta))
+                except asyncio.TimeoutError:
+                    continue
+                if e is None:
+                    return
+                # "dame un segundo" (frase de espera) no cuenta como respuesta
+                if e.get("t") == "delta" and e.get("texto", "").strip() not in asistente_mod.ESPERAS_TXT:
+                    respondio = True
+                yield e
+                continue
+            aviso = "Eso me va a tomar un poco más. Te lo mando por mensaje apenas lo tenga."
+            yield {"t": "delta", "texto": aviso}
+            yield {"t": "fin", "texto": aviso, "proveedor": "espera", "ms": int(tope * 1000)}
+
+            async def terminar():
+                texto = ""
+                while (e := await cola_ev.get()) is not None:
+                    if e.get("t") == "fin":
+                        texto = e.get("texto") or texto
+                    elif e.get("t") == "delta":
+                        texto += e.get("texto", "")
+                texto = texto.strip()
+                if texto:
+                    with contextlib.suppress(Exception):
+                        await avisar(f"{pregunta[:120]}\n\n{texto}", "📞 Lo que me preguntaste en la llamada",
+                                     urgente=True)
+            t = asyncio.create_task(terminar())
+            _TAREAS_LLAMADA.add(t)
+            t.add_done_callback(_TAREAS_LLAMADA.discard)
+            _TAREAS_LLAMADA.add(bomba)  # sigue trabajando por su cuenta (con referencia, que no se pierda)
+            bomba.add_done_callback(_TAREAS_LLAMADA.discard)
+            bomba = None
+            return
+    finally:
+        if bomba is not None and not bomba.done():
+            bomba.cancel()
 
 
 class Estado:
@@ -355,8 +421,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 await asyncio.sleep(240)
                 with contextlib.suppress(Exception):
                     from . import recursos
-                    await asyncio.get_running_loop().run_in_executor(recursos.proceso(), recursos.medir,
-                                                                     str(cfg.carpeta))
+                    estado._recursos = await asyncio.get_running_loop().run_in_executor(
+                        recursos.proceso(), recursos.medir, str(cfg.carpeta))
 
             async def _revisar_cuentas():
                 await asyncio.sleep(30)  # despues del arranque, sin estorbar
@@ -1994,15 +2060,24 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
     @app.get("/sistema/version")
     async def sistema_version():
         """La version instalada y la anterior guardada (a la que se puede volver)."""
+        def que_trae(carpeta_cerebro: Path) -> dict:
+            """version.txt viaja con el codigo: cuando se hizo y que trae, en una frase (para saber a cual vuelves)."""
+            try:
+                hecha, _, que = (carpeta_cerebro / "version.txt").read_text(encoding="utf-8-sig").strip().partition("|")
+                return {"hecha": hecha, "que_trae": que}
+            except OSError:
+                return {}
+
         ant = cfg.carpeta / "anterior" / "info.txt"
         anterior = None
         if ant.exists() and (cfg.carpeta / "anterior" / "cerebro-app" / "cerebro").exists():
             fecha, _, app_ver = ant.read_text(encoding="utf-8-sig").strip().partition("|")
-            anterior = {"instalada": fecha, "app": app_ver}
+            anterior = {"instalada": fecha, "app": app_ver,
+                        **que_trae(cfg.carpeta / "anterior" / "cerebro-app" / "cerebro")}
         actual = None
         if (inst := cfg.carpeta / "instalada.txt").exists():
             fecha, _, app_ver = inst.read_text(encoding="utf-8-sig").strip().partition("|")
-            actual = {"instalada": fecha, "app": app_ver}
+            actual = {"instalada": fecha, "app": app_ver, **que_trae(Path(__file__).resolve().parent)}
         return {"actual": actual,
                 "anterior": anterior, "volviendo": (cfg.carpeta / "volver.pedido").exists()}
 
@@ -2058,16 +2133,33 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         return {"ok": True}
 
     @app.get("/pc/recursos")
-    async def pc_recursos():
-        """RAM y memoria de la tarjeta de video: total, en uso, cuanto usa cada parte de Halo y el resto (barras)."""
+    async def pc_recursos(fresco: bool = False):
+        """RAM y memoria de la tarjeta de video: total, en uso, cuanto usa cada parte de Halo y el resto (barras).
+        Al abrir la tarjeta sale al instante la ultima medicion (si tiene menos de 1 minuto) y se renueva detras;
+        el boton Refrescar (fresco=1) mide en ese momento."""
         from . import recursos
-        # en otro proceso (que queda listo para la proxima vez): recorrer todos los procesos de Windows trababa el
-        # cerebro un par de segundos
-        try:
-            d = await asyncio.get_running_loop().run_in_executor(recursos.proceso(), recursos.medir, str(cfg.carpeta))
-        except Exception:  # noqa: BLE001  el proceso aparte se cayo: uno nuevo
-            recursos._POOL = None
-            d = await asyncio.get_running_loop().run_in_executor(recursos.proceso(), recursos.medir, str(cfg.carpeta))
+
+        async def medir():
+            # en otro proceso (que queda listo para la proxima vez): recorrer todos los procesos de Windows trababa
+            # el cerebro un par de segundos
+            loop = asyncio.get_running_loop()
+            try:
+                d = await loop.run_in_executor(recursos.proceso(), recursos.medir, str(cfg.carpeta))
+            except Exception:  # noqa: BLE001  el proceso aparte se cayo: uno nuevo
+                recursos._POOL = None
+                d = await loop.run_in_executor(recursos.proceso(), recursos.medir, str(cfg.carpeta))
+            estado._recursos = d
+            return d
+
+        ultimo = getattr(estado, "_recursos", None)
+        edad = time.time() - ultimo["medido"] if ultimo else 1e9
+        if fresco or edad > 60:
+            d = await medir()
+        else:
+            d = ultimo
+            if edad > 12 and not (getattr(estado, "_recursos_tarea", None) and not estado._recursos_tarea.done()):
+                estado._recursos_tarea = asyncio.create_task(medir())
+        d = {**d, "modelos": list(d["modelos"])}
         if (v := recursos._voz_en_este_proceso()) is not None:  # la voz vive en ESTE proceso (no en el de medir)
             d["modelos"].append(v)
         return d
@@ -3160,7 +3252,10 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                         await enviar({"t": "delta", "id": id_, "texto": f"Leo {cuantos}… "})
                     adjunto, foto_a = await estado.asistente.preparar_archivos(todos, origen)
                     foto = foto or foto_a
-                async for ev in estado.asistente.responder(pregunta, foto, origen, prov, adjunto):
+                eventos = estado.asistente.responder(pregunta, foto, origen, prov, adjunto)
+                if origen == "llamada":
+                    eventos = con_tope_de_llamada(eventos, pregunta, estado.proactivo.avisar)
+                async for ev in eventos:
                     if ev.get("t") == "fin":
                         quien = cuentas.nombre_cuenta(cfg["proveedores"].get(ev.get("proveedor") or "", {}))
                         log.info("[respuesta] %s%s %s %s ms (primera palabra %s ms)", ev.get("proveedor"),

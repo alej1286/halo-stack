@@ -47,16 +47,21 @@ class _RecursosTarjetaState extends State<RecursosTarjeta> {
     super.dispose();
   }
 
-  Future<void> _leer() async {
+  /// Al abrir sale al instante la ultima medicion de la PC (y la PC la renueva detras); el boton Refrescar mide ya.
+  Future<void> _leer({bool fresco = false}) async {
     if (_leyendo || widget.s.conexion.estado != EstadoConexion.conectado) return;
     setState(() => _leyendo = true);
     try {
-      final d = Map<String, dynamic>.from(await widget.s.conexion.get('/pc/recursos') as Map);
+      final d = Map<String, dynamic>.from(
+          await widget.s.conexion.get('/pc/recursos', fresco ? {'fresco': '1'} : null) as Map);
       if (mounted) {
         setState(() {
           _datos = d;
           _error = null;
-          _cuando = DateTime.now();
+          final medido = (d['medido'] as num?)?.toDouble();
+          _cuando = medido == null
+              ? DateTime.now()
+              : DateTime.fromMillisecondsSinceEpoch((medido * 1000).round());
         });
       }
     } catch (e) {
@@ -227,7 +232,7 @@ class _RecursosTarjetaState extends State<RecursosTarjeta> {
   Widget build(BuildContext context) {
     final d = _datos;
     final tema = Theme.of(context);
-    final hace = _cuando == null ? null : DateTime.now().difference(_cuando!).inSeconds;
+    final hace = _cuando == null ? null : DateTime.now().difference(_cuando!).inSeconds.clamp(0, 86400);
     return Card(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 4, 4, 12),
@@ -244,7 +249,7 @@ class _RecursosTarjetaState extends State<RecursosTarjeta> {
             ),
             IconButton(
               tooltip: 'Refrescar',
-              onPressed: _leyendo ? null : _leer,
+              onPressed: _leyendo ? null : () => _leer(fresco: true),
               icon: _leyendo
                   ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.refresh),

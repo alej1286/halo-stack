@@ -35,7 +35,7 @@ class _VolverTarjetaState extends State<VolverTarjeta> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('¿Volver a la versión anterior?'),
-        content: Text('Se reinstala el cerebro y la web del ${ant?['instalada'] ?? ''}. Tu memoria y tus ajustes no '
+        content: Text('Se reinstala ${ant == null ? 'la versión anterior' : _que(ant)}. Tu memoria y tus ajustes no '
             'se tocan. Halo se reinicia en uno o dos minutos.\n\nLa app del teléfono se queda como está: Android no '
             'deja instalar una versión más vieja encima.'),
         actions: [
@@ -53,6 +53,13 @@ class _VolverTarjetaState extends State<VolverTarjeta> {
     }
   }
 
+  /// Que trae una version, en una frase, y de cuando es (las viejas no lo traen: solo la fecha de instalacion).
+  static String _que(Map v) {
+    final que = '${v['que_trae'] ?? ''}'.trim();
+    final cuando = '${v['hecha'] ?? v['instalada'] ?? ''}'.trim();
+    return que.isEmpty ? 'la instalada el $cuando' : '$que (del $cuando)';
+  }
+
   @override
   Widget build(BuildContext context) {
     final tema = Theme.of(context);
@@ -65,11 +72,11 @@ class _VolverTarjetaState extends State<VolverTarjeta> {
         subtitle: Text(
             _msg ??
                 [
-                  if (act != null) 'Cerebro instalado el ${act['instalada']}.',
+                  if (act != null) 'Ahora: ${_que(act)}.',
                   ant != null
-                      ? 'Guardada la del ${ant['instalada']}${(ant['app'] ?? '').toString().isNotEmpty ? ' (app ${ant['app']})' : ''}.'
+                      ? 'Si vuelves: ${_que(ant)}.'
                       : 'Todavía no hay una versión anterior guardada (se guarda en la próxima actualización).',
-                ].join(' '),
+                ].join('\n'),
             style: tema.textTheme.bodySmall),
         trailing: TextButton(
             onPressed: ant == null || _d?['volviendo'] == true || _msg != null ? null : _volver,

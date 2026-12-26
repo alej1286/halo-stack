@@ -2260,7 +2260,9 @@ def test_caracter_igual_con_cualquier_modelo():
     import inspect
     # el bloque de caracter va en el mensaje de sistema que comparten todos los proveedores
     assert "CARACTER" in inspect.getsource(Asistente._contexto)
-    assert "sentido comun" in CARACTER.lower() and "solo lo que te pregunto" in CARACTER.lower()
+    assert "sentido comun" in CARACTER.lower() and "contesta exactamente lo que pregunto" in CARACTER.lower()
+    assert "razona antes de contestar" in CARACTER.lower() and "nada de respuestas vagas" in CARACTER.lower()
+    assert "como mucho una frase" in CARACTER.lower()  # proactivo, pero sin relleno
     assert "hazlo de una vez" in CARACTER and "no preguntes" in CARACTER.lower()  # actua, no pregunta
 
 
