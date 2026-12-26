@@ -101,9 +101,11 @@ async def generar(mem, completar, carpeta: Path, cuantas: int = CUANTAS) -> list
                                                             and not MALA_PREGUNTA.search(_plano(p["pregunta"])))]
     candidatos = [f for f in _elegibles(mem) if f["id"] not in usados]
     random.Random(len(candidatos)).shuffle(candidatos)
+    intentos = 0
     for f in candidatos:
-        if len(actuales) >= cuantas:
-            break
+        if len(actuales) >= cuantas or intentos >= 2 * cuantas:
+            break  # tope de llamadas al modelo por vez (lo que falte se completa la proxima)
+        intentos += 1
         try:
             crudo = await completar(PROMPT.format(dato=f["texto"]))
             m = re.search(r"\{.*\}", crudo or "", re.S)

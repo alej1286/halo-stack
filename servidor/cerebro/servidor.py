@@ -1951,9 +1951,9 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         async def correr():
             _EXAMEN.update(corriendo=True, error="")
             try:
-                if len(examen.cargar(cfg.carpeta)) < examen.CUANTAS:
-                    await examen.generar(estado.mem, lambda p: estado.asistente._completar_nube(
-                        p, max_tokens=300, espera=60), cfg.carpeta)
+                # siempre: quita las preguntas mal hechas o de datos borrados y completa las que falten
+                await examen.generar(estado.mem, lambda p: estado.asistente._completar_nube(
+                    p, max_tokens=300, espera=60), cfg.carpeta)
                 r = await examen.tomar(estado.asistente, cfg.carpeta)
                 if examen.empeoro(examen.historial(cfg.carpeta)):
                     titulo, texto = examen.aviso(r)
