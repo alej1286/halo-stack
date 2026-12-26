@@ -69,6 +69,24 @@ def probar(carpeta: str, modelos: list[str], preguntas: list[dict], hilos: int =
             r.update(acierto_5=round(aciertos / max(1, len(preguntas)), 2), mrr=round(rr / max(1, len(preguntas)), 3),
                      pregunta_ms=round(sorted(tiempos)[len(tiempos) // 2], 1), dim=int(mat.shape[1]),
                      puestos=detalle)
+            # para calibrar los umbrales (duplicado / tiene que ver) de cada modelo con tus datos
+            sims = mat @ mat.T
+            iu = np.triu_indices(len(ids), 1)
+            todas = np.sort(sims[iu])
+            pct = {f"p{q}": round(float(todas[int(len(todas) * q / 100) - 1]), 3) for q in (50, 90, 99, 100)}
+            top = np.argsort(-sims[iu])[:12]
+            buenas, malas = [], []
+            for p in preguntas:
+                v = np.asarray(list(fe.embed([pq + p["q"]]))[0], dtype=np.float32)
+                v /= np.linalg.norm(v) + 1e-9
+                s_q = mat @ v
+                buenas += [float(s_q[ids.index(i)]) for i in p["ids"] if i in ids]
+                malas.append(float(np.median(s_q)))
+            r["calibrar"] = {"pares": pct,
+                             "pares_mas_parecidos": [[ids[iu[0][k]], ids[iu[1][k]], round(float(sims[iu][k]), 3)]
+                                                     for k in top],
+                             "pregunta_vs_correcto": [round(min(buenas), 3), round(float(np.median(buenas)), 3)],
+                             "pregunta_vs_cualquiera_mediana": round(float(np.median(malas)), 3)}
         except Exception as e:  # noqa: BLE001
             r["error"] = f"{e.__class__.__name__}: {e}"[:300]
         out["modelos"][modelo] = r

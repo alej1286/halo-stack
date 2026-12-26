@@ -58,8 +58,11 @@ Piensa: ¿que hay que saber para responder con certeza? Divide en subtareas, de 
 que no dependen entre si van juntas en la misma ronda (se hacen a la vez); las que necesitan un resultado (un id
 de correo, un enlace) van en la ronda siguiente.
 Reglas:
-- Datos reales, nunca supongas. Fechas de compras, pedidos o envios: busca el correo de la compra (confirmacion,
-  recibo, factura, envio) y LEELO con gmail_leer; para "cuanto tiempo" usa calcular_fechas.
+- Primero la memoria: si arriba ya esta la respuesta como dato concreto (con fecha, monto o nombre, y su fuente) y
+  no es algo que cambia (saldos de hoy, si ya llego algo, correos o mensajes nuevos, el estado actual de un tramite),
+  listo true sin pasos: no se busca otra vez lo que ya se sabe. Busca solo lo que falta o puede haber cambiado.
+- Datos reales, nunca supongas. Fechas de compras, pedidos o envios que la memoria no tiene: busca el correo de la
+  compra (confirmacion, recibo, factura, envio) y LEELO con gmail_leer; para "cuanto tiempo" usa calcular_fechas.
 - En Gmail busca con palabras que estarian en el correo (la tienda o empresa, "order", "pedido", "receipt",
   "shipped", "invoice"), en ingles y en espanol, y con la sintaxis de Gmail (from:, subject:, older_than:,
   newer_than:). Si una busqueda no trae nada, prueba otra distinta; no repitas una que ya hiciste.
