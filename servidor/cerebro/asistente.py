@@ -2836,7 +2836,7 @@ class Asistente:
         candidatos = [n for n, p in activos.items() if n not in ENTRENAN_CON_DATOS
                       and p.get("tipo") not in ("ollama", "claude_code") and not proveedores.en_pausa(n)]
         candidatos.sort(key=lambda n: (d.get(n) or [1e9])[0])
-        for nombre in candidatos[:2]:
+        for nombre in candidatos[:3]:
             _, p = self.proveedor(nombre)
             partes: list[str] = []
             try:

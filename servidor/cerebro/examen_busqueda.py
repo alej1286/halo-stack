@@ -59,6 +59,13 @@ def _copia_demasiado(pregunta: str, dato: str) -> bool:
     return sum(w in d for w in largas) / len(largas) > 0.6
 
 
+def _mismo_dato(a: str, b: str) -> bool:
+    """Otro recuerdo que dice lo mismo ("trabaja en X" guardado dos veces) tambien es encontrar el dato."""
+    wa = {w for w in _plano(a).split() if len(w) > 3}
+    wb = {w for w in _plano(b).split() if len(w) > 3}
+    return bool(wb) and len(wa & wb) / len(wb) >= 0.8
+
+
 async def generar(mem, completar, carpeta, cuantas: int = CUANTAS) -> list[dict]:
     actuales = cargar(carpeta)
     vivos = {f["id"] for f in _elegibles(mem)}
@@ -95,7 +102,7 @@ async def tomar(mem, carpeta, k: int = 6) -> dict:
         except Exception as e:  # noqa: BLE001
             r = []
             log.info("[examen-busqueda] %s", str(e)[:100])
-        if any(x["id"] == p["dato_id"] for x in r):
+        if any(x["id"] == p["dato_id"] or _mismo_dato(x.get("texto", ""), p["dato"]) for x in r):
             bien += 1
         else:
             fallas.append({"pregunta": p["pregunta"], "dato": p["dato"][:160]})

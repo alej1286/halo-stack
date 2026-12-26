@@ -463,6 +463,10 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
             yield rr
         if not llamadas:
             return
+        if herramientas is None:
+            # no se le dieron herramientas y aun asi "pidio" una (algunos modelos gratis lo hacen): no hay nada que
+            # ejecutar; lo que escribio es la respuesta
+            return
         lista = [llamadas[k] for k in sorted(llamadas)][:3]
         for i, c in enumerate(lista):
             c["id"] = c["id"] or f"llamada_{ronda}_{i}"
