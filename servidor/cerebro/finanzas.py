@@ -399,3 +399,54 @@ async def aprender_pagos_fijos(mem, fin: "Finanzas") -> list[str]:
             nuevos.append(texto)
     mem.meta("pagos_fijos", json.dumps(hechos))
     return nuevos
+
+
+# ------------------------------------------------------------------ cargos que se pueden evitar
+def cargos_evitables(movs: list[dict], hoy: date | None = None) -> list[dict]:
+    """Cargos del banco que se repiten cada mes (estado en papel, mantenimiento, cargo por transferencia): cuanto
+    cuestan al mes y al año. Si el cargo acompaña a una transferencia que se repite el mismo dia, dice que parte es
+    de la transferencia (25 de 300 = 8.3 %). Solo cifras de tus movimientos."""
+    fijos = pagos_que_se_repiten(movs, hoy)
+    out = []
+    for p in fijos:
+        n = nombre_humano(p["nombre"])
+        if not (p.get("categoria") == "BANK_FEES" or n.startswith("cargo")):
+            continue
+        c = {"clave": _comercio(p["nombre"]), "que": n, "monto": p["monto"], "al_anio": round(p["monto"] * 12, 2)}
+        junto = [q for q in fijos if q is not p and abs(q["dia"] - p["dia"]) <= 1 and q["monto"] > p["monto"]
+                 and nombre_humano(q["nombre"]).startswith("transferencia")]
+        if junto:
+            c["sobre"] = junto[0]["monto"]
+            c["porcentaje"] = round(p["monto"] * 100 / junto[0]["monto"], 1)
+        out.append(c)
+    return out
+
+
+def texto_cargo(c: dict) -> str:
+    t = f"Pagas {c['monto']:,.2f} dólares cada mes de {c['que']}: unos {c['al_anio']:,.2f} al año."
+    if c.get("porcentaje"):
+        t = (f"Cada transferencia internacional de {c['sobre']:,.2f} dólares te cuesta {c['monto']:,.2f} de cargo "
+             f"({c['porcentaje']:g} %): unos {c['al_anio']:,.2f} al año.")
+    if "papel" in c["que"]:
+        t += " Normalmente se quita pidiendo los estados de cuenta electrónicos en tu banco."
+    return t + " (Según tus movimientos del banco.)"
+
+
+async def avisar_cargos_evitables(mem, fin: "Finanzas", avisar) -> list[str]:
+    """Una vez por cargo: te dice cuanto te cuesta al año. Si el monto cambia mucho, vuelve a avisar."""
+    if not fin.conectado or avisar is None:
+        return []
+    try:
+        vistos = json.loads(mem.meta("cargos_avisados") or "{}")
+    except ValueError:
+        vistos = {}
+    dichos = []
+    for c in cargos_evitables(fin._movs()):
+        if vistos.get(c["clave"]) == round(c["monto"]):
+            continue
+        texto = texto_cargo(c)
+        await avisar(texto, "💸 Un cargo que se repite cada mes")
+        vistos[c["clave"]] = round(c["monto"])
+        dichos.append(texto)
+    mem.meta("cargos_avisados", json.dumps(vistos))
+    return dichos
