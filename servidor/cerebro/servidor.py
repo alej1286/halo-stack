@@ -1422,14 +1422,14 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         cfg.guardar()
         return {"ok": True, "cuentas": _cuentas_claude()}
 
-    @app.get("/modelos/salud")
+    @app.get("/salud/modelos")
     async def modelos_salud():
         """La ultima revision: que modelos de la nube funcionan y cuales estan en pausa (y por que)."""
         from . import salud_modelos, tope_fondo
         return {**salud_modelos.leer(cfg.carpeta), "tope_fondo": {
             **tope_fondo.estado(cfg.carpeta), "tope": int(cfg["modelo"].get("tope_fondo_dia", tope_fondo.TOPE))}}
 
-    @app.post("/modelos/salud/revisar")
+    @app.post("/salud/modelos/revisar")
     async def modelos_salud_revisar():
         from . import salud_modelos
         return await salud_modelos.revisar(cfg, estado.proactivo.avisar)
