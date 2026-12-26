@@ -258,7 +258,9 @@ def _plano(t: str) -> str:
 
 
 SOBRE_HALO = re.compile(r"entrenamiento de tu voz|entren[eé] a whisper|copia de seguridad|actualizaci[oó]n de halo|"
-                        r"nueva versi[oó]n|mantenimiento|tu memoria desde|frases que salen mal|modelo grande",
+                        r"nueva versi[oó]n|mantenimiento|tu memoria desde|frases que salen mal|modelo grande|"
+                        # avisos que Halo arma con tu propia memoria (volver a aprenderlos los repetiria)
+                        r"⏳ plazo|examen nocturno|acceso caduc",
                         re.IGNORECASE)
 
 class Proactivo:
@@ -338,6 +340,11 @@ class Proactivo:
             return
         if not self._aprendiendo or self._aprendiendo.done():  # una vez al dia, de fondo y despacio
             self._aprendiendo = asyncio.create_task(self._aprender_correo())
+        # plazos de tu memoria: aviso 7 dias antes, 2 dias antes y el mismo dia (una vez cada uno)
+        if c.get("avisar_plazos", True) and self._toca_a_la_hora(str(c.get("resumen_manana") or "07:30"),
+                                                                 "ultimo_plazos"):
+            with contextlib.suppress(Exception):
+                await self.revisar_plazos()
         if c.get("resumen_manana") and self._toca_resumen(c["resumen_manana"]):
             await self.resumen_del_dia()
         for hora in [x.strip() for x in str(c.get("resumen_avisos") or "").split(",") if x.strip()]:
@@ -1149,6 +1156,32 @@ class Proactivo:
         log.info("[grupos] verificados: %s", ", ".join(v["veredicto"] for v in out) or "nada que verificar")
         return out
 
+    async def revisar_plazos(self) -> list[dict]:
+        """Los plazos que hoy tocan aviso (7 dias, 2 dias o el mismo dia), cada uno con su propio aviso."""
+        from . import plazos as pl
+        lista = await asyncio.to_thread(lambda: pl.plazos(pl.leer_recuerdos(self.e.mem)))
+        hoy = pl.por_avisar(lista, self.e.cfg.carpeta)
+        for p in hoy:
+            await self._entregar(f"{_corto(p['texto'], 400)}\n(de: {p['ref'] or 'tu memoria'})",
+                                 f"⏳ Plazo {pl.cuando(p['faltan'])}: {p['fecha'][8:10]}/{p['fecha'][5:7]}")
+        return hoy
+
+    def _plazos_y_pagos(self) -> list[str]:
+        """Para el resumen de la manana: plazos de los proximos 14 dias y pagos de hoy o manana (de tu memoria)."""
+        from . import plazos as pl
+        rec = pl.leer_recuerdos(self.e.mem)
+        partes = []
+        prox = pl.plazos(rec, dias=14)
+        if prox:
+            partes.append("⏳ Plazos (próximos 14 días):\n" + "\n".join(
+                f"- {p['fecha'][8:10]}/{p['fecha'][5:7]} ({pl.cuando(p['faltan'])}): {_corto(p['texto'], 160)}"
+                for p in prox[:6]))
+        pagos = pl.pagos_del_mes(rec)
+        if pagos:
+            partes.append("💳 Pagos:\n" + "\n".join(f"- {x['cuando']} (día {x['dia']}): {_corto(x['texto'], 160)}"
+                                                   for x in pagos[:4]))
+        return partes
+
     async def resumen_del_dia(self):
         """Solo datos reales (calendario y tareas), sin modelo: nada inventado."""
         h = self.e.herramientas
@@ -1172,6 +1205,8 @@ class Proactivo:
                 "q": "in:inbox is:unread newer_than:1d -category:promotions -category:social", "maxResults": 50})
             n = len(r.json().get("messages", []))
             partes.append(f"✉️ Correos sin leer de ayer y hoy: {n}.")
+        with contextlib.suppress(Exception):
+            partes += await asyncio.to_thread(self._plazos_y_pagos)
         pend = self._tomar_pendientes()
         if pend:
             partes.append("🔔 Mientras dormias:\n" + "\n".join(f"- {p['titulo']}: {p['texto']}" for p in pend))

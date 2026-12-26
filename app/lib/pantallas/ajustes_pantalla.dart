@@ -16,6 +16,7 @@ import 'entrenar_voz_pantalla.dart';
 import 'reloj_tarjeta.dart';
 import 'vincular_sesion.dart';
 import 'recursos_tarjeta.dart';
+import 'examen_tarjeta.dart';
 import 'google_tarjeta.dart';
 
 class AjustesPantalla extends StatefulWidget {
@@ -44,7 +45,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     'Celular (mensajes, llamadas, Waze)': ('Qué puede hacer Halo en tu teléfono', 'celular telefono mensajes sms llamadas waze contactos notificaciones permisos'),
     'Reloj (Galaxy Watch)': ('Halo en tu reloj', 'reloj watch galaxy'),
     'Voz': ('Lectura en voz alta, velocidad, entrenar tu voz y llamadas', 'voz leer hablar velocidad audifonos entrenar whisper llamada interrumpir tarjeta grafica'),
-    'Mantenimiento': ('Optimizar la memoria y copias', 'mantenimiento optimizar memoria copia respaldo'),
+    'Mantenimiento': ('Examen nocturno, optimizar la memoria y copias',
+        'mantenimiento optimizar memoria copia respaldo examen prueba nota control'),
   };
 
   /// Avisos de Halo mismo (version nueva, entrenamiento de tu voz, mantenimiento): arriba, chicos, hasta que los
@@ -1559,7 +1561,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       const SizedBox(height: 12),
       ]),
       if (conectado)
-        _seccion(Icons.build_outlined, 'Mantenimiento', [Card(
+        _seccion(Icons.build_outlined, 'Mantenimiento', [ExamenTarjeta(widget.s), Card(
           child: ListTile(
             leading: const Icon(Icons.cleaning_services_outlined),
             title: const Text('Optimizar memoria ahora'),

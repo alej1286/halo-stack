@@ -804,7 +804,7 @@ class Asistente:
         """Si el usuario se queja o corrige ("no funciona", "eso no es..."), de fondo se saca una leccion para que
         no vuelva a pasar (Memoria > Lecciones)."""
         lec = getattr(self, "lecciones", None)
-        if lec is None or origen in ("automatico", "aviso") or not pregunta or len(pregunta) > 2000:
+        if lec is None or origen in ("automatico", "aviso", "examen") or not pregunta or len(pregunta) > 2000:
             return
         from .lecciones import QUEJA
         previa = next((c for c in self.mem.historial(6) if c.get("origen") not in ("aviso", "automatico")
@@ -889,6 +889,19 @@ class Asistente:
                 self.mem.guardar_intercambio(pregunta, rapido, origen, "memoria", None, 0)
                 yield {"t": "delta", "texto": rapido}
                 yield {"t": "fin", "texto": rapido, "proveedor": "memoria",
+                       "ms": int((time.perf_counter() - t0) * 1000)}
+                return
+            # ordenes simples al instante, sin modelo: cuentas, dias que faltan, "llevame a ..."
+            from . import atajos
+            directo, quien = atajos.cuenta(pregunta) or atajos.dias_faltan(pregunta), "calculo"
+            lugar = None if directo else atajos.destino(pregunta)
+            if lugar and self.herramientas is not None and self._con_telefono():
+                yield {"t": "herramienta", "nombre": "navegar"}
+                directo, quien = await self.herramientas.ejecutar("navegar", {"destino": lugar}), "celular"
+            if directo:
+                self.mem.guardar_intercambio(pregunta, directo, origen, quien, None, 0)
+                yield {"t": "delta", "texto": directo}
+                yield {"t": "fin", "texto": directo, "proveedor": quien,
                        "ms": int((time.perf_counter() - t0) * 1000)}
                 return
         if adjunto is None and not foto and origen != "investigacion" and ENSENA.search(p_plano):
@@ -1207,7 +1220,7 @@ class Asistente:
         fuentes = list(getattr(self.herramientas, "registro", None) or [])
         if adjunto and adjunto.get("origen") in ("whatsapp", "correo") and adjunto.get("texto"):
             fuentes.append((adjunto["nombre"], adjunto["texto"][:12000]))
-        if fuentes:
+        if fuentes and origen != "examen":
             asyncio.create_task(self._aprender_de_fuentes(pregunta, fuentes))
         if adjunto and (adjunto.get("grande") or adjunto.get("incompleto")) and not adjunto.get("seguimiento"):
             asyncio.create_task(self.archivar_pendientes(minimo_segundos=0))  # leerlo completo ya, no en 5 minutos
@@ -1223,7 +1236,7 @@ class Asistente:
                "asistida": (getattr(self.herramientas, "asistida", None) or None) if self.herramientas is not None
                else None}
 
-        if origen == "investigacion":
+        if origen in ("investigacion", "examen"):  # el examen nocturno no se aprende ni cuenta como uso
             return
         self._ultima = time.monotonic()
         # se aprende mientras conversas (tambien en llamadas), en las pausas: nunca frena una respuesta.

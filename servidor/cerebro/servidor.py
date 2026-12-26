@@ -1925,6 +1925,47 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         out, _ = await asyncio.wait_for(p.communicate(), 1800)
         return {"codigo": p.returncode, "salida": out.decode(errors="replace")[-1500:]}
 
+    @app.get("/plazos")
+    async def ver_plazos(dias: int = 60):
+        """Plazos y citas de los proximos dias y pagos de hoy o manana, sacados de tu memoria comprobada."""
+        from . import plazos as pl
+        rec = await asyncio.to_thread(pl.leer_recuerdos, estado.mem)
+        return {"plazos": pl.plazos(rec, dias=max(1, min(int(dias), 365))), "pagos": pl.pagos_del_mes(rec)}
+
+    _EXAMEN = {"corriendo": False, "error": ""}
+
+    @app.get("/examen")
+    async def ver_examen():
+        from . import examen
+        hist = examen.historial(cfg.carpeta)
+        return {"preguntas": len(examen.cargar(cfg.carpeta)), "ultimo": hist[-1] if hist else None,
+                "notas": [h.get("pct") for h in hist[-14:]], **_EXAMEN}
+
+    @app.post("/examen/tomar")
+    async def tomar_examen():
+        """Hace el examen ahora (de fondo: tarda unos minutos). Si faltan preguntas, primero las arma."""
+        from . import examen
+        if _EXAMEN["corriendo"]:
+            return {"ok": True, "ya_corria": True}
+
+        async def correr():
+            _EXAMEN.update(corriendo=True, error="")
+            try:
+                if len(examen.cargar(cfg.carpeta)) < examen.CUANTAS:
+                    await examen.generar(estado.mem, lambda p: estado.asistente._completar_nube(
+                        p, max_tokens=300, espera=60), cfg.carpeta)
+                r = await examen.tomar(estado.asistente, cfg.carpeta)
+                if examen.empeoro(examen.historial(cfg.carpeta)):
+                    titulo, texto = examen.aviso(r)
+                    await estado.proactivo.avisar(texto, titulo)
+            except Exception as e:  # noqa: BLE001
+                _EXAMEN["error"] = str(e)[:200]
+                log.warning("[examen] fallo: %s", e)
+            finally:
+                _EXAMEN["corriendo"] = False
+        asyncio.create_task(correr())
+        return {"ok": True}
+
     @app.get("/pc/recursos")
     async def pc_recursos():
         """RAM y memoria de la tarjeta de video: total, en uso, cuanto usa cada parte de Halo y el resto (barras)."""
