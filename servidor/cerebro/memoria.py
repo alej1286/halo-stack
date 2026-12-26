@@ -343,7 +343,10 @@ class Memoria:
     async def buscar(self, consulta: str, k: int = 6) -> list[dict]:
         return (await self.buscar_hibrido(consulta, k))[0]
 
-    async def buscar_hibrido(self, consulta: str, k: int = 6) -> tuple[list[dict], list[str]]:
+    # cuanto pesa cada forma de buscar al juntarlas (medido con preguntas reales: ver /interno/vectores/pesos)
+    PESOS = {"vectores": 1.0, "palabras": 1.0, "palabras_preciso": 2.0, "grafo": 1.0}
+
+    async def buscar_hibrido(self, consulta: str, k: int = 6, pesos: dict | None = None) -> tuple[list[dict], list[str]]:
         """Lo mejor de los dos mundos, fusionado con RRF:
         - vectores (significado: "algo parecido a esto"),
         - palabras exactas (FTS5: nombres, numeros, siglas),
@@ -352,6 +355,7 @@ class Memoria:
         consulta = consulta.strip()
         if not consulta or k <= 0:
             return [], []
+        w = {**self.PESOS, **(pesos or {})}
         m = await self.emb.vectores([consulta], consulta=True)
         t0 = time.perf_counter()
         puntos: dict[int, float] = {}
@@ -361,11 +365,11 @@ class Memoria:
             if m is not None:
                 for rango, (id_, s) in enumerate(self._similares(m[0], k * 3)):
                     if s >= MINIMO:
-                        puntos[id_] = puntos.get(id_, 0) + 1 / (RRF_K + rango)
+                        puntos[id_] = puntos.get(id_, 0) + w["vectores"] / (RRF_K + rango)
                         sim_de[id_] = s
             self._fts_preciso = False
             por_palabras = self._palabras(consulta, k * 3)
-            peso = 2.0 if self._fts_preciso else 1.0
+            peso = w["palabras_preciso"] if self._fts_preciso else w["palabras"]
             for rango, id_ in enumerate(por_palabras):
                 puntos[id_] = puntos.get(id_, 0) + peso / (RRF_K + rango)
             cercanos = sorted(puntos, key=lambda i: -puntos[i])[:3]
@@ -375,7 +379,7 @@ class Memoria:
                 print(f"[memoria] grafo no disponible: {e}")
                 del_grafo = []
             for rango, id_ in enumerate(del_grafo[: k * 3]):
-                puntos[id_] = puntos.get(id_, 0) + 1 / (RRF_K + rango)
+                puntos[id_] = puntos.get(id_, 0) + w["grafo"] / (RRF_K + rango)
             if not puntos:
                 self._tiempos.append((time.perf_counter() - t0) * 1000)
                 return [], hechos
@@ -383,7 +387,8 @@ class Memoria:
             marcas = ",".join("?" * len(mejores))
             filas = {f["id"]: f for f in self.db.execute(
                 f"SELECT id, texto, tipo, origen, fijo, creado FROM recuerdos WHERE id IN ({marcas})", mejores)}
-            self.db.execute(f"UPDATE recuerdos SET usado=? WHERE id IN ({marcas})", [time.time(), *mejores])
+            if pesos is None:  # una prueba de pesos no cuenta como uso
+                self.db.execute(f"UPDATE recuerdos SET usado=? WHERE id IN ({marcas})", [time.time(), *mejores])
         self._tiempos.append((time.perf_counter() - t0) * 1000)
         return [dict(filas[i], similitud=round(sim_de.get(i, 0.0), 3)) for i in mejores if i in filas], hechos
 
