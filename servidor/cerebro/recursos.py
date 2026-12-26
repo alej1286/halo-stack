@@ -144,10 +144,35 @@ def proceso():
     return _POOL
 
 
+_VRAM: dict = {"t": 0.0, "d": {}, "hilo": None}
+
+
+def _vram_rapida() -> dict[int, float]:
+    """La memoria de video por programa tarda 3-4 s en Windows (PowerShell): se guarda 45 s y, si ya es vieja, se
+    devuelve la anterior al instante y se renueva detras (cambia despacio: un modelo cargado o no)."""
+    import threading
+
+    def renovar():
+        _VRAM["d"], _VRAM["t"] = _vram_por_proceso(), time.time()
+
+    if _VRAM["t"] == 0:
+        renovar()  # la primera vez no hay nada que mostrar: se espera
+    elif time.time() - _VRAM["t"] > 45 and not (_VRAM["hilo"] and _VRAM["hilo"].is_alive()):
+        _VRAM["hilo"] = threading.Thread(target=renovar, daemon=True)
+        _VRAM["hilo"].start()
+    return _VRAM["d"]
+
+
 def medir(carpeta: Path | str | None = None) -> dict:
     import psutil
+    from concurrent.futures import ThreadPoolExecutor
 
     t0 = time.time()
+    # lo lento (PowerShell y nvidia-smi) corre a la vez que se recorren los programas, no despues
+    _hilos = ThreadPoolExecutor(2)
+    f_vram = _hilos.submit(_vram_rapida)
+    f_smi = _hilos.submit(_correr, "nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu,"
+                          "temperature.gpu,power.draw", "--format=csv,noheader,nounits")
     carpeta_txt = str(carpeta or "").lower()
     procs: dict[int, dict] = {}
     for pr in psutil.process_iter(["pid", "ppid", "name", "memory_info", "cmdline"]):
@@ -169,7 +194,7 @@ def medir(carpeta: Path | str | None = None) -> dict:
         x["cpu"] = 0.0
         with contextlib.suppress(Exception):
             x["cpu"] = x["p"].cpu_percent(None) / nucleos  # % de toda la PC (no de un nucleo)
-    vram = _vram_por_proceso()
+    vram = f_vram.result()
     # el total sale de la misma medicion que cada programa (si no, Halo podia dar mas que el total)
     cpu_total = min(100.0, sum(x["cpu"] for x in procs.values()))
 
@@ -224,13 +249,16 @@ def medir(carpeta: Path | str | None = None) -> dict:
            "halo_pct": round(sum(g["cpu"] for g in de_halo), 1),
            "partes": [{"nombre": g["nombre"], "pct": round(g["cpu"], 1), "halo": g["halo"]}
                       for g in sorted(grupos.values(), key=lambda g: -g["cpu"])[:6] if g["cpu"] >= 0.5]}
-    return {"ram": ram, "cpu": cpu, "gpu": _gpu(grupos, bool(vram)), "modelos": modelos,
+    smi = f_smi.result()
+    _hilos.shutdown(wait=False)
+    return {"ram": ram, "cpu": cpu, "gpu": _gpu(grupos, bool(vram), smi), "modelos": modelos,
             "medido": time.time(), "tardo_s": round(time.time() - t0, 1)}
 
 
-def _gpu(grupos: dict[str, dict], hay_vram: bool) -> dict | None:
-    t = _correr("nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw",
-                "--format=csv,noheader,nounits")
+def _gpu(grupos: dict[str, dict], hay_vram: bool, t: str | None = None) -> dict | None:
+    if t is None:
+        t = _correr("nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu,"
+                    "power.draw", "--format=csv,noheader,nounits")
     if not t.strip():
         return None
     campos = [x.strip() for x in t.strip().splitlines()[0].split(",")]
