@@ -126,3 +126,26 @@ def leer_recuerdos(mem) -> list[dict]:
     with mem._lock:
         return [dict(f) for f in mem.db.execute(
             "SELECT id, texto, ref FROM recuerdos WHERE confianza != 'por_confirmar'")]
+
+
+def proximos(recuerdos: list[dict], hoy: date | None = None, dias: int = 7) -> list[dict]:
+    """Plazos con fecha y pagos de cada mes ("el dia 8") que caen en los proximos `dias` dias, el mas cercano
+    primero: {fecha (date), texto, tipo: 'plazo'|'pago'}."""
+    hoy = hoy or date.today()
+    out = [{"fecha": date.fromisoformat(p["fecha"]), "texto": p["texto"], "tipo": "plazo"}
+           for p in plazos(recuerdos, hoy, dias)]
+    for r in recuerdos:
+        t = r.get("texto") or ""
+        p = _plano(t)
+        if not PALABRAS_PAGO.search(p):
+            continue
+        m = re.search(r"\b(?:el )?dia (\d{1,2})\b(?! de (?:" + "|".join(MESES) + r"))", p)
+        if not m:
+            continue
+        dia = int(m.group(1))
+        for k in range(dias + 1):
+            f = hoy + timedelta(days=k)
+            if f.day == dia:
+                out.append({"fecha": f, "texto": t, "tipo": "pago"})
+                break
+    return sorted(out, key=lambda x: (x["fecha"], x["texto"]))

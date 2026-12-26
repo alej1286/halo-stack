@@ -7,3 +7,6 @@ app/.flutter-plugins*
 *.jks
 llave-firma/
 *.egg-info/
+
+# lo escribe el empaquetado: cuando se hizo la version y que trae (no va al repo)
+servidor/cerebro/version.txt

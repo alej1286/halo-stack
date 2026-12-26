@@ -126,3 +126,111 @@ def boveda_cuantos(pregunta: str, lista: list[dict]) -> str | None:
         return (f"Tienes {len(hallados)} {singular if uno else plural} guardad{o}{'' if uno else 's'} en la bóveda: "
                 + "; ".join(hallados[:12]) + ".")
     return None
+
+
+# "¿cual es el telefono del Dr. Ramiro?", "direccion de la escuela Springfield": de las fichas ya comprobadas, al
+# instante y con su fuente. Si no hay ficha, sigue el camino normal (el modelo busca en contactos, correo, etc.).
+_CAMPO = {"telefono": "telefono", "numero": "telefono", "celular": "telefono", "correo": "correo",
+          "email": "correo", "direccion": "direccion", "horario": "horario", "web": "web", "pagina": "web",
+          "pagina web": "web", "sitio web": "web"}
+_NOMBRE_CAMPO = {"telefono": "El teléfono", "correo": "El correo", "direccion": "La dirección",
+                 "horario": "El horario", "web": "La página web"}
+PIDE_FICHA = re.compile(r"^(?:y\s+)?(?:cual es |cuales son |dime |me das |pasame |sabes )?(?:el |la |los )?"
+                        r"(telefono|numero|celular|correo|email|direccion|horario|pagina web|sitio web|web|pagina)s?"
+                        r"(?: de telefono)? (?:de |del |de la )(.{2,60})$")
+_VACIAS = {"el", "la", "los", "las", "de", "del", "dr", "dra", "doctor", "doctora", "senor", "senora", "sr", "sra"}
+
+
+def ficha(pregunta: str, fichas: list[dict]) -> str | None:
+    m = PIDE_FICHA.match(_plano(pregunta))
+    if not m:
+        return None
+    campo = _CAMPO[m.group(1)]
+    quien = m.group(2).strip()
+    if re.match(r"(mi|mis|tu|su)\b", quien):
+        return None  # "de mi esposa": no es una ficha, lo resuelve el camino normal
+    pide = {w for w in re.findall(r"[a-z0-9]+", quien) if w not in _VACIAS and len(w) > 1}
+    if not pide:
+        return None
+    hallados = []
+    for f in fichas:
+        if f.get("estado") not in ("aceptada", "en_contacto") or f.get("campo") != campo:
+            continue
+        tiene = set(re.findall(r"[a-z0-9]+", _plano(f.get("sujeto", ""))))
+        if pide <= tiene:
+            hallados.append(f)
+    if not hallados:
+        return None
+    import urllib.parse
+    sujeto = hallados[0]["sujeto"]
+    if len({f["sujeto"] for f in hallados}) > 1:  # dos personas distintas: no se adivina cual
+        return None
+    valores = list(dict.fromkeys(f["valor"] for f in hallados))[:2]
+    fuente = urllib.parse.urlparse(hallados[0].get("fuente") or "").hostname or "su ficha"
+    return f"{_NOMBRE_CAMPO[campo]} de {sujeto} es {' o '.join(valores)} (según {fuente})."
+
+
+# "¿que pagos tengo esta semana?", "¿tengo algo que vence este mes?", "¿que plazos tengo?": de tu memoria, al instante
+PIDE_PROXIMOS = re.compile(r"^(?:y\s+)?(?:que|cuales|tengo (?:algun|alguna|algo)|hay (?:algun|alguna|algo))\s*"
+                           r"(pagos?|plazos?|vencimientos?|cosas? que (?:pagar|vence)|que (?:pagar|vence)|"
+                           r"vence|citas?)?\s*(?:tengo|me toca|hay|vence|vencen|que pagar)?\s*"
+                           r"(hoy|manana|esta semana|la semana que viene|la proxima semana|este mes|pronto|"
+                           r"en los proximos (\d{1,2}) dias)$")
+_DIAS_SEM = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+
+
+def pide_proximos(pregunta: str):
+    p = re.sub(r"\bque tengo que pagar\b", "que pagos tengo", _plano(pregunta))
+    p = re.sub(r"\btengo que pagar algo\b", "tengo algun pago", p)
+    return PIDE_PROXIMOS.match(p), p
+
+
+def proximos(pregunta: str, recuerdos: list[dict], hoy: date | None = None) -> str | None:
+    from . import plazos as pl
+    m, p = pide_proximos(pregunta)
+    if not m or not (m.group(1) or "pag" in p or "vence" in p or "plazo" in p or "cita" in p):
+        return None
+    hoy = hoy or date.today()
+    cuando = m.group(2)
+    desde, dias = 0, 7
+    if cuando == "hoy":
+        dias = 0
+    elif cuando == "manana":
+        desde, dias = 1, 1
+    elif cuando in ("la semana que viene", "la proxima semana"):
+        desde, dias = 7 - hoy.weekday(), 13 - hoy.weekday()
+    elif cuando == "este mes":
+        siguiente = date(hoy.year + (hoy.month == 12), hoy.month % 12 + 1, 1)
+        dias = (siguiente - hoy).days - 1
+    elif m.group(3):
+        dias = int(m.group(3))
+    lista = [x for x in pl.proximos(recuerdos, hoy, dias) if (x["fecha"] - hoy).days >= desde]
+    solo = m.group(1) or ""
+    if solo.startswith("pago") or "pagar" in solo:
+        lista = [x for x in lista if x["tipo"] == "pago"]
+    elif solo.startswith(("plazo", "venc", "cita")) or solo == "vence":
+        lista = [x for x in lista if x["tipo"] == "plazo"]
+    que = "pagos" if solo.startswith("pago") or "pagar" in solo else ("citas ni plazos" if "cita" in solo
+                                                                       else "pagos ni plazos")
+    periodo = {"hoy": "hoy", "manana": "mañana", "este mes": "lo que queda del mes"}.get(
+        cuando, f"los próximos {dias} días" if m.group(3) else "la semana que viene"
+        if "semana" in cuando and cuando != "esta semana" else "los próximos 7 días")
+    if not lista:
+        return f"En lo que tengo anotado no hay {que} {'para ' if periodo in ('hoy', 'mañana') else 'en '}{periodo}."
+
+    def corto(t: str) -> str:
+        t = re.sub(r"^(?:El usuario|El)\s+", "", t.strip())
+        t = t[0].upper() + t[1:] if t else t
+        return t if len(t) <= 160 else t[:157].rsplit(" ", 1)[0] + "…"
+
+    def dia(f: date) -> str:
+        n = (f - hoy).days
+        base = f"{_DIAS_SEM[f.weekday()]} {f.day}/{f.month}"
+        return f"hoy ({base})" if n == 0 else f"mañana ({base})" if n == 1 else base
+
+    filas = [f"{dia(x['fecha'])}: {corto(x['texto'])}" for x in lista[:6]]
+    extra = f" (y {len(lista) - 6} más)" if len(lista) > 6 else ""
+    cap = periodo.capitalize() if periodo in ("hoy", "mañana") else f"En {periodo}"
+    if len(filas) == 1:
+        return f"{cap} tienes una: {filas[0]}"
+    return f"{cap} tienes {len(lista)}{extra}:\n" + "\n".join(f"- {f}" for f in filas)

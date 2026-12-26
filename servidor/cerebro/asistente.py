@@ -341,6 +341,9 @@ lea la respuesta, revisala con sentido comun, como lo haria una persona intelige
 - ¿Dice "no encontre" o "no se" algo que SI esta en lo que se sabia o en lo que leyo?
 - ¿Mezcla tramites, personas o cuentas distintas? ¿Le atribuye al usuario algo que es de otra persona?
 - ¿Falta lo mas importante, o sobra relleno que no le sirve?
+- ¿Es vaga? ("depende", "podria ser", "te recomiendo revisar", una lista de posibilidades) cuando con lo que se sabia
+  o se leyo se podia dar la respuesta concreta para su caso: corrigela con el dato concreto primero.
+- ¿Hay una cuenta, fecha o comparacion que no se hizo o esta mal razonada? Hazla bien con los datos de abajo.
 Usa SOLO lo que esta abajo (lo que se sabia y lo que se leyo): nada nuevo inventado. Si la respuesta esta bien,
 no la toques. Responde solo JSON:
 {{"ok": true}}  o
@@ -404,6 +407,7 @@ Solo cambia la memoria cuando el usuario lo dijo claramente. No inventes problem
 ESPERA_LLAMADA = "Dame un segundo. "
 # en una llamada se van alternando y no se repiten seguido (antes "Dame un segundo" en cada pregunta)
 ESPERAS_LLAMADA = ("Dame un segundo. ", "Déjame ver. ", "Un momento. ", "Ya te digo. ", "A ver. ")
+ESPERAS_TXT = {x.strip() for x in ESPERAS_LLAMADA} | {"Lo averiguo…"}
 # preguntas sobre la propia conversacion: nunca se buscan en internet
 SOBRE_LA_CHARLA = re.compile(r"\b(que|lo que) (te )?(pregunte|dije|hablamos|te pedi|conversamos)\b|"
                              r"\b(anteriormente|hace un momento|lo ultimo que)\b", re.I)
@@ -615,7 +619,8 @@ REGLA_LOCAL = ("REGLA ESTRICTA PARA ESTA RESPUESTA: responde SOLO con datos que 
                "(su memoria, sus documentos, sus correos o los resultados de internet). No supongas ni completes "
                "nombres, fechas, lugares ni cifras. Si el dato no esta escrito arriba, di exactamente: \""
                + NO_LO_TENGO + "\" Maximo 3 frases, directo a lo que pregunto. Hablale de tu, sin saludarlo "
-               "por un nombre. Contesta solo lo que pregunto: no agregues fechas, direcciones ni otros datos que no pidio.")
+               "por un nombre. Empieza por el dato concreto que pidio, sin rodeos ni respuestas vagas; no agregues fechas, "
+               "direcciones ni otros datos que no pidio.")
 
 
 # lo que se revisa para no decir ni guardar nada inventado (nombres, fechas y cifras sin respaldo): ver verdad.py
@@ -716,11 +721,48 @@ class Asistente:
         orden = cuentas_claude_en_orden(claude, activos, cuota.plan if cuota is not None else (lambda c: None))
         return {k: v for k, v in listos.items() if v["tipo"] != "claude_code"} | {k: listos[k] for k in orden}
 
+    # ------------------------------------------------------------------ rapidez medida de cada modelo
+    def _rapidez(self) -> dict:
+        if getattr(self, "_rapidez_cache", None) is None:
+            try:
+                self._rapidez_cache = json.loads((self.mem.carpeta / "rapidez.json").read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                self._rapidez_cache = {}
+        return self._rapidez_cache
+
+    def _anotar_rapidez(self, nombre: str, ms: int):
+        """Promedio movil de cuanto tarda cada modelo en decir la primera palabra (sin contar buscar ni leer)."""
+        if not nombre or ms is None or ms < 0:
+            return
+        d = self._rapidez()
+        ewma, n = d.get(nombre, [float(ms), 0])
+        d[nombre] = [round(ewma * 0.7 + ms * 0.3 if n else float(ms), 1), n + 1]
+        with contextlib.suppress(OSError):
+            (self.mem.carpeta / "rapidez.json").write_text(json.dumps(d), encoding="utf-8")
+
+    def _mas_rapidos_primero(self, lista: list[str], origen: str) -> list[str]:
+        """Cuando esperas la respuesta (chat, voz, llamada, lentes), entre los modelos gratis o de pago por uso va
+        primero el que de verdad contesta mas rapido (medido). No toca el orden de tus cuentas Claude (trabajo y
+        personal, por horario y cupo) ni el local, que sigue de ultimo respaldo."""
+        if origen not in ("telefono", "voz", "llamada", "halo", "reloj"):
+            return lista
+        activos = self.cfg.proveedores_activos()
+        d = self._rapidez()
+        movibles = [i for i, k in enumerate(lista)
+                    if activos.get(k, {}).get("tipo") not in ("claude_code", "ollama") and (d.get(k) or [0, 0])[1] >= 3]
+        if len(movibles) < 2:
+            return lista
+        ordenados = sorted((lista[i] for i in movibles), key=lambda k: d[k][0])
+        out = list(lista)
+        for i, k in zip(movibles, ordenados):
+            out[i] = k
+        return out
+
     def _orden_con_cuota(self, tipo: str, origen: str) -> list[str]:
         """El orden de abajo, y si el usuario eligio su propio orden en Ajustes (a mano, por credito o por
         inteligencia), ese manda. Solo cambia el orden: los que no sirven para esta pregunta (tus datos no van a
         los que entrenan con lo que reciben), los que estan sin cupo o en pausa siguen fuera."""
-        lista = self._orden_base(tipo, origen)
+        lista = self._mas_rapidos_primero(self._orden_base(tipo, origen), origen)
         suyo = self.cfg["modelo"].get("orden_usuario") or []
         if suyo:
             pos = {n: i for i, n in enumerate(suyo)}
@@ -899,6 +941,15 @@ class Asistente:
                 with contextlib.suppress(Exception):
                     if (directo := atajos.boveda_cuantos(pregunta, bv.lista())):
                         quien = "boveda"
+            if not directo and (fic := getattr(self, "fichas", None)) is not None:
+                with contextlib.suppress(Exception):
+                    if (directo := atajos.ficha(pregunta, fic.lista())):
+                        quien = "fichas"
+            if not directo and atajos.pide_proximos(pregunta)[0]:
+                with contextlib.suppress(Exception):
+                    from . import plazos as _pl
+                    if (directo := atajos.proximos(pregunta, _pl.leer_recuerdos(self.mem))):
+                        quien = "memoria"
             lugar = None if directo else atajos.destino(pregunta)
             if lugar and self.herramientas is not None and self._con_telefono():
                 yield {"t": "herramienta", "nombre": "navegar"}
@@ -1136,8 +1187,9 @@ class Asistente:
         if origen == "llamada":
             log.info("[llamada] pregunta: %s con %s (contexto %d ms)", tipo or "-", nombre, ms_contexto)
         fuente = self._con_respaldo(nombre, p, mensajes, foto, usa_herr)
-        if origen == "llamada" and not dicho:
-            fuente = aviso_si_tarda(fuente, 4.0)  # 4 s sin nada: una frase corta, asi sabes que te oyo
+        if origen in ("llamada", "voz", "halo") and not dicho:
+            # 4 s (llamada) o 6 s (voz, lentes) sin nada: una frase corta, asi sabes que te oyo y que sigue en eso
+            fuente = aviso_si_tarda(fuente, 4.0 if origen == "llamada" else 6.0)
         async for trozo in fuente:
             if isinstance(trozo, dict) and trozo.get("t") == "tarda":
                 if not dicho and not "".join(partes).strip():
@@ -1232,6 +1284,8 @@ class Asistente:
 
         if origen != "investigacion":  # lo que busca solo no ensucia tu historial (te llega como aviso)
             self.mem.guardar_intercambio(guardada, respuesta, origen, nombre, ruta_foto, ms)
+        if primer is not None and not leido.strip() and not adjunto and not formato:
+            self._anotar_rapidez(nombre, primer - ms_contexto)  # solo el modelo (sin buscar ni leer)
         espera = (self.herramientas.pendiente or {}) if self.herramientas is not None else {}
         yield {"t": "fin", "texto": respuesta, "proveedor": nombre, "auto": tipo, "ms": ms, "ms_primer": primer,
                "ms_contexto": ms_contexto, "ms_busqueda": getattr(self, "ms_busqueda", 0), "archivos": archivos,
@@ -2300,7 +2354,8 @@ class Asistente:
                     "dato; si no alcanzan, di 'No puedo confirmar esto'.\n" + web[:3000])
         origen = getattr(self, "_ultimo_origen", "") or "telefono"
         sistema = ("Eres Halo, un asistente personal. Responde en español latinoamericano, claro, directo y breve. "
-                   "Contesta solo lo que te pregunto, sin agregar datos relacionados que no pidio. "
+                   "Razona antes de contestar y empieza por la respuesta concreta, sin rodeos ni vaguedades; "
+                   "no agregues datos relacionados que no pidio. "
                    "Nunca inventes: si no lo sabes con certeza, di 'No puedo confirmar esto'.\n"
                    + ESTILO.get(origen, ESTILO["telefono"]))
         return [{"role": "system", "content": sistema},
