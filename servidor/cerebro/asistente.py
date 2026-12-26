@@ -99,6 +99,11 @@ ESTILO = {
                 "terminaste, calla y deja que el hable. Nunca agregues al final una lista de fuentes ni la palabra 'Sources'."),
 }
 
+# respuestas que no dicen nada ("no se dispone", "consulte el documento"): un revisor no puede cambiar a esto
+NO_SE_SABE = re.compile(r"no se (?:dispone|puede determinar|puede saber)|no (?:tengo|hay|dispongo de) (?:ese |esa |la |el )?"
+                        r"(?:dato|informacion|fecha)|no (?:lo )?encuentro|no encontre|consulte|contacte "
+                        r"directamente|con la informacion disponible")
+
 # preguntas de dinero: van con todos sus pagos fijos a la vista
 DE_DINERO = re.compile(r"\b(pago|pagos|pagar|pague|pagas|alcanza|alcanzar|seguro|prestamo|prestamos|cuota|renta|"
                        r"factura|facturas|gasto|gastos|gasto fijo|deuda|deudas|debo|dinero|plata|presupuesto|"
@@ -3140,7 +3145,13 @@ class Asistente:
         """Segunda pasada que razona sobre la respuesta (contradicciones, lo que no corresponde a la pregunta, "no
         encontre" lo que si esta). Devuelve la respuesta corregida o None si estaba bien. La correccion no puede
         traer nada que no este en lo que se sabia o se leyo; y cada error deja una leccion general."""
-        contexto = (getattr(self, "_ultimo_contexto", "") or "")[-14000:]
+        # lo que la memoria sabe de ESTA pregunta va primero: con solo el final del contexto el revisor no veia el
+        # dato (el contrato de renta) y "corregia" una respuesta buena a "no se dispone de la fecha"
+        de_memoria = ""
+        with contextlib.suppress(Exception):
+            de_memoria = "\n".join(f"- {r['texto']}" for r in await self.mem.buscar(pregunta, k=10))
+        todo = getattr(self, "_ultimo_contexto", "") or ""
+        contexto = (f"Lo que sabes de el sobre esto:\n{de_memoria}\n\n" if de_memoria else "") + todo[-12000:]
         try:
             crudo = await asyncio.wait_for(self._completar_nube(PROMPT_REVISAR_RESPUESTA.format(
                 hoy=datetime.now().strftime("%d/%m/%Y"), pregunta=pregunta[:1500], contexto=contexto or "(nada)",
@@ -3157,6 +3168,13 @@ class Asistente:
             return None
         if sin_respaldo(nueva, f"{contexto} {pregunta} {leido} {respuesta}"):
             log.info("[revision] la correccion traia datos sin fuente: no se usa (%s)", "; ".join(problemas))
+            return None
+        # nunca cambiar una respuesta concreta por un "no se sabe / consulte": eso es lo contrario de ayudar. Si un
+        # dato no tiene fuente, ya lo marca la nota "Ojo: no tengo confirmado..."
+        if NO_SE_SABE.search(plano(nueva).lower()) and re.search(r"\d", respuesta) and \
+                not NO_SE_SABE.search(plano(respuesta).lower()):
+            log.info("[revision] la correccion cambiaba un dato concreto por un 'no se sabe': no se usa (%s)",
+                     "; ".join(problemas))
             return None
         log.info("[revision] respuesta corregida antes de entregarla: %s", "; ".join(problemas))
         lec = getattr(self, "lecciones", None)
