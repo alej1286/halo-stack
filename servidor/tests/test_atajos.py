@@ -237,7 +237,7 @@ def test_examen_del_buscador(tmp_path):
     class Mem:
         async def buscar_hibrido(self, q, k, pesos=None):
             assert pesos == {}  # el examen no cuenta como uso
-            return ([{"id": 1}] if q == "a" else [{"id": 9}]), []
+            return ([{"id": 1, "texto": "x"}] if q == "a" else [{"id": 9, "texto": "otra cosa"}]), []
     r = asyncio.run(eb.tomar(Mem(), tmp_path))
     assert r["bien"] == 1 and r["pct"] == 50
     assert not eb.empeoro(eb.historial(tmp_path))  # menos de 10 preguntas: no avisa
@@ -262,3 +262,9 @@ def test_el_mantenimiento_no_reescribe_pagos_del_banco(tmp_path):
         return auto, tuyo
     auto, tuyo = asyncio.run(correr())
     assert auto is False and tuyo is True
+
+
+def test_examen_buscador_acepta_el_mismo_dato_repetido():
+    from cerebro.examen_busqueda import _mismo_dato
+    assert _mismo_dato("El usuario trabaja en Springfield Tools.", "El usuario trabaja en Springfield Tools.")
+    assert not _mismo_dato("Ramiro vive en Springfield.", "El usuario trabaja en Springfield Tools desde 2023.")
