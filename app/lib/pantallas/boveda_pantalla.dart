@@ -81,11 +81,26 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
   void initState() {
     super.initState();
     _sync = _c.sincronizar.where((q) => q == 'boveda').listen((_) => _cargar());
+    widget.s.insignias.addListener(_nuevos);
+    widget.s.insignias.leer(_c);
     _cargar();
+  }
+
+  void _nuevos() {
+    if (mounted) setState(() {});
+  }
+
+  /// Un dato nuevo queda marcado "Nuevo" hasta que lo abres (o tocas "Ya los vi"). Se guarda en la PC: igual en la web.
+  bool _esNuevo(Map<String, dynamic> it) => widget.s.insignias.bovedaNuevos.contains('${it['id']}');
+
+  void _visto(List<Map<String, dynamic>> lista) {
+    final ids = [for (final it in lista) if (_esNuevo(it)) it['id'] as Object];
+    if (ids.isNotEmpty) unawaited(widget.s.insignias.visto(_c, 'boveda', ids));
   }
 
   @override
   void dispose() {
+    widget.s.insignias.removeListener(_nuevos);
     _vigia?.cancel();
     _sync?.cancel();
     super.dispose();
@@ -150,6 +165,7 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
   }
 
   Future<void> _mostrar(Map<String, dynamic> it) async {
+    _visto([it]);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -611,6 +627,10 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
                       Padding(
                         padding: const EdgeInsets.only(right: 6),
                         child: ChoiceChip(
+                          avatar: () {
+                            final n = e.key == 'todos' ? widget.s.insignias.boveda : widget.s.insignias.bovedaDe(e.key);
+                            return n > 0 ? Badge(label: Text('$n')) : null;
+                          }(),
                           label: Text(e.key == 'todos'
                               ? '${e.value} (${_datos.length})'
                               : '${e.value} (${_datos.where((d) => d['categoria'] == e.key).length})'),
@@ -632,6 +652,17 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
                     onChanged: (v) => setState(() => _busca = v),
                   ),
                 ),
+                if (lista.any(_esNuevo))
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                    child: Row(children: [
+                      Expanded(
+                          child: Text(
+                              '${lista.where(_esNuevo).length} nuevos aquí: siguen marcados hasta que los abras',
+                              style: Theme.of(context).textTheme.bodySmall)),
+                      TextButton(onPressed: () => _visto(lista), child: const Text('Ya los vi')),
+                    ]),
+                  ),
                 if (lista.isEmpty)
                   Padding(
                       padding: const EdgeInsets.all(24),
@@ -639,21 +670,37 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
                           child: Text(_busca.isEmpty ? 'Nada guardado aquí todavía.' : 'Nada con "$_busca".'))),
                 for (final it in lista)
                   ListTile(
-                    leading: Icon(_iconos[it['categoria']] ?? Icons.lock_outline),
-                    title: Text('${it['titulo']}', maxLines: 2, overflow: TextOverflow.ellipsis),
+                    leading: Badge(
+                        isLabelVisible: _esNuevo(it),
+                        smallSize: 9,
+                        child: Icon(_iconos[it['categoria']] ?? Icons.lock_outline)),
+                    title: Row(children: [
+                      if (_esNuevo(it))
+                        Container(
+                          margin: const EdgeInsets.only(right: 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                          decoration: BoxDecoration(
+                              color: Theme.of(context).colorScheme.error, borderRadius: BorderRadius.circular(8)),
+                          child: Text('Nuevo',
+                              style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onError)),
+                        ),
+                      Expanded(child: Text('${it['titulo']}', maxLines: 2, overflow: TextOverflow.ellipsis)),
+                    ]),
                     subtitle: Text('${_categorias[it['categoria']] ?? it['categoria']} · '
                         '${it['origen'] == 'keep' ? 'de Google Keep' : it['origen'] == 'chat' ? 'dicho en el chat' : it['origen'] == 'documento' ? 'de un documento' : 'agregado por ti'}'),
                     onTap: () => _mostrar(it),
                     trailing: PopupMenuButton<String>(
                       onSelected: (a) {
+                        if (a == 'visto') _visto([it]);
                         if (a == 'mostrar') _mostrar(it);
                         if (a == 'renombrar') _renombrar(it);
                         if (a == 'borrar') _borrar(it);
                       },
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(value: 'mostrar', child: Text('Mostrar')),
-                        PopupMenuItem(value: 'renombrar', child: Text('Cambiar el título')),
-                        PopupMenuItem(value: 'borrar', child: Text('Borrar')),
+                      itemBuilder: (_) => [
+                        if (_esNuevo(it)) const PopupMenuItem(value: 'visto', child: Text('Ya lo vi')),
+                        const PopupMenuItem(value: 'mostrar', child: Text('Mostrar')),
+                        const PopupMenuItem(value: 'renombrar', child: Text('Cambiar el título')),
+                        const PopupMenuItem(value: 'borrar', child: Text('Borrar')),
                       ],
                     ),
                   ),

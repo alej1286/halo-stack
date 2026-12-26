@@ -84,3 +84,40 @@ def test_datos_que_chocan(entorno):
     assert len(ab) == 1 and {ab[0]["a"], ab[0]["b"]} == {a, b}
     assert co.decidir(m, ab[0]["id"], "a")["borrado"] == max(a, b) if ab[0]["a"] == min(a, b) else True
     assert co.abiertas(m) == [] and m.estadisticas()["contradicciones"] == 0
+
+
+def test_novedades_no_se_borran_hasta_abrirlas(entorno):
+    cfg, est, c, _ = entorno
+    tok = cfg["servidor"]["token"]
+    n0 = c.get(f"/novedades?token={tok}").json()  # la primera vez todo lo de antes cuenta como visto
+    assert n0["memoria"]["boveda"] == 0
+    import time as _t
+    _t.sleep(0.05)
+    i = est.boveda.guardar("A123456780", "A-Number (de tus documentos)", "identidad", "documento")
+    est.mem.guardar_intercambio("🧩 Completé tu memoria", "Ramiro es tu vecino.", "aviso", "aviso")
+    est.mem.guardar_intercambio("🛠️ Examen nocturno: 15 de 20", "fallo tres", "aviso", "aviso")
+    est.mem.guardar_intercambio("📬 Correo importante", "llego algo", "aviso", "aviso")
+    n = c.get(f"/novedades?token={tok}").json()
+    assert n["memoria"]["boveda"] == 1 and n["memoria"]["boveda_por_categoria"] == {"identidad": 1}
+    assert len(n["memoria"]["avisos"]) == 1 and len(n["ajustes"]) == 1 and n["asistente"] == 1
+    # ver un dato de la boveda lo quita solo a el; quitar el aviso de ajustes lo quita solo a el
+    assert c.post(f"/novedades/visto?token={tok}", json={"clave": "boveda", "ids": [i]}).json()["ok"]
+    c.post(f"/novedades/visto?token={tok}", json={"clave": "avisos", "ids": [n["ajustes"][0]["id"]]})
+    c.post(f"/novedades/visto?token={tok}", json={"clave": "asistente"})
+    n = c.get(f"/novedades?token={tok}").json()
+    assert n["memoria"]["boveda"] == 0 and n["ajustes"] == [] and n["asistente"] == 0
+    assert len(n["memoria"]["avisos"]) == 1  # este sigue hasta que lo abras
+
+
+def test_decidir_contradiccion_por_la_api(entorno):
+    from cerebro import contradicciones as co
+    cfg, est, c, _ = entorno
+    tok = cfg["servidor"]["token"]
+    co.preparar_tabla(est.mem)
+    a = asyncio.run(est.mem.agregar("El usuario vive en 100 Springfield Ave.", "usuario", fijo=True))
+    b = asyncio.run(est.mem.agregar("La dirección actual del usuario es 742 Evergreen Terrace.", "usuario", fijo=True))
+    est.mem.db.execute("INSERT INTO contradicciones (a, b, tema, por_que, estado, creado) VALUES (?,?,?,?,?,?)",
+                       (min(a, b), max(a, b), "direccion", "dos direcciones", "abierta", 0))
+    cid = est.mem.db.execute("SELECT id FROM contradicciones").fetchone()[0]
+    r = c.post(f"/memoria/contradicciones/{cid}?token={tok}", json={"eleccion": "ambos"})
+    assert r.status_code == 200 and r.json()["ok"]

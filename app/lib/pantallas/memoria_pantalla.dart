@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../main.dart';
+import 'aviso_dialogo.dart';
 import '../servicios/conexion.dart';
 import 'bitacora_pantalla.dart';
 import 'boveda_pantalla.dart';
@@ -46,6 +47,7 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
       if (mounted && !_cargando) _cargar();
     });
     _cargar();
+    widget.s.insignias.leer(_c);
   }
 
   @override
@@ -61,57 +63,87 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
     if (mounted) setState(() {});
   }
 
-  /// Lo nuevo de tu memoria (antes salia abajo tapando la pantalla): arriba, chico, hasta que lo quites.
+  /// Lo nuevo de tu memoria: arriba, chico, y sigue ahi hasta que lo abras (o lo quites). Igual en la web.
   Widget _novedades() {
     final ins = widget.s.insignias;
-    final chocan = (_stats?['contradicciones'] as num?)?.toInt() ?? 0;
-    if (ins.memCambios == 0 && ins.deMemoria.isEmpty && chocan == 0) return const SizedBox.shrink();
+    final chocan = ins.contradicciones;
+    final det = ins.cambiosDetalle;
+    final avisos = ins.deMemoria;
+    if (ins.cambios == 0 && avisos.isEmpty && chocan == 0 && ins.boveda == 0 && ins.notas == 0 && ins.plazos == 0) {
+      return const SizedBox.shrink();
+    }
     final partes = [
-      if (ins.memNuevos > 0) '${ins.memNuevos} nuevos',
-      if (ins.memActualizados > 0) '${ins.memActualizados} actualizados',
-      if (ins.memBorrados > 0) '${ins.memBorrados} borrados',
+      if ((det['creados'] ?? 0) > 0) '${det['creados']} nuevos',
+      if ((det['actualizados'] ?? 0) > 0) '${det['actualizados']} actualizados',
+      if ((det['borrados'] ?? 0) > 0) '${det['borrados']} borrados',
     ];
+    Widget fila(IconData icono, String titulo, String sub, int n, VoidCallback abrir, {Color? color}) => ListTile(
+          dense: true,
+          leading: Badge(label: Text('$n'), child: Icon(icono, color: color)),
+          title: Text(titulo),
+          subtitle: Text(sub),
+          onTap: abrir,
+          trailing: const Icon(Icons.chevron_right),
+        );
     return Card(
       margin: const EdgeInsets.fromLTRB(12, 6, 12, 2),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         if (chocan > 0)
+          fila(Icons.compare_arrows, chocan == 1 ? '1 pareja de datos chocan' : '$chocan parejas de datos chocan',
+              'Toca para elegir cuál es el bueno', chocan, () => _abrir(ContradiccionesPantalla(widget.s)),
+              color: Colors.orange),
+        if (ins.boveda > 0)
+          fila(Icons.lock_outline, ins.boveda == 1 ? '1 dato nuevo en la bóveda' : '${ins.boveda} datos nuevos en la bóveda',
+              'Marcados como nuevos hasta que los abras', ins.boveda, () => _abrir(BovedaPantalla(widget.s))),
+        if (ins.cambios > 0)
+          fila(Icons.history, 'Cambios desde la última vez', partes.join(' · '), ins.cambios, _abrirCambios),
+        if (ins.notas > 0)
+          fila(Icons.sticky_note_2_outlined, ins.notas == 1 ? '1 nota nueva de Keep' : '${ins.notas} notas nuevas de Keep',
+              'Toca para verlas', ins.notas, _abrirNotas),
+        if (ins.plazos > 0)
+          fila(Icons.event_note_outlined, ins.plazos == 1 ? '1 plazo en los próximos 7 días' : '${ins.plazos} plazos en los próximos 7 días',
+              'Toca para verlos', ins.plazos, _abrirPlazos),
+        for (final a in avisos.take(3))
           ListTile(
             dense: true,
-            leading: const Icon(Icons.compare_arrows, color: Colors.orange),
-            title: Text(chocan == 1 ? '1 pareja de datos chocan' : '$chocan parejas de datos chocan'),
-            subtitle: const Text('Toca para elegir cuál es el bueno'),
-            onTap: () => _abrir(ContradiccionesPantalla(widget.s)),
-          ),
-        if (ins.memCambios > 0)
-          ListTile(
-            dense: true,
-            leading: const Icon(Icons.history),
-            title: const Text('Desde la última vez'),
-            subtitle: Text(partes.join(' · ')),
-            onTap: () => _abrir(BitacoraPantalla(widget.s, desde: ins.memDesde)),
-            trailing: IconButton(
-                tooltip: 'Quitar', icon: const Icon(Icons.close), onPressed: ins.quitarCambiosDeMemoria),
-          ),
-        for (final a in ins.deMemoria.take(3))
-          ListTile(
-            dense: true,
-            leading: const Icon(Icons.notifications_none),
+            leading: const Badge(smallSize: 8, child: Icon(Icons.notifications_none)),
             title: Text('${a['titulo'] ?? 'Aviso'}', maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: Text('${a['texto'] ?? ''}'.split('\n').first, maxLines: 2, overflow: TextOverflow.ellipsis),
+            onTap: () => verAviso(context, widget.s, a),
             trailing: IconButton(
-                tooltip: 'Quitar', icon: const Icon(Icons.close), onPressed: () => ins.quitar(ins.deMemoria, a)),
+                tooltip: 'Ya lo vi', icon: const Icon(Icons.close), onPressed: () => ins.quitar(_c, avisos, a)),
           ),
-        if (ins.deMemoria.length > 3)
-          TextButton(onPressed: () => ins.quitar(ins.deMemoria), child: Text('Quitar los ${ins.deMemoria.length} avisos')),
+        if (avisos.length > 3)
+          TextButton(onPressed: () => ins.quitar(_c, avisos), child: Text('Ya vi los ${avisos.length} avisos')),
       ]),
     );
   }
 
+  // abrir lo nuevo es verlo: el numerito se va al entrar (no antes)
+  void _abrirCambios() {
+    final desde = widget.s.insignias.cambios > 0 ? widget.s.insignias.cambiosDesde : 0.0;
+    unawaited(widget.s.insignias.visto(_c, 'cambios'));
+    _abrir(BitacoraPantalla(widget.s, desde: desde));
+  }
+
+  void _abrirNotas() {
+    unawaited(widget.s.insignias.visto(_c, 'notas'));
+    _abrir(NotasKeepPantalla(widget.s));
+  }
+
+  void _abrirPlazos() {
+    unawaited(widget.s.insignias.visto(_c, 'plazos'));
+    _abrir(PlazosPantalla(widget.s));
+  }
+
   /// Todas las herramientas de la memoria, con lo que hace cada una (las menos usadas viven aqui).
   void _mas() {
+    final ins = widget.s.insignias;
     final herramientas = <(IconData, String, String, Widget Function())>[
-      (Icons.event_note_outlined, 'Plazos y pagos', 'Fechas límite, citas y pagos que salen de tu memoria',
-          () => PlazosPantalla(widget.s)),
+      (Icons.event_note_outlined, 'Plazos y pagos', 'Fechas límite, citas y pagos que salen de tu memoria', () {
+        unawaited(ins.visto(_c, 'plazos'));
+        return PlazosPantalla(widget.s);
+      }),
       (Icons.compare_arrows, 'Datos que chocan', 'Dos datos que no pueden ser verdad a la vez: eliges el bueno',
           () => ContradiccionesPantalla(widget.s)),
       (Icons.contact_page_outlined, 'Fichas', 'Lo que Halo sabe de cada persona y lugar', () => FichasPantalla(widget.s)),
@@ -129,7 +161,8 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
         child: ListView(shrinkWrap: true, children: [
           for (final (icono, nombre, que, abrir) in herramientas)
             ListTile(
-              leading: Icon(icono),
+              leading: Badge(
+                  isLabelVisible: _numeroDe(nombre) > 0, label: Text('${_numeroDe(nombre)}'), child: Icon(icono)),
               title: Text(nombre),
               subtitle: Text(que),
               onTap: () {
@@ -141,6 +174,12 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
       ),
     );
   }
+
+  int _numeroDe(String herramienta) => switch (herramienta) {
+        'Plazos y pagos' => widget.s.insignias.plazos,
+        'Datos que chocan' => widget.s.insignias.contradicciones,
+        _ => 0,
+      };
 
   void _conexionCambio() {
     if (_c.estado == EstadoConexion.conectado && _items.isEmpty && !_cargando) _cargar();
@@ -328,22 +367,28 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               children: [
-                for (final (icono, nombre, n, abrir) in <(IconData, String, int, Widget Function())>[
+                for (final (icono, nombre, n, abrir) in <(IconData, String, int, VoidCallback)>[
                   (Icons.fact_check_outlined, 'Por confirmar', (st['por_confirmar'] as num?)?.toInt() ?? 0,
-                      () => PorConfirmarPantalla(widget.s)),
-                  (Icons.lock_outline, 'Bóveda', 0, () => BovedaPantalla(widget.s)),
-                  (Icons.sticky_note_2_outlined, 'Notas', 0, () => NotasKeepPantalla(widget.s)),
-                  (Icons.history, 'Cambios', 0, () => BitacoraPantalla(widget.s)),
+                      () => _abrir(PorConfirmarPantalla(widget.s))),
+                  (Icons.lock_outline, 'Bóveda', widget.s.insignias.boveda, () => _abrir(BovedaPantalla(widget.s))),
+                  (Icons.sticky_note_2_outlined, 'Notas', widget.s.insignias.notas, _abrirNotas),
+                  (Icons.history, 'Cambios', widget.s.insignias.cambios, _abrirCambios),
                 ])
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: ActionChip(
                       avatar: Badge(isLabelVisible: n > 0, label: Text('$n'), child: Icon(icono, size: 18)),
                       label: Text(nombre),
-                      onPressed: () => _abrir(abrir()),
+                      onPressed: abrir,
                     ),
                   ),
-                ActionChip(avatar: const Icon(Icons.more_horiz, size: 18), label: const Text('Más'), onPressed: _mas),
+                ActionChip(
+                    avatar: Badge(
+                        isLabelVisible: widget.s.insignias.mas > 0,
+                        label: Text('${widget.s.insignias.mas}'),
+                        child: const Icon(Icons.more_horiz, size: 18)),
+                    label: const Text('Más'),
+                    onPressed: _mas),
               ],
             ),
           ),

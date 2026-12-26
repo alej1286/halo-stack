@@ -170,6 +170,10 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
       // revision automatica de la corte y USCIS (la pide la PC): se hace sola, detras de la pantalla
       if (que == 'consulta_auto' && !kIsWeb) unawaited(revisionAutomatica(widget.s));
       if (que == 'sesiones') unawaited(leerSesiones(widget.s));
+      // otro dispositivo vio algo, o cambio la memoria / llego un aviso: los numeritos se ponen al dia
+      if (que == 'novedades' || que == 'memoria' || que == 'chat' || que == 'boveda') {
+        widget.s.insignias.leer(widget.s.conexion);
+      }
       if (que == 'app') {
         widget.s.actualizador.revisar(widget.s.conexion, instalarSola: widget.s.ajustes.actualizarSola);
         // la PC termina de copiar la web unos segundos despues
@@ -213,14 +217,14 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
         if (!ok) SegundoPlano.avisar(titulo, texto.split('\n').first);
       }));
     }
-    widget.s.insignias.aviso(d, _pestana);
-    if (pestana == 1) unawaited(_cambiosDeMemoria());
+    widget.s.insignias.leer(widget.s.conexion);
   }
 
+  /// Entrar a una pestaña ya no borra su numerito: se borra al abrir lo nuevo. El chat es la excepcion: los avisos
+  /// estan ahi mismo, en la conversacion, asi que al abrirlo ya los ves.
   void _irA(int i) {
     setState(() => _pestana = i);
-    widget.s.insignias.visto(i);
-    if (i == 1) unawaited(_memoriaVista());
+    if (i == 0 && widget.s.insignias.asistente > 0) unawaited(widget.s.insignias.visto(widget.s.conexion, 'asistente'));
   }
 
   /// Al volver a la app (o despertar el celular) se comprueba al instante que la PC sigue al otro lado.
@@ -237,7 +241,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
         unawaited(widget.s.actualizador.revisar(widget.s.conexion, instalarSola: widget.s.ajustes.actualizarSola));
       }
       if (widget.s.conexion.estado == EstadoConexion.conectado) {
-        unawaited(_cambiosDeMemoria());
+        widget.s.insignias.leer(widget.s.conexion);
         unawaited(leerSesiones(widget.s));
       }
       if (!kIsWeb && widget.s.conexion.estado == EstadoConexion.conectado) {
@@ -265,33 +269,6 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  /// Al abrir la app (o reconectar): cuantos recuerdos se crearon, actualizaron y borraron desde la ultima vez que
-  /// entraste a Memoria. Sale como numerito en la pestaña Memoria y arriba de esa pantalla.
-  double _memHasta = 0;
-
-  Future<void> _cambiosDeMemoria() async {
-    try {
-      final desde = widget.s.ajustes.bitacoraVista;
-      final r = Map<String, dynamic>.from(
-          await widget.s.conexion.get('/memoria/bitacora', {'desde': '$desde', 'limite': '1'}) as Map);
-      _memHasta = (r['hasta'] as num).toDouble();
-      final c = r['creados'] as int? ?? 0, a = r['actualizados'] as int? ?? 0, b = r['borrados'] as int? ?? 0;
-      if (desde == 0) {
-        await widget.s.ajustes.setBitacoraVista(_memHasta); // la primera vez solo marca desde cuando
-        return;
-      }
-      widget.s.insignias.cambiosDeMemoria(desde, c, a, b, _pestana);
-      if (_pestana == 1) await _memoriaVista();
-    } catch (_) {
-      // PC vieja sin bitacora: nada que mostrar
-    }
-  }
-
-  /// Entraste a Memoria: lo de hasta ahora ya lo viste (el resumen sigue arriba hasta que lo quites).
-  Future<void> _memoriaVista() async {
-    if (_memHasta > widget.s.ajustes.bitacoraVista) await widget.s.ajustes.setBitacoraVista(_memHasta);
-  }
-
   Future<void> _revisarVersion() async {
     if (widget.s.conexion.estado == EstadoConexion.conectado && widget.s.ajustes.llamadasPendientes.isNotEmpty) {
       unawaited(LlamadaPantalla.guardarPendientes(widget.s));
@@ -301,7 +278,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
     } else if (!_anunciado) {
       _anunciado = true;
       unawaited(anunciarTelefono());
-      unawaited(_cambiosDeMemoria());
+      widget.s.insignias.leer(widget.s.conexion);
       unawaited(leerSesiones(widget.s));
     }
     if (kIsWeb || _revisado || widget.s.conexion.estado != EstadoConexion.conectado) return;
@@ -349,6 +326,10 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
 
   void _refrescar() {
     if (mounted) setState(() {});
+    // estas en el chat y llega un aviso: ya lo estas viendo, no suma
+    if (_pestana == 0 && widget.s.insignias.asistente > 0 && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      unawaited(widget.s.insignias.visto(widget.s.conexion, 'asistente'));
+    }
   }
 
   void _haloCambio() {
