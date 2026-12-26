@@ -141,6 +141,20 @@ async def ejecutar(cfg, mem, asistente) -> dict:
         rep["auditoria"] = {"respaldados": a["estados"].get("respaldado", 0), "por_confirmar": len(a["inventados"]),
                             "sin_comprobar": len(a["sin_comprobar"]), "rescatados": c["rescatados"]}
         am.guardar_reporte(cfg.carpeta, {**a, "cuarentena": c, "noche": True})
+    # examen nocturno: preguntas con respuesta conocida; si Halo contesta peor que antes, te avisa
+    with contextlib.suppress(Exception):
+        from . import preparar_llamada
+        entrenando = bool(preparar_llamada.TAREA.get("entrenando"))  # la tarjeta esta ocupada entrenando tu voz
+        if asistente is not None and cfg["memoria"].get("examen_nocturno", True) and not entrenando:
+            from . import examen
+            if len(examen.cargar(cfg.carpeta)) < examen.CUANTAS:
+                await examen.generar(mem, lambda p: asistente._completar_nube(p, max_tokens=300, espera=60),
+                                     cfg.carpeta)
+            r = await examen.tomar(asistente, cfg.carpeta)
+            rep["examen"] = {"bien": r["bien"], "total": r["total"], "pct": r["pct"]}
+            if examen.empeoro(examen.historial(cfg.carpeta)) and getattr(asistente, "avisar", None):
+                titulo, texto = examen.aviso(r)
+                await asistente.avisar(texto, titulo)
     with mem._lock:
         mem.db.execute("PRAGMA incremental_vacuum")
         if mem.fts:

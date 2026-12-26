@@ -12,6 +12,7 @@ import 'fichas_pantalla.dart';
 import 'notas_keep_pantalla.dart';
 import 'mapas_pantalla.dart';
 import 'por_confirmar_pantalla.dart';
+import 'plazos_pantalla.dart';
 import 'salud_pantalla.dart';
 
 class MemoriaPantalla extends StatefulWidget {
@@ -99,6 +100,8 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
   /// Todas las herramientas de la memoria, con lo que hace cada una (las menos usadas viven aqui).
   void _mas() {
     final herramientas = <(IconData, String, String, Widget Function())>[
+      (Icons.event_note_outlined, 'Plazos y pagos', 'Fechas límite, citas y pagos que salen de tu memoria',
+          () => PlazosPantalla(widget.s)),
       (Icons.contact_page_outlined, 'Fichas', 'Lo que Halo sabe de cada persona y lugar', () => FichasPantalla(widget.s)),
       (Icons.school_outlined, 'Lecciones', 'Reglas que Halo aprendió de sus errores', () => LeccionesPantalla(widget.s)),
       (Icons.hub_outlined, 'Grafo', 'Cómo se conectan personas, lugares y cosas', () => GrafoPantalla(widget.s)),

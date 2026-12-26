@@ -733,6 +733,8 @@ class Memoria:
 
     def guardar_intercambio(self, pregunta: str, respuesta: str, origen: str, proveedor: str,
                             foto: str | None = None, ms: int | None = None) -> int:
+        if origen == "examen":
+            return 0  # las preguntas del examen nocturno no son tuyas: no van a tu historial
         if (b := getattr(self, "boveda", None)) is not None:
             pregunta, respuesta = b.tapar(pregunta), b.tapar(respuesta)
         with self._lock:
