@@ -184,7 +184,29 @@ def _cita(texto: str, trozo: str, largo: int = 280) -> str:
 
 
 def armar_corpus(mem, carpeta: Path, boveda=None) -> Corpus:
+    return corpus_de(_fuentes_crudas(mem, boveda), carpeta)
+
+
+def corpus_de(fuentes: list[tuple[str, str]], carpeta: Path | None) -> Corpus:
+    """El corpus con las fuentes dadas (ref, texto) y los documentos de la biblioteca (se leen aqui: asi el otro
+    proceso no recibe megas de texto por el tubo)."""
     c = Corpus()
+    for ref, t in fuentes:
+        c.agregar(ref, t)
+    bib = Path(carpeta) / "biblioteca" if carpeta else None
+    if bib is not None and bib.exists():
+        for f in sorted(bib.glob("*.txt.gz")):
+            try:
+                t = gzip.open(f, "rt", encoding="utf-8", errors="replace").read()
+            except Exception:
+                continue
+            c.agregar(f"documento: {f.name[:-7]}", t)
+    return c
+
+
+def _fuentes_crudas(mem, boveda=None) -> list[tuple[str, str]]:
+    """Tus mensajes, los avisos, Keep y tus notas de la boveda (tapadas), como (ref, texto)."""
+    c: list[tuple[str, str]] = []
     tapar = (lambda t: boveda.tapar(t or "")) if boveda is not None else (lambda t: t or "")
     with mem._lock:
         conv = mem.db.execute("SELECT id, ts, origen, pregunta, respuesta FROM conversaciones").fetchall()
@@ -196,27 +218,42 @@ def armar_corpus(mem, carpeta: Path, boveda=None) -> Corpus:
         fecha = datetime.fromtimestamp(r["ts"]).strftime("%d/%m/%Y")
         if r["origen"] == "aviso":
             # lo que Halo te aviso que leyo (correo, grupo, documento): la pregunta es el titulo del aviso
-            c.agregar(f"aviso del {fecha}: {(r['pregunta'] or '')[:60]}", f"{r['pregunta']}\n{r['respuesta']}")
+            c.append((f"aviso del {fecha}: {(r['pregunta'] or '')[:60]}", f"{r['pregunta']}\n{r['respuesta']}"))
         elif r["origen"] in ORIGENES_TUYOS or r["origen"] not in ("aviso", "sistema"):
-            c.agregar(f"lo dijiste el {fecha} ({r['origen']})", tapar(r["pregunta"]))
+            c.append((f"lo dijiste el {fecha} ({r['origen']})", tapar(r["pregunta"])))
     for r in keep:
-        c.agregar(f"Keep: {(r['titulo'] or 'nota')[:60]}", r["texto"])
+        c.append((f"Keep: {(r['titulo'] or 'nota')[:60]}", r["texto"] or ""))
     if boveda is not None:
         import contextlib
         with contextlib.suppress(Exception):
             for x in boveda.lista():
                 if x.get("categoria") == "nota":
-                    c.agregar(f"nota guardada: {(x.get('titulo') or '')[:50]}",
-                              boveda.tapar(boveda.valor(x["id"]) or ""))
-    bib = Path(carpeta) / "biblioteca"
-    if bib.exists():
-        for f in sorted(bib.glob("*.txt.gz")):
-            try:
-                t = gzip.open(f, "rt", encoding="utf-8", errors="replace").read()
-            except Exception:
-                continue
-            c.agregar(f"documento: {f.name[:-7]}", t)
+                    c.append((f"nota guardada: {(x.get('titulo') or '')[:50]}",
+                              boveda.tapar(boveda.valor(x["id"]) or "")))
     return c
+
+
+# El trabajo pesado (comparar cientos de datos con megas de texto) va en OTRO proceso: en un hilo del cerebro se
+# peleaba el candado de Python con todo lo demas y el cerebro quedaba trabado hasta 36 s (nada respondia).
+EN_PROCESO = True
+
+
+def _en_proceso(fn, *args):
+    if not EN_PROCESO:
+        return fn(*args)
+    import concurrent.futures
+    import multiprocessing
+    with concurrent.futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as ex:
+        return ex.submit(fn, *args).result()
+
+
+def _extracto(texto: str, ref: str, corpus: Corpus, limite: int = 8) -> str:
+    """Los pedazos de una fuente donde estan los nombres, fechas y cifras del dato (para guardarlo con su fuente
+    sin pasar el documento entero, que trababa la revision al guardar)."""
+    a = anclas(texto) or []
+    trozos = [t for r, t in corpus.trozos if r == ref]
+    elegidos = [t for t in trozos if any(Fuente(ref, t).podria([x]) for x in a)] or trozos[:2]
+    return "\n…\n".join(elegidos[:limite])
 
 
 def _clasificar(r, corpus: Corpus, extra: list[Fuente] | None = None) -> tuple[str, str, str, list]:
@@ -246,18 +283,21 @@ def auditar(mem, carpeta: Path, boveda=None, aplicar: bool = False, extra: dict 
     """Revisa todos los recuerdos. Con aplicar=True guarda la referencia y la cita de los respaldados y pasa a la
     cuarentena los que no tienen respaldo en ninguna fuente."""
     t0 = time.time()
-    corpus = armar_corpus(mem, carpeta, boveda)
+    fuentes = _fuentes_crudas(mem, boveda)
     with mem._lock:
-        filas = mem.db.execute("SELECT id, texto, origen, tipo, ref, cita, creado FROM recuerdos").fetchall()
-    rep = {"total": len(filas), "trozos": len(corpus.trozos), "fuentes": len(corpus.fuentes), "estados": {},
+        filas = [dict(f) for f in mem.db.execute(
+            "SELECT id, texto, origen, tipo, ref, cita, creado FROM recuerdos").fetchall()]
+    ext = {k: [(f.ref, f.texto) for f in v] for k, v in (extra or {}).items()}
+    calc = _en_proceso(_calcular, fuentes, str(carpeta), filas, ext)
+    rep = {"total": len(filas), "trozos": calc["trozos"], "fuentes": calc["fuentes"], "estados": {},
            "por_origen": {}, "inventados": [], "sin_comprobar": [], "ya_tenian": 0}
     cambios: list[tuple[int, str, str]] = []
     for r in filas:
         o = r["origen"] or "?"
-        if r["ref"] and r["cita"] and not str(r["ref"]).startswith(("lo que Halo leyó", "documento", "Keep")):
+        if r["id"] not in calc["res"]:
             rep["ya_tenian"] += 1
             continue
-        est, ref, cita, faltan = _clasificar(r, corpus, (extra or {}).get(r["id"]))
+        est, ref, cita, faltan = calc["res"][r["id"]]
         rep["estados"][est] = rep["estados"].get(est, 0) + 1
         po = rep["por_origen"].setdefault(o, {})
         po[est] = po.get(est, 0) + 1
@@ -284,6 +324,42 @@ def auditar(mem, carpeta: Path, boveda=None, aplicar: bool = False, extra: dict 
                 mem._motivo(x["id"], "actualizado", "auditoría: por confirmar (datos sin fuente encontrada)")
         rep["aplicado"] = True
     return rep
+
+
+def _calcular(fuentes: list[tuple[str, str]], carpeta: str, filas: list[dict], extra: dict) -> dict:
+    """La parte pesada de auditar (va en otro proceso): {id: (estado, ref, cita, faltan)}."""
+    corpus = corpus_de(fuentes, Path(carpeta))
+    res = {}
+    for r in filas:
+        if r["ref"] and r["cita"] and not str(r["ref"]).startswith(("lo que Halo leyó", "documento", "Keep")):
+            continue
+        ext = [Fuente(a, b) for a, b in extra.get(r["id"], extra.get(str(r["id"]), []))]
+        res[r["id"]] = _clasificar(r, corpus, ext)
+    return {"res": res, "trozos": len(corpus.trozos), "fuentes": len(corpus.fuentes)}
+
+
+def _calcular_rescate(fuentes: list[tuple[str, str]], carpeta: str, filas: list[dict]) -> list[dict]:
+    """Que datos de la cuarentena tienen ahora fuente original (va en otro proceso)."""
+    corpus = corpus_de(fuentes, Path(carpeta))
+    por_ref: dict[str, str] = {}
+    for f in corpus.fuentes:
+        por_ref.setdefault(f.ref, f.texto)
+    out = []
+    for r in filas:
+        t = (r["texto"] or "").strip()
+        # formatos internos que no son una frase para la memoria
+        if not t or re.match(r"^\w+_de_\w+:|^asistente \(\?\):", t):
+            continue
+        h = corpus.respaldo(t) or corpus.por_anclas(t)
+        if not h or h[0].startswith("aviso"):
+            continue  # solo vuelve con una fuente original (un aviso es un resumen que escribio Halo)
+        if verdad.sin_respaldo(t, por_ref.get(h[0], h[1])):
+            continue
+        ext = _extracto(t, h[0], corpus)
+        if verdad.sin_respaldo(t, ext):
+            ext = por_ref.get(h[0], h[1])  # los datos estan repartidos: va la fuente entera
+        out.append({"id": r["id"], "texto": t, "origen": r["origen"], "ref": h[0], "fuente": ext})
+    return out
 
 
 async def buscar_en_correos(google, mem, carpeta: Path, boveda=None, maximo: int = 120) -> dict:
@@ -360,31 +436,21 @@ async def rescatar_cuarentena(mem, carpeta: Path, boveda=None, aplicar: bool = F
     traducidos ("Policía" por "Police"), abreviados ("Texas" por "TX") o fechas en orden de EE. UU.: si ahora SI
     estan respaldados en una fuente, vuelven a la memoria con su fuente y su cita."""
     import asyncio
-    corpus = await asyncio.to_thread(armar_corpus, mem, carpeta, boveda)
-    por_ref = {}
-    for f in corpus.fuentes:
-        por_ref.setdefault(f.ref, f.texto)
+    fuentes = await asyncio.to_thread(_fuentes_crudas, mem, boveda)
     with mem._lock:
-        filas = mem.db.execute("SELECT id, texto, origen, motivo FROM cuarentena WHERE motivo LIKE "
-                               "'no esta en la fuente%'").fetchall()
-    rep = {"revisados": len(filas), "rescatables": 0, "rescatados": 0, "ejemplos": []}
-    for r in filas:
-        t = (r["texto"] or "").strip()
-        # formatos internos que no son una frase para la memoria
-        if not t or re.match(r"^\w+_de_\w+:|^asistente \(\?\):", t):
-            continue
-        h = await asyncio.to_thread(lambda: corpus.respaldo(t) or corpus.por_anclas(t))
-        if not h or h[0].startswith("aviso"):
-            continue  # solo vuelve con una fuente original (un aviso es un resumen que escribio Halo)
-        fuente = por_ref.get(h[0], h[1])
-        if verdad.sin_respaldo(t, fuente):
-            continue
-        rep["rescatables"] += 1
+        filas = [dict(f) for f in mem.db.execute("SELECT id, texto, origen, motivo FROM cuarentena WHERE motivo LIKE "
+                                                 "'no esta en la fuente%'").fetchall()]
+    buenos = await asyncio.to_thread(_en_proceso, _calcular_rescate, fuentes, str(carpeta), filas)
+    rep = {"revisados": len(filas), "rescatables": len(buenos), "rescatados": 0, "ejemplos": []}
+    for x in buenos:
         if len(rep["ejemplos"]) < 8:
-            rep["ejemplos"].append({"texto": t[:140], "fuente": h[0]})
+            rep["ejemplos"].append({"texto": x["texto"][:140], "fuente": x["ref"]})
         if aplicar:
-            await mem.agregar(t, r["origen"] or "archivo", fuente=fuente, ref=h[0])
+            # la fila vieja sale siempre: si otra regla lo rechaza, agregar() lo deja otra vez en la cuarentena
+            # con el motivo nuevo (asi no queda repetido)
+            nuevo = await mem.agregar(x["texto"], x["origen"] or "archivo", fuente=x["fuente"], ref=x["ref"])
             with mem._lock:
-                mem.db.execute("DELETE FROM cuarentena WHERE id=?", (r["id"],))
-            rep["rescatados"] += 1
+                mem.db.execute("DELETE FROM cuarentena WHERE id=?", (x["id"],))
+            rep["rescatados"] += 1 if nuevo else 0
+            await asyncio.sleep(0)
     return rep

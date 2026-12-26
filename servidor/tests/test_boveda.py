@@ -774,3 +774,19 @@ def test_duenio_solo_en_la_misma_oracion():
     t = "El fue con su esposa al banco el lunes. Datos: numero de cliente ‹B9›, sucursal 123."
     assert bv.Boveda._duenio("‹B9›", [t], fam) != "tu esposa"
     assert bv.Boveda._duenio("‹B9›", ["El numero de cliente de su esposa es ‹B9›."], fam) == "tu esposa"
+
+
+def test_ssn_de_la_esposa_no_queda_como_tuyo(entorno):
+    _, est, _, _ = entorno
+    b, m = est.boveda, est.mem
+    asyncio.run(m.agregar("La esposa del usuario se llama Marta Ruiz Pino y trabaja como maestra.", "usuario", fijo=True))
+    asyncio.run(m.agregar("En la declaracion conjunta, el Schedule C de Marta (SSN terminado en 4321) muestra ingresos.",
+                          "archivo"))
+    asyncio.run(m.agregar("El SSN del usuario termina en 6789 segun sus transcripciones del IRS.", "archivo"))
+    assert b._finales_ssn() == {"6789"}
+    i = b.guardar("487654321", "identidad (de tus documentos)", "identidad", "documento")
+    asyncio.run(m.agregar(f"El SSN de Marta Ruiz Pino, esposa del usuario, es {b.marcador(i)}.", "archivo"))
+    b.titular()
+    t = {x["id"]: x["titulo"] for x in b.lista()}
+    assert t[i] != "Seguro Social (SSN) (tú)"
+    assert all(not x["mismo_titulo"] for x in b.revision())

@@ -228,7 +228,8 @@ def matar_sueltos() -> int:
     anterior puede quedar vivo ocupando la tarjeta, la RAM y el puerto (y dos copias traban la PC)."""
     import psutil
 
-    nuestro = _proc.pid if _proc and _proc.poll() is None else None
+    p = _proc  # copia local: otro hilo (el entrenamiento de la voz) puede ponerlo en None mientras tanto
+    nuestro = p.pid if p is not None and p.poll() is None else None
     carpeta = str(base() / "bin").lower()
     n = 0
     for pr in psutil.process_iter(["pid", "name", "exe"]):
@@ -248,17 +249,18 @@ def matar_sueltos() -> int:
 def parar():
     global _proc, _listo
     _listo = False
-    if _proc and _proc.poll() is None:
-        _proc.terminate()
+    p, _proc = _proc, None  # copia local: parar() se llama desde hilos distintos ('NoneType' has no attribute 'poll')
+    if p is not None and p.poll() is None:
+        p.terminate()
         try:
-            _proc.wait(20)
+            p.wait(20)
         except subprocess.TimeoutExpired:
-            _proc.kill()
-    _proc = None
+            p.kill()
 
 
 def corriendo() -> bool:
-    return _proc is not None and _proc.poll() is None
+    p = _proc
+    return p is not None and p.poll() is None
 
 
 def apartar() -> int:
@@ -272,7 +274,32 @@ def apartar() -> int:
     return n
 
 
+_ARRANCANDO: asyncio.Lock | None = None
+
+
 async def arrancar(n_cpu_moe: int, hilos: int = 6) -> bool:
+    """Uno a la vez: dos arranques juntos (el vigilante de RAM y una pregunta) se mataban entre si y uno decia
+    "no arranco el modelo grande". El segundo espera al primero y, si quedo listo, lo usa."""
+    global _ARRANCANDO
+    if _ARRANCANDO is None:
+        _ARRANCANDO = asyncio.Lock()
+    ocupado = _ARRANCANDO.locked()
+    async with _ARRANCANDO:
+        if ocupado and corriendo() and await _responde():
+            return True
+        return await _arrancar_uno(n_cpu_moe, hilos)
+
+
+async def _responde() -> bool:
+    import httpx
+    try:
+        async with httpx.AsyncClient(timeout=3) as c:
+            return (await c.get(f"http://127.0.0.1:{PUERTO}/health")).status_code == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _arrancar_uno(n_cpu_moe: int, hilos: int = 6) -> bool:
     """llama-server con este reparto. True si quedo listo. Primero sin mapear el archivo en memoria (lo que va a la
     tarjeta de video ya no ocupa tambien RAM: ~1-2 GB menos); si esta version de llama.cpp no conoce la opcion,
     como antes."""
