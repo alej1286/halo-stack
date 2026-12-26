@@ -516,3 +516,18 @@ def test_armonia_web_y_app_misma_version(tmp_path):
     cfg = {"memoria": {"hora_mantenimiento": 3}, "modelo": {}}
     r = {c["nombre"]: c for c in armonia.revisar_acuerdos(type("C", (dict,), {"datos": {}})(cfg), tmp_path)}
     assert r["acuerdo: web y app de la misma versión"]["ok"]
+
+
+def test_hora_en_otra_ciudad_y_saldo():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from cerebro.asistente import hora_o_fecha, pide_saldo, plano
+    ahora = datetime(2030, 1, 10, 18, 30, tzinfo=ZoneInfo("America/New_York"))
+    r = hora_o_fecha(plano("¿Qué hora es en Madrid ahora mismo?").lower(), ahora)
+    assert r == "En Madrid son las 12:30 de la mañana (ya es mañana allá): 6 horas más que aquí."
+    r = hora_o_fecha(plano("¿Qué hora es en La Habana?").lower(), ahora)
+    assert r == "En La Habana son las 6:30 de la tarde: la misma hora que aquí."
+    assert hora_o_fecha(plano("¿qué hora es en Springfield?").lower(), ahora) is None  # no la conoce: el modelo
+    assert pide_saldo(plano("¿Cuánto tengo en el banco ahora?"))
+    assert pide_saldo(plano("¿Me alcanza para la renta?"))
+    assert not pide_saldo(plano("¿Qué tengo en el calendario mañana?"))

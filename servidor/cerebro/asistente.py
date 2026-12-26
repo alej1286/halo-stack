@@ -65,8 +65,63 @@ PIDE_FECHA = re.compile(r"^\W*(?:oye\W+|halo\W+)?(?:que|q) (?:dia|fecha) es (?:h
                         r"^\W*(?:a (?:cuanto|que) estamos|en que fecha estamos)( hoy)?\W*$")
 
 
+PIDE_HORA_EN = re.compile(r"^\W*(?:oye\W+|halo\W+)?(?:me dices |sabes )?(?:que|q) hora (?:es|son|sera|hay) "
+                         r"(?:ahora (?:mismo )?)?en (?:la ciudad de )?(.+?)(?: ahora(?: mismo)?| ya)?\W*$")
+# ciudades y paises mas preguntados (sin acentos, como sale plano()); la hora sale del reloj y la zona, sin internet
+ZONAS = {
+    "madrid": "Europe/Madrid", "espana": "Europe/Madrid", "barcelona": "Europe/Madrid", "canarias": "Atlantic/Canary",
+    "habana": "America/Havana", "la habana": "America/Havana", "cuba": "America/Havana",
+    "miami": "America/New_York", "nueva york": "America/New_York", "new york": "America/New_York",
+    "washington": "America/New_York", "florida": "America/New_York", "orlando": "America/New_York",
+    "chicago": "America/Chicago", "houston": "America/Chicago", "dallas": "America/Chicago", "texas": "America/Chicago",
+    "denver": "America/Denver", "los angeles": "America/Los_Angeles", "california": "America/Los_Angeles",
+    "las vegas": "America/Los_Angeles", "toronto": "America/Toronto", "mexico": "America/Mexico_City",
+    "ciudad de mexico": "America/Mexico_City", "cancun": "America/Cancun", "guatemala": "America/Guatemala",
+    "el salvador": "America/El_Salvador", "san salvador": "America/El_Salvador", "honduras": "America/Tegucigalpa",
+    "nicaragua": "America/Managua", "managua": "America/Managua", "costa rica": "America/Costa_Rica",
+    "panama": "America/Panama", "republica dominicana": "America/Santo_Domingo", "santo domingo": "America/Santo_Domingo",
+    "puerto rico": "America/Puerto_Rico", "venezuela": "America/Caracas", "caracas": "America/Caracas",
+    "colombia": "America/Bogota", "bogota": "America/Bogota", "medellin": "America/Bogota",
+    "ecuador": "America/Guayaquil", "quito": "America/Guayaquil", "peru": "America/Lima", "lima": "America/Lima",
+    "bolivia": "America/La_Paz", "la paz": "America/La_Paz", "chile": "America/Santiago",
+    "santiago de chile": "America/Santiago", "argentina": "America/Argentina/Buenos_Aires",
+    "buenos aires": "America/Argentina/Buenos_Aires", "uruguay": "America/Montevideo",
+    "montevideo": "America/Montevideo", "paraguay": "America/Asuncion", "brasil": "America/Sao_Paulo",
+    "sao paulo": "America/Sao_Paulo", "londres": "Europe/London", "inglaterra": "Europe/London",
+    "lisboa": "Europe/Lisbon", "portugal": "Europe/Lisbon", "paris": "Europe/Paris", "francia": "Europe/Paris",
+    "roma": "Europe/Rome", "italia": "Europe/Rome", "berlin": "Europe/Berlin", "alemania": "Europe/Berlin",
+    "moscu": "Europe/Moscow", "rusia": "Europe/Moscow", "dubai": "Asia/Dubai", "india": "Asia/Kolkata",
+    "china": "Asia/Shanghai", "pekin": "Asia/Shanghai", "beijing": "Asia/Shanghai", "japon": "Asia/Tokyo",
+    "tokio": "Asia/Tokyo", "corea": "Asia/Seoul", "seul": "Asia/Seoul", "australia": "Australia/Sydney",
+    "sidney": "Australia/Sydney", "sydney": "Australia/Sydney",
+}
+
+
+def _hora_dicha(t: datetime) -> str:
+    h = t.hour % 12 or 12
+    parte = "de la mañana" if t.hour < 12 else ("de la tarde" if t.hour < 19 else "de la noche")
+    return f"la {h}:{t.minute:02d} {parte}" if h == 1 else f"las {h}:{t.minute:02d} {parte}"
+
+
 def hora_o_fecha(p_plano: str, ahora: datetime | None = None) -> str | None:
-    """Respuesta exacta para '¿que hora es?' o '¿que dia es hoy?' (con el reloj de la PC); si no, None."""
+    """Respuesta exacta para '¿que hora es?', '¿que hora es en Madrid?' o '¿que dia es hoy?' (con el reloj de la PC);
+    si no, None."""
+    m = PIDE_HORA_EN.match(p_plano)
+    lugar = m.group(1).strip() if m else ""
+    if lugar not in ZONAS:
+        lugar = re.sub(r"^(el|la|los|las) ", "", lugar)  # "en la India", "en el Peru"; "La Habana" va completa
+    if m and lugar in ZONAS:
+        from zoneinfo import ZoneInfo
+        zona = ZoneInfo(ZONAS[lugar])
+        aqui = (ahora.astimezone() if ahora and ahora.tzinfo else datetime.now().astimezone())
+        alla = aqui.astimezone(zona)
+        dia = "" if alla.date() == aqui.date() else (" (ya es mañana allá)" if alla.date() > aqui.date()
+                                                     else " (allá todavía es ayer)")
+        dif = round((alla.utcoffset() - aqui.utcoffset()).total_seconds() / 3600, 1)
+        dif_txt = "la misma hora que aquí" if dif == 0 else (
+            f"{abs(dif):g} hora{'s' if abs(dif) != 1 else ''} {'más' if dif > 0 else 'menos'} que aquí")
+        verbo = "Es" if alla.hour % 12 == 1 else "Son"
+        return f"En {lugar.title()} {verbo.lower()} {_hora_dicha(alla)}{dia}: {dif_txt}."
     ahora = ahora or datetime.now()
     if PIDE_HORA.match(p_plano):
         h = ahora.hour % 12 or 12
@@ -103,6 +158,17 @@ ESTILO = {
 # mandar al agente a planear (3 rondas con el modelo local: ~40 s)
 SALDO_PREG = re.compile(r"\b(debo|saldo|saldos|cuanto tengo|tengo en|me alcanza|alcanza|me falta|me queda|cuanto hay|"
                         r"cuanto me queda|cuanto falta)\b")
+
+BANCO = re.compile(r"\b(banco|bancos|cuenta|cuentas|tarjeta|tarjetas|dinero|plata|saldo|saldos|ahorro|ahorros|"
+                   r"debo|deuda|deudas|chequera|checking|savings)\b")
+
+
+def pide_saldo(p: str) -> bool:
+    """¿Pregunta por la plata que tiene o debe? ("¿cuanto tengo en el banco?", "¿me alcanza?"). "¿que tengo en el
+    calendario?" tambien dice "tengo en", pero no es de dinero: sin palabra de banco o de dinero no cuenta."""
+    p = p.lower()
+    return bool(SALDO_PREG.search(p) and (BANCO.search(p) or DE_DINERO.search(p)))
+
 
 # respuestas que no dicen nada ("no se dispone", "consulte el documento"): un revisor no puede cambiar a esto
 NO_SE_SABE = re.compile(r"no se (?:dispone|puede determinar|puede saber)|no (?:tengo|hay|dispongo de) (?:ese |esa |la |el )?"
@@ -1155,7 +1221,7 @@ class Asistente:
         if (adjunto is None and not foto and not formato and self.herramientas is not None
                 and origen != "investigacion" and self.cfg["modelo"].get("agente", True)
                 and agente_mod.vale_investigar(pregunta, mejor) and not calculo.resolver(pregunta)
-                and not (SALDO_PREG.search(p_plano) and self._finanzas() is not None)):
+                and not (pide_saldo(p_plano) and self._finanzas() is not None)):
             # pregunta de tu vida que pide averiguar: planea, busca a la vez, revisa y repite hasta saberlo
             memoria = "\n".join(f"- {r['texto']}" for r in self._previos[1][:8])
             if self._previos[2]:
@@ -2685,7 +2751,7 @@ class Asistente:
                 contexto += b.para_el_modelo(pregunta)
             except Exception as e:
                 log.warning("[boveda] contexto: %s", e.__class__.__name__)
-        if DE_DINERO.search(plano(pregunta).lower()):
+        if DE_DINERO.search(plano(pregunta).lower()) or pide_saldo(plano(pregunta)):
             # una pregunta de dinero ("¿me alcanza?", "¿cuanto pago de seguro?") se contesta con TODOS sus pagos
             # fijos a la vista, no solo con los que la busqueda trajo (si no, decia "no encuentro el seguro")
             with contextlib.suppress(Exception):
@@ -2695,7 +2761,7 @@ class Asistente:
                          and re.search(r"\bdia \d{1,2}\b", _pl._plano(r["texto"]))]
                 prox = _pl.proximos(_pl.leer_recuerdos(self.mem), ahora.date(), 31)
                 fin = self._finanzas()
-                if fin is not None and SALDO_PREG.search(plano(pregunta).lower()):
+                if fin is not None and pide_saldo(plano(pregunta)):
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(fin.actualizar(si_mas_viejo_que=3600), 8)
                     contexto += "\n" + fin.texto_saldos()
