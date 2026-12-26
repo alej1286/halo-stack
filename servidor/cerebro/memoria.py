@@ -774,6 +774,9 @@ class Memoria:
             c = self.db.execute("SELECT count(*), min(ts) FROM conversaciones").fetchone()
             a = self.db.execute("SELECT count(*), coalesce(sum(n),0), coalesce(sum(length(datos)),0), min(dia) "
                                 "FROM archivo").fetchone()
+            from . import reglas as _reglas
+            por_confirmar = self.db.execute("SELECT count(*) FROM recuerdos WHERE confianza=? AND revisado IS NULL",
+                                            (_reglas.POR_CONFIRMAR,)).fetchone()[0]
             sin_vector = self.db.execute("SELECT count(*) FROM recuerdos WHERE vec IS NULL OR modelo_vec IS NOT ?",
                                          (self.emb.nombre,)).fetchone()[0]
 
@@ -792,6 +795,7 @@ class Memoria:
         tiempos = list(self._tiempos)
         return {
             "recuerdos": r[0], "fijos": r[1], "por_tipo": tipos, "sin_vector": sin_vector,
+            "por_confirmar": por_confirmar,  # lo que espera tu revision (sale como numerito en la app)
             "embeddings_error": getattr(self.emb, "ultimo_error", None) if sin_vector else None,
             "conversaciones": c[0], "dias_archivados": a[0], "conversaciones_archivadas": a[1],
             "fotos": n_fotos,

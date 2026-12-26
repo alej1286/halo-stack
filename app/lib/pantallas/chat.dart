@@ -58,6 +58,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
     super.initState();
     _c.addListener(_cambio);
     widget.s.halo.addListener(_cambio);
+    _texto.addListener(_textoCambio);
     // lo que preguntes en otro dispositivo (web, telefono, lentes, llamada) aparece aqui al instante
     _sync = _c.sincronizar.where((q) => q == 'chat').listen((_) => _recargar());
     _cargarHistorial();
@@ -80,6 +81,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
 
   @override
   void dispose() {
+    _texto.removeListener(_textoCambio);
     _sync?.cancel();
     _c.removeListener(_cambio);
     widget.s.halo.removeListener(_cambio);
@@ -276,6 +278,37 @@ class _ChatPantallaState extends State<ChatPantalla> {
   }
 
   /// En el telefono se elige: fotos de la galeria (una o varias) o tomar una con la camara. En la web, la galeria.
+  // con el cuadro vacio se ve el microfono; al escribir, el boton de enviar (como en las apps de mensajes)
+  bool _vacio = true;
+  void _textoCambio() {
+    final v = _texto.text.trim().isEmpty;
+    if (v != _vacio && mounted) setState(() => _vacio = v);
+  }
+
+  /// Un solo boton para adjuntar (antes eran dos iconos parecidos al lado del texto).
+  Future<void> _menuAdjuntar() async {
+    final que = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+              leading: const Icon(Icons.add_photo_alternate_outlined),
+              title: const Text('Foto'),
+              subtitle: const Text('De la galería o con la cámara'),
+              onTap: () => Navigator.pop(ctx, 'foto')),
+          ListTile(
+              leading: const Icon(Icons.attach_file),
+              title: const Text('Documento'),
+              subtitle: const Text('PDF, Word, Excel...'),
+              onTap: () => Navigator.pop(ctx, 'doc')),
+        ]),
+      ),
+    );
+    if (que == 'foto') await _camara();
+    if (que == 'doc') await _adjuntar();
+  }
+
   Future<void> _camara() async {
     var desde = ImageSource.gallery;
     if (!kIsWeb) {
@@ -661,13 +694,9 @@ class _ChatPantallaState extends State<ChatPantalla> {
         padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
         child: Row(children: [
           IconButton(
-              tooltip: 'Fotos (galería o cámara)',
-              onPressed: conectado ? _camara : null,
-              icon: const Icon(Icons.add_photo_alternate_outlined)),
-          IconButton(
-              tooltip: 'Adjuntar PDF, Word, Excel...',
-              onPressed: conectado ? _adjuntar : null,
-              icon: const Icon(Icons.attach_file)),
+              tooltip: 'Adjuntar foto o documento',
+              onPressed: conectado ? _menuAdjuntar : null,
+              icon: const Icon(Icons.add_circle_outline)),
           Expanded(
             child: TextField(
               controller: _texto,
@@ -683,11 +712,14 @@ class _ChatPantallaState extends State<ChatPantalla> {
             ),
           ),
           if (_trabajo != null)
-            IconButton(onPressed: () => _c.cancelar(_trabajo!), icon: const Icon(Icons.stop_circle_outlined))
-          else
-            IconButton(onPressed: conectado ? () => _enviar() : null, icon: const Icon(Icons.send)),
-          if (!kIsWeb)
+            IconButton(
+                tooltip: 'Parar', onPressed: () => _c.cancelar(_trabajo!), icon: const Icon(Icons.stop_circle_outlined))
+          else if (kIsWeb || !_vacio || _foto != null)
             IconButton.filled(
+                tooltip: 'Enviar', onPressed: conectado ? () => _enviar() : null, icon: const Icon(Icons.send)),
+          if (!kIsWeb && (_vacio && _foto == null || _escuchando) && _trabajo == null)
+            IconButton.filled(
+              tooltip: _escuchando ? 'Dejar de escuchar' : 'Hablar',
               onPressed: conectado ? _microfono : null,
               icon: Icon(_escuchando ? Icons.stop : Icons.mic),
             ),
