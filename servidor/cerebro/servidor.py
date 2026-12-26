@@ -2087,6 +2087,25 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         _solo_esta_pc(request)
         return getattr(estado, "_prueba_vec", None) or {"estado": "nada"}
 
+    @app.post("/interno/vectores/pesos")
+    async def interno_pesos_busqueda(request: Request, datos: dict = Body(...)):
+        """Prueba cuanto debe pesar cada forma de buscar (significado, palabras, grafo) con preguntas de respuesta
+        conocida: {preguntas: [{q, ids}], combinaciones: [{vectores, palabras, palabras_preciso, grafo}], k}."""
+        _solo_esta_pc(request)
+        k = int(datos.get("k") or 6)
+        out = []
+        for w in (datos.get("combinaciones") or [{}])[:30]:
+            ok, rr, puestos = 0, 0.0, []
+            for p in (datos.get("preguntas") or [])[:60]:
+                r, _ = await estado.mem.buscar_hibrido(p["q"], k, pesos={**estado.mem.PESOS, **w})
+                pos = next((n + 1 for n, x in enumerate(r) if x["id"] in set(p["ids"])), None)
+                ok += bool(pos)
+                rr += 1 / pos if pos else 0
+                puestos.append(pos)
+            n = max(1, len(datos.get("preguntas") or []))
+            out.append({"pesos": w, "acierto": round(ok / n, 2), "mrr": round(rr / n, 3), "puestos": puestos})
+        return {"k": k, "resultados": sorted(out, key=lambda x: (-x["acierto"], -x["mrr"]))}
+
     @app.post("/interno/pagos-fijos")
     async def interno_pagos_fijos(request: Request):
         """Revisa ya (sin esperar al mantenimiento de la noche) los pagos fijos de tus movimientos del banco y los
