@@ -217,12 +217,17 @@ async def _vigilar_trabas():
     """Si algo traba el cerebro (trabajo pesado sin hilo aparte), la app deja de recibir el latido y se reconecta.
     Se anota cuando pasa, para encontrarlo."""
     import time as _t
+    inicio = _t.monotonic()
     while True:
         antes = _t.monotonic()
         await asyncio.sleep(1)
         retraso = _t.monotonic() - antes - 1
         if retraso > 2:
-            log.warning("[cerebro] se trabo %.1f s (nada respondia mientras tanto)", retraso)
+            # en los primeros 2 minutos se cargan la voz, Whisper y los modelos: es esperable (se anota sin alarma)
+            arrancando = _t.monotonic() - inicio < 120
+            (log.info if arrancando else log.warning)(
+                "[cerebro] se trabo %.1f s%s (nada respondia mientras tanto)", retraso,
+                " al arrancar" if arrancando else "")
 
 
 def _limpiar_huerfanos() -> int:
