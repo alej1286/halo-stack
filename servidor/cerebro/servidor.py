@@ -2057,6 +2057,18 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         await estado.avisar("memoria")
         return r
 
+    @app.post("/interno/pagos-fijos")
+    async def interno_pagos_fijos(request: Request):
+        """Revisa ya (sin esperar al mantenimiento de la noche) los pagos fijos de tus movimientos del banco y los
+        guarda en tu memoria. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        from . import finanzas as fz
+        if not estado.finanzas.conectado:
+            return {"pagos": [], "nota": "no hay bancos conectados"}
+        await estado.finanzas.actualizar(si_mas_viejo_que=6 * 3600)
+        return {"detectados": fz.pagos_que_se_repiten(estado.finanzas._movs()),
+                "guardados": await fz.aprender_pagos_fijos(estado.mem, estado.finanzas)}
+
     @app.get("/sistema/version")
     async def sistema_version():
         """La version instalada y la anterior guardada (a la que se puede volver)."""

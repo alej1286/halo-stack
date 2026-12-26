@@ -223,6 +223,11 @@ def proximos(pregunta: str, recuerdos: list[dict], hoy: date | None = None) -> s
     periodo = {"hoy": "hoy", "manana": "mañana", "este mes": "lo que queda del mes"}.get(
         cuando, f"los próximos {dias} días" if m.group(3) else "la semana que viene"
         if "semana" in cuando and cuando != "esta semana" else "los próximos 7 días")
+    return formatear(lista, hoy, periodo, que)
+
+
+def formatear(lista: list[dict], hoy: date, periodo: str, que: str = "pagos ni plazos") -> str:
+    """Pagos y plazos dichos como persona: el dia, que es, y si es estimado, por que."""
     if not lista:
         return f"En lo que tengo anotado no hay {que} {'para ' if periodo in ('hoy', 'mañana') else 'en '}{periodo}."
 
@@ -230,7 +235,7 @@ def proximos(pregunta: str, recuerdos: list[dict], hoy: date | None = None) -> s
         # como lo diria una persona: sin "En diciembre de 2026 el usuario..." ni la fuente entre parentesis
         t = re.sub(r"^En (?:" + "|".join(MESES_ES) + r") de \d{4},?\s+", "", t.strip(), flags=re.I)
         t = re.sub(r"^(?:el usuario|El usuario|El)\s+", "", t)
-        t = re.sub(r"\s*\((?:correo|segun|según|pag|pág)[^)]*\)", "", t)
+        t = re.sub(r"\s*\((?:correo|segun|según|pag|pág|movimientos)[^)]*\)", "", t)
         t = t[0].upper() + t[1:] if t else t
         return t if len(t) <= 160 else t[:157].rsplit(" ", 1)[0] + "…"
 

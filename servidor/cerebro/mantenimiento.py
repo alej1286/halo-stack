@@ -164,6 +164,13 @@ async def ejecutar(cfg, mem, asistente) -> dict:
             if r["nuevas"] and getattr(asistente, "avisar", None):
                 await asistente.avisar(f"Encontré {r['nuevas']} pareja(s) de datos que chocan entre sí. Elige cuál "
                                        "es el bueno en Memoria › Más › Datos que chocan.", "🧩 Datos que chocan en tu memoria")
+    # pagos fijos de tus movimientos del banco (solo lectura): quedan en tu memoria con el dia y el monto reales
+    with contextlib.suppress(Exception):
+        fin = getattr(getattr(asistente, "herramientas", None), "finanzas", None)
+        if fin is not None and fin.conectado:
+            from . import finanzas as fz
+            await fin.actualizar(si_mas_viejo_que=6 * 3600)
+            rep["pagos_fijos"] = await fz.aprender_pagos_fijos(mem, fin)
     with mem._lock:
         mem.db.execute("PRAGMA incremental_vacuum")
         if mem.fts:
