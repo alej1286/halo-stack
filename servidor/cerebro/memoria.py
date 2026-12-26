@@ -343,8 +343,11 @@ class Memoria:
     async def buscar(self, consulta: str, k: int = 6) -> list[dict]:
         return (await self.buscar_hibrido(consulta, k))[0]
 
-    # cuanto pesa cada forma de buscar al juntarlas (medido con preguntas reales: ver /interno/vectores/pesos)
-    PESOS = {"vectores": 1.0, "palabras": 1.0, "palabras_preciso": 2.0, "grafo": 1.0}
+    # cuanto pesa cada forma de buscar al juntarlas. Medido el 26/12 con 26 preguntas reales de respuesta conocida
+    # (/interno/vectores/pesos): todo igual 65%; solo significado 92%; significado x2 + palabras 88%. Se dejan las
+    # palabras (numeros de recibo, codigos, marcadores de la boveda los encuentra mejor la busqueda exacta). El grafo
+    # metia ruido en el orden: sus hechos siguen yendo al contexto, pero no deciden que recuerdos van primero.
+    PESOS = {"vectores": 2.0, "palabras": 1.0, "palabras_preciso": 1.0, "grafo": 0.0}
 
     async def buscar_hibrido(self, consulta: str, k: int = 6, pesos: dict | None = None) -> tuple[list[dict], list[str]]:
         """Lo mejor de los dos mundos, fusionado con RRF:
@@ -378,7 +381,7 @@ class Memoria:
             except sqlite3.Error as e:
                 print(f"[memoria] grafo no disponible: {e}")
                 del_grafo = []
-            for rango, id_ in enumerate(del_grafo[: k * 3]):
+            for rango, id_ in enumerate(del_grafo[: k * 3] if w["grafo"] else []):
                 puntos[id_] = puntos.get(id_, 0) + w["grafo"] / (RRF_K + rango)
             if not puntos:
                 self._tiempos.append((time.perf_counter() - t0) * 1000)
