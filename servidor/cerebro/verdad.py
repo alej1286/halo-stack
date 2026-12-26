@@ -172,16 +172,31 @@ def numeros_sin_respaldo(texto: str, contexto: str) -> list[str]:
     ctx_valores = {v for v in (_valor(x) for x in crudos) if v is not None}
     # una cuenta hecha a la vista ("1,450 al mes por 12 meses: 17,400") tiene respaldo: sale de numeros que si
     # estan (o son chicos, como 12 meses) y la respuesta muestra con cuales se hizo
-    operandos = [v for v in (_valor(x.group(0).rstrip(".,")) for x in _NUMERO.finditer(t)) if v is not None]
-    operandos = [v for v in operandos if v in ctx_valores or abs(v) <= 100]
+    from itertools import combinations
+    en_texto = [v for v in (_valor(x.group(0).rstrip(".,")) for x in _NUMERO.finditer(t)) if v is not None][:14]
+    operandos = {v for v in en_texto if v in ctx_valores or abs(v) <= 100}
+
+    def sale_de(v: float, base: set) -> bool:
+        cerca = (lambda r: r is not None and abs(r - v) <= max(0.011, abs(v) * 1e-6))
+        ops = sorted(base - {v})
+        for a, b in combinations(ops, 2):
+            if any(cerca(r) for r in (a * b, a + b, abs(a - b), a / b if b else None, b / a if a else None)):
+                return True
+        for n in (3, 4):  # "suman 250.59: 1.99 + 3.50 + 245.10"
+            for grupo in combinations(ops, n):
+                if cerca(sum(grupo)):
+                    return True
+        return False
+
+    # cuentas encadenadas: un total ya comprobado sirve para la siguiente ("te quedan 1,749.41" = saldo - total)
+    for _ in range(2):
+        nuevos = {v for v in en_texto if v not in operandos and sale_de(v, operandos)}
+        if not nuevos:
+            break
+        operandos |= nuevos
 
     def es_cuenta(v: float) -> bool:
-        for i, a in enumerate(operandos):
-            for b in operandos[i + 1:]:
-                for r in (a * b, a + b, abs(a - b), a / b if b else None, b / a if a else None):
-                    if r is not None and abs(r - v) <= max(0.011, abs(v) * 1e-6):
-                        return True
-        return False
+        return v in operandos
 
     raros = []
     for m in _NUMERO.finditer(t):
