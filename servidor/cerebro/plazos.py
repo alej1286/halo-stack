@@ -148,7 +148,8 @@ def proximos(recuerdos: list[dict], hoy: date | None = None, dias: int = 7) -> l
         dia = int(m.group(1))
         for k in range(dias + 1):
             f = hoy + timedelta(days=k)
-            if f.day == dia:
+            fin_de_mes = (f + timedelta(days=1)).day == 1
+            if f.day == dia or (fin_de_mes and dia > f.day):  # "el dia 31" en un mes de 30 cae el 30
                 out.append({"fecha": f, "texto": t, "tipo": "pago"})
                 break
     # pagos de cada mes sin "dia N" escrito, pero con la fecha del ultimo cobro (prestamo, autopay, seguro, plan de

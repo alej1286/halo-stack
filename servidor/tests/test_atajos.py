@@ -149,7 +149,7 @@ def test_pagos_fijos_salen_del_banco():
     assert lista[0]["tipo"] == "pago" and lista[0]["fecha"] == date(2027, 1, 2)
     from cerebro import atajos
     r = atajos.formatear(lista, date(2026, 12, 26), "la semana que viene")
-    assert r == "En la semana que viene tienes una: sábado 2/1: Paga a SPRINGFIELD CU unos 245.10 dólares cerca del día 2 de cada mes."
+    assert r == "En la semana que viene tienes una: sábado 2/1: Paga a Springfield Cu unos 245.10 dólares cerca del día 2 de cada mes."
 
 
 def test_lo_ya_revisado_sale_al_instante(tmp_path):
@@ -163,3 +163,13 @@ def test_lo_ya_revisado_sale_al_instante(tmp_path):
     assert yr.buscar(tmp_path, "manda el correo a Ramiro") is None
     yr.olvidar(tmp_path)
     assert yr.buscar(tmp_path, "cuanto me falta del prestamo del carro") is None
+
+
+def test_nombres_del_banco_como_persona():
+    from cerebro.finanzas import nombre_humano
+    assert nombre_humano("Online Payment 3145792 To SPRINGFIELD CREDIT UNION LOAN 12/02") == \
+        "Springfield Credit Union (préstamo)"
+    t = nombre_humano("CONSUMER ONLINE INTERNATIONAL WIRE A/C: BANCO DE RAMIRO SPRINGFIELD REF:/CCT/XX TAXID123 "
+                      "TEL18095550101 TRN: 99ES 12/16")
+    assert t == "transferencia internacional a Banco de Ramiro" and "TEL" not in t
+    assert nombre_humano("CONSUMER ONLINE USD INTL WIRE FEE") == "cargo del banco por transferencia internacional"
