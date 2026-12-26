@@ -14,6 +14,8 @@ import '../servicios/halo.dart';
 import 'celular_tarjeta.dart';
 import 'entrenar_voz_pantalla.dart';
 import 'reloj_tarjeta.dart';
+import 'vincular_sesion.dart';
+import 'recursos_tarjeta.dart';
 import 'google_tarjeta.dart';
 
 class AjustesPantalla extends StatefulWidget {
@@ -34,6 +36,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     'Versión de la web': ('Se pone al día sola', 'actualizar recargar version'),
     'Versión de la app': ('Instalar la versión nueva', 'actualizar instalar version apk'),
     'Tu PC': ('Conexión con tu computadora', 'vincular conectar qr codigo web enlace servidor tailscale'),
+    'Uso de la PC': ('RAM y tarjeta de video: cuánto usa Halo y cuánto queda', 'ram memoria gpu tarjeta video vram grafica uso recursos'),
     'Lentes Halo': ('Conectar, volumen, texto y firmware', 'lentes gafas bluetooth microfono volumen firmware brilliant'),
     'Modelos': ('Qué inteligencia contesta y su uso', 'modelo ia claude openai gemini local gemma cuota limite cuenta clave api'),
     'Navegador de Halo': ('Cuándo Halo navega solo y qué acepta por ti', 'navegador web cookies avisos legales pantalla'),
@@ -50,7 +53,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     final ins = widget.s.insignias;
     final act = widget.s.actualizador;
     final hayVersion = act.mensaje != null && !act.trabajando;
-    if (!hayVersion && !act.trabajando && ins.deAjustes.isEmpty) return const SizedBox.shrink();
+    final caidas = ins.caducadas;
+    if (!hayVersion && !act.trabajando && ins.deAjustes.isEmpty && caidas.isEmpty) return const SizedBox.shrink();
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 6),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -64,6 +68,14 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
             trailing: act.disponible != null && !act.trabajando
                 ? FilledButton(onPressed: () => act.instalar(_c), child: const Text('Actualizar'))
                 : (act.trabajando ? null : IconButton(tooltip: 'Quitar', icon: const Icon(Icons.close), onPressed: act.ocultar)),
+          ),
+        // WhatsApp o Discord pidiendo el QR otra vez: Halo ya no los lee hasta volver a vincular
+        for (final k in caidas)
+          ListTile(
+            leading: const Icon(Icons.link_off, color: Colors.redAccent),
+            title: Text('${ins.nombreDe(k)}: el acceso caducó'),
+            subtitle: const Text('Halo no puede leerlo hasta que lo vuelvas a vincular'),
+            trailing: FilledButton(onPressed: () => vincularSesion(context, widget.s, k), child: const Text('Vincular')),
           ),
         for (final x in ins.deAjustes.take(4))
           ListTile(
@@ -1158,6 +1170,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       const SizedBox(height: 12),
       ]),
       if (!kIsWeb) ...[
+      if (conectado)
+        _seccion(Icons.memory, 'Uso de la PC', [RecursosTarjeta(widget.s)]),
       _seccion(Icons.visibility_outlined, 'Lentes Halo', [
       Card(
         child: Column(children: [

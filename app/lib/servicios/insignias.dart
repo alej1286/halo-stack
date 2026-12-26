@@ -16,12 +16,26 @@ class Insignias extends ChangeNotifier {
   final List<Map<String, dynamic>> deMemoria = [];
   final List<Map<String, dynamic>> deAjustes = [];
 
+  /// WhatsApp y Discord de la PC: {clave: {nombre, estado, caducado}}. Si un acceso caducó, suma en Ajustes.
+  Map<String, dynamic> sesiones = {};
+  List<String> get caducadas => [
+        for (final e in sesiones.entries)
+          if ((e.value as Map)['caducado'] == true) e.key,
+      ];
+  String nombreDe(String clave) => '${(sesiones[clave] as Map?)?['nombre'] ?? clave}';
+
+  void ponerSesiones(Map<String, dynamic> s) {
+    sesiones = s;
+    notifyListeners();
+  }
+
   /// A qué pestaña va un aviso, por su título. 0 Asistente, 1 Memoria, 2 Ajustes.
   static int pestanaDe(String titulo) {
     if (RegExp(r'memoria|recuerdo|🧩|ficha', caseSensitive: false).hasMatch(titulo)) return 1;
     if (RegExp(
             r'entrenamiento|entren[eé]|tu voz|whisper|frases que salen mal|copia de seguridad|actualizaci[oó]n|'
-            r'versi[oó]n nueva|nueva versi[oó]n|mantenimiento|modelo grande|necesito un paso tuyo|🛠️|configuraci',
+            r'versi[oó]n nueva|nueva versi[oó]n|mantenimiento|modelo grande|necesito un paso tuyo|🛠️|configuraci|'
+            r'acceso caduc',
             caseSensitive: false)
         .hasMatch(titulo)) {
       return 2;
@@ -31,7 +45,10 @@ class Insignias extends ChangeNotifier {
 
   /// Un aviso nuevo de la PC. [visible] es la pestaña que tienes abierta: si ya estás ahí, no suma.
   void aviso(Map<String, dynamic> d, int visible) {
-    final p = pestanaDe(d['titulo'] as String? ?? '');
+    final titulo = d['titulo'] as String? ?? '';
+    // "el acceso caducó" ya lo muestra el aviso de WhatsApp/Discord en Ajustes (con su boton): no se repite
+    if (RegExp(r'acceso caduc', caseSensitive: false).hasMatch(titulo)) return;
+    final p = pestanaDe(titulo);
     final item = {...d, 'llego': DateTime.now().millisecondsSinceEpoch};
     if (p == 1) {
       deMemoria.insert(0, item);

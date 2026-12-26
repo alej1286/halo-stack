@@ -322,6 +322,26 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 except Exception as e:
                     log.warning("[grafo] no pude revisar quien es quien: %s", e)
 
+            async def _vigilar_sesiones():
+                """Cada 5 min: si el acceso de WhatsApp o Discord caduco (piden QR otra vez), las apps lo sepan al
+                instante (numerito en Ajustes) y suene UNA notificacion; al volver a vincular, se quita sola."""
+                await asyncio.sleep(120)
+                antes: dict = {}
+                while True:
+                    try:
+                        ahora = await _sesiones()
+                        caidas = {k for k, v in ahora.items() if v.get("caducado")}
+                        if ahora != antes:
+                            await estado.avisar("sesiones", sesiones=ahora)
+                        for k in caidas - {k for k, v in antes.items() if v.get("caducado")}:
+                            await estado.avisar(
+                                "aviso", titulo=f"🛠️ {ahora[k]['nombre']}: el acceso caducó",
+                                texto=f"Halo ya no puede leer {ahora[k]['nombre']}. Vuelve a vincularlo en Ajustes.")
+                        antes = ahora
+                    except Exception as e:  # noqa: BLE001
+                        log.info("[sesiones] no pude revisar: %s", e)
+                    await asyncio.sleep(300)
+
             async def _revisar_cuentas():
                 await asyncio.sleep(30)  # despues del arranque, sin estorbar
                 while True:
@@ -417,6 +437,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                           lambda: _pl.LLAMADA["activa"] or _pl.todo_cargado(cfg))),
                       asyncio.create_task(local_moe.vigilar(estado.asistente)),  # modelo local grande: arranca y se cuida solo
                       asyncio.create_task(_revisar_cuentas()),
+                      asyncio.create_task(_vigilar_sesiones()),
                       asyncio.create_task(_revisar_catalogo()),  # el mejor modelo gratis de cada servicio
                       asyncio.create_task(_correcciones()),
                       asyncio.create_task(_proteger_viejos()),
@@ -1458,6 +1479,27 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         cfg.guardar()
         return {"ok": True}
 
+    async def _sesiones() -> dict:
+        """WhatsApp y Discord (los activados): caducado = piden escanear el QR otra vez (el acceso se vencio)."""
+        out = {}
+        for clave, nombre, srv in (("whatsapp", "WhatsApp", estado.whatsapp), ("discord", "Discord", estado.discord)):
+            if srv is None or not srv.conf.get("activo"):
+                continue
+            try:
+                e = await asyncio.wait_for(srv.estado(), 20)
+            except Exception as ex:  # noqa: BLE001
+                e = {"estado": "cargando", "detalle": str(ex)[:80]}
+            est = e.get("estado", "")
+            out[clave] = {"nombre": nombre, "estado": est,
+                          # apagado (su navegador se esta abriendo) o cargando no cuentan: solo cuando pide el QR
+                          "caducado": est in ("esperando_qr", "esperando_codigo")
+                          or "inicio de sesion" in str(e.get("detalle", ""))}
+        return out
+
+    @app.get("/sesiones")
+    async def sesiones():
+        return await _sesiones()
+
     @app.get("/discord/estado")
     async def discord_estado():
         return await estado.discord.estado()
@@ -1854,6 +1896,12 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
         out, _ = await asyncio.wait_for(p.communicate(), 1800)
         return {"codigo": p.returncode, "salida": out.decode(errors="replace")[-1500:]}
+
+    @app.get("/pc/recursos")
+    async def pc_recursos():
+        """RAM y memoria de la tarjeta de video: total, en uso, cuanto usa cada parte de Halo y el resto (barras)."""
+        from . import recursos
+        return await asyncio.to_thread(recursos.medir, cfg.carpeta)
 
     @app.get("/interno/pc/memoria")
     async def interno_pc_memoria(request: Request):

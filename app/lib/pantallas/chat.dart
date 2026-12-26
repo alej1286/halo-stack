@@ -14,6 +14,7 @@ import 'texto_rico.dart';
 import '../servicios/conexion.dart';
 import '../servicios/halo.dart';
 import 'llamada_pantalla.dart';
+import 'vincular_sesion.dart';
 
 class Mensaje {
   final bool usuario;
@@ -58,6 +59,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
     super.initState();
     _c.addListener(_cambio);
     widget.s.halo.addListener(_cambio);
+    widget.s.insignias.addListener(_cambio);
     _texto.addListener(_textoCambio);
     // lo que preguntes en otro dispositivo (web, telefono, lentes, llamada) aparece aqui al instante
     _sync = _c.sincronizar.where((q) => q == 'chat').listen((_) => _recargar());
@@ -82,6 +84,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
   @override
   void dispose() {
     _texto.removeListener(_textoCambio);
+    widget.s.insignias.removeListener(_cambio);
     _sync?.cancel();
     _c.removeListener(_cambio);
     widget.s.halo.removeListener(_cambio);
@@ -478,6 +481,18 @@ class _ChatPantallaState extends State<ChatPantalla> {
           child: Text(lentes == null ? txt : '$txt · $lentes',
               style: Theme.of(context).textTheme.bodySmall, overflow: TextOverflow.ellipsis),
         ),
+        // aviso chico si el acceso de WhatsApp o Discord caducó (tocarlo abre el codigo para vincular)
+        for (final k in widget.s.insignias.caducadas)
+          Padding(
+            padding: const EdgeInsets.only(left: 4),
+            child: ActionChip(
+              visualDensity: VisualDensity.compact,
+              avatar: const Icon(Icons.link_off, size: 16, color: Colors.redAccent),
+              label: Text(widget.s.insignias.nombreDe(k), style: const TextStyle(fontSize: 12)),
+              tooltip: 'El acceso caducó: toca para vincular',
+              onPressed: () => vincularSesion(context, widget.s, k),
+            ),
+          ),
         if (!kIsWeb) // la llamada usa el microfono y el auricular del telefono
           IconButton(
             tooltip: 'Llamar (conversar por voz)',

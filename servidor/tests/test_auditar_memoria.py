@@ -62,3 +62,18 @@ def test_rescatar_de_cuarentena(entorno, tmp_path):  # noqa: F811
     with mem._lock:
         f = mem.db.execute("SELECT ref, cita FROM recuerdos WHERE texto LIKE '%Juan Perez%'").fetchone()
     assert f and "carta-policia" in f["ref"] and "Police" in f["cita"]
+
+
+def test_recursos_reparte_procesos_de_halo():
+    from cerebro import recursos
+    car = "c:/users/x/documents/halostack"
+    pr = {1: recursos._que_es("python.exe", "python -m cerebro servir", car),
+          2: recursos._que_es("python.exe", "python -c spawn_main", car),
+          3: recursos._que_es("chrome.exe", f"chrome --user-data-dir={car}/navegador", car),
+          4: recursos._que_es("chrome.exe", "chrome --type=renderer", car),
+          5: recursos._que_es("chrome.exe", "chrome", car),
+          6: recursos._que_es("llama-server.exe", "", car)}
+    recursos.heredar(pr, {2: 1, 3: 1, 4: 3, 5: 99})
+    assert pr[1] == ("Cerebro de Halo", True) and pr[2] == ("Voz y otros procesos de Halo", True)
+    assert pr[4] == ("Navegador de Halo (WhatsApp, Discord)", True) and pr[5] == ("chrome", False)
+    assert pr[6][0] == "Modelo grande (Gemma)"
