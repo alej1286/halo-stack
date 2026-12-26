@@ -371,15 +371,15 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
         destinations: [
           NavigationDestination(
               icon: _conNumero(const Icon(Icons.chat_bubble_outline), ins.asistente),
-              selectedIcon: const Icon(Icons.chat_bubble),
+              selectedIcon: _conNumero(const Icon(Icons.chat_bubble), ins.asistente),
               label: 'Asistente'),
           NavigationDestination(
               icon: _conNumero(const Icon(Icons.psychology_outlined), ins.memoria),
-              selectedIcon: const Icon(Icons.psychology),
+              selectedIcon: _conNumero(const Icon(Icons.psychology), ins.memoria),
               label: 'Memoria'),
           NavigationDestination(
               icon: _conNumero(const Icon(Icons.settings_outlined), ins.ajustes + ins.caducadas.length + (hayVersion ? 1 : 0)),
-              selectedIcon: const Icon(Icons.settings),
+              selectedIcon: _conNumero(const Icon(Icons.settings), ins.ajustes + ins.caducadas.length + (hayVersion ? 1 : 0)),
               label: 'Ajustes'),
         ],
       ),

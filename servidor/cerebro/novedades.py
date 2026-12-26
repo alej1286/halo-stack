@@ -86,9 +86,12 @@ def calcular(mem, boveda, carpeta) -> dict:
                                         (ts["notas"],)).fetchone()[0]
     except Exception:  # noqa: BLE001
         m["notas"] = 0
-    st = mem.estadisticas()
-    m["contradicciones"] = int(st.get("contradicciones") or 0)
-    m["por_confirmar"] = int(st.get("por_confirmar") or 0)
+    # solo los dos conteos (estadisticas() completa mide fotos, archivo y grafo: lenta para cada aviso)
+    from . import reglas
+    with mem._lock:
+        m["por_confirmar"] = mem.db.execute("SELECT count(*) FROM recuerdos WHERE confianza=? AND revisado IS NULL",
+                                            (reglas.POR_CONFIRMAR,)).fetchone()[0]
+    m["contradicciones"] = int(mem._contradicciones_abiertas() or 0)
     try:
         from . import plazos as pl
         prox = pl.plazos(pl.leer_recuerdos(mem), dias=7)

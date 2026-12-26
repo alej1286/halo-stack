@@ -88,3 +88,41 @@ def destino(pregunta: str) -> str | None:
     # el lugar tal como lo escribiste (con mayusculas y acentos), no la version sin acentos
     i = _plano(p).find(lugar)
     return p[i:i + len(lugar)].strip() if i >= 0 and len(p) == len(_plano(p)) else lugar
+
+
+# "cuantos seguros sociales tengo guardados?", "que pasaportes tengo guardados": se cuenta en la boveda (solo titulos,
+# nunca valores) al instante. Antes iba al modelo y tardaba hasta 80 s en algo que es contar.
+_TIPOS_BOVEDA = {  # (plural, singular, femenino): (lo que pide, como se llama el titulo o None = por categoria)
+    ("números de seguro social", "número de seguro social", False):
+        (r"seguros? social(?:es)?|ssn|social security", r"seguro social|ssn|social security"),
+    ("pasaportes", "pasaporte", False): (r"pasaportes?", r"pasaporte"),
+    ("A-Numbers", "A-Number", False): (r"a-?numbers?|numeros? a|alien numbers?", r"a-?number|alien"),
+    ("licencias", "licencia", True): (r"licencias?(?: de conducir)?|driver licenses?", r"licencia|driver"),
+    ("tarjetas", "tarjeta", True): (r"tarjetas?", None),
+    ("cuentas", "cuenta", True): (r"cuentas?(?: de banco| bancarias?)?", None),
+    ("claves", "clave", True): (r"claves|contrasenas|passwords", None),
+}
+_CAT = {"tarjetas": "tarjeta", "cuentas": "cuenta", "claves": "contrasena"}
+PIDE_BOVEDA = re.compile(r"^(?:y\s+)?(cuant[oa]s|que|cuales)\s+(?:numeros? de\s+)?(.+?)\s+(?:tengo|hay|tienes)"
+                         r"(?:\s+(?:guardad[oa]s|en la boveda|protegid[oa]s))+$")
+
+
+def boveda_cuantos(pregunta: str, lista: list[dict]) -> str | None:
+    p = _plano(pregunta)
+    m = PIDE_BOVEDA.match(p)
+    if not m or len(p) > 80:
+        return None
+    que = m.group(2)
+    for (plural, singular, fem), (pide, titulo) in _TIPOS_BOVEDA.items():
+        if not re.fullmatch(rf"(?:los |las |mis )?(?:{pide})", que):
+            continue
+        hallados = [x["titulo"] for x in lista
+                    if (titulo and re.search(titulo, _plano(x.get("titulo", ""))))
+                    or (not titulo and x.get("categoria") == _CAT.get(plural))]
+        o = "a" if fem else "o"
+        if not hallados:
+            return f"No tienes {plural} guardad{o}s en la bóveda."
+        uno = len(hallados) == 1
+        return (f"Tienes {len(hallados)} {singular if uno else plural} guardad{o}{'' if uno else 's'} en la bóveda: "
+                + "; ".join(hallados[:12]) + ".")
+    return None

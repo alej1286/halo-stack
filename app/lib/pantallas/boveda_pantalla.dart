@@ -627,13 +627,30 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
                       Padding(
                         padding: const EdgeInsets.only(right: 6),
                         child: ChoiceChip(
-                          avatar: () {
-                            final n = e.key == 'todos' ? widget.s.insignias.boveda : widget.s.insignias.bovedaDe(e.key);
-                            return n > 0 ? Badge(label: Text('$n')) : null;
-                          }(),
-                          label: Text(e.key == 'todos'
-                              ? '${e.value} (${_datos.length})'
-                              : '${e.value} (${_datos.where((d) => d['categoria'] == e.key).length})'),
+                          label: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Text(e.key == 'todos'
+                                ? '${e.value} (${_datos.length})'
+                                : '${e.value} (${_datos.where((d) => d['categoria'] == e.key).length})'),
+                            // cuantos nuevos sin abrir hay en esa categoria (sub-burbuja)
+                            ...() {
+                              final n =
+                                  e.key == 'todos' ? widget.s.insignias.boveda : widget.s.insignias.bovedaDe(e.key);
+                              return n > 0
+                                  ? [
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                        decoration: BoxDecoration(
+                                            color: Theme.of(context).colorScheme.error,
+                                            borderRadius: BorderRadius.circular(10)),
+                                        child: Text(n == 1 ? '1 nuevo' : '$n nuevos',
+                                            style: TextStyle(
+                                                fontSize: 11, color: Theme.of(context).colorScheme.onError)),
+                                      ),
+                                    ]
+                                  : <Widget>[];
+                            }(),
+                          ]),
                           selected: _filtro == e.key,
                           onSelected: (_) => setState(() => _filtro = e.key),
                         ),
