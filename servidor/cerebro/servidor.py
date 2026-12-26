@@ -1425,8 +1425,9 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     @app.get("/modelos/salud")
     async def modelos_salud():
         """La ultima revision: que modelos de la nube funcionan y cuales estan en pausa (y por que)."""
-        from . import salud_modelos
-        return salud_modelos.leer(cfg.carpeta)
+        from . import salud_modelos, tope_fondo
+        return {**salud_modelos.leer(cfg.carpeta), "tope_fondo": {
+            **tope_fondo.estado(cfg.carpeta), "tope": int(cfg["modelo"].get("tope_fondo_dia", tope_fondo.TOPE))}}
 
     @app.post("/modelos/salud/revisar")
     async def modelos_salud_revisar():
@@ -2203,7 +2204,7 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
 
     @app.post("/examen/busqueda/tomar")
     async def tomar_examen_busqueda():
-        """Arma las preguntas que falten y hace el examen del buscador ahora (de fondo, unos minutos la primera vez)."""
+        """Hace el examen del buscador ahora con las preguntas que ya hay (las nuevas se arman de madrugada)."""
         from . import examen_busqueda as eb
         if _EXAMEN.get("busqueda"):
             return {"ok": True, "ya_corria": True}
@@ -2211,8 +2212,9 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
 
         async def correr():
             try:
-                await eb.generar(estado.mem, lambda p: estado.asistente._completar_nube(p, max_tokens=200,
-                                                                                         espera=60), cfg.carpeta)
+                # a mano solo limpia las preguntas de datos borrados: las nuevas se arman de madrugada (sin
+                # gastar de dia el cupo gratis que necesitas para tus preguntas)
+                await eb.generar(estado.mem, None, cfg.carpeta, cuantas=0)
                 await eb.tomar(estado.mem, cfg.carpeta)
             finally:
                 _EXAMEN["busqueda"] = False
@@ -2221,7 +2223,7 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
 
     @app.post("/examen/tomar")
     async def tomar_examen():
-        """Hace el examen ahora (de fondo: tarda unos minutos). Si faltan preguntas, primero las arma."""
+        """Hace el examen ahora (de fondo: tarda unos minutos) con las preguntas que hay; las nuevas, de madrugada."""
         from . import examen
         if _EXAMEN["corriendo"]:
             return {"ok": True, "ya_corria": True}
@@ -2229,9 +2231,8 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         async def correr():
             _EXAMEN.update(corriendo=True, error="")
             try:
-                # siempre: quita las preguntas mal hechas o de datos borrados y completa las que falten
-                await examen.generar(estado.mem, lambda p: estado.asistente._completar_nube(
-                    p, max_tokens=300, espera=60), cfg.carpeta)
+                # quita las preguntas mal hechas o de datos borrados; las que falten se arman de madrugada
+                await examen.generar(estado.mem, None, cfg.carpeta, cuantas=0)
                 r = await examen.tomar(estado.asistente, cfg.carpeta)
                 if examen.empeoro(examen.historial(cfg.carpeta)):
                     titulo, texto = examen.aviso(r)
