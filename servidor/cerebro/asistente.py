@@ -2826,17 +2826,22 @@ class Asistente:
                                                            max_tokens, 0.1)]
         return "".join(partes)
 
-    async def completar_rapido(self, prompt: str, max_tokens: int = 900, espera: float = 12) -> str:
-        """Una respuesta corta del modelo de la nube que de verdad contesta mas rapido (medido), entre los que NO
-        entrenan con lo que reciben. Para planear la primera ronda del agente: lleva solo la pregunta y lo que ya
-        sabe la memoria (lo mismo que recibe el modelo que contesta), nunca lo leido de sus correos o chats.
-        Devuelve "" si ninguno contesto a tiempo (entonces planea el local)."""
+    async def completar_rapido(self, prompt: str, max_tokens: int = 900, espera: float = 10) -> str:
+        """Una respuesta corta del modelo que de verdad contesta mas rapido EN TU PC (medido: rapidez.json, al menos 3
+        respuestas buenas), entre los que NO entrenan con lo que reciben (tu Claude incluido). Para planear la primera
+        ronda del agente: lleva solo la pregunta y lo que ya sabe la memoria, nunca lo leido de sus correos o chats.
+        Tope total `espera` s; si nadie contesto, "" (planea el local). Antes probaba modelos gratis que nunca habian
+        contestado (sin cupo, sin respuesta) y perdia 30 s."""
         activos = self.cfg.proveedores_activos()
         d = self._rapidez()
-        candidatos = [n for n, p in activos.items() if n not in ENTRENAN_CON_DATOS
-                      and p.get("tipo") not in ("ollama", "claude_code") and not proveedores.en_pausa(n)]
-        candidatos.sort(key=lambda n: (d.get(n) or [1e9])[0])
-        for nombre in candidatos[:3]:
+        candidatos = [n for n, p in activos.items() if n not in ENTRENAN_CON_DATOS and p.get("tipo") != "ollama"
+                      and (d.get(n) or [0, 0])[1] >= 3 and not proveedores.en_pausa(n)]
+        candidatos.sort(key=lambda n: d[n][0])
+        hasta = time.monotonic() + espera
+        for nombre in candidatos[:2]:
+            falta = hasta - time.monotonic()
+            if falta < 3:
+                break
             _, p = self.proveedor(nombre)
             partes: list[str] = []
             try:
@@ -2845,10 +2850,10 @@ class Asistente:
                                                          max_tokens, 0.1):
                         if isinstance(t, str):
                             partes.append(t)
-                await asyncio.wait_for(leer(), espera)
+                await asyncio.wait_for(leer(), falta)
             except Exception as e:  # noqa: BLE001
                 proveedores.pausar_si_toca(nombre, e)
-                log.info("[agente] plan rapido con %s no pudo: %s", nombre, str(e)[:100])
+                log.info("[agente] plan rapido con %s no pudo: %s", nombre, str(e)[:100] or e.__class__.__name__)
                 continue
             texto = re.sub(r"<think>.*?</think>", "", "".join(partes), flags=re.S).strip()
             if texto:

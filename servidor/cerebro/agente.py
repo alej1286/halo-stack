@@ -218,7 +218,7 @@ class Agente:
                 if ronda == 0 and not hallazgos and not hechos and hasattr(self.a, "completar_rapido"):
                     # la primera ronda solo lleva la pregunta y la memoria: la planea un modelo rapido de la nube
                     # (que no entrena con lo que recibe); el local tardaba de 8 a 25 s por ronda
-                    crudo = await self.a.completar_rapido(prompt, 900, min(12.0, max(5.0, limite - time.monotonic())))
+                    crudo = await self.a.completar_rapido(prompt, 900, min(10.0, max(5.0, limite - time.monotonic())))
                 if not _json(crudo or ""):
                     # desde la segunda ronda el plan lleva lo encontrado en sus correos y chats: solo el modelo local
                     crudo = await asyncio.wait_for(self.a.completar(prompt, max_tokens=900, formato="json",
