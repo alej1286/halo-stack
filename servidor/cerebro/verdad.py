@@ -170,6 +170,19 @@ def numeros_sin_respaldo(texto: str, contexto: str) -> list[str]:
     crudos = re.findall(r"\d[\d,.]*\d|\d", contexto or "")
     ctx_digitos = {_digitos(x) for x in crudos} | set(re.findall(r"\d+", contexto or ""))
     ctx_valores = {v for v in (_valor(x) for x in crudos) if v is not None}
+    # una cuenta hecha a la vista ("1,450 al mes por 12 meses: 17,400") tiene respaldo: sale de numeros que si
+    # estan (o son chicos, como 12 meses) y la respuesta muestra con cuales se hizo
+    operandos = [v for v in (_valor(x.group(0).rstrip(".,")) for x in _NUMERO.finditer(t)) if v is not None]
+    operandos = [v for v in operandos if v in ctx_valores or abs(v) <= 100]
+
+    def es_cuenta(v: float) -> bool:
+        for i, a in enumerate(operandos):
+            for b in operandos[i + 1:]:
+                for r in (a * b, a + b, abs(a - b), a / b if b else None, b / a if a else None):
+                    if r is not None and abs(r - v) <= max(0.011, abs(v) * 1e-6):
+                        return True
+        return False
+
     raros = []
     for m in _NUMERO.finditer(t):
         crudo = m.group(0).rstrip(".,")
@@ -177,6 +190,8 @@ def numeros_sin_respaldo(texto: str, contexto: str) -> list[str]:
         if len(d) < 3:
             continue
         if d in ctx_digitos or _valor(crudo) in ctx_valores:
+            continue
+        if (v := _valor(crudo)) is not None and es_cuenta(v):
             continue
         raros.append(crudo)
     return raros
