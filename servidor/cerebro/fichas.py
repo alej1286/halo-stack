@@ -244,16 +244,20 @@ class Fichas:
     async def _sabido(self, nombre: str) -> tuple[str, set[str], set[str], str]:
         """Lo que se sabe de la persona: recuerdos que la nombran y su contacto (telefonos, correos, nombre)."""
         primero = nombre.split()[0]
+        # el nombre como palabra entera, y si tiene apellido, con el apellido: "Ana" estaba dentro de "semana" y
+        # "mañana", y se colaban telefonos de otros recuerdos (de otra persona) como si fueran suyos
+        partes = [re.sub(r"\s*\(.*?\)", "", nombre).split()[i] for i in (0, -1)] if len(nombre.split()) > 1 else [primero]
+        rx = re.compile(r"(?i)\b" + r"\b.{0,40}\b".join(re.escape(x) for x in dict.fromkeys(partes)) + r"\b")
         with self.mem._lock:
             textos = [f[0] for f in self.mem.db.execute(
-                "SELECT texto FROM recuerdos WHERE texto LIKE ? ORDER BY usado DESC LIMIT 8", (f"%{primero}%",))]
-        textos = [t for t in textos if primero.lower() in t.lower()]
+                "SELECT texto FROM recuerdos WHERE texto LIKE ? ORDER BY usado DESC LIMIT 40", (f"%{primero}%",))]
+        textos = [t for t in textos if rx.search(t)][:8]
         contacto = ""
         with contextlib.suppress(Exception):
             contacto = await self.h.ejecutar("contactos_buscar", {"nombre": nombre})
         if "No encontre" in contacto:
             contacto = ""
-        lineas = [ln for ln in contacto.splitlines() if ln.startswith("- ") and primero.lower() in ln.lower()]
+        lineas = [ln for ln in contacto.splitlines() if ln.startswith("- ") and rx.search(ln)]
         telefonos, correos = set(), set()
         for t in lineas + [t for t in textos if len(telefonos_en(t)) <= 1]:
             telefonos |= telefonos_en(t)
@@ -283,11 +287,17 @@ class Fichas:
                 if "No hay correos" not in r:
                     fuentes.append(("tus correos (" + q.strip('"') + ")", r))
         urls = []
+        respondio = bool(fuentes)  # algun correo o algun buscador contesto algo
         for q in consultas[:3]:  # internet
             with contextlib.suppress(Exception):
                 r = await self.h.ejecutar("buscar_web", {"consulta": q, "fondo": True})
                 fuentes.append((f"búsqueda: {q}", r))
                 urls += [u for u in re.findall(r"https?://\S+", r) if u not in urls]
+                respondio = respondio or "No encontre resultados" not in r
+        if not respondio:
+            # los buscadores no contestaron (bloquean por rato): no cuenta como revisado, se intenta la proxima vuelta
+            rep["motivo"] = "los buscadores no respondieron; lo intento en la próxima vuelta"
+            return rep
         for u in urls[:4]:
             with contextlib.suppress(Exception):
                 t = await self.h.ejecutar("leer_pagina", {"url": u})

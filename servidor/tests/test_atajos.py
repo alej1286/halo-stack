@@ -388,3 +388,44 @@ def test_resumen_semana_con_costo(tmp_path):
     um._datos["historial"] = {f"2030-01-0{i}": {"entrada": 1_000_000, "salida": 100_000} for i in range(1, 8)}
     linea = p._linea_costo()
     assert "Modelo X" in linea and "~$45.0/mes" in linea and "7 días" in linea and "$20/mes" in linea
+
+
+def test_ficha_no_toma_telefonos_de_otros_recuerdos():
+    import asyncio, sqlite3, threading
+    from cerebro.fichas import Fichas
+
+    class Mem:
+        db = sqlite3.connect(":memory:", check_same_thread=False)
+        _lock = threading.RLock()
+    Mem.db.execute("CREATE TABLE recuerdos (id INTEGER PRIMARY KEY, texto TEXT, usado REAL DEFAULT 0)")
+    Mem.db.executemany("INSERT INTO recuerdos (texto) VALUES (?)", [
+        ("La pediatra de Ramiro es la doctora Ana Ruiz Pino.",),
+        ("El plomero viene la semana que viene, su telefono es 305-555-0142.",),   # "semana" contiene "ana"
+        ("Mariana Lopez, telefono 305-555-0199.",)])                              # otra persona
+
+    class H:
+        async def ejecutar(self, nombre, args):
+            return "No encontre contactos"
+    f = Fichas.__new__(Fichas)
+    f.mem, f.h = Mem(), H()
+    sabido, tels, correos, completo = asyncio.run(f._sabido("Ana Ruiz Pino"))
+    assert tels == set() and completo == "Ana Ruiz Pino" and "plomero" not in sabido
+
+
+def test_ficha_sin_buscadores_no_cuenta_como_revisada():
+    import asyncio
+    from cerebro.fichas import Fichas
+    f = Fichas.__new__(Fichas)
+    marcados = []
+    f._revisado = marcados.append
+
+    async def sabido(nombre):
+        return "Memoria:\n- La doctora Ana Ruiz Pino", set(), set(), "Ana Ruiz Pino"
+    f._sabido = sabido
+
+    class H:
+        async def ejecutar(self, nombre, args):
+            return "No hay correos" if nombre == "gmail_buscar" else "No encontre resultados."
+    f.h = H()
+    rep = asyncio.run(f.completar_uno("Ana Ruiz Pino"))
+    assert "no respondieron" in rep["motivo"] and marcados == []
