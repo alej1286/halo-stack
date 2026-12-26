@@ -38,6 +38,7 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
   void initState() {
     super.initState();
     _c.addListener(_conexionCambio);
+    widget.s.insignias.addListener(_refrescar);
     // si guardas o borras una memoria en otro dispositivo, aqui se ve al instante
     _sync = _c.sincronizar.where((q) => q == 'memoria' || q == 'chat').listen((_) {
       if (mounted && !_cargando) _cargar();
@@ -49,8 +50,81 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
   void dispose() {
     _sync?.cancel();
     _c.removeListener(_conexionCambio);
+    widget.s.insignias.removeListener(_refrescar);
     _espera?.cancel();
     super.dispose();
+  }
+
+  void _refrescar() {
+    if (mounted) setState(() {});
+  }
+
+  /// Lo nuevo de tu memoria (antes salia abajo tapando la pantalla): arriba, chico, hasta que lo quites.
+  Widget _novedades() {
+    final ins = widget.s.insignias;
+    if (ins.memCambios == 0 && ins.deMemoria.isEmpty) return const SizedBox.shrink();
+    final partes = [
+      if (ins.memNuevos > 0) '${ins.memNuevos} nuevos',
+      if (ins.memActualizados > 0) '${ins.memActualizados} actualizados',
+      if (ins.memBorrados > 0) '${ins.memBorrados} borrados',
+    ];
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (ins.memCambios > 0)
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.history),
+            title: const Text('Desde la última vez'),
+            subtitle: Text(partes.join(' · ')),
+            onTap: () => _abrir(BitacoraPantalla(widget.s, desde: ins.memDesde)),
+            trailing: IconButton(
+                tooltip: 'Quitar', icon: const Icon(Icons.close), onPressed: ins.quitarCambiosDeMemoria),
+          ),
+        for (final a in ins.deMemoria.take(3))
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.notifications_none),
+            title: Text('${a['titulo'] ?? 'Aviso'}', maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text('${a['texto'] ?? ''}'.split('\n').first, maxLines: 2, overflow: TextOverflow.ellipsis),
+            trailing: IconButton(
+                tooltip: 'Quitar', icon: const Icon(Icons.close), onPressed: () => ins.quitar(ins.deMemoria, a)),
+          ),
+        if (ins.deMemoria.length > 3)
+          TextButton(onPressed: () => ins.quitar(ins.deMemoria), child: Text('Quitar los ${ins.deMemoria.length} avisos')),
+      ]),
+    );
+  }
+
+  /// Todas las herramientas de la memoria, con lo que hace cada una (las menos usadas viven aqui).
+  void _mas() {
+    final herramientas = <(IconData, String, String, Widget Function())>[
+      (Icons.contact_page_outlined, 'Fichas', 'Lo que Halo sabe de cada persona y lugar', () => FichasPantalla(widget.s)),
+      (Icons.school_outlined, 'Lecciones', 'Reglas que Halo aprendió de sus errores', () => LeccionesPantalla(widget.s)),
+      (Icons.hub_outlined, 'Grafo', 'Cómo se conectan personas, lugares y cosas', () => GrafoPantalla(widget.s)),
+      (Icons.verified_outlined, 'Fiabilidad', 'Qué tan seguido Halo acierta y de dónde saca los datos',
+          () => SaludPantalla(widget.s)),
+      (Icons.scatter_plot_outlined, 'Vectores', 'El mapa de tus recuerdos por tema', () => VectoresPantalla(widget.s)),
+      (Icons.storage_outlined, 'Espacio', 'Cuánto ocupa tu memoria y sus copias', () => EspacioPantalla(widget.s)),
+    ];
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(shrinkWrap: true, children: [
+          for (final (icono, nombre, que, abrir) in herramientas)
+            ListTile(
+              leading: Icon(icono),
+              title: Text(nombre),
+              subtitle: Text(que),
+              onTap: () {
+                Navigator.pop(ctx);
+                _abrir(abrir());
+              },
+            ),
+        ]),
+      ),
+    );
   }
 
   void _conexionCambio() {
@@ -218,6 +292,7 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
             ),
           ),
         ),
+        if (_buscar.text.isEmpty) _novedades(),
         if (st != null && _buscar.text.isEmpty) ...[
           // cuanto hay: una linea limpia arriba
           Padding(
@@ -231,33 +306,29 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
               ),
             ),
           ),
-          // herramientas con nombre (antes eran iconos sueltos y apretados)
+          // las 4 que mas se usan a la vista; el resto en "Más" con lo que hace cada una
           SizedBox(
             height: 48,
             child: ListView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               children: [
-                for (final (icono, nombre, abrir) in <(IconData, String, Widget Function())>[
-                  (Icons.fact_check_outlined, 'Por confirmar', () => PorConfirmarPantalla(widget.s)),
-                  (Icons.lock_outline, 'Bóveda', () => BovedaPantalla(widget.s)),
-                  (Icons.contact_page_outlined, 'Fichas', () => FichasPantalla(widget.s)),
-                  (Icons.sticky_note_2_outlined, 'Notas', () => NotasKeepPantalla(widget.s)),
-                  (Icons.school_outlined, 'Lecciones', () => LeccionesPantalla(widget.s)),
-                  (Icons.hub_outlined, 'Grafo', () => GrafoPantalla(widget.s)),
-                  (Icons.verified_outlined, 'Fiabilidad', () => SaludPantalla(widget.s)),
-                  (Icons.history, 'Registro', () => BitacoraPantalla(widget.s)),
-                  (Icons.scatter_plot_outlined, 'Vectores', () => VectoresPantalla(widget.s)),
-                  (Icons.storage_outlined, 'Espacio', () => EspacioPantalla(widget.s)),
+                for (final (icono, nombre, n, abrir) in <(IconData, String, int, Widget Function())>[
+                  (Icons.fact_check_outlined, 'Por confirmar', (st['por_confirmar'] as num?)?.toInt() ?? 0,
+                      () => PorConfirmarPantalla(widget.s)),
+                  (Icons.lock_outline, 'Bóveda', 0, () => BovedaPantalla(widget.s)),
+                  (Icons.sticky_note_2_outlined, 'Notas', 0, () => NotasKeepPantalla(widget.s)),
+                  (Icons.history, 'Cambios', 0, () => BitacoraPantalla(widget.s)),
                 ])
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: ActionChip(
-                      avatar: Icon(icono, size: 18),
+                      avatar: Badge(isLabelVisible: n > 0, label: Text('$n'), child: Icon(icono, size: 18)),
                       label: Text(nombre),
                       onPressed: () => _abrir(abrir()),
                     ),
                   ),
+                ActionChip(avatar: const Icon(Icons.more_horiz, size: 18), label: const Text('Más'), onPressed: _mas),
               ],
             ),
           ),

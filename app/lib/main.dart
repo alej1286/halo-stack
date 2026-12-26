@@ -8,7 +8,6 @@ import 'package:http/http.dart' as http;
 
 import 'pantallas/barra_lectura.dart';
 import 'pantallas/ajustes_pantalla.dart';
-import 'pantallas/bitacora_pantalla.dart';
 import 'pantallas/boveda_pantalla.dart';
 import 'pantallas/consulta_asistida.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -21,6 +20,7 @@ import 'servicios/conexion.dart';
 import 'servicios/lector.dart';
 import 'servicios/recargar_web.dart';
 import 'servicios/halo.dart';
+import 'servicios/insignias.dart';
 import 'servicios/segundo_plano.dart';
 import 'servicios/telefono.dart';
 import 'servicios/voz.dart';
@@ -32,6 +32,8 @@ class Servicios {
   final Voz voz;
   final Halo halo;
   final actualizador = Actualizador();
+  // los numeritos de las pestañas (los avisos ya no tapan la parte de abajo)
+  final insignias = Insignias();
   final TelefonoNativo telefono;
   // te lee avisos y mensajes en voz alta si lo activaste (aunque el telefono este bloqueado)
   late final Lector lector;
@@ -154,6 +156,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
     widget.s.conexion.addListener(_revisarVersion);
     _avisos = widget.s.conexion.avisos.listen(_aviso);
     widget.s.actualizador.addListener(_refrescar);
+    widget.s.insignias.addListener(_refrescar);
     // el celular hace lo que pide la PC (con tu "si" ya confirmado alla) y le cuenta lo que llega
     _acciones = widget.s.conexion.acciones.listen(_accion);
     _notificaciones = widget.s.telefono.notificaciones
@@ -188,47 +191,30 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
         content: Text(ok ? 'Vinculado con tu PC. Conectando...' : 'Ese enlace no es de Halo Stack')));
   }
 
-  /// La PC avisa sola (correo importante, buenos dias): notificacion + mensaje en pantalla.
-  // avisos que llegan casi juntos se muestran en UN solo mensaje (con "Ignorar todo"), nunca en cola
-  final List<Map<String, dynamic>> _pendientesAviso = [];
-  Timer? _juntarAvisos;
+  /// La PC avisa sola (correo importante, buenos dias): notificacion del telefono + un numerito en la pestaña que
+  /// le toca (Asistente, Memoria o Ajustes). Ya no sale un mensaje abajo tapando la pantalla.
   DateTime _ultimaRevision = DateTime.now();
-
-  static bool _deMemoria(String titulo) =>
-      RegExp(r'memoria|recuerdo|🧩', caseSensitive: false).hasMatch(titulo);
 
   void _aviso(Map<String, dynamic> d) {
     final titulo = d['titulo'] as String? ?? 'Aviso';
     final texto = d['texto'] as String? ?? '';
-    // lo de tu memoria (se ordeno, se completo) no suena en el telefono: queda en su bitacora
-    if (!_deMemoria(titulo)) {
+    final pestana = Insignias.pestanaDe(titulo);
+    // lo de tu memoria (se ordeno, se completo) no suena en el telefono: queda en su pestaña
+    if (pestana != 1) {
       // notificacion propia con sonido; si la app es vieja o no hay permiso, la notificacion fija de Halo
       unawaited(widget.s.telefono.notificar(titulo, texto, audio: d['audio'] as String?,
           reemplaza: d['reemplaza'] as String?, silencioso: d['silencioso'] == true).then((ok) {
         if (!ok) SegundoPlano.avisar(titulo, texto.split('\n').first);
       }));
     }
-    _pendientesAviso.add(d);
-    _juntarAvisos?.cancel();
-    _juntarAvisos = Timer(const Duration(milliseconds: 1500), _mostrarAvisos);
+    widget.s.insignias.aviso(d, _pestana);
+    if (pestana == 1) unawaited(_cambiosDeMemoria());
   }
 
-  void _mostrarAvisos() {
-    if (!mounted || _pendientesAviso.isEmpty) return;
-    final lista = List<Map<String, dynamic>>.from(_pendientesAviso);
-    _pendientesAviso.clear();
-    final m = ScaffoldMessenger.of(context);
-    m.clearSnackBars(); // nada en cola: el mensaje nuevo reemplaza al anterior
-    final uno = lista.length == 1;
-    final texto = uno
-        ? '${lista.first['titulo'] ?? 'Aviso'}\n${(lista.first['texto'] as String? ?? '').split('\n').first}'
-        : '${lista.length} avisos: ${lista.map((x) => x['titulo'] ?? 'Aviso').take(3).join(' · ')}';
-    m.showSnackBar(SnackBar(
-      content: Text(texto, maxLines: 3, overflow: TextOverflow.ellipsis),
-      duration: const Duration(seconds: 5),
-      showCloseIcon: true, // la X: ignorar todo
-      action: SnackBarAction(label: 'Ver', onPressed: () => setState(() => _pestana = 0)),
-    ));
+  void _irA(int i) {
+    setState(() => _pestana = i);
+    widget.s.insignias.visto(i);
+    if (i == 1) unawaited(_memoriaVista());
   }
 
   /// Al volver a la app (o despertar el celular) se comprueba al instante que la PC sigue al otro lado.
@@ -257,43 +243,43 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _relojWeb?.cancel();
     _avisos?.cancel();
-    _juntarAvisos?.cancel();
     _sync?.cancel();
     _acciones?.cancel();
     _notificaciones?.cancel();
     _enlaces?.cancel();
     widget.s.ajustes.removeListener(_haloCambio);
     widget.s.actualizador.removeListener(_refrescar);
+    widget.s.insignias.removeListener(_refrescar);
     widget.s.halo.removeListener(_haloCambio);
     widget.s.conexion.removeListener(_revisarVersion);
     super.dispose();
   }
 
-  /// Las actualizaciones de la app se descargan de tu propia PC (por Tailscale).
-  /// Al abrir la app (o reconectar): cuantos recuerdos se crearon, actualizaron y borraron desde la ultima vez.
+  /// Al abrir la app (o reconectar): cuantos recuerdos se crearon, actualizaron y borraron desde la ultima vez que
+  /// entraste a Memoria. Sale como numerito en la pestaña Memoria y arriba de esa pantalla.
+  double _memHasta = 0;
+
   Future<void> _cambiosDeMemoria() async {
     try {
       final desde = widget.s.ajustes.bitacoraVista;
       final r = Map<String, dynamic>.from(
           await widget.s.conexion.get('/memoria/bitacora', {'desde': '$desde', 'limite': '1'}) as Map);
-      final hasta = (r['hasta'] as num).toDouble();
+      _memHasta = (r['hasta'] as num).toDouble();
       final c = r['creados'] as int? ?? 0, a = r['actualizados'] as int? ?? 0, b = r['borrados'] as int? ?? 0;
-      await widget.s.ajustes.setBitacoraVista(hasta);
-      if (desde == 0 || c + a + b == 0 || !mounted) return; // la primera vez solo marca desde cuando
-      ScaffoldMessenger.of(context).clearSnackBars();
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        duration: const Duration(seconds: 5),
-        showCloseIcon: true,
-        content: Text('Tu memoria desde la ultima vez: $c nuevos, $a actualizados, $b borrados'),
-        action: SnackBarAction(
-          label: 'Ver',
-          onPressed: () => Navigator.push(context,
-              MaterialPageRoute(builder: (_) => BitacoraPantalla(widget.s, desde: desde))),
-        ),
-      ));
+      if (desde == 0) {
+        await widget.s.ajustes.setBitacoraVista(_memHasta); // la primera vez solo marca desde cuando
+        return;
+      }
+      widget.s.insignias.cambiosDeMemoria(desde, c, a, b, _pestana);
+      if (_pestana == 1) await _memoriaVista();
     } catch (_) {
       // PC vieja sin bitacora: nada que mostrar
     }
+  }
+
+  /// Entraste a Memoria: lo de hasta ahora ya lo viste (el resumen sigue arriba hasta que lo quites).
+  Future<void> _memoriaVista() async {
+    if (_memHasta > widget.s.ajustes.bitacoraVista) await widget.s.ajustes.setBitacoraVista(_memHasta);
   }
 
   Future<void> _revisarVersion() async {
@@ -367,6 +353,9 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final ins = widget.s.insignias;
+    final act = widget.s.actualizador;
+    final hayVersion = _pestana != 2 && act.disponible != null && !act.trabajando && act.mensaje != null;
     final paginas = [
       ChatPantalla(widget.s),
       MemoriaPantalla(widget.s),
@@ -375,37 +364,37 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
     return Scaffold(
       body: SafeArea(
         child: Column(children: [
-          if (widget.s.actualizador.mensaje != null)
-            MaterialBanner(
-              content: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                Text(widget.s.actualizador.mensaje!),
-                if (widget.s.actualizador.trabajando && widget.s.actualizador.progreso >= 0)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: LinearProgressIndicator(value: widget.s.actualizador.progreso / 100),
-                  ),
-              ]),
-              actions: [
-                TextButton(onPressed: widget.s.actualizador.ocultar, child: const Text('Ocultar')),
-                if (widget.s.actualizador.disponible != null && !widget.s.actualizador.trabajando)
-                  FilledButton(
-                      onPressed: () => widget.s.actualizador.instalar(widget.s.conexion),
-                      child: const Text('Actualizar')),
-              ],
-            ),
+          // instalando una version: solo una barra fina arriba (el aviso con su boton esta en Ajustes)
+          if (widget.s.actualizador.trabajando)
+            LinearProgressIndicator(
+                minHeight: 3,
+                value: widget.s.actualizador.progreso >= 0 ? widget.s.actualizador.progreso / 100 : null),
           BarraLectura(widget.s.voz), // pausar o parar lo que te esta leyendo, en cualquier pantalla
           Expanded(child: IndexedStack(index: _pestana, children: paginas)),
         ]),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _pestana,
-        onDestinationSelected: (i) => setState(() => _pestana = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.chat_bubble_outline), selectedIcon: Icon(Icons.chat_bubble), label: 'Asistente'),
-          NavigationDestination(icon: Icon(Icons.psychology_outlined), selectedIcon: Icon(Icons.psychology), label: 'Memoria'),
-          NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Ajustes'),
+        onDestinationSelected: _irA,
+        destinations: [
+          NavigationDestination(
+              icon: _conNumero(const Icon(Icons.chat_bubble_outline), ins.asistente),
+              selectedIcon: const Icon(Icons.chat_bubble),
+              label: 'Asistente'),
+          NavigationDestination(
+              icon: _conNumero(const Icon(Icons.psychology_outlined), ins.memoria),
+              selectedIcon: const Icon(Icons.psychology),
+              label: 'Memoria'),
+          NavigationDestination(
+              icon: _conNumero(const Icon(Icons.settings_outlined), ins.ajustes + (hayVersion ? 1 : 0)),
+              selectedIcon: const Icon(Icons.settings),
+              label: 'Ajustes'),
         ],
       ),
     );
   }
+
+  /// Un numerito chico sobre el icono de la pestaña (99+ si son muchos).
+  static Widget _conNumero(Widget icono, int n) =>
+      Badge(isLabelVisible: n > 0, label: Text(n > 99 ? '99+' : '$n'), child: icono);
 }

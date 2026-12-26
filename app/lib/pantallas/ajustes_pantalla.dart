@@ -26,6 +26,59 @@ class AjustesPantalla extends StatefulWidget {
 
 class _AjustesPantallaState extends State<AjustesPantalla> {
   Conexion get _c => widget.s.conexion;
+  final _buscar = TextEditingController();
+  String _filtro = '';
+
+  /// De que trata cada seccion (se ve debajo del titulo) y palabras con que encontrarla en el buscador.
+  static const _guia = <String, (String, String)>{
+    'Versión de la web': ('Se pone al día sola', 'actualizar recargar version'),
+    'Versión de la app': ('Instalar la versión nueva', 'actualizar instalar version apk'),
+    'Tu PC': ('Conexión con tu computadora', 'vincular conectar qr codigo web enlace servidor tailscale'),
+    'Lentes Halo': ('Conectar, volumen, texto y firmware', 'lentes gafas bluetooth microfono volumen firmware brilliant'),
+    'Modelos': ('Qué inteligencia contesta y su uso', 'modelo ia claude openai gemini local gemma cuota limite cuenta clave api'),
+    'Navegador de Halo': ('Cuándo Halo navega solo y qué acepta por ti', 'navegador web cookies avisos legales pantalla'),
+    'Cuentas de Google': ('Correo, calendario, Drive y Keep', 'google gmail correo calendario drive keep contactos'),
+    'Celular (mensajes, llamadas, Waze)': ('Qué puede hacer Halo en tu teléfono', 'celular telefono mensajes sms llamadas waze contactos notificaciones permisos'),
+    'Reloj (Galaxy Watch)': ('Halo en tu reloj', 'reloj watch galaxy'),
+    'Voz': ('Lectura en voz alta, velocidad, entrenar tu voz y llamadas', 'voz leer hablar velocidad audifonos entrenar whisper llamada interrumpir tarjeta grafica'),
+    'Mantenimiento': ('Optimizar la memoria y copias', 'mantenimiento optimizar memoria copia respaldo'),
+  };
+
+  /// Avisos de Halo mismo (version nueva, entrenamiento de tu voz, mantenimiento): arriba, chicos, hasta que los
+  /// quites. Antes salian abajo tapando la pantalla.
+  Widget _novedades() {
+    final ins = widget.s.insignias;
+    final act = widget.s.actualizador;
+    final hayVersion = act.mensaje != null && !act.trabajando;
+    if (!hayVersion && !act.trabajando && ins.deAjustes.isEmpty) return const SizedBox.shrink();
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (act.mensaje != null)
+          ListTile(
+            leading: const Icon(Icons.system_update_outlined, color: Colors.amber),
+            title: Text(act.mensaje!, maxLines: 2, overflow: TextOverflow.ellipsis),
+            subtitle: act.trabajando && act.progreso >= 0
+                ? Padding(padding: const EdgeInsets.only(top: 6), child: LinearProgressIndicator(value: act.progreso / 100))
+                : null,
+            trailing: act.disponible != null && !act.trabajando
+                ? FilledButton(onPressed: () => act.instalar(_c), child: const Text('Actualizar'))
+                : (act.trabajando ? null : IconButton(tooltip: 'Quitar', icon: const Icon(Icons.close), onPressed: act.ocultar)),
+          ),
+        for (final x in ins.deAjustes.take(4))
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.notifications_none),
+            title: Text('${x['titulo'] ?? 'Aviso'}', maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text('${x['texto'] ?? ''}'.split('\n').first, maxLines: 2, overflow: TextOverflow.ellipsis),
+            trailing: IconButton(
+                tooltip: 'Quitar', icon: const Icon(Icons.close), onPressed: () => ins.quitar(ins.deAjustes, x)),
+          ),
+        if (ins.deAjustes.length > 4)
+          TextButton(onPressed: () => ins.quitar(ins.deAjustes), child: Text('Quitar los ${ins.deAjustes.length} avisos')),
+      ]),
+    );
+  }
 
   @override
   void initState() {
@@ -33,6 +86,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     _c.addListener(_cambio);
     widget.s.halo.addListener(_cambio);
     widget.s.ajustes.addListener(_cambio);
+    widget.s.insignias.addListener(_cambio);
+    widget.s.actualizador.addListener(_cambio);
     if (_c.estado == EstadoConexion.conectado) unawaited(_leerCuota());
     unawaited(_leerUso());
     _relojUso = Timer.periodic(const Duration(seconds: 20), (_) => _leerUso());
@@ -44,6 +99,9 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     _c.removeListener(_cambio);
     widget.s.halo.removeListener(_cambio);
     widget.s.ajustes.removeListener(_cambio);
+    widget.s.insignias.removeListener(_cambio);
+    widget.s.actualizador.removeListener(_cambio);
+    _buscar.dispose();
     super.dispose();
   }
 
@@ -1000,6 +1058,27 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     final conectado = _c.estado == EstadoConexion.conectado;
     final titulo = Theme.of(context).textTheme.titleMedium;
     return ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 24), children: [
+      // buscar un ajuste por lo que hace ("volumen", "cuota", "whisper"...) en vez de abrir seccion por seccion
+      TextField(
+        controller: _buscar,
+        onChanged: (v) => setState(() => _filtro = v.trim().toLowerCase()),
+        decoration: InputDecoration(
+          prefixIcon: const Icon(Icons.search),
+          hintText: 'Buscar un ajuste',
+          suffixIcon: _filtro.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'Borrar',
+                  icon: const Icon(Icons.close),
+                  onPressed: () => setState(() {
+                        _buscar.clear();
+                        _filtro = '';
+                      })),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
+        ),
+      ),
+      const SizedBox(height: 4),
+      if (_filtro.isEmpty) _novedades(),
       if (kIsWeb) ...[
         _seccion(Icons.system_update_alt, 'Versión de la web', [
         Card(
@@ -1486,13 +1565,31 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
   }
 
   /// Una seccion plegable: los ajustes ya no son una lista larga y apretada; se abre solo lo que se usa.
-  Widget _seccion(IconData icono, String titulo, List<Widget> hijos) => Card(
+  static String _plano(String t) => t
+      .toLowerCase()
+      .replaceAll(RegExp('[áà]'), 'a')
+      .replaceAll(RegExp('[éè]'), 'e')
+      .replaceAll(RegExp('[íì]'), 'i')
+      .replaceAll(RegExp('[óò]'), 'o')
+      .replaceAll(RegExp('[úùü]'), 'u');
+
+  Widget _seccion(IconData icono, String titulo, List<Widget> hijos) {
+    final (resumen, claves) = _guia[titulo] ?? ('', '');
+    final buscando = _filtro.isNotEmpty;
+    if (buscando) {
+      final donde = _plano('$titulo $resumen $claves');
+      if (!_plano(_filtro).split(RegExp(r'\s+')).every(donde.contains)) return const SizedBox.shrink();
+    }
+    return Card(
         margin: const EdgeInsets.symmetric(vertical: 6),
         clipBehavior: Clip.antiAlias,
         child: ExpansionTile(
-          key: PageStorageKey('ajustes-$titulo'),
+          // buscando, la seccion encontrada se abre sola
+          key: PageStorageKey('ajustes-$titulo${buscando ? '-buscando' : ''}'),
+          initiallyExpanded: buscando,
           leading: Icon(icono),
           title: Text(titulo, style: Theme.of(context).textTheme.titleMedium),
+          subtitle: resumen.isEmpty ? null : Text(resumen, style: Theme.of(context).textTheme.bodySmall),
           shape: const Border(),
           collapsedShape: const Border(),
           childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
@@ -1500,6 +1597,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
           children: hijos,
         ),
       );
+  }
 }
 
 class _Escaner extends StatefulWidget {
