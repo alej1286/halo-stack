@@ -435,7 +435,8 @@ def test_migracion_config(tmp_path, monkeypatch):
     assert cfg["modelo"]["principal"] == "auto"  # v7: automatico
     assert cfg["proveedores"]["local"]["contexto"] == 4096
     assert cfg["proveedores"]["rapido"]["modelo"] == "qwen3.5:4b"
-    assert Config()["version"] == 12
+    assert Config()["version"] == 13
+    assert cfg["memoria"]["embeddings"] == "fastembed:intfloat/multilingual-e5-large"
     assert cfg["voz"]["whisper"] == "large-v3-turbo" and cfg["voz"]["dispositivo"] == "auto"
 
 
@@ -1243,7 +1244,7 @@ def test_migracion_se_guarda_una_vez(tmp_path):
     ruta = tmp_path / "config.toml"
     ruta.write_text('version = 6\n[modelo]\nprincipal = "rapido"\n[servidor]\ntoken = "abc"\n', encoding="utf-8")
     c = Config(ruta)
-    assert c["modelo"]["principal"] == "auto" and c["version"] == 12
+    assert c["modelo"]["principal"] == "auto" and c["version"] == 13
     c["modelo"]["principal"] = "gemini"
     c.guardar()
     assert Config(ruta)["modelo"]["principal"] == "gemini"  # tu eleccion no se pisa al reiniciar

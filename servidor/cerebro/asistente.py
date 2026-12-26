@@ -1130,6 +1130,9 @@ class Asistente:
             pregunta, k=int(self.cfg["memoria"].get("recuerdos_por_pregunta", 6))))
         self.ms_busqueda = int((time.perf_counter() - t_mem) * 1000)
         mejor = max((r.get("similitud", 0) for r in self._previos[1]), default=0)
+        # si el mejor recuerdo trae todas las palabras de la pregunta, la memoria ya lo sabe (cuenta como seguro)
+        if getattr(self.mem, "completo_top", None) in {r["id"] for r in self._previos[1][:3]}:
+            mejor = max(mejor, 0.85)
         sobre_ti = mejor >= float(self.cfg["memoria"].get("similitud_sobre_ti", 0.6))
         if (adjunto is None and not foto and not formato and self.herramientas is not None
                 and origen != "investigacion" and self.cfg["modelo"].get("agente", True)

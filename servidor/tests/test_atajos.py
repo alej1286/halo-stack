@@ -96,7 +96,7 @@ def test_busqueda_no_pierde_la_palabra_que_importa(tmp_path):
     class SinVectores:
         nombre, ultimo_error = "x", None
 
-        async def vectores(self, t):
+        async def vectores(self, t, consulta=False):
             return None
 
     m = Memoria(tmp_path, SinVectores(), 1024)
@@ -203,3 +203,13 @@ def test_respuesta_vaga_detectada():
     assert NO_SE_SABE.search(plano("No se dispone de la fecha de vencimiento en la información proporcionada.").lower())
     assert NO_SE_SABE.search(plano("Para conocer la fecha, consulte el documento.").lower())
     assert not NO_SE_SABE.search(plano("Vence el 30 de junio de 2027.").lower())
+
+
+def test_escala_calibrada_por_modelo():
+    from cerebro.embeddings import Embeddings
+    e5 = Embeddings("fastembed:intfloat/multilingual-e5-large")
+    assert abs(float(e5.escala(0.819)) - 0.30) < 1e-6  # lo correcto tipico
+    assert float(e5.escala(0.973)) < 0.90  # dos datos distintos muy parecidos no son duplicado
+    assert float(e5.escala(0.99)) > 0.90
+    viejo = Embeddings("fastembed:sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
+    assert viejo.escala(0.5) == 0.5  # sin calibracion: igual

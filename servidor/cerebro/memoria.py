@@ -122,7 +122,9 @@ _GRUPOS_SIN = [("renta", "alquiler", "arrendamiento", "rent", "lease", "arrendad
 SINONIMOS = {w: tuple(x for x in g if x != w) for g in _GRUPOS_SIN for w in g}
 
 DUPLICADO = 0.90
-MINIMO = 0.30
+# "tiene que ver": con 0.30 se descartaba la mitad de las respuestas correctas (medido el 26/12: el recuerdo correcto
+# tenia 0.30 de mediana); la escala ya viene calibrada por modelo
+MINIMO = 0.12
 RRF_K = 60
 FORMATO_PAQUETE = 1
 
@@ -237,6 +239,8 @@ class Memoria:
         if self._matf is None:  # copia en float32 lista para multiplicar (se arma una sola vez)
             self._matf = self._mat.astype(np.float32) / 127.0
         sims = self._matf @ q.astype(np.float32)
+        if hasattr(self.emb, "escala"):
+            sims = self.emb.escala(sims)  # a la escala de siempre (cada modelo mide distinto)
         k = min(k, len(sims))
         top = np.argpartition(-sims, k - 1)[:k]
         top = top[np.argsort(-sims[top])]
@@ -348,7 +352,7 @@ class Memoria:
         consulta = consulta.strip()
         if not consulta or k <= 0:
             return [], []
-        m = await self.emb.vectores([consulta])
+        m = await self.emb.vectores([consulta], consulta=True)
         t0 = time.perf_counter()
         puntos: dict[int, float] = {}
         sim_de: dict[int, float] = {}
@@ -386,7 +390,7 @@ class Memoria:
     async def entidades_por_significado(self, consulta: str, k: int = 25) -> list[dict]:
         """Busqueda semantica en el grafo: los recuerdos mas parecidos por significado (vectores) y las entidades que
         mencionan, con la similitud del mejor recuerdo de cada una."""
-        m = await self.emb.vectores([consulta.strip()]) if consulta.strip() else None
+        m = await self.emb.vectores([consulta.strip()], consulta=True) if consulta.strip() else None
         if m is None:
             return []
         with self._lock:
@@ -458,8 +462,17 @@ class Memoria:
                     palabras = raras + [p for p in palabras if p in extra and p not in raras]
                     self._fts_preciso = True  # lo que sale aqui nombra justo lo que se pregunta: pesa el doble
                 q = " OR ".join(f'"{p}"' for p in palabras)
-                return [f[0] for f in self.db.execute(
+                ids = [f[0] for f in self.db.execute(
                     "SELECT rowid FROM recuerdos_fts WHERE recuerdos_fts MATCH ? ORDER BY rank LIMIT ?", (q, k))]
+                # "la memoria ya lo dice": el primero trae TODAS las palabras de la pregunta que existen en la memoria
+                # (no los sinonimos). Con eso no hace falta mandar al agente a buscar en el correo.
+                propias = [p for p in palabras if p not in extra and df.get(p)]
+                self.completo_top = None
+                if ids and propias:
+                    t = _plano(self.db.execute("SELECT texto FROM recuerdos WHERE id=?", (ids[0],)).fetchone()[0])
+                    if all(re.search(rf"\b{re.escape(_plano(p))}\b", t) for p in propias):
+                        self.completo_top = ids[0]
+                return ids
             except sqlite3.OperationalError:
                 pass
         cond = " OR ".join("texto LIKE ?" for _ in palabras)
@@ -686,8 +699,8 @@ class Memoria:
                 args = (self.emb.nombre,)
             filas = self.db.execute(sql, args).fetchall()
         n = 0
-        for i in range(0, len(filas), 64):
-            lote = filas[i:i + 64]
+        for i in range(0, len(filas), 16):  # lotes chicos: entre lote y lote las preguntas no esperan
+            lote = filas[i:i + 16]
             m = await self.emb.vectores([f["texto"] for f in lote])
             if m is None:
                 break
@@ -717,6 +730,8 @@ class Memoria:
                     planos[k] = i
             if self._mat.size:
                 sims = self._matf @ self._matf.T
+                if hasattr(self.emb, "escala"):
+                    sims = self.emb.escala(sims)
                 a, b = np.where(np.triu(sims, 1) >= DUPLICADO)
                 pares += [(int(self._ids[x]), int(self._ids[y])) for x, y in zip(a, b)]
             for x, y in pares:
@@ -959,7 +974,7 @@ class Memoria:
         plano y se marcan sus recuerdos mas cercanos (lo mismo que hace la busqueda)."""
         q = None
         if consulta.strip():
-            m = await self.emb.vectores([consulta.strip()])
+            m = await self.emb.vectores([consulta.strip()], consulta=True)
             q = m[0].astype(np.float32) if m is not None else None
         filas, V = await asyncio.to_thread(self._filas_con_vector, maximo)
         if V is None:

@@ -51,7 +51,7 @@ CARACTER = """Tu forma de ser (es la misma con cualquier modelo que te toque res
 - No inventes su situacion: no supongas donde esta ni que esta haciendo (por ejemplo "en la oficina") si el no lo dijo hoy.
 - Nunca envias, compras, borras ni publicas nada sin que el diga que si: eso es lo unico que siempre le preguntas antes."""
 
-VERSION_CONFIG = 12
+VERSION_CONFIG = 13
 
 # El mejor modelo gratis de Google segun ai.google.dev/gemini-api/docs/pricing (diciembre 2026)
 GEMINI_FLASH = "gemini-3.5-flash"
@@ -177,7 +177,8 @@ DEFAULTS: dict = {
     "memoria": {
         # "fastembed:<modelo>" corre en el CPU (deja la GPU libre para el modelo)
         # "ollama:<modelo>" usa Ollama
-        "embeddings": "fastembed:sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+        # e5 grande: encontro el dato correcto en 88% de las preguntas de prueba (el anterior, MiniLM: 50%)
+        "embeddings": "fastembed:intfloat/multilingual-e5-large",
         "recuerdos_por_pregunta": 6,
         "minutos_de_contexto": 45,
         "aprender": True,
@@ -263,6 +264,11 @@ class Config:
             if mi is not None:
                 mi["activado"] = False
                 mi["nombre"] = "Mistral (ya no tiene API gratis)"
+        if desde < 13:
+            # v13: buscador por significado e5 grande (88% de aciertos con la memoria real vs 50% del anterior)
+            mem = self.datos.setdefault("memoria", {})
+            if mem.get("embeddings") in (None, "", "fastembed:sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"):
+                mem["embeddings"] = DEFAULTS["memoria"]["embeddings"]
         if desde < 11:
             # v11: los modelos gratis los elige Halo solo (el mejor comprobado de cada servicio); se puede cambiar
             # a mano en Ajustes
