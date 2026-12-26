@@ -242,7 +242,8 @@ def matar_sueltos() -> int:
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.TimeoutExpired):
             pass
     if n:
-        log.warning("[moe] cerre %d copia(s) suelta(s) del motor", n)
+        # normal al reiniciar el cerebro (la copia anterior queda viva): no es un problema que haya que mirar
+        (log.warning if n > 1 else log.info)("[moe] cerre %d copia(s) suelta(s) del motor", n)
     return n
 
 
