@@ -139,27 +139,24 @@ def _pedido_de_publicar(cfg):
 
 
 def _pedido_de_volver(cfg):
-    """Volver a la version anterior: si aparece ~/HaloStack/volver.pedido (lo pone el boton de Ajustes) se lanza
-    instalar\\volver.ps1 aparte, sin ventana (sigue aunque se reinicie el cerebro)."""
-    import subprocess
+    """Volver a la version anterior: si aparece ~/HaloStack/volver.pedido (lo pone el boton de Ajustes) se deja
+    instalar\\volver.modo y se lanza la misma tarea de Windows de publicar, que al ver volver.modo corre volver.ps1
+    (un proceso suelto lanzado desde aqui no arrancaba: la tarea de Windows si)."""
     from pathlib import Path
 
     pedido = cfg.carpeta / "volver.pedido"
     if not pedido.exists():
         return
-    script = Path.home() / "Documents" / "HaloStack-instalador" / "instalar" / "volver.ps1"
+    instalar = Path.home() / "Documents" / "HaloStack-instalador" / "instalar"
     try:
         pedido.unlink()
-        if not script.exists():
+        if not (instalar / "volver.ps1").exists():
             print("[vigilante] volver pedido pero no esta volver.ps1")
             return
-        subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
-                          "-File", str(script)],
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                         | getattr(subprocess, "DETACHED_PROCESS", 0)
-                         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                         | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), close_fds=True)
-        print("[vigilante] volviendo a la version anterior (volver.ps1)")
+        (instalar / "volver.modo").write_text("volver", encoding="utf-8")
+        (cfg.carpeta / "publicar.pedido").write_text("volver", encoding="utf-8")
+        print("[vigilante] volviendo a la version anterior (tarea de Windows con volver.ps1)")
+        _pedido_de_publicar(cfg)
     except Exception as e:
         print(f"[vigilante] volver pedido fallo: {e}")
 
