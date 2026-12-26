@@ -137,8 +137,9 @@ def revisar_acuerdos(cfg, carpeta) -> list[dict]:
     v = (cfg.datos.get("voz") or {}) if hasattr(cfg, "datos") else {}
     out.append(_c("acuerdo: 'todo cargado en la tarjeta' apagado salvo que lo prendas",
                   True, "prendido por ti" if v.get("todo_cargado") else "apagado (por defecto)", grave=False))
-    apk, web = carpeta / "app" / "HaloStack.apk", carpeta / "web" / "main.dart.js"
-    if apk.exists() and web.exists():
+    # la carpeta web (no sus archivos: el zip conserva la hora en que se compilo) se pone junto con el APK
+    apk, web = carpeta / "app" / "HaloStack.apk", carpeta / "web"
+    if apk.exists() and (web / "main.dart.js").exists():
         dif = abs(apk.stat().st_mtime - web.stat().st_mtime) / 60
         version = ""
         with contextlib.suppress(OSError):

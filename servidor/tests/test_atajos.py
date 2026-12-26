@@ -502,3 +502,17 @@ def test_armonia_privacidad_y_registro(tmp_path):
     with (tmp_path / "logs" / "cerebro.log").open("a", encoding="utf-8") as f:
         f.write(f"{hoy},3 ERROR cerebro: algo se rompio\n")
     assert not armonia.errores_del_registro(tmp_path)[0]["ok"]
+
+
+def test_armonia_web_y_app_misma_version(tmp_path):
+    import os
+    from cerebro import armonia
+    (tmp_path / "app").mkdir(); (tmp_path / "web").mkdir()
+    (tmp_path / "app" / "HaloStack.apk").write_bytes(b"x")
+    (tmp_path / "app" / "version.txt").write_text("7")
+    js = tmp_path / "web" / "main.dart.js"
+    js.write_text("x")
+    os.utime(js, (1_000_000, 1_000_000))  # el zip trae la hora de compilacion: no cuenta
+    cfg = {"memoria": {"hora_mantenimiento": 3}, "modelo": {}}
+    r = {c["nombre"]: c for c in armonia.revisar_acuerdos(type("C", (dict,), {"datos": {}})(cfg), tmp_path)}
+    assert r["acuerdo: web y app de la misma versión"]["ok"]
