@@ -330,10 +330,44 @@ def pagos_que_se_repiten(movs: list[dict], hoy: date | None = None, meses: int =
     return sorted(out, key=lambda x: x["dia"])
 
 
+def nombre_humano(nombre: str) -> str:
+    """Como lo diria una persona: 'Online Payment 3145 To SPRINGFIELD CREDIT UNION LOAN 12/02' -> 'Springfield Credit
+    Union (préstamo)'; una transferencia internacional con referencias -> 'transferencia internacional a Banco de Ramiro'.
+    Sin numeros de referencia, telefonos ni ids."""
+    t = " ".join((nombre or "").split())
+    up = t.upper()
+    if "WIRE" in up and "FEE" in up:
+        return "cargo del banco por transferencia internacional"
+    if "PAPER STATEMENT" in up:
+        return "cargo del banco por estado de cuenta en papel"
+    if re.search(r"\b(MONTHLY|MAINTENANCE|SERVICE) (FEE|CHARGE)\b", up):
+        return "cargo mensual del banco"
+    if "WIRE" in up:
+        m = re.search(r"A/C:\s*([A-Z][A-Z .&]*)", up)
+        palabras = (m.group(1).split() if m else [])[:3]  # "BANCO DE X": el nombre del banco, sin ciudad ni pais
+        while palabras and palabras[-1] in ("DE", "LA", "DEL", "EL", "Y"):
+            palabras.pop()
+        banco = " ".join(palabras).title().replace(" De ", " de ").replace(" La ", " la ")
+        return f"transferencia internacional{' a ' + banco.strip() if banco else ''}"
+    t = re.sub(r"(?i)^(?:online|recurring|ach|debit|card)?\s*(?:payment|pmt|pymt)\s*\d*\s*to\s+", "", t)
+    t = re.sub(r"(?i)\b(?:ref|taxid|tel|trn|id|conf)[:#]?\s*\S+", " ", t)
+    t = re.sub(r"\b\d{1,2}/\d{1,2}\b|\b\d{4,}\b", " ", t)  # fechas "12/02" y numeros largos
+    t = re.sub(r"(?i)\b(ach|ppd|web|sd|des|co id|indn|online)\b", " ", t)
+    prestamo = bool(re.search(r"(?i)\bloan\b", t))
+    t = re.sub(r"(?i)\bloan\b", " ", t)
+    t = " ".join(t.split()[:5]).strip(" -:/")
+    if t.isupper():
+        t = t.title()
+    return f"{t} (préstamo)" if prestamo and t else (t or "un pago")
+
+
 def _texto_pago_fijo(p: dict) -> str:
     fechas = ", ".join(f"{f[8:10]}/{f[5:7]}" for f in p["fechas"][-3:])
-    return (f"El usuario paga a {p['nombre']} unos {p['monto']:,.2f} dólares cerca del día {p['dia']} de cada mes "
-            f"(movimientos del banco: {fechas}).")
+    n = nombre_humano(p["nombre"])
+    que = (f"paga un {n} de unos {p['monto']:,.2f} dólares" if n.startswith("cargo") else
+           f"paga una {n} de unos {p['monto']:,.2f} dólares" if n.startswith("transferencia") else
+           f"paga a {n} unos {p['monto']:,.2f} dólares")
+    return f"El usuario {que} cerca del día {p['dia']} de cada mes (movimientos del banco: {fechas})."
 
 
 async def aprender_pagos_fijos(mem, fin: "Finanzas") -> list[str]:
@@ -349,16 +383,16 @@ async def aprender_pagos_fijos(mem, fin: "Finanzas") -> list[str]:
     nuevos = []
     for p in pagos_que_se_repiten(fin._movs()):
         clave = _comercio(p["nombre"])
-        firma = f"{p['dia']}|{round(p['monto'])}"
+        texto = _texto_pago_fijo(p)
+        firma = f"{p['dia']}|{round(p['monto'])}|{nombre_humano(p['nombre'])}"
         if hechos.get(clave, {}).get("firma") == firma:
             continue
-        texto = _texto_pago_fijo(p)
         viejo = hechos.get(clave, {}).get("id")
         if viejo:
             with contextlib.suppress(Exception):
                 mem.borrar(int(viejo), motivo="pago fijo actualizado con los movimientos del banco")
         # el texto se arma solo con los movimientos (no lo escribe un modelo): la fuente son esos mismos datos
-        fuente = texto + "\n" + "\n".join(f"{f} {p['nombre']} {p['monto']}" for f in p["fechas"])
+        fuente = texto + "\n" + "\n".join(f"{f} {nombre_humano(p['nombre'])} {p['monto']}" for f in p["fechas"])
         rid = await mem.agregar(texto, "fuente", fijo=False, fuente=fuente, ref="movimientos del banco (Plaid)")
         if rid:
             hechos[clave] = {"firma": firma, "id": rid}
