@@ -138,6 +138,8 @@ def medir(carpeta: Path | str | None = None) -> dict:
     carpeta_txt = str(carpeta or "").lower()
     procs: dict[int, dict] = {}
     for pr in psutil.process_iter(["pid", "ppid", "name", "memory_info", "cmdline"]):
+        if pr.info["pid"] == 0 or (pr.info["name"] or "").lower() in ("system idle process", "idle"):
+            continue  # el "proceso" del tiempo libre del procesador no es un programa (daba 112% de CPU)
         with contextlib.suppress(Exception):
             cmd = " ".join(pr.info["cmdline"] or [])
             procs[pr.info["pid"]] = {"p": pr, "nombre": pr.info["name"] or "?", "cmd": cmd,
@@ -147,7 +149,7 @@ def medir(carpeta: Path | str | None = None) -> dict:
                 pr.cpu_percent(None)  # primera lectura: la buena sale despues de la pausa
     clas = {pid: x["que"] for pid, x in procs.items()}
     heredar(clas, {pid: x["ppid"] for pid, x in procs.items()})
-    cpu_total = psutil.cpu_percent(interval=0.6)
+    psutil.cpu_percent(interval=0.6)
     nucleos = psutil.cpu_count() or 1
     for pid, x in procs.items():
         x["que"] = clas[pid]
@@ -155,6 +157,8 @@ def medir(carpeta: Path | str | None = None) -> dict:
         with contextlib.suppress(Exception):
             x["cpu"] = x["p"].cpu_percent(None) / nucleos  # % de toda la PC (no de un nucleo)
     vram = _vram_por_proceso()
+    # el total sale de la misma medicion que cada programa (si no, Halo podia dar mas que el total)
+    cpu_total = min(100.0, sum(x["cpu"] for x in procs.values()))
 
     # agrupar por parte
     grupos: dict[str, dict] = {}
@@ -234,5 +238,7 @@ def _gpu(grupos: dict[str, dict], hay_vram: bool) -> dict | None:
         partes.append({"nombre": "Otros programas y Windows" if hay_vram else "En uso (sin dato por programa)",
                        "gb": round(resto, 2), "halo": False, "procesos": []})
     return {"nombre": nombre, "total_gb": round(total_mb / 1024, 1), "usado_gb": round(usado_mb / 1024, 1),
-            "libre_gb": round((total_mb - usado_mb) / 1024, 1), "uso_pct": num(3), "temp_c": num(4), "watts": num(5),
+            "libre_gb": round((total_mb - usado_mb) / 1024, 1), "uso_pct": num(3), "temp_c": num(4),
+            # algunas tarjetas de laptop informan un consumo imposible (588 W en una de 115 W): mejor no mostrarlo
+            "watts": w if (w := num(5)) is not None and 0 < w < 250 else None,
             "partes": partes, "por_programa": hay_vram}
