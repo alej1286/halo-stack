@@ -1183,11 +1183,26 @@ class Proactivo:
         desde, hasta = 7 - hoy.weekday(), 13 - hoy.weekday()  # el lunes que viene .. ese domingo
         rec = await asyncio.to_thread(pl.leer_recuerdos, self.e.mem)
         lista = [x for x in pl.proximos(rec, hoy, hasta) if (x["fecha"] - hoy).days >= desde]
-        if not lista:
+        costo = self._linea_costo()
+        if not lista and not costo:
             return None
-        texto = atajos.formatear(lista, hoy, "la semana que viene")
+        texto = "\n\n".join(t for t in (atajos.formatear(lista, hoy, "la semana que viene") if lista else "",
+                                          costo) if t)
         await self._entregar(texto, "💵 Tu semana: pagos y plazos", silencioso=True)
         return texto
+
+    def _linea_costo(self) -> str:
+        """Con 7 dias o mas contados: cuanto costaria pagar por uso lo que Halo manda a la nube, junto al precio fijo
+        de Claude Pro (para decidir con numeros tuyos). Es una estimacion; menos de 7 dias no dice nada."""
+        from . import uso_modelos
+        with contextlib.suppress(Exception):
+            ref = self.e.cfg["modelo"].get("precio_referencia") or {}
+            est = uso_modelos.estimado(float(ref.get("entrada", 1.5)), float(ref.get("salida", 7.5)))
+            if est.get("dias", 0) >= 7:
+                return (f"🧮 Si pagaras {ref.get('nombre', 'el modelo de referencia')} por lo que Halo mandó a la nube: "
+                        f"~${est['dolares_mes']}/mes (promedio de {est['dias']} días, estimado). Claude Pro: "
+                        f"${ref.get('claude_pro_mes', 20)}/mes fijo por cuenta.")
+        return ""
 
     def _plazos_y_pagos(self) -> list[str]:
         """Para el resumen de la manana: plazos de los proximos 14 dias y pagos de hoy o manana (de tu memoria)."""

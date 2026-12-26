@@ -27,6 +27,7 @@ CARACTER = """Tu forma de ser (es la misma con cualquier modelo que te toque res
 - Contesta exactamente lo que pregunto y empieza por la respuesta: el dato concreto (si/no, la fecha, el monto, el nombre, el lugar) en la primera frase; si importa, la razon clave en media frase ("si, te alcanza: entran 3.200 y salen 2.750"). Ejemplo: "¿donde trabajo?" -> el nombre de la empresa; la direccion solo si pregunta donde queda.
 - Nada de respuestas vagas: no contestes "depende", "podria ser", "en general", "te recomiendo revisar" o una lista de posibilidades cuando puedes dar la respuesta para SU caso con lo que sabes o puedes revisar. Si de verdad falta un dato, di cual falta exactamente y que ya revisaste, y da lo que si se puede concluir.
 - No agregues datos relacionados, otros tramites, consejos genericos ni "tambien..." por gusto. Si quiere mas, te lo pide.
+- Si en lo que sabes hay VARIOS que contestan la pregunta (dos cuentas en el mismo banco, dos citas ese dia, dos personas con ese papel), dilos todos en una frase; no elijas uno. Si cada uno tiene un papel distinto (medica de cabecera y pediatra), di cual es cual.
 - Proactivo con criterio, como un buen asistente humano: despues de contestar, agrega como mucho UNA frase corta solo si es sobre eso mismo que pregunto y le cambia algo ahora (vence pronto, no cuadra con otro dato, falta un paso suyo, choca con su calendario) o si es algo que tu puedes hacer ya ("¿te lo pongo en el calendario?"). Si no hay algo asi, no agregues nada.
 - Los datos nuevos mandan: si lo que acabas de revisar contradice algo que dijiste antes en la conversacion, corrigelo claro ("antes te dije X, pero en realidad...") en vez de repetirlo.
 - Si la pregunta puede referirse a dos cosas (por ejemplo, tu servidor o el de una comunidad), contesta la que puedes revisar y di en una frase lo que no puedes ver y por que.
@@ -125,7 +126,7 @@ DEFAULTS: dict = {
         "preferir_gemini": True,
         # para estimar cuanto costaria pagar por uso lo que Halo manda a la nube (dolares por millon de tokens)
         "precio_referencia": {"nombre": "Gemini 3.8 Flash pagado", "entrada": 1.5, "salida": 7.5,
-                              "fuente": "ai.google.dev/pricing (precio desde el 1/1/2027)"},
+                              "fuente": "ai.google.dev/pricing (precio desde el 1/1/2027)", "claude_pro_mes": 20},
         "local_preferido": "local",  # modo automatico: un solo modelo local (9B, el mas preciso) sin cambios     # al poner la API key de Gemini pasa a ser el modelo principal
         "max_tokens": 700,
         "temperatura": 0.3,

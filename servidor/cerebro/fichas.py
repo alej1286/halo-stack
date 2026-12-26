@@ -63,6 +63,26 @@ PROFESIONAL = re.compile(
 FAMILIA = re.compile(r"(?i)\b(esposa|esposo|hij[oa]|madre|padre|mam[aá]|pap[aá]|herman[oa]|t[ií][oa]|sobrin[oa]|"
                      r"prim[oa]|abuel[oa]|suegr[oa]|cu[nñ]ad[oa]|novi[oa]|amig[oa]|pareja)\b")
 
+def es_profesional(nombre: str, textos: str) -> bool:
+    """¿El papel dicho junto al nombre es de profesional? Gana la palabra mas cercana al nombre: "la doctora Ana, la
+    dermatologa de mi hijo" es una profesional (la doctora de un familiar no es familia); "mi hermana Ana, que es
+    doctora" es familia."""
+    primero = (nombre.split() or [""])[0]
+    if not primero:
+        return False
+    for m in re.finditer(rf"(?i)\b{re.escape(primero)}\b", textos):
+        antes, despues = textos[max(0, m.start() - 60):m.start()], textos[m.end():m.end() + 60]
+
+        def distancia(rx):
+            d = [len(antes[x.end():].split()) for x in rx.finditer(antes)]
+            d += [len(despues[:x.start()].split()) for x in rx.finditer(despues)]
+            return min(d) if d else None
+        p, f = distancia(PROFESIONAL), distancia(FAMILIA)
+        if p is not None and (f is None or p < f):
+            return True
+    return False
+
+
 PROMPT = """Eres el asistente personal del usuario y completas la ficha de una persona o negocio con el que el trata:
 {sujeto}.
 Lo que ya se sabe (de su memoria y sus contactos):
@@ -214,10 +234,7 @@ class Fichas:
         for e in ents:
             if e["clave"] in familia or _clave(e["nombre"]) in vistos:
                 continue
-            # el papel tiene que estar dicho junto al nombre (no en cualquier parte del recuerdo)
-            cerca = " ".join(m.group(0) for m in re.finditer(
-                rf"(?i).{{0,60}}{re.escape(e['nombre'].split()[0])}.{{0,60}}", e["textos"] or ""))
-            if PROFESIONAL.search(cerca) and not FAMILIA.search(cerca):
+            if es_profesional(e["nombre"], e["textos"] or ""):
                 out.append(e["nombre"])
             if len(out) >= maximo:
                 break

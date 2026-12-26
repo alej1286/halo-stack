@@ -367,3 +367,24 @@ def test_estimado_de_costo(tmp_path):
     e = um.estimado(1.5, 7.5)
     assert e["dias"] == 1 and e["tokens_dia"] == 1_000_000
     assert e["dolares_dia"] == round(0.8 * 1.5 + 0.2 * 7.5, 2) and e["dolares_mes"] == round(e["dolares_dia"] * 30, 2)
+
+
+def test_la_doctora_de_un_familiar_no_es_familia():
+    from cerebro.fichas import es_profesional
+    assert es_profesional("Marta Ruiz Pino", "La dermatóloga del hijo Ramiro es la doctora Marta Ruiz Pino.")
+    assert es_profesional("Marta Ruiz Pino", "Marta Ruiz Pino, la pediatra de mi hija, atiende en Springfield.")
+    assert not es_profesional("Marta Ruiz Pino", "Mi hermana Marta Ruiz Pino es doctora en Springfield.")
+    assert not es_profesional("Marta Ruiz Pino", "Marta Ruiz Pino vive en Springfield.")
+
+
+def test_resumen_semana_con_costo(tmp_path):
+    from cerebro import uso_modelos as um
+    from cerebro.proactivo import Proactivo
+    um.configurar(tmp_path)
+    p = Proactivo.__new__(Proactivo)
+    p.e = type("E", (), {"cfg": {"modelo": {"precio_referencia": {"nombre": "Modelo X", "entrada": 1.0,
+                                                                  "salida": 5.0, "claude_pro_mes": 20}}}})()
+    assert p._linea_costo() == ""            # sin dias contados no dice nada
+    um._datos["historial"] = {f"2030-01-0{i}": {"entrada": 1_000_000, "salida": 100_000} for i in range(1, 8)}
+    linea = p._linea_costo()
+    assert "Modelo X" in linea and "~$45.0/mes" in linea and "7 días" in linea and "$20/mes" in linea
