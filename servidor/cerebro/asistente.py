@@ -895,6 +895,10 @@ class Asistente:
             # ordenes simples al instante, sin modelo: cuentas, dias que faltan, "llevame a ..."
             from . import atajos
             directo, quien = atajos.cuenta(pregunta) or atajos.dias_faltan(pregunta), "calculo"
+            if not directo and (bv := getattr(self, "boveda", None)) is not None:
+                with contextlib.suppress(Exception):
+                    if (directo := atajos.boveda_cuantos(pregunta, bv.lista())):
+                        quien = "boveda"
             lugar = None if directo else atajos.destino(pregunta)
             if lugar and self.herramientas is not None and self._con_telefono():
                 yield {"t": "herramienta", "nombre": "navegar"}
