@@ -181,3 +181,17 @@ def test_cuentas_encadenadas_no_son_invento():
     r = "Suman 250.59 dólares: 1.99, 3.50 y 245.10. Tienes 2,000.00, te quedan unos 1,749.41."
     assert numeros_sin_respaldo(r, ctx) == []
     assert numeros_sin_respaldo("Te quedan 5,000.00.", ctx) == ["5,000.00"]
+
+
+def test_cargos_evitables_con_su_costo_al_anio():
+    from datetime import date
+    from cerebro.finanzas import cargos_evitables, texto_cargo
+    movs = [{"fecha": f"2026-{m:02d}-09", "monto": 25, "nombre": "ONLINE INTL WIRE FEE",
+             "categoria": "BANK_FEES"} for m in (10, 11, 12)]
+    movs += [{"fecha": f"2026-{m:02d}-09", "monto": 300, "nombre": "INTERNATIONAL WIRE A/C: BANCO DE RAMIRO REF:/X",
+              "categoria": "TRANSFER_OUT"} for m in (10, 11, 12)]
+    movs += [{"fecha": f, "monto": 2.0, "nombre": "Paper Statement Fee", "categoria": "BANK_FEES"}
+             for f in ("2026-09-20", "2026-10-20", "2026-11-20")]
+    t = [texto_cargo(c) for c in cargos_evitables(movs, date(2026, 12, 26))]
+    assert t[0].startswith("Cada transferencia internacional de 300.00 dólares te cuesta 25.00 de cargo (8.3 %)")
+    assert "24.00 al año" in t[1] and "electrónicos" in t[1]

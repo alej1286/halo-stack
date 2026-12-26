@@ -262,7 +262,7 @@ SOBRE_HALO = re.compile(r"entrenamiento de tu voz|entren[eé] a whisper|copia de
                         # avisos que Halo arma con tu propia memoria (volver a aprenderlos los repetiria)
                         r"⏳ plazo|examen nocturno|acceso caduc|"
                         # la respuesta que no alcanzo a llegar en la llamada: ya quedo guardada como conversacion
-                        r"lo que me preguntaste en la llamada|tu semana: pagos",
+                        r"lo que me preguntaste en la llamada|tu semana: pagos|un cargo que se repite cada mes",
                         re.IGNORECASE)
 
 class Proactivo:

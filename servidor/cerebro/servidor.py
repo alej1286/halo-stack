@@ -2057,6 +2057,36 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         await estado.avisar("memoria")
         return r
 
+    @app.post("/interno/vectores/probar")
+    async def interno_probar_vectores(request: Request, datos: dict = Body(...)):
+        """Compara modelos de vectores con tus recuerdos y preguntas de prueba ({modelos, preguntas}). Corre detras
+        en otro proceso (puede tardar minutos: baja cada modelo la primera vez); el resultado sale en el GET."""
+        _solo_esta_pc(request)
+        if getattr(estado, "_prueba_vec", None) and estado._prueba_vec.get("estado") == "corriendo":
+            return estado._prueba_vec
+        estado._prueba_vec = {"estado": "corriendo", "desde": time.time()}
+
+        async def correr():
+            import multiprocessing as mp
+            from concurrent.futures import ProcessPoolExecutor
+
+            from . import prueba_vectores
+            try:
+                with ProcessPoolExecutor(1, mp_context=mp.get_context("spawn")) as pool:
+                    r = await asyncio.get_running_loop().run_in_executor(
+                        pool, prueba_vectores.probar, str(cfg.carpeta), list(datos.get("modelos") or []),
+                        list(datos.get("preguntas") or []))
+                estado._prueba_vec = {"estado": "listo", **r}
+            except Exception as e:  # noqa: BLE001
+                estado._prueba_vec = {"estado": "error", "error": str(e)[:300]}
+        estado._tarea_prueba_vec = asyncio.create_task(correr())
+        return estado._prueba_vec
+
+    @app.get("/interno/vectores/probar")
+    async def interno_probar_vectores_ver(request: Request):
+        _solo_esta_pc(request)
+        return getattr(estado, "_prueba_vec", None) or {"estado": "nada"}
+
     @app.post("/interno/pagos-fijos")
     async def interno_pagos_fijos(request: Request):
         """Revisa ya (sin esperar al mantenimiento de la noche) los pagos fijos de tus movimientos del banco y los
@@ -2067,6 +2097,7 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             return {"pagos": [], "nota": "no hay bancos conectados"}
         await estado.finanzas.actualizar(si_mas_viejo_que=6 * 3600)
         return {"detectados": fz.pagos_que_se_repiten(estado.finanzas._movs()),
+                "evitables": [fz.texto_cargo(c) for c in fz.cargos_evitables(estado.finanzas._movs())],
                 "guardados": await fz.aprender_pagos_fijos(estado.mem, estado.finanzas)}
 
     @app.get("/sistema/version")

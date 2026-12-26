@@ -171,6 +171,7 @@ async def ejecutar(cfg, mem, asistente) -> dict:
             from . import finanzas as fz
             await fin.actualizar(si_mas_viejo_que=6 * 3600)
             rep["pagos_fijos"] = await fz.aprender_pagos_fijos(mem, fin)
+            rep["cargos_evitables"] = await fz.avisar_cargos_evitables(mem, fin, getattr(asistente, "avisar", None))
     with mem._lock:
         mem.db.execute("PRAGMA incremental_vacuum")
         if mem.fts:
