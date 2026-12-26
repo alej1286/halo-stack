@@ -287,8 +287,10 @@ def _clasificar(r, corpus: Corpus, extra: list[Fuente] | None = None) -> tuple[s
     # original. Un aviso de Halo NO es fuente: es un resumen que escribio Halo (antes un dato tuyo podia quedar
     # "De: aviso de tus grupos de WhatsApp", o un dato del trabajo "De: un expediente de inmigracion" que no lo dice)
     propia = ORIGEN_FUENTE.get(o)
-    h = (buscar(lambda ref: ref.startswith(propia)) if propia else None) or \
-        buscar(lambda ref: not ref.startswith("aviso"))
+    h = buscar(lambda ref: ref.startswith(propia)) if propia else None
+    # lo que dijiste tu se respalda con tus palabras: un documento que comparte un apellido no es su fuente
+    if h is None and o != "usuario":
+        h = buscar(lambda ref: not ref.startswith("aviso"))
     if h:
         return "respaldado", h[0], h[1], []
     if o == "usuario":

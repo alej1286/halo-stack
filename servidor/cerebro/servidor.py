@@ -1832,6 +1832,34 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
                     x[k] = re.sub(r"\d", "#", x.get(k) or "")
         return d
 
+    @app.post("/interno/memoria/arreglar")
+    async def interno_memoria_arreglar(request: Request, datos: dict = Body(...)):
+        """Correcciones revisadas a mano: {"editar": [{id, texto}], "por_confirmar": [ids], "borrar": [ids],
+        "motivo": "..."}. Al editar se conserva de donde vino el dato (no pasa a "lo dijiste tu"); cada cambio queda
+        en el registro con su motivo. Borrar solo con el si del usuario. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        from . import reglas
+        m = estado.mem
+        motivo = str(datos.get("motivo") or "corregido en la revision de la memoria")[:200]
+        hecho = {"editados": [], "por_confirmar": [], "borrados": [], "no": []}
+        for x in datos.get("editar") or []:
+            with m._lock:
+                f = m.db.execute("SELECT origen, confianza FROM recuerdos WHERE id=?", (int(x["id"]),)).fetchone()
+            ok = f is not None and await m.editar(int(x["id"]), str(x["texto"]), origen=f["origen"], motivo=motivo,
+                                                  confianza=f["confianza"])
+            hecho["editados" if ok else "no"].append(int(x["id"]))
+        for i in datos.get("por_confirmar") or []:
+            with m._lock:
+                ok = m.db.execute("UPDATE recuerdos SET confianza=?, revisado=NULL WHERE id=?",
+                                  (reglas.POR_CONFIRMAR, int(i))).rowcount > 0
+                if ok:
+                    m._motivo(int(i), "actualizado", motivo)
+            hecho["por_confirmar" if ok else "no"].append(int(i))
+        for i in datos.get("borrar") or []:
+            hecho["borrados" if m.borrar(int(i), motivo) else "no"].append(int(i))
+        estado.asistente.despertar()
+        return hecho
+
     @app.post("/interno/memoria/auditar")
     async def interno_memoria_auditar(request: Request, datos: dict = Body(default={})):
         """Revisa que cada recuerdo tenga de donde salir. aplicar=true guarda la fuente y la cita de cada uno y pasa

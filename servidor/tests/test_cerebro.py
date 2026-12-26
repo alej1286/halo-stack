@@ -4077,3 +4077,17 @@ def test_sesiones_avisa_si_whatsapp_pide_qr(entorno):
     assert r["whatsapp"]["caducado"] is True and r["discord"]["caducado"] is False
     est.discord.conf["activo"] = False
     assert "discord" not in c.get(f"/sesiones?token={tok}").json()
+
+
+def test_arreglar_memoria_conserva_el_origen(entorno):
+    cfg, est, c, _ = entorno
+    i = asyncio.run(est.mem.agregar("En la nota el usuario quiere estudiar una maestria en Springfield.", "keep"))
+    j = asyncio.run(est.mem.agregar("Springfield Tools abre de 9 a 5 todos los dias del ano.", "keep"))
+    k = asyncio.run(est.mem.agregar("Ramiro Lopez trabaja en Springfield Tools como gerente.", "keep"))
+    tok = cfg["servidor"]["token"]
+    r = c.post(f"/interno/memoria/arreglar?token={tok}", json={
+        "editar": [{"id": i, "texto": "En una nota de Keep, el usuario anoto que queria estudiar una maestria en Springfield."}],
+        "borrar": [j], "por_confirmar": [k], "motivo": "prueba"}).json()
+    assert r["editados"] == [i] and r["borrados"] == [j] and r["por_confirmar"] == [k]
+    f = est.mem.db.execute("SELECT origen, texto FROM recuerdos WHERE id=?", (i,)).fetchone()
+    assert f["origen"] == "keep" and f["texto"].startswith("En una nota de Keep")
