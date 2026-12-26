@@ -29,7 +29,15 @@ NO_SON_NOMBRES = {"dr", "dra", "sr", "sra", "srta", "lic", "ing", "estados", "un
                   "distrito", "federal", "apelaciones", "inmigracion", "servicio", "servicios", "ciudadania", "junta",
                   "juez", "jueza", "gobierno", "administracion", "presidente", "congreso", "senado", "camara",
                   "sur", "norte", "este", "oeste", "estado", "fiscal", "fiscalia", "ministerio", "aduanas",
-                  "proteccion", "fronteriza", "control", "centro", "registro", "sistema", "caso", "demanda"} | set(MESES)
+                  "proteccion", "fronteriza", "control", "centro", "registro", "sistema", "caso", "demanda",
+                  # fiestas y saludos ("Feliz Navidad" en un aviso no es un nombre inventado)
+                  "navidad", "nochebuena", "nochevieja", "feliz", "pascua", "pascuas",
+                  # partes de una direccion que el modelo escribe en ingles o en espanol (Southwest Street, Avenida)
+                  "street", "avenue", "avenida", "calle", "southwest", "northwest", "southeast", "northeast",
+                  "suite", "boulevard", "road", "terrace", "unidad", "apartamento",
+                  # palabras de tramites que van con mayuscula (Division de Corporaciones, Cambio de direccion)
+                  "division", "corporaciones", "cambio", "direccion", "formulario", "solicitud", "aviso", "recibo",
+                  "notificacion", "permiso", "licencia", "certificado"} | set(MESES)
 
 
 def plano(t: str) -> str:

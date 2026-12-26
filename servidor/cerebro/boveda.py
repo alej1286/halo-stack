@@ -614,7 +614,10 @@ class Boveda:
         db, n = self.mem.db, 0
         with self.mem._lock:
             filas = db.execute("SELECT id, texto, origen, confianza FROM recuerdos").fetchall()
-        for f in filas:
+        import asyncio
+        for k, f in enumerate(filas):
+            if k % 10 == 0:
+                await asyncio.sleep(0)  # cientos de textos: que el cerebro siga respondiendo mientras tanto
             t = f["texto"] or ""
             # un secreto nuevo (con su etiqueta) o uno que ya esta en la boveda escrito en otro recuerdo
             nuevo = self.tapar_nuevos(t, "de tu memoria", "memoria")[0] if detectar(t) else self.tapar(t)
@@ -628,7 +631,9 @@ class Boveda:
         for tabla, cols in (("conversaciones", ("pregunta", "respuesta")), ("cuarentena", ("texto", "motivo"))):
             with self.mem._lock:
                 filas = db.execute(f"SELECT id, {', '.join(cols)} FROM {tabla}").fetchall()
-            for f in filas:
+            for k, f in enumerate(filas):
+                if k % 10 == 0:
+                    await asyncio.sleep(0)
                 nuevos = {}
                 for c in cols:
                     t = f[c] or ""
@@ -646,7 +651,9 @@ class Boveda:
         with contextlib.suppress(Exception):
             with self.mem._lock:
                 filas = db.execute("SELECT id, texto, titulo, resumen FROM keep_notas").fetchall()
-            for f in filas:
+            for k, f in enumerate(filas):
+                if k % 10 == 0:
+                    await asyncio.sleep(0)
                 cambios = {}
                 for c in ("texto", "titulo", "resumen"):
                     t = f[c] or ""
@@ -842,7 +849,10 @@ class Boveda:
             # de un documento escaneado
             parecido = [i for i, o in digitos.items() if i != x["id"] and len(d) >= 7 and len(o) == len(d)
                         and 0 < sum(a != b for a, b in zip(o, d)) <= 2]
+            unico = re.fullmatch(r"(A-Number|Seguro Social \(SSN\)) \((tú|tu [a-záéíóúñ]+)\)", t)
+            repetido = [o["id"] for o in self.lista() if unico and o["id"] != x["id"] and o["titulo"] == t]
             out.append({"id": x["id"], "titulo": t, "categoria": x["categoria"], "forma": f, "cuadra": cuadra,
+                        "mismo_titulo": repetido,
                         "termina_como_tu_ssn": len(d) == 9 and d[-4:] in finales, "parecido_a": parecido})
         return out
 
@@ -902,10 +912,24 @@ class Boveda:
         return out
 
     def _finales_ssn(self) -> set[str]:
+        """Los ultimos 4 de TU Seguro Social segun tu memoria. Solo oraciones que no hablan de un familiar: "el SSN de
+        tu esposa termina en 1234" no dice nada del tuyo (antes se colaba y el SSN de la esposa quedaba como tuyo)."""
+        ajenos = {_sin_acentos(w.lower()) for p, _ in self._familia() for w in p}
+        ajenos |= {"esposa", "esposo", "conyuge", "spouse", "hijo", "hija", "madre", "padre", "hermano", "hermana",
+                   "pareja"}
+        out = set()
         with self.mem._lock:
-            return {m.group(1) for (t,) in self.mem.db.execute(
-                "SELECT texto FROM recuerdos WHERE lower(texto) LIKE '%seguro social%' OR lower(texto) LIKE '%ssn%'")
-                for m in re.finditer(r"(?i)(?:seguro social|ssn)\D{0,40}?terminad[oa] en (\d{4})", t)}
+            filas = self.mem.db.execute(
+                "SELECT texto FROM recuerdos WHERE lower(texto) LIKE '%seguro social%' OR lower(texto) LIKE '%ssn%'"
+            ).fetchall()
+        for (t,) in filas:
+            for oracion in re.split(r"(?<=[.;])\s+", t):
+                antes_de_ssn = _sin_acentos(oracion.lower())
+                for m in re.finditer(r"(?i)(?:seguro social|ssn)\D{0,60}?termina(?:do|da)? en (\d{4})", oracion):
+                    trozo = antes_de_ssn[:m.end()]
+                    if not any(re.search(rf"\b{re.escape(w)}\b", trozo) for w in ajenos if len(w) >= 3):
+                        out.add(m.group(1))
+        return out
 
     def titular(self) -> int:
         """Titulos claros para lo guardado ("A-Number (tu esposa)" en vez de "ID (de tu memoria)"), sacados de la frase
