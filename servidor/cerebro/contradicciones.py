@@ -44,8 +44,19 @@ def _plano(t: str) -> str:
     return unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode().lower()
 
 
+_MESES = r"enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre"
+PASADO = re.compile(rf"\b(antes|anterior|anteriormente|primera direccion|segunda direccion|en una nota|ya no|"
+                    rf"hasta (?:el |la )?(?:\d|{_MESES}))", re.I)
+# "el telefono de Ramiro Perez", "numero de Marta": el dato es de OTRA persona aunque nombre al usuario
+_DE_OTRO = re.compile(r"(?:telefono|numero|celular|correo|email|direccion|casa|trabajo)(?: de telefono)? de "
+                      r"([A-Z][a-z]+(?: [A-Z][a-z]+)?)")
+
+
 def _quien(t: str) -> str:
-    """De quien habla el dato: un familiar por su rol, o el usuario."""
+    """De quien habla el dato: otra persona nombrada, un familiar por su rol, o el usuario."""
+    sin_acentos = unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode()
+    if (m := _DE_OTRO.search(sin_acentos)) and m.group(1).lower() not in ("el", "la", "su", "mi", "tu"):
+        return m.group(1).lower()
     p = _plano(t)
     for rol in PERSONAS_ROL:
         if re.search(rf"\b{rol}", p[:80]):
@@ -72,8 +83,8 @@ def candidatos(recuerdos: list[dict], ya_vistos: set[tuple[int, int]], maximo: i
     por_tema: dict[tuple[str, str], list[dict]] = {}
     for r in recuerdos:
         p = _plano(r["texto"])
-        if re.search(r"\b(antes|anterior|hasta el|primera direccion|segunda direccion|en una nota)\b", p):
-            continue  # un dato del pasado no choca con el de hoy
+        if PASADO.search(p):
+            continue  # un dato del pasado ("hasta agosto de 2025", "antes vivia") no choca con el de hoy
         for tema, rx in TEMAS.items():
             if re.search(rx, p):
                 por_tema.setdefault((tema, _quien(r["texto"])), []).append(r)
@@ -117,6 +128,16 @@ async def buscar(mem, completar, maximo: int = 30) -> dict:
     with mem._lock:
         rec = [dict(f) for f in mem.db.execute(
             "SELECT id, texto FROM recuerdos WHERE confianza != 'por_confirmar' AND tipo='hecho'")]
+    # las abiertas que con las reglas de hoy ya no son pareja (un falso aviso) se cierran solas
+    por_id = {r["id"]: r for r in rec}
+    with mem._lock:
+        abiertas_ = mem.db.execute("SELECT id, a, b FROM contradicciones WHERE estado='abierta'").fetchall()
+    for cid, ia, ib in abiertas_:
+        ra, rb = por_id.get(ia), por_id.get(ib)
+        if ra and rb and not candidatos([ra, rb], set(), 1):
+            with mem._lock:
+                mem.db.execute("UPDATE contradicciones SET estado='no', por_que=por_que || ' (revisado: no chocan)' "
+                               "WHERE id=?", (cid,))
     pares = candidatos(rec, vistos(mem), maximo)
     nuevas = 0
     for a, b, tema in pares:

@@ -349,6 +349,15 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                         log.info("[sesiones] no pude revisar: %s", e)
                     await asyncio.sleep(300)
 
+            async def _precalentar_recursos():
+                """Deja listo el proceso que mide la PC (y su memoria de video): la primera vez que abres "Uso de la PC"
+                tardaba 15 s; despues del arranque (sin estorbarlo) se mide una vez detras."""
+                await asyncio.sleep(240)
+                with contextlib.suppress(Exception):
+                    from . import recursos
+                    await asyncio.get_running_loop().run_in_executor(recursos.proceso(), recursos.medir,
+                                                                     str(cfg.carpeta))
+
             async def _revisar_cuentas():
                 await asyncio.sleep(30)  # despues del arranque, sin estorbar
                 while True:
@@ -445,6 +454,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(local_moe.vigilar(estado.asistente)),  # modelo local grande: arranca y se cuida solo
                       asyncio.create_task(_revisar_cuentas()),
                       asyncio.create_task(_vigilar_sesiones()),
+                      asyncio.create_task(_precalentar_recursos()),
                       asyncio.create_task(_revisar_catalogo()),  # el mejor modelo gratis de cada servicio
                       asyncio.create_task(_correcciones()),
                       asyncio.create_task(_proteger_viejos()),
