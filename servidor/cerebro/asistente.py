@@ -99,6 +99,11 @@ ESTILO = {
                 "terminaste, calla y deja que el hable. Nunca agregues al final una lista de fuentes ni la palabra 'Sources'."),
 }
 
+# preguntas de dinero: van con todos sus pagos fijos a la vista
+DE_DINERO = re.compile(r"\b(pago|pagos|pagar|pague|pagas|alcanza|alcanzar|seguro|prestamo|prestamos|cuota|renta|"
+                       r"factura|facturas|gasto|gastos|gasto fijo|deuda|deudas|debo|dinero|plata|presupuesto|"
+                       r"ahorro|ahorrar|mensualidad|cobro|cobran|cargo|cargos)\b")
+
 PIDE_CODIGO = re.compile(r"\b(c[oó]digo|script|programa|programar|comando|f[oó]rmula|json|python|html|regex)\b", re.I)
 
 
@@ -1281,6 +1286,11 @@ class Asistente:
         con_datos = tipo in ("personal", "resumen", "google", "actual") or bool(adjunto) or bool(leido)
         if con_datos and getattr(self, "_ultimo_contexto", "") and respuesta.strip() != NO_LO_TENGO:
             raros = sin_respaldo(respuesta, f"{self._ultimo_contexto} {pregunta} {leido}")
+            # un nombre dicho solo como algo que NO aparece ("no hay poliza con Seguros Ramiro ni Seguros Marta") no afirma nada
+            frases = re.split(r"(?<=[.!?])\s+", respuesta)
+            raros = [x for x in raros if not all(
+                re.search(r"\b(no|ni|ningun|ninguna|nada|sin)\b", plano(f).lower())
+                for f in frases if x in f) or not any(x in f for f in frases)]
             if raros:
                 log.warning("[fiabilidad] la respuesta nombro algo que no esta en su memoria: %s", ", ".join(raros))
                 if origen not in ("llamada", "voz", "halo"):  # en voz no se lee una nota tecnica en alto
@@ -2641,6 +2651,23 @@ class Asistente:
                 contexto += b.para_el_modelo(pregunta)
             except Exception as e:
                 log.warning("[boveda] contexto: %s", e.__class__.__name__)
+        if DE_DINERO.search(plano(pregunta).lower()):
+            # una pregunta de dinero ("¿me alcanza?", "¿cuanto pago de seguro?") se contesta con TODOS sus pagos
+            # fijos a la vista, no solo con los que la busqueda trajo (si no, decia "no encuentro el seguro")
+            with contextlib.suppress(Exception):
+                from . import plazos as _pl
+                fijos = [r["texto"] for r in _pl.leer_recuerdos(self.mem)
+                         if _pl.PALABRAS_PAGO.search(_pl._plano(r["texto"]))
+                         and re.search(r"\bdia \d{1,2}\b", _pl._plano(r["texto"]))]
+                prox = _pl.proximos(_pl.leer_recuerdos(self.mem), ahora.date(), 31)
+                if fijos:
+                    contexto += ("\nSus pagos de cada mes (de sus movimientos del banco o de lo que dijo):\n"
+                                 + "\n".join(f"- {t}" for t in fijos[:15]))
+                if prox:
+                    contexto += ("\nLo que le toca pagar en los proximos 31 dias (fecha: que):\n"
+                                 + "\n".join(f"- {x['fecha']:%d/%m}: {x['texto'][:160]}"
+                                              + (" (estimado por el ultimo cobro)" if x["tipo"] == "estimado" else "")
+                                              for x in prox[:12]))
         if (fic := getattr(self, "fichas", None)) is not None:
             with contextlib.suppress(Exception):
                 contexto += fic.para_el_modelo(pregunta)
