@@ -1971,9 +1971,11 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         if ant.exists() and (cfg.carpeta / "anterior" / "cerebro-app" / "cerebro").exists():
             fecha, _, app_ver = ant.read_text(encoding="utf-8-sig").strip().partition("|")
             anterior = {"instalada": fecha, "app": app_ver}
-        codigo = Path(__file__).parent
-        nueva = max((f.stat().st_mtime for f in codigo.glob("*.py")), default=0)
-        return {"actual": {"instalada": time.strftime("%Y-%m-%d %H:%M", time.localtime(nueva))},
+        actual = None
+        if (inst := cfg.carpeta / "instalada.txt").exists():
+            fecha, _, app_ver = inst.read_text(encoding="utf-8-sig").strip().partition("|")
+            actual = {"instalada": fecha, "app": app_ver}
+        return {"actual": actual,
                 "anterior": anterior, "volviendo": (cfg.carpeta / "volver.pedido").exists()}
 
     @app.post("/sistema/volver")
@@ -2031,9 +2033,13 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
     async def pc_recursos():
         """RAM y memoria de la tarjeta de video: total, en uso, cuanto usa cada parte de Halo y el resto (barras)."""
         from . import recursos
-        from .auditar_memoria import _en_proceso
-        # en otro proceso: recorrer todos los procesos de Windows trababa el cerebro un par de segundos
-        d = await asyncio.to_thread(_en_proceso, recursos.medir, str(cfg.carpeta))
+        # en otro proceso (que queda listo para la proxima vez): recorrer todos los procesos de Windows trababa el
+        # cerebro un par de segundos
+        try:
+            d = await asyncio.get_running_loop().run_in_executor(recursos.proceso(), recursos.medir, str(cfg.carpeta))
+        except Exception:  # noqa: BLE001  el proceso aparte se cayo: uno nuevo
+            recursos._POOL = None
+            d = await asyncio.get_running_loop().run_in_executor(recursos.proceso(), recursos.medir, str(cfg.carpeta))
         if (v := recursos._voz_en_este_proceso()) is not None:  # la voz vive en ESTE proceso (no en el de medir)
             d["modelos"].append(v)
         return d

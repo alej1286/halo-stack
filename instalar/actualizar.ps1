@@ -32,9 +32,10 @@ try {
         if (Test-Path (Join-Path $base "web\index.html")) {
             robocopy (Join-Path $base "web") (Join-Path $anterior "web") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
         }
-        $verApp = ""
-        try { $verApp = (Get-Content (Join-Path $base "app\version.txt") -Raw).Trim() } catch { }
-        Set-Content (Join-Path $anterior "info.txt") "$(Get-Date -Format 'yyyy-MM-dd HH:mm')|$verApp" -Encoding utf8
+        # cuando se instalo la que se guarda (no la hora de guardarla)
+        $info = Join-Path $base "instalada.txt"
+        if (Test-Path $info) { Copy-Item $info (Join-Path $anterior "info.txt") -Force }
+        else { Set-Content (Join-Path $anterior "info.txt") "anterior a $(Get-Date -Format 'yyyy-MM-dd HH:mm')|" -Encoding utf8 }
         $global:LASTEXITCODE = 0
         Ok "guardada en $anterior"
     }
@@ -89,6 +90,10 @@ try {
         Copy-Item (Join-Path $origen "app\version.txt") (Join-Path $base "app\version.txt") -Force
         Ok "lista en http://<tu PC>:8765/app"
     }
+
+    $verApp = ""
+    try { $verApp = (Get-Content (Join-Path $origen "app\version.txt") -Raw).Trim() } catch { }
+    Set-Content (Join-Path $base "instalada.txt") "$(Get-Date -Format 'yyyy-MM-dd HH:mm')|$verApp" -Encoding utf8
 
     $webNueva = Join-Path $origen "web\index.html"
     if (Test-Path $webNueva) {
