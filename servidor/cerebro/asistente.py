@@ -102,6 +102,25 @@ ESTILO = {
 PIDE_CODIGO = re.compile(r"\b(c[oó]digo|script|programa|programar|comando|f[oó]rmula|json|python|html|regex)\b", re.I)
 
 
+class SinNegritas:
+    """Quita los ** de negrita: la app muestra texto plano y se veian los asteriscos ("**30 de junio**").
+    Funciona sobre el texto que llega por partes (un "*" al final espera al siguiente trozo)."""
+
+    def __init__(self):
+        self.cola = ""
+
+    def pasar(self, trozo: str) -> str:
+        t = (self.cola + trozo).replace("**", "")
+        self.cola = ""
+        if t.endswith("*"):
+            self.cola, t = "*", t[:-1]
+        return t
+
+    def resto(self) -> str:
+        r, self.cola = self.cola, ""
+        return r
+
+
 class SinCodigo:
     """Quita los bloques de codigo (```...```) que un modelo suelte sin que el usuario los pidiera: el usuario
     habla con una persona, no lee codigo. Funciona sobre el texto que va llegando por partes."""
@@ -1184,6 +1203,7 @@ class Asistente:
         pide_codigo = bool(formato) or bool(PIDE_CODIGO.search(pregunta))
         sin_codigo = SinCodigo()
         sin_relleno = SinRelleno() if not formato else None
+        sin_negritas = SinNegritas() if not formato else None
         if origen == "llamada":
             log.info("[llamada] pregunta: %s con %s (contexto %d ms)", tipo or "-", nombre, ms_contexto)
         fuente = self._con_respaldo(nombre, p, mensajes, foto, usa_herr)
@@ -1223,6 +1243,10 @@ class Asistente:
                 trozo = sin_relleno.pasar(trozo)
                 if not trozo:
                     continue
+            if sin_negritas:
+                trozo = sin_negritas.pasar(trozo)
+                if not trozo:
+                    continue
             partes.append(trozo)
             if not formato:
                 yield {"t": "delta", "texto": trozo}
@@ -1232,7 +1256,7 @@ class Asistente:
                 partes.append(cola)
                 if not formato:
                     yield {"t": "delta", "texto": cola}
-        if sin_relleno and (cola := sin_relleno.fin()):
+        if sin_relleno and (cola := sin_relleno.fin().replace("**", "")):
             partes.append(cola)
             yield {"t": "delta", "texto": cola}
         respuesta = "".join(partes).strip() or (

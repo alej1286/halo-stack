@@ -684,8 +684,10 @@ class Conocimiento:
         def base(clave: str) -> str:
             for p in _PREFIJOS:
                 if clave.startswith(p):
-                    return clave[len(p):]
-            return clave
+                    clave = clave[len(p):]
+                    break
+            # "SPRINGFIELD TOOLS INC" y "Springfield Tools": la misma empresa
+            return re.sub(r"(?: (?:inc|llc|corp|corporation|co|ltd|pa|pllc|sa))+$", "", clave)
         grupos: dict[str, list[dict]] = {}
         for e in self.lista(5000):
             if e["id"] == self.id_usuario():
@@ -1233,7 +1235,14 @@ class Conocimiento:
                 frontera = nueva
             orden = sorted(relaciones.values(), key=lambda x: (x[0], -x[1]["recuerdo"]))
             hechos, recuerdos, vistos = [], [], set()
+            # si sigue vigente una relacion entre los dos (trabaja_en), la misma en pasado (trabajo_en) es historia
+            # del mismo hecho: decirla como "ya no es actual" confundia ("una nota dice que ya no trabajas ahi")
+            actuales = {(f["origen"], f["destino"]) for _, f in orden if f["vigente"]}
             for _, f in orden:
+                if not f["vigente"] and (f["origen"], f["destino"]) in actuales:
+                    if f["recuerdo"] not in recuerdos:
+                        recuerdos.append(f["recuerdo"])
+                    continue
                 # lo que ya no es actual se dice como historia (asi el modelo no lo da por vigente)
                 texto = f"{f['na']} {f['tipo'].replace('_', ' ')} {f['nb']}" + ("" if f["vigente"] else " (ya no es actual)")
                 if texto not in vistos and len(hechos) < limite:

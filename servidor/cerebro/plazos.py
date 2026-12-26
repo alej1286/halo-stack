@@ -23,6 +23,9 @@ PALABRAS_PLAZO = re.compile(
 PALABRAS_PAGO = re.compile(r"\b(paga|pago|pagos|cobra|cobro|cargo|autopay|pago automatico|renta|prestamo|cuota)\b",
                            re.I)
 AVISOS = (7, 2, 0)
+# un pago que se repite cada mes y un cobro ya hecho con fecha (para estimar el proximo)
+RECURRENTE = re.compile(r"\b(prestamo|autopay|pago automatico|al mes|mensual|plan de pago|seguro de auto|cuota)\b")
+COBRO_HECHO = re.compile(r"\b(paga|pago|pagos|se cargo|se cargaron|cargo|cobro|cobraron|debito)\b")
 
 
 def _plano(t: str) -> str:
@@ -148,4 +151,23 @@ def proximos(recuerdos: list[dict], hoy: date | None = None, dias: int = 7) -> l
             if f.day == dia:
                 out.append({"fecha": f, "texto": t, "tipo": "pago"})
                 break
+    # pagos de cada mes sin "dia N" escrito, pero con la fecha del ultimo cobro (prestamo, autopay, seguro, plan de
+    # pago): el proximo cae el mismo dia del mes siguiente. Se dice como ESTIMADO, con el ultimo cobro como prueba.
+    dias_fijos = {x["fecha"].day for x in out if x["tipo"] == "pago"}
+    for r in recuerdos:
+        t = r.get("texto") or ""
+        p = _plano(t)
+        if not (RECURRENTE.search(p) and COBRO_HECHO.search(p)):
+            continue
+        pasadas = [f for f in fechas(t) if 0 < (hoy - f).days <= 40]
+        if not pasadas:
+            continue
+        ultimo = max(pasadas)
+        mes, anio = (ultimo.month % 12) + 1, ultimo.year + (ultimo.month == 12)
+        try:
+            prox = date(anio, mes, ultimo.day)
+        except ValueError:  # 31 de un mes que no lo tiene: el ultimo dia
+            prox = date(anio, mes + 1, 1) - timedelta(days=1) if mes < 12 else date(anio, 12, 31)
+        if 0 <= (prox - hoy).days <= dias and prox.day not in dias_fijos:
+            out.append({"fecha": prox, "texto": t, "tipo": "estimado", "ultimo": ultimo})
     return sorted(out, key=lambda x: (x["fecha"], x["texto"]))

@@ -176,7 +176,15 @@ PIDE_PROXIMOS = re.compile(r"^(?:y\s+)?(?:que|cuales|tengo (?:algun|alguna|algo)
                            r"vence|citas?)?\s*(?:tengo|me toca|hay|vence|vencen|que pagar)?\s*"
                            r"(hoy|manana|esta semana|la semana que viene|la proxima semana|este mes|pronto|"
                            r"en los proximos (\d{1,2}) dias)$")
+MESES_ES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+            "noviembre", "diciembre"]
 _DIAS_SEM = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+
+
+def _ultimo(x: dict) -> str:
+    """'(ultimo cobro el 2/12)', salvo que el texto ya diga esa fecha."""
+    u = x["ultimo"]
+    return "" if f"{u.day}/{u.month}/" in x["texto"] else f" (último cobro el {u.day}/{u.month})"
 
 
 def pide_proximos(pregunta: str):
@@ -207,11 +215,11 @@ def proximos(pregunta: str, recuerdos: list[dict], hoy: date | None = None) -> s
     lista = [x for x in pl.proximos(recuerdos, hoy, dias) if (x["fecha"] - hoy).days >= desde]
     solo = m.group(1) or ""
     if solo.startswith("pago") or "pagar" in solo:
-        lista = [x for x in lista if x["tipo"] == "pago"]
+        lista = [x for x in lista if x["tipo"] in ("pago", "estimado")]
     elif solo.startswith(("plazo", "venc", "cita")) or solo == "vence":
         lista = [x for x in lista if x["tipo"] == "plazo"]
-    que = "pagos" if solo.startswith("pago") or "pagar" in solo else ("citas ni plazos" if "cita" in solo
-                                                                       else "pagos ni plazos")
+    que = ("pagos" if solo.startswith("pago") or "pagar" in solo else "citas" if "cita" in solo
+           else "plazos" if solo.startswith(("plazo", "venc")) or solo == "vence" else "pagos ni plazos")
     periodo = {"hoy": "hoy", "manana": "mañana", "este mes": "lo que queda del mes"}.get(
         cuando, f"los próximos {dias} días" if m.group(3) else "la semana que viene"
         if "semana" in cuando and cuando != "esta semana" else "los próximos 7 días")
@@ -219,7 +227,10 @@ def proximos(pregunta: str, recuerdos: list[dict], hoy: date | None = None) -> s
         return f"En lo que tengo anotado no hay {que} {'para ' if periodo in ('hoy', 'mañana') else 'en '}{periodo}."
 
     def corto(t: str) -> str:
-        t = re.sub(r"^(?:El usuario|El)\s+", "", t.strip())
+        # como lo diria una persona: sin "En diciembre de 2026 el usuario..." ni la fuente entre parentesis
+        t = re.sub(r"^En (?:" + "|".join(MESES_ES) + r") de \d{4},?\s+", "", t.strip(), flags=re.I)
+        t = re.sub(r"^(?:el usuario|El usuario|El)\s+", "", t)
+        t = re.sub(r"\s*\((?:correo|segun|según|pag|pág)[^)]*\)", "", t)
         t = t[0].upper() + t[1:] if t else t
         return t if len(t) <= 160 else t[:157].rsplit(" ", 1)[0] + "…"
 
@@ -228,7 +239,17 @@ def proximos(pregunta: str, recuerdos: list[dict], hoy: date | None = None) -> s
         base = f"{_DIAS_SEM[f.weekday()]} {f.day}/{f.month}"
         return f"hoy ({base})" if n == 0 else f"mañana ({base})" if n == 1 else base
 
-    filas = [f"{dia(x['fecha'])}: {corto(x['texto'])}" for x in lista[:6]]
+    seguros = [x for x in lista if x["tipo"] != "estimado"]
+    estimados = [x for x in lista if x["tipo"] == "estimado"]
+    if not seguros:  # solo deducidos del ultimo cobro: se dice claro que es estimado y por que
+        filas = [f"{dia(x['fecha'])}: {corto(x['texto'])}" + _ultimo(x) for x in estimados[:4]]
+        cuerpo = filas[0] if len(filas) == 1 else "\n" + "\n".join(f"- {f}" for f in filas)
+        return (f"No tengo anotado un pago con fecha fija en {periodo}, pero por la fecha del último cobro "
+                f"probablemente toca{'n' if len(filas) > 1 else ''}: {cuerpo}")
+    lista = sorted(seguros + estimados, key=lambda x: x["fecha"])
+    filas = [f"{dia(x['fecha'])}: {corto(x['texto'])}"
+             + (" (estimado" + (_ultimo(x).replace(" (", ": ") or ")") if x["tipo"] == "estimado" else "")
+             for x in lista[:6]]
     extra = f" (y {len(lista) - 6} más)" if len(lista) > 6 else ""
     cap = periodo.capitalize() if periodo in ("hoy", "mañana") else f"En {periodo}"
     if len(filas) == 1:

@@ -76,3 +76,48 @@ def test_pagos_plazos_y_fichas_al_instante():
         "El teléfono de Dr. Ramiro Pérez es (305) 555-0101 (según clinica-springfield.com)")
     assert atajos.ficha("teléfono de Ramiro", fichas) is None  # dos Ramiros: no se adivina
     assert atajos.ficha("teléfono de mi esposa", fichas) is None
+
+
+def test_pago_estimado_por_el_ultimo_cobro():
+    from datetime import date
+    from cerebro import atajos
+    rec = [{"texto": "En diciembre de 2026 el usuario paga el préstamo de Springfield CU del carro: 245.10 dólares el "
+                     "1/12/2026 (correo de Springfield CU)."}]
+    r = atajos.proximos("¿Qué pagos tengo esta semana?", rec, date(2026, 12, 26))
+    assert r.startswith("No tengo anotado un pago con fecha fija en los próximos 7 días, pero por la fecha del último "
+                        "cobro probablemente toca: viernes 1/1: Paga el préstamo de Springfield CU")
+    assert "(correo" not in r
+
+
+def test_busqueda_no_pierde_la_palabra_que_importa(tmp_path):
+    import asyncio
+    from cerebro.memoria import Memoria
+
+    class SinVectores:
+        nombre, ultimo_error = "x", None
+
+        async def vectores(self, t):
+            return None
+
+    m = Memoria(tmp_path, SinVectores(), 1024)
+
+    async def correr():
+        await m.agregar("El contrato de arrendamiento de Springfield es por 12 meses con renta de 1,450 dólares.",
+                        "usuario", fijo=True)
+        for i in range(40):
+            await m.agregar(f"Ramiro hizo un pago de {i} dólares el año pasado por el servicio {i}.", "usuario",
+                            fijo=True)
+        a = await m.buscar("¿Cuánto pago de renta en un año?", k=3)
+        b = await m.buscar("cuanto pago de alquiler", k=3)  # sinonimo
+        return a, b
+    a, b = asyncio.run(correr())
+    assert "arrendamiento" in a[0]["texto"] and "arrendamiento" in b[0]["texto"]
+
+
+def test_sin_asteriscos_de_negrita():
+    from cerebro.asistente import SinNegritas
+    f = SinNegritas()
+    assert "".join(f.pasar(x) for x in ["Vence el *", "*30 de junio*", "* de 2027."]) + f.resto() == \
+        "Vence el 30 de junio de 2027."
+    f = SinNegritas()
+    assert "".join(f.pasar(x) for x in ["2 * 3 = 6", " y *", " nada"]) + f.resto() == "2 * 3 = 6 y * nada"
