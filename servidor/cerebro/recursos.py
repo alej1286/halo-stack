@@ -131,6 +131,19 @@ def _voz_en_este_proceso() -> dict | None:
     return None
 
 
+_POOL = None
+
+
+def proceso():
+    """Un proceso aparte que queda abierto: la primera medicion tarda (arranca Python), las siguientes no."""
+    global _POOL
+    if _POOL is None:
+        import concurrent.futures
+        import multiprocessing
+        _POOL = concurrent.futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
+    return _POOL
+
+
 def medir(carpeta: Path | str | None = None) -> dict:
     import psutil
 
