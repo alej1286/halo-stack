@@ -116,7 +116,7 @@ _GRUPOS_SIN = [("renta", "alquiler", "arrendamiento", "rent", "lease", "arrendad
                ("trabajo", "empleo", "empleador", "trabaja"),
                ("carro", "auto", "vehiculo", "coche"),
                ("medico", "doctor", "doctora"),
-               ("sueldo", "salario", "nomina", "brutos"),
+               ("sueldo", "salario", "nomina", "brutos", "gano", "ganaba", "ingresos"),
                ("abogado", "abogada", "bufete"),
                ("casa", "vivienda", "apartamento", "direccion")]
 SINONIMOS = {w: tuple(x for x in g if x != w) for g in _GRUPOS_SIN for w in g}
@@ -359,8 +359,11 @@ class Memoria:
                     if s >= MINIMO:
                         puntos[id_] = puntos.get(id_, 0) + 1 / (RRF_K + rango)
                         sim_de[id_] = s
-            for rango, id_ in enumerate(self._palabras(consulta, k * 3)):
-                puntos[id_] = puntos.get(id_, 0) + 1 / (RRF_K + rango)
+            self._fts_preciso = False
+            por_palabras = self._palabras(consulta, k * 3)
+            peso = 2.0 if self._fts_preciso else 1.0
+            for rango, id_ in enumerate(por_palabras):
+                puntos[id_] = puntos.get(id_, 0) + peso / (RRF_K + rango)
             cercanos = sorted(puntos, key=lambda i: -puntos[i])[:3]
             try:
                 del_grafo, hechos = self.grafo.consultar(consulta, cercanos)
@@ -446,9 +449,14 @@ class Memoria:
                 total = max(1, self.db.execute("SELECT count(*) FROM recuerdos").fetchone()[0])
                 df = {p: self.db.execute("SELECT count(*) FROM recuerdos_fts WHERE recuerdos_fts MATCH ?",
                                          (f'"{p}"',)).fetchone()[0] for p in palabras}
-                raras = [p for p in palabras if 0 < df[p] <= max(4, total * 0.06)]
+                # rara = sale en pocos recuerdos comparada con la mas rara de la pregunta ("renta" 1 vs "pago" 10)
+                con_df = [df[p] for p in palabras if df[p]]
+                tope = max(2, 3 * min(con_df)) if con_df else 0
+                raras = [p for p in palabras if 0 < df[p] <= min(tope, max(4, total * 0.06))]
+                self._fts_preciso = False
                 if raras and len(raras) < len([p for p in palabras if df[p]]):
                     palabras = raras + [p for p in palabras if p in extra and p not in raras]
+                    self._fts_preciso = True  # lo que sale aqui nombra justo lo que se pregunta: pesa el doble
                 q = " OR ".join(f'"{p}"' for p in palabras)
                 return [f[0] for f in self.db.execute(
                     "SELECT rowid FROM recuerdos_fts WHERE recuerdos_fts MATCH ? ORDER BY rank LIMIT ?", (q, k))]
