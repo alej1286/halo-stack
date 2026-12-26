@@ -262,7 +262,7 @@ SOBRE_HALO = re.compile(r"entrenamiento de tu voz|entren[eé] a whisper|copia de
                         # avisos que Halo arma con tu propia memoria (volver a aprenderlos los repetiria)
                         r"⏳ plazo|examen nocturno|acceso caduc|"
                         # la respuesta que no alcanzo a llegar en la llamada: ya quedo guardada como conversacion
-                        r"lo que me preguntaste en la llamada",
+                        r"lo que me preguntaste en la llamada|tu semana: pagos",
                         re.IGNORECASE)
 
 class Proactivo:
@@ -331,6 +331,11 @@ class Proactivo:
         if c.get("resumen_grupos") and self._toca_a_la_hora(c["resumen_grupos"], "ultimo_resumen_grupos"):
             with contextlib.suppress(Exception):
                 await self.resumen_grupos()
+        # domingo por la noche: los pagos y plazos de la semana que empieza (de tu memoria y tu banco), en un aviso
+        if (c.get("resumen_semana", "19:30") and datetime.now().weekday() == 6
+                and self._toca_a_la_hora(str(c.get("resumen_semana", "19:30")), "ultimo_resumen_semana")):
+            with contextlib.suppress(Exception):
+                await self.resumen_semana()
         if not h.google.conectada:  # sin Google: solo WhatsApp y Discord
             if (c.get("vigilar_whatsapp") or c.get("vigilar_discord")) and (
                     forzar or ahora - self.datos.get("ultima_mensajes", 0) >= 60 * float(c["cada_minutos"])):
@@ -1167,6 +1172,22 @@ class Proactivo:
             await self._entregar(f"{_corto(p['texto'], 400)}\n(de: {p['ref'] or 'tu memoria'})",
                                  f"⏳ Plazo {pl.cuando(p['faltan'])}: {p['fecha'][8:10]}/{p['fecha'][5:7]}")
         return hoy
+
+    async def resumen_semana(self) -> str | None:
+        """Los pagos (fijos y estimados por el ultimo cobro) y plazos de lunes a domingo. Si no hay nada, no avisa."""
+        from datetime import date as _date
+
+        from . import atajos
+        from . import plazos as pl
+        hoy = _date.today()
+        desde, hasta = 7 - hoy.weekday(), 13 - hoy.weekday()  # el lunes que viene .. ese domingo
+        rec = await asyncio.to_thread(pl.leer_recuerdos, self.e.mem)
+        lista = [x for x in pl.proximos(rec, hoy, hasta) if (x["fecha"] - hoy).days >= desde]
+        if not lista:
+            return None
+        texto = atajos.formatear(lista, hoy, "la semana que viene")
+        await self._entregar(texto, "💵 Tu semana: pagos y plazos", silencioso=True)
+        return texto
 
     def _plazos_y_pagos(self) -> list[str]:
         """Para el resumen de la manana: plazos de los proximos 14 dias y pagos de hoy o manana (de tu memoria)."""

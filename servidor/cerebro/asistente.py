@@ -979,6 +979,18 @@ class Asistente:
                 yield {"t": "fin", "texto": directo, "proveedor": quien,
                        "ms": int((time.perf_counter() - t0) * 1000)}
                 return
+            # lo mismo que ya reviso en tus cuentas hace poco (banco, correo, Drive): al instante, diciendo de cuando es
+            from . import ya_revisado
+            if origen in ("telefono", "voz", "llamada", "halo", "reloj") and \
+                    (previa := ya_revisado.buscar(self.mem.carpeta, pregunta)):
+                texto = (f"{previa['texto'].rstrip()}\n\n(Lo revisé {ya_revisado.hace(previa['ts'])}; si quieres lo miro "
+                         f"de nuevo.)" if origen not in ("voz", "llamada", "halo") else
+                         f"{previa['texto'].rstrip()} Lo revisé {ya_revisado.hace(previa['ts'])}.")
+                self.mem.guardar_intercambio(pregunta, texto, origen, "ya revisado", None, 0)
+                yield {"t": "delta", "texto": texto}
+                yield {"t": "fin", "texto": texto, "proveedor": f"ya revisado ({previa.get('proveedor', '')})",
+                       "ms": int((time.perf_counter() - t0) * 1000)}
+                return
         if adjunto is None and not foto and origen != "investigacion" and ENSENA.search(p_plano):
             # "correccion: mi hijo se llama X sin acentos": se cambia en su memoria YA (con el mejor modelo) y la
             # respuesta dice exactamente que cambio. Antes quedaba para "aprender luego" con el modelo local, que
@@ -1310,6 +1322,13 @@ class Asistente:
             self.mem.guardar_intercambio(guardada, respuesta, origen, nombre, ruta_foto, ms)
         if primer is not None and not leido.strip() and not adjunto and not formato:
             self._anotar_rapidez(nombre, primer - ms_contexto)  # solo el modelo (sin buscar ni leer)
+        # lo que costo revisar en sus cuentas se recuerda 12 h (si vuelve a preguntar lo mismo, sale al instante)
+        if (leido.strip() and not adjunto and not formato and not foto and respuesta.strip() != NO_LO_TENGO
+                and origen in ("telefono", "voz", "llamada", "halo", "reloj")
+                and not ((self.herramientas.pendiente or {}) if self.herramientas is not None else {})):
+            with contextlib.suppress(Exception):
+                from . import ya_revisado
+                ya_revisado.guardar(self.mem.carpeta, pregunta, respuesta, nombre)
         espera = (self.herramientas.pendiente or {}) if self.herramientas is not None else {}
         yield {"t": "fin", "texto": respuesta, "proveedor": nombre, "auto": tipo, "ms": ms, "ms_primer": primer,
                "ms_contexto": ms_contexto, "ms_busqueda": getattr(self, "ms_busqueda", 0), "archivos": archivos,
@@ -2947,6 +2966,9 @@ class Asistente:
 
     async def corregir_ya(self, pregunta: str, origen: str) -> str | None:
         """Aplica ya en su memoria lo que el usuario ensena o corrige. Devuelve la nota para la respuesta."""
+        with contextlib.suppress(Exception):  # lo revisado antes puede quedar viejo con la correccion
+            from . import ya_revisado
+            ya_revisado.olvidar(self.mem.carpeta)
         conocidos = await self.mem.buscar(pregunta, k=12)
         por_id = {r["id"]: r["texto"] for r in conocidos}
         prompt = PROMPT_CORREGIR.format(pregunta=pregunta, conocidos="\n".join(

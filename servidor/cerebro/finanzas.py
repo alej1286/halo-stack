@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -278,3 +279,89 @@ class Finanzas:
         if fijos:
             partes.append("Cargos que se repiten cada mes (promedio): " + "; ".join(f"{n} {v:,.2f}" for n, v in fijos))
         return "\n".join(partes)
+
+
+# ------------------------------------------------------------------ pagos que se repiten cada mes
+NO_FIJO = {"INCOME", "TRANSFER_IN", "LOAN_DISBURSEMENTS", "FOOD_AND_DRINK", "GENERAL_MERCHANDISE", "ENTERTAINMENT",
+           "TRAVEL", "PERSONAL_CARE"}
+
+
+def _comercio(nombre: str) -> str:
+    """'SPRINGFIELD LENDING ACH 8823' y 'Springfield Lending' son el mismo: sin numeros ni palabras de banco."""
+    t = re.sub(r"\d+", " ", plano(nombre or ""))
+    t = re.sub(r"\b(ach|debit|payment|pymt|pmt|autopay|online|web|ppd|id|des|co|inc|llc|transfer|pago|recurring)\b",
+               " ", t)
+    return " ".join(t.split()[:3])
+
+
+def pagos_que_se_repiten(movs: list[dict], hoy: date | None = None, meses: int = 4) -> list[dict]:
+    """Cargos al mismo comercio en meses distintos, cerca del mismo dia del mes y por un monto parecido: un pago
+    fijo (prestamo, seguro, renta, suscripcion). Solo de movimientos reales del banco: nada se adivina.
+    Devuelve {nombre, dia, monto, fechas, categoria}."""
+    hoy = hoy or date.today()
+    desde = (hoy - timedelta(days=31 * meses)).isoformat()
+    grupos: dict[str, list[dict]] = defaultdict(list)
+    for m in movs:
+        if (m.get("pendiente") or (m.get("monto") or 0) <= 0 or (m.get("fecha") or "") < desde
+                or m.get("categoria") in NO_FIJO):
+            continue
+        if (k := _comercio(m.get("nombre") or "")) and len(k) >= 3:
+            grupos[k].append(m)
+    out = []
+    for k, lista in grupos.items():
+        por_mes = {}
+        for m in sorted(lista, key=lambda x: x["fecha"]):
+            por_mes.setdefault(m["fecha"][:7], m)  # uno por mes (el primero)
+        if len(por_mes) < 2:
+            continue
+        ms = list(por_mes.values())
+        dias = [int(m["fecha"][8:10]) for m in ms]
+        montos = [float(m["monto"]) for m in ms]
+        if max(dias) - min(dias) > 4:  # no cae cerca del mismo dia: no es un pago fijo
+            continue
+        if max(montos) > min(montos) * 1.3:  # montos muy distintos: compras sueltas, no una cuota
+            continue
+        ultimo = ms[-1]
+        if (hoy - date.fromisoformat(ultimo["fecha"])).days > 45:  # ya no se cobra
+            continue
+        out.append({"nombre": ultimo.get("nombre") or k, "dia": sorted(dias)[len(dias) // 2],
+                    "monto": round(montos[-1], 2), "fechas": [m["fecha"] for m in ms],
+                    "categoria": ultimo.get("categoria")})
+    return sorted(out, key=lambda x: x["dia"])
+
+
+def _texto_pago_fijo(p: dict) -> str:
+    fechas = ", ".join(f"{f[8:10]}/{f[5:7]}" for f in p["fechas"][-3:])
+    return (f"El usuario paga a {p['nombre']} unos {p['monto']:,.2f} dólares cerca del día {p['dia']} de cada mes "
+            f"(movimientos del banco: {fechas}).")
+
+
+async def aprender_pagos_fijos(mem, fin: "Finanzas") -> list[str]:
+    """Guarda en la memoria los pagos fijos que salen de tus movimientos del banco (dato comprobado, con su fuente),
+    para saber con seguridad cuando toca cada uno. Cada pago se guarda una vez; si cambia el dia o el monto, se
+    actualiza."""
+    if not fin.conectado:
+        return []
+    try:
+        hechos = json.loads(mem.meta("pagos_fijos") or "{}")
+    except ValueError:
+        hechos = {}
+    nuevos = []
+    for p in pagos_que_se_repiten(fin._movs()):
+        clave = _comercio(p["nombre"])
+        firma = f"{p['dia']}|{round(p['monto'])}"
+        if hechos.get(clave, {}).get("firma") == firma:
+            continue
+        texto = _texto_pago_fijo(p)
+        viejo = hechos.get(clave, {}).get("id")
+        if viejo:
+            with contextlib.suppress(Exception):
+                mem.borrar(int(viejo), motivo="pago fijo actualizado con los movimientos del banco")
+        # el texto se arma solo con los movimientos (no lo escribe un modelo): la fuente son esos mismos datos
+        fuente = texto + "\n" + "\n".join(f"{f} {p['nombre']} {p['monto']}" for f in p["fechas"])
+        rid = await mem.agregar(texto, "fuente", fijo=False, fuente=fuente, ref="movimientos del banco (Plaid)")
+        if rid:
+            hechos[clave] = {"firma": firma, "id": rid}
+            nuevos.append(texto)
+    mem.meta("pagos_fijos", json.dumps(hechos))
+    return nuevos

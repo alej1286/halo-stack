@@ -127,3 +127,39 @@ def test_cuenta_a_la_vista_no_es_invento():
     from cerebro.verdad import numeros_sin_respaldo
     assert numeros_sin_respaldo("Pagas 17,400 dólares al año: 1,450 al mes por 12 meses.", "renta de 1,450") == []
     assert numeros_sin_respaldo("Pagas 25,000 dólares al año.", "renta de 1,450") == ["25,000"]
+
+
+def test_pagos_fijos_salen_del_banco():
+    import asyncio
+    from datetime import date
+    from cerebro import plazos as pl
+    from cerebro.finanzas import _texto_pago_fijo, pagos_que_se_repiten
+    movs = [{"fecha": "2026-10-02", "monto": 245.10, "nombre": "SPRINGFIELD CU ACH 1234", "categoria": "LOAN_PAYMENTS"},
+            {"fecha": "2026-11-02", "monto": 245.10, "nombre": "Springfield CU ACH 5678", "categoria": "LOAN_PAYMENTS"},
+            {"fecha": "2026-12-03", "monto": 245.10, "nombre": "SPRINGFIELD CU", "categoria": "LOAN_PAYMENTS"},
+            {"fecha": "2026-11-05", "monto": 30, "nombre": "Cafe Marta", "categoria": "FOOD_AND_DRINK"},
+            {"fecha": "2026-12-05", "monto": 31, "nombre": "Cafe Marta", "categoria": "FOOD_AND_DRINK"},
+            {"fecha": "2026-11-03", "monto": 20, "nombre": "Tienda Ramiro", "categoria": "OTHER"},
+            {"fecha": "2026-12-20", "monto": 90, "nombre": "Tienda Ramiro", "categoria": "OTHER"}]
+    fijos = pagos_que_se_repiten(movs, date(2026, 12, 26))
+    assert [(p["nombre"], p["dia"]) for p in fijos] == [("SPRINGFIELD CU", 2)]
+    texto = _texto_pago_fijo(fijos[0])
+    # el plazo sale con fecha segura (no estimada) y dicho sin la fuente entre parentesis
+    lista = pl.proximos([{"texto": texto}], date(2026, 12, 26), 7)
+    assert lista[0]["tipo"] == "pago" and lista[0]["fecha"] == date(2027, 1, 2)
+    from cerebro import atajos
+    r = atajos.formatear(lista, date(2026, 12, 26), "la semana que viene")
+    assert r == "En la semana que viene tienes una: sábado 2/1: Paga a SPRINGFIELD CU unos 245.10 dólares cerca del día 2 de cada mes."
+
+
+def test_lo_ya_revisado_sale_al_instante(tmp_path):
+    from cerebro import ya_revisado as yr
+    yr.guardar(tmp_path, "¿Cuánto me falta del préstamo del carro?", "Te faltan 9,000 dólares.", "claude")
+    assert yr.buscar(tmp_path, "cuanto me falta del prestamo del carro")["texto"] == "Te faltan 9,000 dólares."
+    assert yr.buscar(tmp_path, "¿cuánto me falta del préstamo del carro? revísalo de nuevo") is None
+    yr.guardar(tmp_path, "¿Qué correos nuevos tengo?", "Dos.", "claude")  # "nuevos": siempre se revisa
+    assert yr.buscar(tmp_path, "¿Qué correos nuevos tengo?") is None
+    yr.guardar(tmp_path, "manda el correo a Ramiro", "Listo.", "claude")  # una orden nunca se repite sola
+    assert yr.buscar(tmp_path, "manda el correo a Ramiro") is None
+    yr.olvidar(tmp_path)
+    assert yr.buscar(tmp_path, "cuanto me falta del prestamo del carro") is None
