@@ -155,6 +155,15 @@ async def ejecutar(cfg, mem, asistente) -> dict:
             if examen.empeoro(examen.historial(cfg.carpeta)) and getattr(asistente, "avisar", None):
                 titulo, texto = examen.aviso(r)
                 await asistente.avisar(texto, titulo)
+    # datos que chocan entre si (dos direcciones "actuales"...): el modelo confirma y tu decides en Memoria
+    with contextlib.suppress(Exception):
+        if asistente is not None:
+            from . import contradicciones
+            r = await contradicciones.buscar(mem, lambda p: asistente._completar_nube(p, max_tokens=200, espera=60))
+            rep["contradicciones"] = r
+            if r["nuevas"] and getattr(asistente, "avisar", None):
+                await asistente.avisar(f"Encontré {r['nuevas']} pareja(s) de datos que chocan entre sí. Elige cuál "
+                                       "es el bueno en Memoria › Más › Datos que chocan.", "🧩 Datos que chocan en tu memoria")
     with mem._lock:
         mem.db.execute("PRAGMA incremental_vacuum")
         if mem.fts:

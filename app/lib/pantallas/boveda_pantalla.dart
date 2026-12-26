@@ -787,6 +787,41 @@ class _CopiasPantallaState extends State<CopiasPantalla> {
     }
   }
 
+  /// Prueba de restauracion: abre la copia mas nueva aparte y revisa que este completa (una vez al mes sola).
+  Widget _pruebaTarjeta(ThemeData tema) {
+    final p = _a['prueba'] is Map ? Map<String, dynamic>.from(_a['prueba'] as Map) : null;
+    final cuando = p == null ? null : DateTime.fromMillisecondsSinceEpoch(((p['cuando'] as num) * 1000).toInt());
+    final ok = p?['ok'] == true;
+    return Card(
+      child: ListTile(
+        leading: Icon(p == null ? Icons.help_outline : (ok ? Icons.verified_outlined : Icons.error_outline),
+            color: p == null ? null : (ok ? Colors.green : Colors.redAccent)),
+        title: const Text('Prueba de restauración'),
+        subtitle: Text(
+            p == null
+                ? 'Todavía no se ha probado. Se prueba sola una vez al mes.'
+                : '${ok ? 'La copia más nueva abre bien' : 'Falló: ${(p['problemas'] as List? ?? []).join('; ')}'}'
+                    '${p['recuerdos'] != null ? ' · ${p['recuerdos']} recuerdos, ${p['boveda']} datos de la bóveda' : ''}'
+                    ' · probada el ${cuando!.day}/${cuando.month}/${cuando.year}',
+            style: tema.textTheme.bodySmall),
+        trailing: TextButton(onPressed: _ocupado ? null : _probar, child: const Text('Probar')),
+      ),
+    );
+  }
+
+  Future<void> _probar() async {
+    setState(() => _ocupado = true);
+    try {
+      final r = await _c.post('/copias/probar', {}, espera: const Duration(minutes: 10));
+      _aviso(r['ok'] == true ? 'La copia abre bien y está completa' : 'La prueba falló: ${(r['problemas'] as List).join('; ')}');
+    } catch (e) {
+      _aviso('$e');
+    } finally {
+      if (mounted) setState(() => _ocupado = false);
+      _cargar();
+    }
+  }
+
   Future<void> _restaurar(Map<String, dynamic> it) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -956,6 +991,8 @@ class _CopiasPantallaState extends State<CopiasPantalla> {
                 label: Text(_ocupado ? 'Trabajando…' : 'Hacer copia ahora'),
               ),
               if (_ocupado) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),
+              const SizedBox(height: 8),
+              _pruebaTarjeta(tema),
               const SizedBox(height: 16),
               Text('Copias (toca una para restaurarla)', style: tema.textTheme.titleMedium),
               if (_lista.isEmpty) const Padding(padding: EdgeInsets.all(12), child: Text('Todavía no hay copias.')),

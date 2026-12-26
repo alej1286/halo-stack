@@ -426,8 +426,62 @@ async def restaurar(estado, archivo: Path, contrasena: str | None = None, llave:
         raise
 
 
+def _probar(archivo: Path, llave: bytes) -> dict:
+    """Abre una copia en una carpeta aparte, sin tocar nada del sistema: descifra, desempaca y revisa la base."""
+    out = {"nombre": archivo.name, "problemas": []}
+    with tempfile.TemporaryDirectory() as tmp:
+        z = Path(tmp) / "sistema.zip"
+        descifrar(archivo, z, llave)
+        with zipfile.ZipFile(z) as zf:
+            malos = zf.testzip()
+            if malos:
+                out["problemas"].append(f"archivo dañado dentro de la copia: {malos}")
+            nombres = zf.namelist()
+            out["archivos"] = len(nombres)
+            manifest = json.loads(zf.read("manifest.json")) if "manifest.json" in nombres else {}
+            if "memoria.db" not in nombres:
+                out["problemas"].append("la copia no tiene la base de datos")
+                return out
+            zf.extract("memoria.db", tmp)
+        con = sqlite3.connect(Path(tmp) / "memoria.db")
+        try:
+            if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                out["problemas"].append("la base de la copia está dañada")
+            out["recuerdos"] = con.execute("SELECT count(*) FROM recuerdos").fetchone()[0]
+            out["boveda"] = con.execute("SELECT count(*) FROM boveda").fetchone()[0]
+        finally:
+            con.close()
+        if manifest.get("recuerdos") is not None and manifest["recuerdos"] != out["recuerdos"]:
+            out["problemas"].append(f"faltan recuerdos: el resumen dice {manifest['recuerdos']}, "
+                                    f"la base tiene {out['recuerdos']}")
+        out["creada"] = manifest.get("creado")
+    return out
+
+
+async def probar(estado) -> dict:
+    """Prueba de restauracion: abre la copia mas nueva de esta PC (como si fuera a restaurarla) y revisa que este
+    completa, sin cambiar nada. Se guarda el resultado en los ajustes de copias."""
+    carpeta = Path(estado.cfg.carpeta) / "respaldos" / "copias"
+    archivos = sorted(carpeta.glob(f"HaloStack-copia-*{EXT}"), reverse=True) if carpeta.is_dir() else []
+    r = {"cuando": time.time(), "ok": False}
+    try:
+        if not archivos:
+            raise ErrorCopia("no hay ninguna copia en esta PC para probar")
+        cab = leer_cabecera(archivos[0])
+        k = llave_de(cab, estado.boveda)
+        r.update(await asyncio.to_thread(_probar, archivos[0], k))
+        r["ok"] = not r["problemas"]
+    except Exception as e:  # noqa: BLE001
+        r["problemas"] = [str(e)[:200]]
+    estado.cfg.datos.setdefault("copias", {})["prueba"] = r
+    estado.cfg.guardar()
+    log.info("[copias] prueba de restauracion: %s", "bien" if r["ok"] else r.get("problemas"))
+    return r
+
+
 async def programar(estado):
-    """Copia automatica (por defecto una vez al dia), solo si la boveda tiene contrasena."""
+    """Copia automatica (por defecto una vez al dia), solo si la boveda tiene contrasena. Y una vez al mes la
+    prueba de restauracion (si falla, te avisa: una copia que no abre no sirve de nada)."""
     await asyncio.sleep(300)
     while True:
         try:
@@ -436,6 +490,14 @@ async def programar(estado):
             if (a.get("automatica") and time.time() >= vence and estado.boveda is not None
                     and not estado.boveda.bloqueada and estado.boveda.sobre_contrasena() is not None):
                 await hacer(estado, "automática")
+            prueba = estado.cfg.datos.get("copias", {}).get("prueba") or {}
+            if (time.time() - float(prueba.get("cuando") or 0) > 30 * 86400 and estado.boveda is not None
+                    and not estado.boveda.bloqueada):
+                r = await probar(estado)
+                if not r["ok"] and getattr(estado, "proactivo", None) is not None:
+                    await estado.proactivo.avisar(
+                        "La copia de seguridad más nueva no se pudo abrir completa: " + "; ".join(r["problemas"]),
+                        "🛠️ Copias de seguridad: la prueba falló")
         except Exception as e:
             log.warning("[copias] la copia automatica fallo: %s", str(e)[:200])
         await asyncio.sleep(1800)

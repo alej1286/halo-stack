@@ -13,6 +13,7 @@ import 'notas_keep_pantalla.dart';
 import 'mapas_pantalla.dart';
 import 'por_confirmar_pantalla.dart';
 import 'plazos_pantalla.dart';
+import 'contradicciones_pantalla.dart';
 import 'salud_pantalla.dart';
 
 class MemoriaPantalla extends StatefulWidget {
@@ -63,7 +64,8 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
   /// Lo nuevo de tu memoria (antes salia abajo tapando la pantalla): arriba, chico, hasta que lo quites.
   Widget _novedades() {
     final ins = widget.s.insignias;
-    if (ins.memCambios == 0 && ins.deMemoria.isEmpty) return const SizedBox.shrink();
+    final chocan = (_stats?['contradicciones'] as num?)?.toInt() ?? 0;
+    if (ins.memCambios == 0 && ins.deMemoria.isEmpty && chocan == 0) return const SizedBox.shrink();
     final partes = [
       if (ins.memNuevos > 0) '${ins.memNuevos} nuevos',
       if (ins.memActualizados > 0) '${ins.memActualizados} actualizados',
@@ -72,6 +74,14 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
     return Card(
       margin: const EdgeInsets.fromLTRB(12, 6, 12, 2),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (chocan > 0)
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.compare_arrows, color: Colors.orange),
+            title: Text(chocan == 1 ? '1 pareja de datos chocan' : '$chocan parejas de datos chocan'),
+            subtitle: const Text('Toca para elegir cuál es el bueno'),
+            onTap: () => _abrir(ContradiccionesPantalla(widget.s)),
+          ),
         if (ins.memCambios > 0)
           ListTile(
             dense: true,
@@ -102,6 +112,8 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
     final herramientas = <(IconData, String, String, Widget Function())>[
       (Icons.event_note_outlined, 'Plazos y pagos', 'Fechas límite, citas y pagos que salen de tu memoria',
           () => PlazosPantalla(widget.s)),
+      (Icons.compare_arrows, 'Datos que chocan', 'Dos datos que no pueden ser verdad a la vez: eliges el bueno',
+          () => ContradiccionesPantalla(widget.s)),
       (Icons.contact_page_outlined, 'Fichas', 'Lo que Halo sabe de cada persona y lugar', () => FichasPantalla(widget.s)),
       (Icons.school_outlined, 'Lecciones', 'Reglas que Halo aprendió de sus errores', () => LeccionesPantalla(widget.s)),
       (Icons.hub_outlined, 'Grafo', 'Cómo se conectan personas, lugares y cosas', () => GrafoPantalla(widget.s)),

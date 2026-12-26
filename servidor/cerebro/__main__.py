@@ -138,6 +138,32 @@ def _pedido_de_publicar(cfg):
         print(f"[vigilante] publicar pedido fallo: {e}")
 
 
+def _pedido_de_volver(cfg):
+    """Volver a la version anterior: si aparece ~/HaloStack/volver.pedido (lo pone el boton de Ajustes) se lanza
+    instalar\\volver.ps1 aparte, sin ventana (sigue aunque se reinicie el cerebro)."""
+    import subprocess
+    from pathlib import Path
+
+    pedido = cfg.carpeta / "volver.pedido"
+    if not pedido.exists():
+        return
+    script = Path.home() / "Documents" / "HaloStack-instalador" / "instalar" / "volver.ps1"
+    try:
+        pedido.unlink()
+        if not script.exists():
+            print("[vigilante] volver pedido pero no esta volver.ps1")
+            return
+        subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+                          "-File", str(script)],
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                         | getattr(subprocess, "DETACHED_PROCESS", 0)
+                         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                         | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), close_fds=True)
+        print("[vigilante] volviendo a la version anterior (volver.ps1)")
+    except Exception as e:
+        print(f"[vigilante] volver pedido fallo: {e}")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="cerebro")
     p.add_argument("cmd", nargs="?", default="servir", choices=["servir", "vigilar", "vincular", "mantener", "estado"])
@@ -176,6 +202,7 @@ def main(argv=None):
             while proc.poll() is None:
                 time.sleep(5)
                 _pedido_de_publicar(cfg)
+                _pedido_de_volver(cfg)
                 if huella() != vista:
                     time.sleep(3)  # dejar terminar de copiar
                     print("[vigilante] codigo nuevo: reiniciando el servidor")

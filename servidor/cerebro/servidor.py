@@ -298,7 +298,12 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                     for q in cfg.proveedores_activos().values():
                         if q["tipo"] == "claude_code":  # Claude Pro ya arrancado y esperando
                             await proveedores.precalentar(q)
-                    await estado.whisper.precargar()
+                    # el oido (Whisper) se carga al arrancar solo con "dejar todo cargado"; si no, la primera vez que
+                    # hablas (acuerdo del 24/12: por defecto se carga al hablar). Ademas cargarlo al arrancar trababa
+                    # el cerebro varios segundos
+                    from . import preparar_llamada as _pl_arranque
+                    if _pl_arranque.todo_cargado(cfg):
+                        await estado.whisper.precargar()
                     await voz
                     estado.asistente.despertar()  # enlazar al grafo lo que este pendiente
                     print("[cerebro] listo")
@@ -838,6 +843,12 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         cfg.guardar()
         await estado.avisar("config")
         return {"ok": True}
+
+    @app.post("/copias/probar")
+    async def copias_probar():
+        """Abre la copia mas nueva en una carpeta aparte y revisa que este completa (no cambia nada)."""
+        from . import copias
+        return await copias.probar(estado)
 
     @app.post("/copias/hacer")
     async def copias_hacer():
@@ -1930,6 +1941,51 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         out, _ = await asyncio.wait_for(p.communicate(), 1800)
         return {"codigo": p.returncode, "salida": out.decode(errors="replace")[-1500:]}
 
+    @app.get("/memoria/contradicciones")
+    async def ver_contradicciones():
+        from . import contradicciones
+        return {"abiertas": await asyncio.to_thread(contradicciones.abiertas, estado.mem)}
+
+    @app.post("/memoria/contradicciones/buscar")
+    async def buscar_contradicciones():
+        from . import contradicciones
+        return await contradicciones.buscar(estado.mem, lambda p: estado.asistente._completar_nube(
+            p, max_tokens=200, espera=60))
+
+    @app.post("/memoria/contradicciones/{id_}")
+    async def decidir_contradiccion(id_: int, datos: dict = Body(...)):
+        """{"eleccion": "a" | "b" | "ambos"}: te quedas con uno (el otro se borra con su motivo) o los dos."""
+        from . import contradicciones
+        e = str(datos.get("eleccion") or "")
+        if e not in ("a", "b", "ambos"):
+            raise HTTPException(400, "eleccion: a, b o ambos")
+        r = await asyncio.to_thread(contradicciones.decidir, estado.mem, id_, e)
+        await estado.avisar("sync", que="memoria")
+        return r
+
+    @app.get("/sistema/version")
+    async def sistema_version():
+        """La version instalada y la anterior guardada (a la que se puede volver)."""
+        ant = cfg.carpeta / "anterior" / "info.txt"
+        anterior = None
+        if ant.exists() and (cfg.carpeta / "anterior" / "cerebro-app" / "cerebro").exists():
+            fecha, _, app_ver = ant.read_text(encoding="utf-8-sig").strip().partition("|")
+            anterior = {"instalada": fecha, "app": app_ver}
+        codigo = Path(__file__).parent
+        nueva = max((f.stat().st_mtime for f in codigo.glob("*.py")), default=0)
+        return {"actual": {"instalada": time.strftime("%Y-%m-%d %H:%M", time.localtime(nueva))},
+                "anterior": anterior, "volviendo": (cfg.carpeta / "volver.pedido").exists()}
+
+    @app.post("/sistema/volver")
+    async def sistema_volver():
+        """Vuelve a la version anterior del cerebro y de la web (la app del telefono no se puede bajar). Lo hace
+        el vigilante con volver.ps1; el cerebro se reinicia en uno o dos minutos."""
+        if not ((cfg.carpeta / "anterior" / "cerebro-app" / "cerebro").exists()):
+            raise HTTPException(400, "No hay una version anterior guardada todavia.")
+        (cfg.carpeta / "volver.pedido").write_text(time.strftime("%Y-%m-%d %H:%M"), encoding="utf-8")
+        log.warning("[sistema] pidieron volver a la version anterior")
+        return {"ok": True}
+
     @app.get("/plazos")
     async def ver_plazos(dias: int = 60):
         """Plazos y citas de los proximos dias y pagos de hoy o manana, sacados de tu memoria comprobada."""
@@ -1975,7 +2031,12 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
     async def pc_recursos():
         """RAM y memoria de la tarjeta de video: total, en uso, cuanto usa cada parte de Halo y el resto (barras)."""
         from . import recursos
-        return await asyncio.to_thread(recursos.medir, cfg.carpeta)
+        from .auditar_memoria import _en_proceso
+        # en otro proceso: recorrer todos los procesos de Windows trababa el cerebro un par de segundos
+        d = await asyncio.to_thread(_en_proceso, recursos.medir, str(cfg.carpeta))
+        if (v := recursos._voz_en_este_proceso()) is not None:  # la voz vive en ESTE proceso (no en el de medir)
+            d["modelos"].append(v)
+        return d
 
     @app.get("/interno/pc/memoria")
     async def interno_pc_memoria(request: Request):

@@ -17,6 +17,7 @@ import 'reloj_tarjeta.dart';
 import 'vincular_sesion.dart';
 import 'recursos_tarjeta.dart';
 import 'examen_tarjeta.dart';
+import 'volver_tarjeta.dart';
 import 'google_tarjeta.dart';
 
 class AjustesPantalla extends StatefulWidget {
@@ -34,8 +35,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
 
   /// De que trata cada seccion (se ve debajo del titulo) y palabras con que encontrarla en el buscador.
   static const _guia = <String, (String, String)>{
-    'Versión de la web': ('Se pone al día sola', 'actualizar recargar version'),
-    'Versión de la app': ('Instalar la versión nueva', 'actualizar instalar version apk'),
+    'Versión de la web': ('Se pone al día sola o vuelve a la anterior', 'actualizar recargar version volver anterior'),
+    'Versión de la app': ('Instalar la nueva o volver a la anterior', 'actualizar instalar version apk volver anterior'),
     'Tu PC': ('Conexión con tu computadora', 'vincular conectar qr codigo web enlace servidor tailscale'),
     'Uso de la PC': ('RAM y tarjeta de video: cuánto usa Halo y cuánto queda', 'ram memoria gpu tarjeta video vram grafica uso recursos'),
     'Lentes Halo': ('Conectar, volumen, texto y firmware', 'lentes gafas bluetooth microfono volumen firmware brilliant'),
@@ -1104,11 +1105,13 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
             trailing: TextButton(onPressed: recargarPagina, child: const Text('Recargar')),
           ),
         ),
+        if (conectado) VolverTarjeta(widget.s),
         const SizedBox(height: 12),
         ]),
       ],
       if (!kIsWeb) ...[
         _seccion(Icons.system_update_alt, 'Versión de la app', [
+        if (conectado) VolverTarjeta(widget.s),
         Card(
           child: Column(children: [
             ListTile(
