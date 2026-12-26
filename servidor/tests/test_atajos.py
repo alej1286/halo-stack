@@ -149,7 +149,7 @@ def test_pagos_fijos_salen_del_banco():
     assert lista[0]["tipo"] == "pago" and lista[0]["fecha"] == date(2027, 1, 2)
     from cerebro import atajos
     r = atajos.formatear(lista, date(2026, 12, 26), "la semana que viene")
-    assert r == "En la semana que viene tienes una: sábado 2/1: Paga a Springfield Cu unos 245.10 dólares cerca del día 2 de cada mes."
+    assert r == "En la semana que viene tienes una: sábado 2/1: Paga a Springfield Cu unos 245.10 dólares."
 
 
 def test_lo_ya_revisado_sale_al_instante(tmp_path):
