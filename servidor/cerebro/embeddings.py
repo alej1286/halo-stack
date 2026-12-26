@@ -42,6 +42,22 @@ def _sin_giro(crear):
         ort.SessionOptions = original
 
 
+# como pide cada modelo las preguntas y los textos guardados (e5: "query:"/"passage:")
+PREFIJOS = {
+    "intfloat/multilingual-e5-large": ("query: ", "passage: "),
+    "Qwen/Qwen3-Embedding-0.6B": ("Instruct: Dada una pregunta, encuentra el dato personal que la responde\nQuery: ", ""),
+    "Qwen/Qwen3-Embedding-0.6B-Q": ("Instruct: Dada una pregunta, encuentra el dato personal que la responde\nQuery: ",
+                                    ""),
+}
+# Cada modelo da parecidos en otra escala (e5: casi todo entre 0.75 y 0.9). Se traduce a la escala de siempre para
+# que los umbrales de Halo ("duplicado" 0.90, "tiene que ver") signifiquen lo mismo. Puntos medidos con la memoria
+# real (prueba_vectores, 26/12/2026): mediana pregunta-cualquiera, pregunta-correcto, 99% de los pares, duplicado.
+CALIBRACION = {
+    "intfloat/multilingual-e5-large": [(0.0, 0.0), (0.70, 0.0), (0.766, 0.10), (0.819, 0.30), (0.887, 0.61),
+                                       (0.98, 0.90), (1.0, 1.0)],
+}
+
+
 class Embeddings:
     def __init__(self, spec: str):
         self.spec = spec or ""
@@ -98,9 +114,20 @@ class Embeddings:
                 out[f"hilos_{hilos}_error"] = str(e)[:200]
         return out
 
-    async def vectores(self, textos: list[str]) -> np.ndarray | None:
+    def escala(self, s):
+        """Parecido del modelo -> escala de siempre (sin calibracion: igual)."""
+        puntos = CALIBRACION.get(self.modelo)
+        if not puntos:
+            return s
+        xs, ys = zip(*puntos)
+        return np.interp(s, xs, ys)
+
+    async def vectores(self, textos: list[str], consulta: bool = False) -> np.ndarray | None:
         if not self.activo or not textos or time.time() < self._pausa_hasta:
             return None
+        pq, pp = PREFIJOS.get(self.modelo, ("", ""))
+        if pq or pp:
+            textos = [(pq if consulta else pp) + t for t in textos]
         try:
             if self.tipo == "fastembed":
                 async with self._lock:  # onnx usa todos los nucleos: uno a la vez

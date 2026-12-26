@@ -9,13 +9,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-# como pide cada modelo que se le pasen las preguntas y los recuerdos
-PREFIJOS = {
-    "intfloat/multilingual-e5-large": ("query: ", "passage: "),
-    "Qwen/Qwen3-Embedding-0.6B": ("Instruct: Dada una pregunta, encuentra el dato personal que la responde\nQuery: ", ""),
-    "Qwen/Qwen3-Embedding-0.6B-Q": ("Instruct: Dada una pregunta, encuentra el dato personal que la responde\nQuery: ",
-                                    ""),
-}
+from .embeddings import PREFIJOS  # noqa: E402
 
 
 def prefijos(modelo: str) -> tuple[str, str]:
