@@ -23,9 +23,10 @@ ARCHIVO = "examen.json"
 RESULTADOS = "examen_resultados.json"
 CUANTAS = 20
 
-PROMPT = """Con SOLO este dato, escribe una pregunta corta y natural que el usuario le haria a su asistente para \
-saber ese dato, y la respuesta clave: de 1 a 3 palabras o cifras EXACTAS copiadas del dato que una respuesta \
-correcta tiene que decir (nombres, fechas, montos, lugares). No inventes nada que no este en el dato.
+PROMPT = """Con SOLO este dato, escribe una pregunta corta y natural, en primera persona, que el usuario le haria \
+a su asistente para saber ese dato. Tiene que entenderse sola (sin "que mencionas", "esa nota", "anterior") y no \
+puede contestarse con si o no. Y la respuesta clave: de 1 a 3 nombres, fechas, montos o lugares EXACTOS copiados del \
+dato (cada uno de 1 a 4 palabras) que una respuesta correcta tiene que decir. No inventes nada que no este en el dato.
 Responde solo JSON: {{"pregunta": "...", "clave": ["...", "..."]}}
 
 Dato: {dato}"""
@@ -52,12 +53,31 @@ def _formas(clave: str) -> list[str]:
     return out
 
 
+def _esta(c: str, r: str, r_num: str) -> bool:
+    if any(f and (f in r or f in r_num) for f in _formas(c)):
+        return True
+    # una clave larga (una direccion) vale si dice casi todas sus partes, escritas a su manera
+    partes = [x for x in re.split(r"[\s,]+", _plano(c)) if len(x) > 1]
+    if len(partes) >= 4 and sum(x in r for x in partes) >= 0.8 * len(partes):
+        return True
+    # una frase corta dicha con otra conjugacion ("no tenia corte" / "no tenias corte"): cada palabra por su raiz
+    if 2 <= len(partes) <= 6:
+        palabras = set(re.split(r"\s+", r))
+        return all(any(p[:5] == w[:5] and abs(len(p) - len(w)) <= 3 for w in palabras) if len(p) > 3 else p in palabras
+                   for p in partes)
+    return False
+
+
 def acierta(respuesta: str, clave: list[str]) -> tuple[bool, list[str]]:
     """(acerto, claves que faltan). Se compara sin acentos ni mayusculas; las cifras tambien sin comas ni $."""
     r = _plano(respuesta)
     r_num = re.sub(r"[,$]", "", r)
-    faltan = [c for c in clave if not any(f and (f in r or f in r_num) for f in _formas(c))]
+    faltan = [c for c in clave if not _esta(c, r, r_num)]
     return not faltan, faltan
+
+
+MALA_PREGUNTA = re.compile(r"mencionas|anterior|esa nota|ese dato|este dato|\bel usuario\b|^¿?(es|tiene|hay|se |"
+                           r"cubriria|puede|podria|existe|esta|estoy|soy)\b", re.I)
 
 
 def _elegibles(mem) -> list[dict]:
@@ -76,7 +96,9 @@ async def generar(mem, completar, carpeta: Path, cuantas: int = CUANTAS) -> list
     actuales = cargar(carpeta)
     usados = {p.get("dato_id") for p in actuales}
     vivos = {f["id"] for f in _elegibles(mem)}
-    actuales = [p for p in actuales if p.get("dato_id") in vivos or p.get("manual")]  # el dato ya no existe: fuera
+    # fuera las del dato que ya no existe y las preguntas mal hechas (las que pusiste tu a mano se quedan)
+    actuales = [p for p in actuales if p.get("manual") or (p.get("dato_id") in vivos
+                                                            and not MALA_PREGUNTA.search(_plano(p["pregunta"])))]
     candidatos = [f for f in _elegibles(mem) if f["id"] not in usados]
     random.Random(len(candidatos)).shuffle(candidatos)
     for f in candidatos:
@@ -94,6 +116,8 @@ async def generar(mem, completar, carpeta: Path, cuantas: int = CUANTAS) -> list
         dato = _plano(f["texto"])
         if not pregunta or not clave or any(_plano(c) not in dato for c in clave):
             continue  # la clave tiene que estar tal cual en el dato: el examen no inventa
+        if MALA_PREGUNTA.search(_plano(pregunta)) or any(len(c.split()) > 6 for c in clave):
+            continue  # pregunta que no se entiende sola, de si o no, o clave que es una frase entera
         actuales.append({"pregunta": pregunta, "clave": clave, "dato_id": f["id"], "dato": f["texto"]})
     ruta.write_text(json.dumps(actuales, ensure_ascii=False, indent=1), encoding="utf-8")
     return actuales
