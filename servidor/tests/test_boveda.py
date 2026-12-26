@@ -755,3 +755,22 @@ def test_titulo_a_number_necesita_su_etiqueta_y_no_de_otra_persona(entorno):
     t = {x["id"]: x["titulo"] for x in b.lista()}
     assert not t[i].startswith("A-Number") and t[j] == "Número de otra persona (documento)"
     assert t[k].startswith("A-Number")
+
+
+def test_una_fecha_no_es_un_numero_de_cuenta(entorno):
+    _, est, _, _ = entorno
+    b, m = est.boveda, est.mem
+    assert not bv.detectar("806 W-2 or 1099 withholding 766 Credit to your account 03-17-2025 -$1,000.00")
+    assert bv.detectar("Credit to your account 4417-2025-8812")  # un numero de verdad si
+    i = b.guardar("04-15-2025", "account (de tus documentos)", "cuenta", "documento")  # guardado antes del arreglo
+    r = asyncio.run(m.agregar(f"El estado de impuestos dice received date {b.marcador(i)} para la declaracion.",
+                              "archivo"))
+    assert b.limpiar_invalidos() == 1
+    assert "04-15-2025" in m.db.execute("SELECT texto FROM recuerdos WHERE id=?", (r,)).fetchone()[0]
+
+
+def test_duenio_solo_en_la_misma_oracion():
+    fam = [({"esposa"}, "tu esposa")]
+    t = "El fue con su esposa al banco el lunes. Datos: numero de cliente ‹B9›, sucursal 123."
+    assert bv.Boveda._duenio("‹B9›", [t], fam) != "tu esposa"
+    assert bv.Boveda._duenio("‹B9›", ["El numero de cliente de su esposa es ‹B9›."], fam) == "tu esposa"
