@@ -213,3 +213,13 @@ def test_escala_calibrada_por_modelo():
     assert float(e5.escala(0.99)) > 0.90
     viejo = Embeddings("fastembed:sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
     assert viejo.escala(0.5) == 0.5  # sin calibracion: igual
+
+
+def test_pagos_con_el_formato_reescrito_por_el_mantenimiento():
+    from datetime import date
+    from cerebro import atajos
+    rec = [{"texto": "El usuario paga a Springfield CU (préstamo) $245.10 cada mes, aproximadamente el día 2 "
+                     "(movimientos: 01/10, 02/11, 02/12)."},
+           {"texto": "El usuario paga a Ramiro Seguros unos 150.00 dólares cerca del día 28 de cada mes."}]
+    r = atajos.proximos("¿Qué pagos tengo la semana que viene?", rec, date(2026, 12, 26))
+    assert "aproximadamente." not in r and r.endswith("En total, unos 395.10 dólares.")
