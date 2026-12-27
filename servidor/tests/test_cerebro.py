@@ -4123,3 +4123,13 @@ def test_chequeo_general_responde(entorno):
     nombres = {x["nombre"] for x in d["checks"]}
     assert "bd: integridad" in nombres and "privacidad: tus datos solo a modelos que no entrenan" in nombres
     assert not [x for x in d["checks"] if "no se pudo revisar" in x["detalle"]], d["checks"]
+
+
+def test_pregunta_de_prueba_no_se_guarda(entorno):
+    cfg, est, c, _ = entorno
+    with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
+        json.loads(ws.receive_text())
+        ws.send_text(json.dumps({"t": "pregunta", "id": "p1", "texto": "hola, como estas", "origen": "prueba"}))
+        ev = recibir_hasta_fin(ws)
+        assert ev[-1]["t"] == "fin"
+    assert est.mem.historial(10) == []  # medir rapidez no ensucia tu historial

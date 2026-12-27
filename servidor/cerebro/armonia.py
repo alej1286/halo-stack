@@ -282,3 +282,47 @@ def aviso(res: dict) -> tuple[str, str]:
     malos = [c for c in res["checks"] if not c["ok"] and c["grave"]]
     texto = "Esto no cumple lo acordado:\n" + "\n".join(f"• {c['nombre']}: {c['detalle']}" for c in malos[:8])
     return "🛠️ Chequeo general", texto
+
+
+# ---------------------------------------------------------------------------------------------- rapidez real
+PREGUNTAS_RAPIDEZ = [  # de cada tipo; se pueden cambiar en HaloStack/rapidez_preguntas.json (no va al repo)
+    "¿Qué hora es?", "¿Qué hora es en Madrid?", "¿Cuánto es el 15% de 80?", "¿Qué pagos tengo esta semana?",
+    "¿Qué tengo mañana en el calendario?", "¿Dónde trabajo?", "¿Cuánto tengo en el banco?",
+    "¿Me alcanza el dinero para los pagos de esta semana?", "¿Cuándo se vence el contrato de la casa?",
+    "¿Cuál es la capital de Australia?", "¿Qué noticias hay hoy de tecnología?",
+]
+
+
+async def medir_rapidez(estado, preguntas: list[str] | None = None, espera: float = 90) -> dict:
+    """Cada pregunta como si la hicieras desde el telefono (mismas rutas y modelos), sin guardar nada: primera
+    palabra, total y quien contesto. Una a la vez, como las harias tu."""
+    carpeta = Path(estado.cfg.carpeta)
+    if preguntas is None:
+        with contextlib.suppress(Exception):
+            preguntas = json.loads((carpeta / "rapidez_preguntas.json").read_text(encoding="utf-8"))
+    preguntas = [str(p) for p in (preguntas or PREGUNTAS_RAPIDEZ)][:20]
+    filas = []
+    for q in preguntas:
+        t0 = time.perf_counter()
+        primera, fin = None, {}
+        try:
+            async def correr():
+                nonlocal primera, fin
+                async for ev in estado.asistente.responder(q, None, "prueba"):
+                    if ev.get("t") == "delta" and primera is None:
+                        primera = time.perf_counter() - t0
+                    elif ev.get("t") == "fin":
+                        fin = ev
+            await asyncio.wait_for(correr(), espera)
+        except Exception as e:  # noqa: BLE001
+            fin = {"proveedor": "error", "texto": str(e)[:80]}
+        total = time.perf_counter() - t0
+        filas.append({"pregunta": q, "primera_s": round(primera if primera is not None else total, 1),
+                      "total_s": round(total, 1), "quien": fin.get("proveedor"), "tipo": fin.get("auto"),
+                      "respuesta": str(fin.get("texto") or "")[:160]})
+    tot = [f["total_s"] for f in filas]
+    res = {"cuando": time.time(), "preguntas": filas, "promedio_total_s": round(sum(tot) / len(tot), 1) if tot else 0,
+           "mas_lenta": max(filas, key=lambda f: f["total_s"])["pregunta"] if filas else None}
+    with contextlib.suppress(OSError):
+        (carpeta / "rapidez_medida.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+    return res

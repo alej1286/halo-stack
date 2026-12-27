@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import io
 import json
 import contextlib
@@ -159,6 +160,10 @@ def _titular_en_silencio(b):
             log.info("[boveda] %d datos nuevos con nombre claro", n)
     except Exception as e:  # noqa: BLE001
         log.info("[boveda] no pude ponerles nombre: %s", e)
+
+
+# una pregunta de prueba (medir rapidez con las rutas de verdad) no se guarda ni se aprende
+PRUEBA: contextvars.ContextVar[bool] = contextvars.ContextVar("halo_prueba", default=False)
 
 
 class Memoria:
@@ -827,8 +832,8 @@ class Memoria:
 
     def guardar_intercambio(self, pregunta: str, respuesta: str, origen: str, proveedor: str,
                             foto: str | None = None, ms: int | None = None) -> int:
-        if origen == "examen":
-            return 0  # las preguntas del examen nocturno no son tuyas: no van a tu historial
+        if origen == "examen" or PRUEBA.get():
+            return 0  # las preguntas del examen nocturno (o de prueba) no son tuyas: no van a tu historial
         if (b := getattr(self, "boveda", None)) is not None:
             pregunta, respuesta = b.tapar(pregunta), b.tapar(respuesta)
         with self._lock:

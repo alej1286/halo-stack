@@ -2161,6 +2161,14 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             out.append({"pesos": w, "acierto": round(ok / n, 2), "mrr": round(rr / n, 3), "puestos": puestos})
         return {"k": k, "resultados": sorted(out, key=lambda x: (-x["acierto"], -x["mrr"]))}
 
+    @app.post("/interno/rapidez/medir")
+    async def interno_rapidez_medir(request: Request, datos: dict = Body(default={})):
+        """Mide la rapidez real con preguntas de cada tipo (como desde el telefono, sin guardar nada). Solo desde
+        esta PC."""
+        _solo_esta_pc(request)
+        from . import armonia
+        return await armonia.medir_rapidez(estado, datos.get("preguntas"))
+
     @app.post("/interno/memoria/limpiar")
     async def interno_memoria_limpiar(request: Request, datos: dict = Body(default={})):
         """Revisa lo guardado con las reglas de guardar (repetidos con otras palabras, texto de programa, publicidad

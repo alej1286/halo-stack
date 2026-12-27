@@ -1027,6 +1027,11 @@ class Asistente:
         Boveda: lo que dices que es secreto (contrasena, cuenta, tarjeta, numero de identidad) se guarda cifrado y
         ningun modelo lo ve (ni Claude ni el local): ven un marcador. El valor real solo aparece en lo que te
         llega a ti; el historial y la memoria guardan el marcador."""
+        from .memoria import PRUEBA
+        if origen == "prueba":
+            # medir como si fuera el telefono (mismas rutas y modelos), sin guardar ni aprender nada
+            PRUEBA.set(True)
+            origen = "telefono"
         self._aprender_de_queja(pregunta, origen)
         b = getattr(self, "boveda", None)
         if b is None:
@@ -1056,7 +1061,9 @@ class Asistente:
         """Si el usuario se queja o corrige ("no funciona", "eso no es..."), de fondo se saca una leccion para que
         no vuelva a pasar (Memoria > Lecciones)."""
         lec = getattr(self, "lecciones", None)
-        if lec is None or origen in ("automatico", "aviso", "examen") or not pregunta or len(pregunta) > 2000:
+        from .memoria import PRUEBA
+        if lec is None or origen in ("automatico", "aviso", "examen") or PRUEBA.get() or not pregunta \
+                or len(pregunta) > 2000:
             return
         from .lecciones import QUEJA
         previa = next((c for c in self.mem.historial(6) if c.get("origen") not in ("aviso", "automatico")
@@ -1512,7 +1519,8 @@ class Asistente:
         fuentes = list(getattr(self.herramientas, "registro", None) or [])
         if adjunto and adjunto.get("origen") in ("whatsapp", "correo") and adjunto.get("texto"):
             fuentes.append((adjunto["nombre"], adjunto["texto"][:12000]))
-        if fuentes and origen != "examen":
+        from .memoria import PRUEBA
+        if fuentes and origen != "examen" and not PRUEBA.get():
             asyncio.create_task(self._aprender_de_fuentes(pregunta, fuentes))
         if adjunto and (adjunto.get("grande") or adjunto.get("incompleto")) and not adjunto.get("seguimiento"):
             asyncio.create_task(self.archivar_pendientes(minimo_segundos=0))  # leerlo completo ya, no en 5 minutos
@@ -1523,7 +1531,7 @@ class Asistente:
             self._anotar_rapidez(nombre, primer - ms_contexto)  # solo el modelo (sin buscar ni leer)
         # lo que costo revisar en sus cuentas se recuerda 12 h (si vuelve a preguntar lo mismo, sale al instante)
         if (leido.strip() and not adjunto and not formato and not foto and respuesta.strip() != NO_LO_TENGO
-                and origen in ("telefono", "voz", "llamada", "halo", "reloj")
+                and origen in ("telefono", "voz", "llamada", "halo", "reloj") and not PRUEBA.get()
                 and not ((self.herramientas.pendiente or {}) if self.herramientas is not None else {})):
             with contextlib.suppress(Exception):
                 from . import ya_revisado
@@ -1537,7 +1545,7 @@ class Asistente:
                "asistida": (getattr(self.herramientas, "asistida", None) or None) if self.herramientas is not None
                else None}
 
-        if origen in ("investigacion", "examen"):  # el examen nocturno no se aprende ni cuenta como uso
+        if origen in ("investigacion", "examen") or PRUEBA.get():  # examen y pruebas: no se aprende ni es uso
             return
         self._ultima = time.monotonic()
         # se aprende mientras conversas (tambien en llamadas), en las pausas: nunca frena una respuesta.
