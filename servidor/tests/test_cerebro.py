@@ -1318,6 +1318,12 @@ def test_memoria_se_actualiza_sola(entorno):
     assert a._vale_aprender("Ana consiguio un local nuevo") and not a._vale_aprender("que hora es")
     # busqueda por palabras: el relleno no trae resultados
     assert m._palabras("del los que", 5) == []
+    # "la memoria ya lo sabe" solo si TODAS las palabras de la pregunta salen en la memoria
+    asyncio.run(m.agregar("El usuario tuvo una tarjeta Capital Springfield terminada en 0000.", fijo=False))
+    m._palabras("capital de Australia", 5)
+    assert m.completo_top is None
+    m._palabras("tarjeta Capital", 5)
+    assert m.completo_top is not None
     # los datos fijados van en el mensaje fijo (cache del modelo), no se repiten en cada pregunta
     asyncio.run(m.agregar("El usuario se llama Carlos.", fijo=True))
     msgs = asyncio.run(a._contexto("¿cómo me llamo?", "telefono"))

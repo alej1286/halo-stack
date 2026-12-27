@@ -1156,7 +1156,7 @@ class Conocimiento:
                 (USUARIO,)).rowcount
 
     # ------------------------------------------------------------ leer (busqueda)
-    def en_texto(self, texto: str) -> list[int]:
+    def en_texto(self, texto: str, parciales: bool = True) -> list[int]:
         """Entidades nombradas en un texto (busqueda en diccionario en RAM: microsegundos)."""
         palabras = normalizar(texto).split()
         halladas: list[int] = []
@@ -1170,7 +1170,7 @@ class Conocimiento:
                     vistos.add(eid)
                     halladas.append(eid)
                     usadas.update(range(i, i + n))
-        for i, p in enumerate(palabras):  # "Roberto" encuentra a "Roberto Diaz"
+        for i, p in enumerate(palabras if parciales else ()):  # "Roberto" encuentra a "Roberto Diaz"
             ids = self._palabras.get(p, ())
             if i in usadas or not ids or len(ids) > 3:  # palabra comun a muchos: no distingue
                 continue

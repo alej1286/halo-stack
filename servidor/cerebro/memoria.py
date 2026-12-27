@@ -485,6 +485,7 @@ class Memoria:
             return []
         if self.fts:
             try:
+                originales = list(palabras)
                 # sinonimos de la vida diaria: "renta" tambien encuentra "arrendamiento" o "alquiler"
                 extra = [x for p in palabras for x in SINONIMOS.get(_plano(p).lower(), ())]
                 palabras = list(dict.fromkeys(palabras + extra))
@@ -508,7 +509,9 @@ class Memoria:
                 # (no los sinonimos). Con eso no hace falta mandar al agente a buscar en el correo.
                 propias = [p for p in palabras if p not in extra and df.get(p)]
                 self.completo_top = None
-                if ids and propias:
+                # todas las palabras de la pregunta tienen que existir en la memoria: "capital de Australia" no la
+                # completa un recuerdo de "Capital Springfield" (Australia no sale en ninguno)
+                if ids and propias and all(df.get(p) for p in originales):
                     t = _plano(self.db.execute("SELECT texto FROM recuerdos WHERE id=?", (ids[0],)).fetchone()[0])
                     if all(re.search(rf"\b{re.escape(_plano(p))}\b", t) for p in propias):
                         self.completo_top = ids[0]

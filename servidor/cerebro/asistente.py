@@ -1331,7 +1331,11 @@ class Asistente:
         habla_de_ti = bool(TUYO.search(plano(pregunta).lower()))
         if not habla_de_ti:
             with contextlib.suppress(Exception):
-                habla_de_ti = bool(self.mem.grafo.en_texto(pregunta))
+                # nombre completo de alguien/algo de tu vida, o un nombre propio (con mayuscula) que sea parte de uno;
+                # "capital" en minuscula no es "Capital Springfield"
+                propios = " ".join(w for w in re.findall(r"\w+", pregunta)[1:] if w[:1].isupper())
+                habla_de_ti = bool(self.mem.grafo.en_texto(pregunta, parciales=False)
+                                   or (propios and self.mem.grafo.en_texto(propios)))
         sobre_ti = mejor >= (umbral if habla_de_ti else max(umbral, 0.85))
         if (adjunto is None and not foto and not formato and self.herramientas is not None
                 and origen != "investigacion" and self.cfg["modelo"].get("agente", True)
