@@ -519,8 +519,15 @@ class Boveda:
     def revisar_contenido(self) -> list[dict]:
         """Para revisar la boveda SIN mostrar ningun valor: de cada dato, si su valor es solo un marcador (y a que
         dato apunta al final), si repite el valor de otro, cuantos textos lo usan y que forma tiene."""
-        valores = self._valores()
+        # las notas de Keep no estan en el cache (no hacen falta para tapar): se abren una por una
+        valores = {x["id"]: v for x in self.lista() if (v := self.valor(x["id"])) is not None}
         usados: dict[int, int] = {}
+        import gzip
+        carpeta = self.carpeta / "biblioteca"
+        for f in (carpeta.glob("*.txt.gz") if carpeta.is_dir() else []):  # tus documentos guardados tambien cuentan
+            with contextlib.suppress(Exception):
+                for n in MARCA.findall(gzip.decompress(f.read_bytes()).decode("utf-8", "ignore")):
+                    usados[int(n)] = usados.get(int(n), 0) + 1
         with self.mem._lock:
             for tabla, col in (("recuerdos", "texto"), ("conversaciones", "pregunta"), ("conversaciones", "respuesta"),
                                ("cuarentena", "texto"), ("keep_notas", "texto"), ("keep_notas", "resumen")):
@@ -557,6 +564,46 @@ class Boveda:
             fila["largo"] = len(v)
             out.append(fila)
         return out
+
+    def donde_se_usa(self, id_: int, maximo: int = 3) -> list[str]:
+        """Pedazos de texto (con marcadores, nunca valores) donde aparece un dato: para saber que es."""
+        marca, out = self.marcador(id_), []
+        with self.mem._lock:
+            for tabla, col in (("recuerdos", "texto"), ("conversaciones", "pregunta"), ("conversaciones", "respuesta"),
+                               ("keep_notas", "resumen")):
+                with contextlib.suppress(Exception):
+                    for (t,) in self.mem.db.execute(f"SELECT {col} FROM {tabla} WHERE instr({col}, ?) > 0 LIMIT 3",
+                                                    (marca,)):
+                        i = t.index(marca)
+                        out.append(f"{tabla}: …{t[max(0, i - 140):i + 60]}…")
+                        if len(out) >= maximo:
+                            return [self.tapar(x) for x in out]
+        import gzip
+        carpeta = self.carpeta / "biblioteca"
+        for f in (carpeta.glob("*.txt.gz") if carpeta.is_dir() else []):
+            with contextlib.suppress(Exception):
+                t = gzip.decompress(f.read_bytes()).decode("utf-8", "ignore")
+                if marca in t:
+                    i = t.index(marca)
+                    out.append(f"documento {f.name[:-7]}: …{t[max(0, i - 140):i + 60]}…")
+                    if len(out) >= maximo:
+                        break
+        return [self.tapar(x) for x in out]
+
+    def arreglar_marcadores(self, aplicar: bool = False) -> dict:
+        """Datos cuyo "valor" es solo un marcador (o que repiten exacto el valor de otro): no sirven. Cada marcador
+        suyo pasa, en todos los textos, al dato real al que apuntaba, y el dato sobrante se quita."""
+        rev = self.revisar_contenido()
+        cambios: dict[int, str] = {}
+        for x in rev:
+            if x.get("forma") == "solo un marcador" and x.get("apunta_a"):
+                cambios[x["id"]] = self.marcador(x["apunta_a"])
+            elif x.get("repite"):
+                cambios[x["id"]] = self.marcador(x["repite"])
+        sin_destino = [x["id"] for x in rev if x.get("forma") == "solo un marcador" and not x.get("apunta_a")]
+        hecho = self.descartar(cambios) if aplicar and cambios else {}
+        return {"a_quitar": len(cambios), "sin_destino": sin_destino, "hecho": hecho,
+                "detalle": [{"id": i, "pasa_a": v} for i, v in cambios.items()]}
 
     def tiene(self, valor: str) -> bool:
         """Si ya esta guardado y se puede abrir (una copia rota no cuenta: se vuelve a guardar)."""

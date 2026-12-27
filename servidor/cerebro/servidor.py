@@ -2396,7 +2396,24 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         _solo_esta_pc(request)
         if estado.boveda is None:
             raise HTTPException(400, "sin boveda")
-        return {"datos": await asyncio.to_thread(estado.boveda.revisar_contenido)}
+        datos = await asyncio.to_thread(estado.boveda.revisar_contenido)
+        if request.query_params.get("contexto"):
+            for x in datos:
+                if x.get("forma") != "solo un marcador":
+                    x["donde"] = await asyncio.to_thread(estado.boveda.donde_se_usa, x["id"])
+        return {"datos": datos}
+
+    @app.post("/interno/boveda/arreglar-marcadores")
+    async def interno_boveda_arreglar(request: Request, datos: dict = Body(default={})):
+        """Quita de la boveda los datos que solo guardaban un marcador o repetian otro (sus marcadores pasan al dato
+        real). {"aplicar": true} para hacerlo; sin eso solo dice cuantos son. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        if estado.boveda is None:
+            raise HTTPException(400, "sin boveda")
+        r = await asyncio.to_thread(estado.boveda.arreglar_marcadores, datos.get("aplicar") is True)
+        if r.get("hecho"):
+            await estado.avisar("boveda")
+        return r
 
     @app.post("/interno/boveda/descartar")
     async def interno_boveda_descartar(request: Request, datos: dict = Body(...)):

@@ -813,3 +813,24 @@ def test_un_marcador_nunca_se_guarda_como_clave_nueva(entorno):
     rep = {x["id"]: x for x in b.revisar_contenido()}
     assert rep[malo]["forma"] == "solo un marcador" and rep[malo]["apunta_a"] == rid
     assert "Gato" not in json.dumps(rep)  # nunca aparece un valor
+
+
+def test_arreglar_marcadores_pasa_los_textos_al_dato_real(entorno):
+    import os
+    est, b, _ = _b(entorno)
+    real = b.guardar("Perro#7788", "clave del router", "contrasena")
+    with est.mem._lock:
+        t = "clave (de tu historial)"
+        nonce = os.urandom(12)
+        cif = b._abierta().encrypt(nonce, b.marcador(real).encode("utf-8"), t.encode("utf-8"))
+        malo = est.mem.db.execute("INSERT INTO boveda (titulo, categoria, nonce, cifrado, huella, origen, creado) "
+                                  "VALUES (?,?,?,?,?,?,1)", (t, "contrasena", nonce, cif, "h-mala2", "memoria")).lastrowid
+        est.mem.db.execute("INSERT INTO recuerdos (creado, usado, texto, origen) VALUES (1,1,?, 'usuario')",
+                           (f"La clave del router de Ramiro es {b.marcador(malo)}.",))
+    b._cache = None
+    assert b.arreglar_marcadores()["a_quitar"] == 1
+    r = b.arreglar_marcadores(aplicar=True)
+    assert r["hecho"]["descartados"] == [malo]
+    txt = est.mem.db.execute("SELECT texto FROM recuerdos WHERE texto LIKE '%router de Ramiro%'").fetchone()[0]
+    assert b.marcador(real) in txt and b.marcador(malo) not in txt
+    assert not any(x["id"] == malo for x in b.lista())
