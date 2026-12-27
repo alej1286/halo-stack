@@ -1544,7 +1544,10 @@ class Asistente:
         # dinero); los modelos mas chicos, o si algo no cuadro, si se revisan
         with contextlib.suppress(Exception):
             confiable = False
-            confiable = self.proveedor(nombre)[1].get("tipo") == "claude_code" and not raros
+            # noticias y cultura general: si todo lo que nombro esta en lo que leyo de internet, tampoco (no son
+            # datos de tu vida; el repaso tardaba ~15 s en las noticias)
+            confiable = (self.proveedor(nombre)[1].get("tipo") == "claude_code"
+                         or (tipo in ("actual", "general") and bool(web or leido.strip()))) and not raros
         if con_datos and not formato and origen not in ("llamada", "voz", "halo", "investigacion", "automatico") \
                 and len(respuesta) > 160 and self.cfg.datos.get("asistente", {}).get("revisar_respuestas", True) \
                 and _merece_revision(respuesta) and not confiable:
