@@ -2235,7 +2235,8 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         copia = (await asyncio.to_thread(estado.mem.exportar, estado.mem.carpeta / "respaldos" /
                  f"antes-de-restaurar-{datetime.now():%Y%m%d-%H%M%S}.zip")).name
         rep = await asyncio.to_thread(estado.mem.restaurar_desde_respaldo, ruta, ids,
-                                      str(datos.get("motivo") or "restaurado: lo habia borrado una limpieza automatica"))
+                                      str(datos.get("motivo") or "restaurado: lo habia borrado una limpieza automatica"),
+                                      bool(datos.get("como_estaban")))
         return {**rep, "copia": copia}
 
     @app.post("/interno/grafo/precisar")

@@ -492,3 +492,7 @@ def test_limpieza_automatica_no_borra_y_se_restaura(entorno, tmp_path):
     with m._lock:
         f = m.db.execute("SELECT texto, vigente_hasta FROM recuerdos WHERE id=?", (rid,)).fetchone()
     assert f[0].startswith("Acme Salon") and f[1]
+    m.borrar(rid, "otra prueba")
+    assert m.restaurar_desde_respaldo(zip_, [rid], "volvio igual", como_estaban=True)["restaurados"] == 1
+    with m._lock:
+        assert m.db.execute("SELECT vigente_hasta FROM recuerdos WHERE id=?", (rid,)).fetchone()[0] is None

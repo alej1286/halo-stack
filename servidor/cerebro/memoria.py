@@ -604,9 +604,10 @@ class Memoria:
                                 (time.time(), "retirado", id_, "limpieza", (motivo or "ya no vigente")[:200]))
             return n > 0
 
-    def restaurar_desde_respaldo(self, zip_ruta: Path, ids: list[int], motivo: str) -> dict:
-        """Vuelve a poner recuerdos que se borraron (por id), copiados tal cual del respaldo .zip, marcados como ya no
-        vigentes (no compiten con lo actual). Los que ya existen no se tocan."""
+    def restaurar_desde_respaldo(self, zip_ruta: Path, ids: list[int], motivo: str, como_estaban: bool = False) -> dict:
+        """Vuelve a poner recuerdos que se borraron (por id), copiados tal cual del respaldo .zip. Por defecto quedan
+        como ya no vigentes (no compiten con lo actual); con como_estaban=True vuelven igual que antes (un borrado
+        automatico que nadie aprobo se deshace del todo). Los que ya existen no se tocan."""
         rep = {"restaurados": 0, "ya_estaban": 0, "no_en_respaldo": 0}
         with tempfile.TemporaryDirectory() as tmp:
             with zipfile.ZipFile(zip_ruta) as z:
@@ -625,7 +626,8 @@ class Memoria:
                             rep["no_en_respaldo"] += 1
                             continue
                         fila = {k: f[k] for k in f.keys() if k in cols_vivas}
-                        fila["vigente_hasta"] = fila.get("vigente_hasta") or time.time()
+                        if not como_estaban:
+                            fila["vigente_hasta"] = fila.get("vigente_hasta") or time.time()
                         if "enlazado" in fila:
                             fila["enlazado"] = 0  # sus relaciones se borraron con el: el grafo lo vuelve a leer
                         self.db.execute(f"INSERT INTO recuerdos ({','.join(fila)}) VALUES ({','.join('?' * len(fila))})",
