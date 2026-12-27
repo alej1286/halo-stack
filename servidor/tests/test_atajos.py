@@ -725,3 +725,44 @@ def test_titulares_rss():
            "</channel></rss>")
     assert titulares_rss(xml) == [("Springfield estrena robot - Diario Moe", "Sun, 27 Dec 2026 · Diario Moe",
                                    "https://x.test/1")]
+
+
+def test_comparar_rapidez():
+    from cerebro.armonia import comparar_rapidez
+    antes = {"preguntas": [{"pregunta": "¿Dónde trabajo?", "total_s": 4.0, "quien": "local", "respuesta": "x"}]}
+    nueva = {"promedio_total_s": 5, "preguntas": [
+        {"pregunta": "¿Dónde trabajo?", "total_s": 12.0, "quien": "local", "respuesta": "En Acme."},
+        {"pregunta": "¿Qué pagos tengo esta semana?", "total_s": 0, "quien": "memoria",
+         "respuesta": "En los próximos 7 días tienes 3: ..."},
+        {"pregunta": "¿Me alcanza el dinero para los pagos de esta semana?", "total_s": 4, "quien": "claude",
+         "respuesta": "Sí, de hoy al domingo no te toca ninguno."},
+        {"pregunta": "¿Qué noticias hay?", "total_s": 6, "quien": "error", "respuesta": "timeout"}]}
+    c = {x["nombre"]: x for x in comparar_rapidez(nueva, antes)}
+    assert not c["rapidez real: todas contestan"]["ok"]
+    assert not c["rapidez real: nada empeoró"]["ok"]
+    assert not c["rapidez real: respuestas coherentes"]["ok"]
+    nueva["preguntas"][2]["respuesta"] = "Sí: tienes 3 pagos que suman $10."
+    nueva["preguntas"][3]["quien"] = "groq"
+    nueva["preguntas"][0]["total_s"] = 5
+    assert all(x["ok"] for x in comparar_rapidez(nueva, antes))
+
+
+def test_modelo_que_falla_seguido_va_detras():
+    import time
+    from cerebro import proveedores
+    from cerebro.asistente import Asistente
+    act = {"zai": {"tipo": "openai"}, "groq": {"tipo": "openai"}, "local": {"tipo": "ollama"}}
+    ahora = time.monotonic()
+    proveedores._FALLOS["zai"] = [ahora - 60, ahora - 10]
+    try:
+        assert Asistente._fiables_primero(["zai", "groq", "local"], act) == ["groq", "zai", "local"]
+        proveedores._FALLOS["zai"] = [ahora - 10]  # un solo fallo: queda donde estaba
+        assert Asistente._fiables_primero(["zai", "groq", "local"], act) == ["zai", "groq", "local"]
+    finally:
+        proveedores._FALLOS.pop("zai", None)
+
+
+def test_ruta_general_primero_el_rapido():
+    from cerebro import selector
+    act = {"groq": {"tipo": "openai"}, "local": {"tipo": "ollama"}}
+    assert selector.alternativas("general", act)[0] == "groq"

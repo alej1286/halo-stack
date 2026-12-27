@@ -301,6 +301,14 @@ async def medir_rapidez(estado, preguntas: list[str] | None = None, espera: floa
         with contextlib.suppress(Exception):
             preguntas = json.loads((carpeta / "rapidez_preguntas.json").read_text(encoding="utf-8"))
     preguntas = [str(p) for p in (preguntas or PREGUNTAS_RAPIDEZ)][:20]
+    # recien arrancado, el modelo grande de la PC tarda ~50 s en quedar listo: medir antes da tiempos de arranque,
+    # no los de siempre
+    with contextlib.suppress(Exception):
+        from . import local_moe
+        if local_moe.definitivo(estado.cfg):
+            hasta = time.monotonic() + 120
+            while not local_moe.disponible() and time.monotonic() < hasta:
+                await asyncio.sleep(2)
     filas = []
     for q in preguntas:
         t0 = time.perf_counter()
@@ -326,3 +334,36 @@ async def medir_rapidez(estado, preguntas: list[str] | None = None, espera: floa
     with contextlib.suppress(OSError):
         (carpeta / "rapidez_medida.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     return res
+
+
+def comparar_rapidez(nueva: dict, anterior: dict | None) -> list[dict]:
+    """Chequeos de la medicion de cada noche: ninguna pregunta contesto con un error, ninguna empeoro mucho contra
+    la medicion anterior, y las respuestas no se contradicen (la lista de pagos de la semana y "¿me alcanza?")."""
+    out = []
+    filas = nueva.get("preguntas") or []
+    errores = [f["pregunta"] for f in filas if f.get("quien") in (None, "error")]
+    out.append(_c("rapidez real: todas contestan", not errores,
+                  "todas contestaron" if not errores else "sin respuesta: " + "; ".join(errores[:3])))
+    antes = {f["pregunta"]: f["total_s"] for f in (anterior or {}).get("preguntas") or []}
+    peores = [f"{f['pregunta']} {antes[f['pregunta']]:.0f}→{f['total_s']:.0f} s" for f in filas
+              if f["pregunta"] in antes and f["total_s"] > 8 and f["total_s"] > max(2 * antes[f["pregunta"]],
+                                                                                    antes[f["pregunta"]] + 5)]
+    out.append(_c("rapidez real: nada empeoró", not peores,
+                  f"promedio {nueva.get('promedio_total_s', 0)} s" if not peores else "; ".join(peores[:3])))
+    por = {f["pregunta"]: _plano_simple(f.get("respuesta") or "") for f in filas}
+    lista = next((t for q, t in por.items() if "pagos" in _plano_simple(q) and "semana" in _plano_simple(q)
+                  and "alcanza" not in _plano_simple(q)), "")
+    alcanza = next((t for q, t in por.items() if "alcanza" in _plano_simple(q)), "")
+    n = re.search(r"\btienes (\d+)", lista)
+    choca = bool(n and int(n.group(1)) > 0 and re.search(r"no te toca (ningun|nada)|ningun pago|no tienes pagos",
+                                                         alcanza))
+    if lista and alcanza:
+        out.append(_c("rapidez real: respuestas coherentes", not choca,
+                      "los pagos de la semana coinciden" if not choca else
+                      "la lista de pagos de la semana y \"¿me alcanza?\" se contradicen"))
+    return out
+
+
+def _plano_simple(t: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn")

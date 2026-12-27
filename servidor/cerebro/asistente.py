@@ -946,6 +946,20 @@ class Asistente:
         with contextlib.suppress(OSError):
             (self.mem.carpeta / "rapidez.json").write_text(json.dumps(d), encoding="utf-8")
 
+    @staticmethod
+    def _fiables_primero(lista: list[str], activos: dict) -> list[str]:
+        """Un modelo gratis que fallo 2 o mas veces en la ultima media hora (Z.ai saturado, Gemini sin contestar) pasa
+        detras de los que si contestan: cada intento fallido costaba ~6 s antes de pasar al siguiente. Vuelve a su
+        lugar solo cuando contesta bien (sus fallos se borran) o pasa la media hora."""
+        ahora = time.monotonic()
+        malos = {k for k in lista if activos.get(k, {}).get("tipo") not in ("claude_code", "ollama")
+                 and len([x for x in proveedores._FALLOS.get(k, []) if ahora - x < 1800]) >= 2}
+        if not malos:
+            return lista
+        buenos = [k for k in lista if k not in malos]
+        i = next((n for n, k in enumerate(buenos) if activos.get(k, {}).get("tipo") == "ollama"), len(buenos))
+        return buenos[:i] + [k for k in lista if k in malos] + buenos[i:]
+
     def _mas_rapidos_primero(self, lista: list[str], origen: str) -> list[str]:
         """Cuando esperas la respuesta (chat, voz, llamada, lentes), entre los modelos gratis o de pago por uso va
         primero el que de verdad contesta mas rapido (medido). No toca el orden de tus cuentas Claude (trabajo y
@@ -953,6 +967,7 @@ class Asistente:
         if origen not in ("telefono", "voz", "llamada", "halo", "reloj"):
             return lista
         activos = self.cfg.proveedores_activos()
+        lista = self._fiables_primero(lista, activos)
         d = self._rapidez()
         movibles = [i for i, k in enumerate(lista)
                     if activos.get(k, {}).get("tipo") not in ("claude_code", "ollama") and (d.get(k) or [0, 0])[1] >= 3]
@@ -1376,7 +1391,12 @@ class Asistente:
             # cultura general ("capital de Australia"): se verifica UNA vez en internet antes de responder (acuerdo:
             # precision y fuentes); el modelo no repite busquedas por su cuenta (tardaba 18 s) ni cita un sitio que
             # no leyo
-            self._saber_general = tipo == "corto" and not habla_de_ti and not sobre_ti
+            # (si un recuerdo se le parece bastante, puede ser de tu vida sin decir "mi": "¿como se llama el doctor
+            # del niño?"; entonces no es cultura general y va con tu memoria)
+            self._saber_general = (tipo == "corto" and not habla_de_ti and not sobre_ti and not foto and not adjunto
+                                   and mejor < umbral)
+            if self._saber_general:
+                tipo = "general"  # al modelo rapido de la nube (Groq ~2 s) en vez del local (8-15 s); sin tus datos
             if adjunto and adjunto.get("origen") in ("whatsapp", "correo", "agente") and not formato:
                 tipo = "resumen"  # datos que el codigo ya trajo: el modelo rapido basta
             elif (adjunto or formato) and tipo not in ("foto", "pesado"):
@@ -1388,6 +1408,7 @@ class Asistente:
                 proveedor = orden[0]
         # el tipo tambien cuando eliges el modelo a mano (el local elegido a mano tampoco debe inventar)
         self._tipo_actual = tipo or selector.tipo_de_pregunta(pregunta, origen, bool(foto))
+        log.info("[ruta] %s -> %s (memoria %.2f%s)", self._tipo_actual, proveedor, mejor, ", tuya" if sobre_ti else "")
         nombre, p = self.proveedor(proveedor)
         if p.get("tipo") == "claude_code":
             # lo dificil y tus datos con Sonnet, lo demas con Haiku; en ahorro o cerca del tope, Haiku (gasta menos)
@@ -2865,7 +2886,9 @@ class Asistente:
                    f"{ESTILO.get(origen, ESTILO['telefono'])}")
         if herramientas:
             sistema += "\n" + USO_HERRAMIENTAS
-        fijos = self.mem.fijos()
+        # cultura general ("capital de Australia"): sin tus datos; no le hacen falta y van a un modelo de la nube
+        general = bool(getattr(self, "_saber_general", False))
+        fijos = [] if general else self.mem.fijos()
         if fijos:  # cambian muy poco: el modelo los guarda en su cache y no cuestan tiempo en cada pregunta
             sistema += ("\nDatos fijos del usuario (cada dato habla exactamente de quien nombra; no mezcles "
                         "datos de personas distintas):\n" + "\n".join(f"- {f}" for f in fijos))
@@ -2877,6 +2900,8 @@ class Asistente:
             recuerdos, hechos = await self.mem.buscar_hibrido(pregunta, k=int(cm.get("recuerdos_por_pregunta", 6)))
             self.ms_busqueda = int((time.perf_counter() - t) * 1000)
         contexto = f"Ahora: {DIAS[ahora.weekday()]} {ahora:%d/%m/%Y %H:%M}."
+        if general:
+            recuerdos, hechos = [], []
         recuerdos = [r for r in recuerdos if not r.get("fijo")]  # ya estan en el mensaje fijo
         if recuerdos:
             # cada dato con de donde sale y si esta confirmado: el modelo lo dice asi y no da por seguro lo dudoso
@@ -2888,7 +2913,7 @@ class Asistente:
                 f"{r['texto']}"
                 + (f" ({datetime.fromtimestamp(r['creado']):%d/%m/%Y})" if r["tipo"] == "diario" else "")
                 for r in recuerdos))
-        if (b := getattr(self, "boveda", None)) is not None:
+        if (b := getattr(self, "boveda", None)) is not None and not general:
             try:
                 contexto += b.para_el_modelo(pregunta)
             except Exception as e:
@@ -2931,12 +2956,13 @@ class Asistente:
                 contexto += (f"\nSu calendario de Google del {desde:%d/%m}"
                              + (f" al {desde + timedelta(days=dias - 1):%d/%m}" if dias > 1 else "")
                              + f" (leido ahora):\n{cal}")
-        if (fic := getattr(self, "fichas", None)) is not None:
+        if (fic := getattr(self, "fichas", None)) is not None and not general:
             with contextlib.suppress(Exception):
                 contexto += fic.para_el_modelo(pregunta, contexto)  # tambien las personas de los recuerdos hallados
         with contextlib.suppress(Exception):  # sus notas de Keep ordenadas por tipo (con marcadores)
             from . import importar_keep
-            contexto += importar_keep.para_el_modelo(self.mem, pregunta)
+            if not general:
+                contexto += importar_keep.para_el_modelo(self.mem, pregunta)
         if (lec := getattr(self, "lecciones", None)) is not None:
             try:
                 contexto += lec.para_el_modelo(pregunta)

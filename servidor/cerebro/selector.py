@@ -56,6 +56,8 @@ RUTAS = {
     # tus datos: Claude Pro (usa tu memoria sin inventar); el local pequeno confundia nombres
     "personal": ["claude_pro", "LOCAL", "gemini"],
     "corto": ["LOCAL", "groq", "gemini_rapido"],
+    # cultura general (no habla de ti ni de nadie de tu vida): sin tus datos, al mas rapido
+    "general": ["groq", "gemini_rapido", "claude_pro", "LOCAL"],
     "normal": ["groq", "gemini_rapido", "gemini", "claude_pro", "LOCAL"],
     "actual": ["gemini", "groq", "gemini_rapido", "claude_pro", "LOCAL"],   # con la busqueda web hecha antes
     "google": ["claude_pro", "gemini", "gemini_rapido", "groq", "LOCAL"],   # tus cuentas: tu Claude Pro con las herramientas de Halo
@@ -73,6 +75,7 @@ RUTAS_LLAMADA = {
     # Claude Pro (proceso ya arrancado) contesta en ~1.5-2 s; Groq a veces rechaza el pedido por grande y
     # Gemini se tarda: en llamada manda la rapidez
     "corto": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
+    "general": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
     "normal": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
     "actual": ["claude_pro", "groq", "gemini_rapido", "gemini", "LOCAL"],
     "complejo": ["claude_pro", "groq", "gemini", "LOCAL"],

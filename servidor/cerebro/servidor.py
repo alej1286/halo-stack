@@ -435,6 +435,17 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                     await asyncio.sleep(_fx.hasta_la_madrugada(hora=5) + 1800)
                     with contextlib.suppress(Exception):
                         r = await armonia.revisar(estado, _sesiones)
+                        # y la rapidez real de cada tipo de pregunta (sin guardar nada), contra la noche anterior
+                        anterior = None
+                        with contextlib.suppress(Exception):
+                            anterior = json.loads((cfg.carpeta / "rapidez_medida.json").read_text(encoding="utf-8"))
+                        with contextlib.suppress(Exception):
+                            nueva = await armonia.medir_rapidez(estado)
+                            r["checks"] += armonia.comparar_rapidez(nueva, anterior)
+                            r["ok"] = not [c for c in r["checks"] if not c["ok"] and c["grave"]]
+                            r["total"] = len(r["checks"])
+                            (cfg.carpeta / "armonia.json").write_text(json.dumps(r, ensure_ascii=False, indent=1),
+                                                                      encoding="utf-8")
                         if not r["ok"]:
                             titulo, texto = armonia.aviso(r)
                             await estado.proactivo.avisar(texto, titulo)
