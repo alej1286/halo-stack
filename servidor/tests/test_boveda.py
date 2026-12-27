@@ -879,3 +879,8 @@ def test_clave_como_importante_no_es_contrasena():
     assert not bv.detectar("Puntos clave: renovacion antes de marzo")
     assert bv.detectar("La clave del wifi: Perro#7788")
     assert bv.detectar("clave: Gato#2024")
+
+
+def test_tarjeta_con_el_banco_despues():
+    assert bv.detectar("RAMIRO PEREZ 4111111 11111 1111 x.07/30 bancomoe.com")
+    assert not bv.detectar("Miami 33173 Date: 4111111 11111 1111")  # sin nombre de tarjeta ni forma, no

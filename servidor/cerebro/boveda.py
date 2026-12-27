@@ -191,7 +191,8 @@ def detectar(texto: str) -> list[tuple[int, int, str, str]]:
             if cat == "tarjeta" and not _luhn(valor):
                 continue
             if cat == "tarjeta" and not (re.fullmatch(r"[3-6]\d{3}(?:[ -]?\d{4}){3}\d{0,3}", valor.strip())
-                                         or _ETIQUETA_TARJETA.search(texto[max(0, ini - 50):ini])):
+                                         or _ETIQUETA_TARJETA.search(texto[max(0, ini - 50):fin + 50])
+                                         or re.search(r"\b(0[1-9]|1[0-2])/\d{2}\b", texto[fin:fin + 30])):
                 continue  # 1 de cada 10 numeros largos pasa Luhn de casualidad: sin forma ni nombre de tarjeta, no es
             if cat == "identidad" and g >= 2 and re.fullmatch(r"(?i)id", etiqueta.strip()) and \
                     _ID_DE_TRAMITE.search(texto[max(0, m.start(1) - 25):m.start(1)]):
