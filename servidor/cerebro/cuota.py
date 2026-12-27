@@ -4,7 +4,8 @@ Tu plan tiene dos limites que comparten Halo, la app de Claude y Claude Code: un
 otro semanal. Halo lleva su propia cuenta para no gastarlo todo y dejarte reserva:
 
 - "ahorro": Claude solo para lo dificil; lo demas con los modelos gratis y el local.
-- "equilibrado" (por defecto): Claude para tus cuentas, mensajes y lo dificil, con tope por ventana y por semana.
+- "equilibrado" (por defecto): Claude para tus cuentas, mensajes y lo dificil, dejando reserva: hasta el 80 % de la
+  ventana de 5 horas y el 85 % de la semana segun el % real del plan (sin lectura reciente, con tope de usos).
 - "maximo": Claude primero para casi todo, sin tope propio (solo el del plan).
 
 Si Claude avisa que llegaste al limite del plan, Halo deja de usarlo hasta que se renueve y sigue con lo demas.
@@ -20,6 +21,12 @@ from datetime import datetime, timedelta, timezone
 MODOS = ("ahorro", "equilibrado", "maximo")
 # respuestas de Halo con Claude por ventana de 5 horas y por semana (None = sin tope propio)
 TOPES = {"ahorro": (12, 80), "equilibrado": (35, 250), "maximo": (None, None)}
+# con el % REAL del plan a la vista (se lee en cada respuesta), la reserva se cuida por porcentaje: Halo usa cada
+# cuenta hasta ese % de la ventana de 5 horas y de la semana y deja el resto para ti. Contar usos (TOPES) queda solo
+# para cuando no hay lectura reciente: contaba igual una pregunta corta que una larga y frenaba a Halo con el plan
+# al 5 %
+RESERVA = {"ahorro": (50, 60), "equilibrado": (80, 85), "maximo": (98, 99)}
+LECTURA_FRESCA = 2 * 3600
 # lo que se manda primero a Claude en cada modo
 TIPOS_CLAUDE = {
     "ahorro": {"complejo", "pesado"},
@@ -109,9 +116,23 @@ class Cuota:
         if self.reloj() < float((self.datos.get("pausas") or {}).get(cuenta, 0)):
             return False
         p = self.plan(cuenta) or {}
-        if (p.get("cinco_horas") or {}).get("porcentaje", 0) >= 98 or (p.get("semana") or {}).get("porcentaje", 0) >= 99:
+        tope5, tope_sem = RESERVA[self.modo] if self._fresca(p) else (98, 99)
+        if (p.get("cinco_horas") or {}).get("porcentaje", 0) >= tope5 or \
+                (p.get("semana") or {}).get("porcentaje", 0) >= tope_sem:
             return False
         return True
+
+    def _fresca(self, p: dict | None) -> bool:
+        return bool(p) and self.reloj() - float(p.get("visto") or 0) < LECTURA_FRESCA
+
+    def _mas_reciente(self) -> dict | None:
+        """El % de la cuenta leida hace menos tiempo (la que Halo esta usando)."""
+        planes = [p for p in self.planes().values() if p]
+        return max(planes, key=lambda p: p.get("visto") or 0) if planes else None
+
+    def segun_plan(self) -> bool:
+        """Hay lectura reciente del % real de alguna cuenta: la reserva se cuida por porcentaje, no contando usos."""
+        return any(self._fresca(p) for p in self.planes().values())
 
     def planes(self) -> dict:
         nombres = set((self.datos.get("planes") or {})) | {"claude-pro"}
@@ -122,6 +143,8 @@ class Cuota:
         """Se puede usar Claude ahora (sin pasar el tope de Halo ni el limite del plan)."""
         if self.reloj() < float(self.datos.get("pausa_hasta", 0)):
             return False
+        if self.segun_plan():
+            return True  # cada cuenta se mira por su % real (cuenta_disponible)
         tope5, tope_semana = TOPES[self.modo]
         en5, en_semana = self.usados()
         if tope5 is not None and en5 >= tope5:
@@ -239,4 +262,7 @@ class Cuota:
                 "usados_semana": en_semana, "tope_semana": tope_semana,
                 "limite_del_plan_hasta": int(pausa) if pausa > self.reloj() else None,
                 "hora_pico": hora_pico(), "disponible": self.disponible(), "plan": self.plan(),
+                "segun_plan": self.segun_plan(), "plan_reciente": self._mas_reciente(),
+                "reserva_5h": RESERVA[self.modo][0],
+                "reserva_semana": RESERVA[self.modo][1],
                 "cuentas": {c: {"plan": p, "disponible": self.cuenta_disponible(c)} for c, p in self.planes().items()}}

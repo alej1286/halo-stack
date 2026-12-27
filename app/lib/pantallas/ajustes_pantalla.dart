@@ -693,9 +693,15 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     final modo = (q['modo'] ?? 'equilibrado').toString();
     final tope5 = q['tope_5h'], topeSem = q['tope_semana'];
     final hasta = q['limite_del_plan_hasta'];
-    final uso = tope5 == null
-        ? 'Sin tope de Halo: solo el limite de tu plan. Usado: ${q['usados_5h']} en 5 h, ${q['usados_semana']} en la semana.'
-        : 'Usado por Halo: ${q['usados_5h']} de $tope5 (5 horas) y ${q['usados_semana']} de $topeSem (semana).';
+    final plan = q['plan_reciente'] is Map ? q['plan_reciente'] as Map : const {};
+    final p5 = (plan['cinco_horas'] is Map ? plan['cinco_horas']['porcentaje'] : null);
+    final pSem = (plan['semana'] is Map ? plan['semana']['porcentaje'] : null);
+    final uso = q['segun_plan'] == true
+        ? 'Halo usa tu plan hasta el ${q['reserva_5h']}% (5 horas) y el ${q['reserva_semana']}% (semana); el resto queda '
+            'para ti.${p5 != null ? ' Ahora: ${(p5 as num).round()}% y ${((pSem ?? 0) as num).round()}%.' : ''}'
+        : tope5 == null
+            ? 'Sin tope de Halo: solo el limite de tu plan. Usado: ${q['usados_5h']} en 5 h, ${q['usados_semana']} en la semana.'
+            : 'Usado por Halo: ${q['usados_5h']} de $tope5 (5 horas) y ${q['usados_semana']} de $topeSem (semana).';
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),

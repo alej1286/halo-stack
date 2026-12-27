@@ -1172,7 +1172,8 @@ def test_gemini_con_herramientas_y_respaldo_local(entorno):
     OpenAIFalso.cuota_agotada = True
     with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
         json.loads(ws.receive_text())
-        ws.send_text(json.dumps({"t": "pregunta", "id": "g2", "texto": "Hola"}))
+        # (un "Hola" solo ya lo contesta la PC al instante, sin modelo)
+        ws.send_text(json.dumps({"t": "pregunta", "id": "g2", "texto": "Cuéntame algo breve"}))
         ev = recibir_hasta_fin(ws)
     assert ev[-1]["t"] == "fin" and ev[-1]["proveedor"] == "local", ev
     OpenAIFalso.cuota_agotada = False

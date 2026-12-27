@@ -290,12 +290,20 @@ PREGUNTAS_RAPIDEZ = [  # de cada tipo; se pueden cambiar en HaloStack/rapidez_pr
     "¿Qué tengo mañana en el calendario?", "¿Dónde trabajo?", "¿Cuánto tengo en el banco?",
     "¿Me alcanza el dinero para los pagos de esta semana?", "¿Cuándo se vence el contrato de la casa?",
     "¿Cuál es la capital de Australia?", "¿Qué noticias hay hoy de tecnología?",
+    # fallos que ya pasaron una vez (26-27/12): quedan medidos cada noche para que no vuelvan
+    "hola", "¿Quién escribió Cien años de soledad?",
 ]
+# respuestas que dicen que no sabe algo que si tiene que saber (su trabajo, cultura general, un saludo)
+NO_SUPO = re.compile(r"(?i)no lo tengo claro|no tengo informaci[oó]n|no s[eé] (d[oó]nde|qui[eé]n)|no encontr[eé] nada|"
+                     r"d[eé]jame revisarlo")
 
 
-async def medir_rapidez(estado, preguntas: list[str] | None = None, espera: float = 90) -> dict:
+async def medir_rapidez(estado, preguntas: list[str] | None = None, espera: float = 90, fondo: bool = False) -> dict:
     """Cada pregunta como si la hicieras desde el telefono (mismas rutas y modelos), sin guardar nada: primera
-    palabra, total y quien contesto. Una a la vez, como las harias tu."""
+    palabra, total y quien contesto. Una a la vez, como las harias tu. fondo=True (la de cada noche): sin tu
+    cuenta personal de Claude."""
+    from .memoria import SIN_PERSONAL
+    SIN_PERSONAL.set(fondo)
     carpeta = Path(estado.cfg.carpeta)
     if preguntas is None:
         with contextlib.suppress(Exception):
@@ -344,6 +352,10 @@ def comparar_rapidez(nueva: dict, anterior: dict | None) -> list[dict]:
     errores = [f["pregunta"] for f in filas if f.get("quien") in (None, "error")]
     out.append(_c("rapidez real: todas contestan", not errores,
                   "todas contestaron" if not errores else "sin respuesta: " + "; ".join(errores[:3])))
+    no_supo = [f["pregunta"] for f in filas if NO_SUPO.search(f.get("respuesta") or "")
+               and not re.search(r"(?i)noticias|calendario|mañana", f["pregunta"])]
+    out.append(_c("rapidez real: sabe lo que debe saber", not no_supo,
+                  "contestó todo" if not no_supo else "no supo: " + "; ".join(no_supo[:3])))
     antes = {f["pregunta"]: f["total_s"] for f in (anterior or {}).get("preguntas") or []}
     peores = [f"{f['pregunta']} {antes[f['pregunta']]:.0f}→{f['total_s']:.0f} s" for f in filas
               if f["pregunta"] in antes and f["total_s"] > 8 and f["total_s"] > max(2 * antes[f["pregunta"]],

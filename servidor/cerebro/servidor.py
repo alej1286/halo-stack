@@ -440,7 +440,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                         with contextlib.suppress(Exception):
                             anterior = json.loads((cfg.carpeta / "rapidez_medida.json").read_text(encoding="utf-8"))
                         with contextlib.suppress(Exception):
-                            nueva = await armonia.medir_rapidez(estado)
+                            nueva = await armonia.medir_rapidez(estado, fondo=True)
                             r["checks"] += armonia.comparar_rapidez(nueva, anterior)
                             r["ok"] = not [c for c in r["checks"] if not c["ok"] and c["grave"]]
                             r["total"] = len(r["checks"])

@@ -164,6 +164,8 @@ def _titular_en_silencio(b):
 
 # una pregunta de prueba (medir rapidez con las rutas de verdad) no se guarda ni se aprende
 PRUEBA: contextvars.ContextVar[bool] = contextvars.ContextVar("halo_prueba", default=False)
+# la medicion nocturna es trabajo de fondo: nunca gasta tu cuenta personal de Claude (acuerdo)
+SIN_PERSONAL: contextvars.ContextVar[bool] = contextvars.ContextVar("halo_sin_personal", default=False)
 
 
 

@@ -68,10 +68,42 @@ def pausar_si_toca(nombre: str, error: Exception) -> float:
         _FALLOS[nombre] = recientes
         segundos = min(segundos * 2 ** (len(recientes) - 1), max(segundos, 1200))
         _PAUSA[nombre] = ahora + segundos
+        guardar_fallos()
     return segundos
 
 
 _FALLOS: dict[str, list[float]] = {}  # fallos recientes por modelo (para alargar la pausa si se repiten)
+ARCHIVO_FALLOS = None  # lo pone el asistente: asi un reinicio (cada publicacion) no olvida quien estaba fallando
+
+
+def guardar_fallos():
+    """Fallos y pausas en hora de reloj (time.monotonic no sirve entre reinicios)."""
+    if ARCHIVO_FALLOS is None:
+        return
+    with __import__("contextlib").suppress(Exception):
+        dif = time.time() - time.monotonic()
+        ARCHIVO_FALLOS.write_text(__import__("json").dumps({
+            "fallos": {k: [x + dif for x in v] for k, v in _FALLOS.items() if v},
+            "pausas": {k: v + dif for k, v in _PAUSA.items() if v > time.monotonic()}}), encoding="utf-8")
+
+
+def cargar_fallos(archivo) -> None:
+    global ARCHIVO_FALLOS
+    ARCHIVO_FALLOS = archivo
+    with __import__("contextlib").suppress(Exception):
+        d = __import__("json").loads(archivo.read_text(encoding="utf-8"))
+        dif = time.time() - time.monotonic()
+        for k, v in (d.get("fallos") or {}).items():
+            _FALLOS[k] = [x - dif for x in v if time.time() - x < 1800]
+        for k, v in (d.get("pausas") or {}).items():
+            if v > time.time():
+                _PAUSA[k] = max(_PAUSA.get(k, 0), v - dif)
+
+
+def volvio(nombre: str) -> None:
+    """Contesto bien: se borran sus fallos (la proxima pausa vuelve a ser corta)."""
+    if _FALLOS.pop(nombre, None):
+        guardar_fallos()
 
 
 class ErrorProveedor(Exception):

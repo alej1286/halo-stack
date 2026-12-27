@@ -790,3 +790,63 @@ def test_resultados_wikipedia():
                                "snippet": "novela del escritor <span>Ramiro Pino Ruiz</span>"}]}}
     t, r, u = resultados_wikipedia(d)[0]
     assert "Ramiro Pino Ruiz" in r and "<" not in r and u.endswith("Cien_a%C3%B1os_de_soledad")
+
+
+def test_saludo_corto():
+    from datetime import datetime
+    from cerebro.asistente import saludo_corto
+    assert saludo_corto("hola", datetime(2026, 1, 1, 9)) == "Buenos días."
+    assert saludo_corto("¡Hola!", datetime(2026, 1, 1, 21)) == "Buenas noches."
+    assert saludo_corto("¿me oyes?") == "Sí, te oigo."
+    assert saludo_corto("hola, ¿cuánto tengo en el banco?") is None
+
+
+def test_cuota_por_porcentaje_real():
+    from cerebro.cuota import Cuota
+    q = Cuota.__new__(Cuota)
+    q.reloj = lambda: 1_000_000.0
+    q.cfg = {"modelo": {"claude_modo": "equilibrado"}}
+    q.otras_cuentas = True
+    q.datos = {"usos": [999_000.0] * 40, "planes": {"claude-pro-2": {
+        "five_hour": {"porcentaje": 5.0, "renueva": 1_010_000.0},
+        "seven_day": {"porcentaje": 2.0, "renueva": 1_500_000.0}, "visto": 999_900.0}}}
+    # 40 usos pasan el tope de conteo (35), pero el plan real va en 5 %: Claude sigue disponible
+    assert q.disponible() and q.cuenta_disponible("claude-pro-2")
+    q.datos["planes"]["claude-pro-2"]["five_hour"]["porcentaje"] = 81.0  # pasa la reserva (80 %)
+    assert not q.cuenta_disponible("claude-pro-2")
+    q.datos["planes"]["claude-pro-2"]["visto"] = 1_000_000.0 - 3 * 3600  # lectura vieja: vuelve el conteo
+    assert not q.disponible()
+
+
+def test_fallos_de_modelos_sobreviven_al_reinicio(tmp_path):
+    import time
+    from cerebro import proveedores
+    a = tmp_path / "fallos.json"
+    proveedores.cargar_fallos(a)
+    try:
+        proveedores._FALLOS["zz"] = [time.monotonic() - 5, time.monotonic() - 1]
+        proveedores._PAUSA["zz"] = time.monotonic() + 100
+        proveedores.guardar_fallos()
+        proveedores._FALLOS.pop("zz"); proveedores._PAUSA.pop("zz")
+        proveedores.cargar_fallos(a)
+        assert len(proveedores._FALLOS["zz"]) == 2 and proveedores.en_pausa("zz")
+    finally:
+        proveedores._FALLOS.pop("zz", None); proveedores._PAUSA.pop("zz", None)
+        proveedores.ARCHIVO_FALLOS = None
+
+
+def test_medicion_nocturna_sin_cuenta_personal():
+    from cerebro.asistente import Asistente
+    from cerebro.memoria import SIN_PERSONAL
+    a = Asistente.__new__(Asistente)
+    act = {"claude_pro_2": {"tipo": "claude_code", "rol": "personal"}, "groq": {"tipo": "openai"},
+           "local": {"tipo": "ollama"}}
+    a._activos_sin_pausa = lambda: act
+    a.cfg = type("C", (), {"proveedores_activos": lambda s: act, "__getitem__": lambda s, k: {"modelo": {}}[k]})()
+    a.cuota = type("Q", (), {"claude_primero": lambda s, t: True})()
+    tok = SIN_PERSONAL.set(True)
+    try:
+        assert "claude_pro_2" not in a._orden_con_cuota("complejo", "telefono")
+    finally:
+        SIN_PERSONAL.reset(tok)
+    assert a._orden_con_cuota("complejo", "telefono")[0] == "claude_pro_2"

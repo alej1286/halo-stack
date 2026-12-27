@@ -23,7 +23,7 @@ from .cuota import Cuota
 from .celular_agente import PIDE_CELULAR
 from .herramientas import PIDE_LEER, PIDE_SU_DIA, PREGUNTA_POR_ALGUIEN, SOBRE_SUS_DOCUMENTOS
 from .herramientas import NECESITA_EXPEDIENTE, NECESITA_FINANZAS, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
-from .memoria import _clave, Memoria
+from .memoria import _clave, Memoria, SIN_PERSONAL
 
 PIDE_ADJUNTOS = re.compile(r"\badjunt(o|os|a|as)\b.*\b(correo|mail|email|e-mail|gmail|mensaje)|"
                            r"\b(correo|mail|email|gmail)\b.*\badjunt")
@@ -189,6 +189,23 @@ def rango_agenda(p: str, hoy: datetime) -> tuple[datetime, int]:
 
 
 # la pregunta habla de ti: "mi", "tengo", "trabajo", "debo"...
+_SOLO_SALUDO = re.compile(r"^(hola|hey|oye|ey|buenas|buenas (tardes|noches)|buenos dias|buen dia|que tal|"
+                          r"saludos)( halo| jarvis)?$")
+_ME_OYES = re.compile(r"^(hola |oye |halo )?(me (oyes|escuchas)|estas ahi|estas ahi halo|me copias)$")
+
+
+def saludo_corto(p_plano: str, ahora: datetime | None = None) -> str | None:
+    """Solo un saludo o "¿me oyes?": respuesta corta al instante, sin modelo."""
+    t = re.sub(r"[¿?¡!.,]", " ", p_plano.lower())
+    t = " ".join(t.split())
+    if _ME_OYES.match(t):
+        return "Sí, te oigo."
+    if _SOLO_SALUDO.match(t):
+        h = (ahora or datetime.now()).hour
+        return "Buenos días." if 5 <= h < 12 else "Buenas tardes." if 12 <= h < 19 else "Buenas noches."
+    return None
+
+
 TUYO = re.compile(r"\b(mi|mis|me|yo|tengo|tuve|tenia|mio|mia|mios|mias|nuestro|nuestra|nuestros|nuestras|conmigo|"
                   r"trabajo|vivo|debo|pago|gano|cobro|necesito|puedo|estoy|soy|fui)\b")
 
@@ -901,6 +918,8 @@ class Asistente:
         self._vigilante: asyncio.Task | None = None
         self.cuota = Cuota(cfg)  # cuanto de tu Claude Pro usa Halo (te deja reserva)
         proveedores.AL_LIMITE_DEL_PLAN = self.cuota.anotar_plan  # el % real de tu plan, en cada respuesta
+        with contextlib.suppress(Exception):
+            proveedores.cargar_fallos(self.mem.carpeta / "fallos_modelos.json")
 
     def _con_telefono(self) -> bool:
         t = getattr(self.herramientas, "telefono", None)
@@ -1005,6 +1024,9 @@ class Asistente:
             lista = [k for k in lista if k not in cuentas and k != "claude_pro"]
             lista[pos:pos] = cuentas
         claude = [k for k in lista if k in cuentas]
+        if SIN_PERSONAL.get():
+            lista = [k for k in lista if activos.get(k, {}).get("rol") != "personal"]
+            claude = [k for k in claude if activos.get(k, {}).get("rol") != "personal"]
         if not claude or origen == "llamada":
             return lista  # en llamada manda la rapidez (la ruta de llamada ya lo decide)
         resto = [k for k in lista if k not in claude]
@@ -1129,6 +1151,12 @@ class Asistente:
             self.mem.guardar_intercambio(pregunta, hora, origen, "reloj", None, 0)
             yield {"t": "delta", "texto": hora}
             yield {"t": "fin", "texto": hora, "proveedor": "reloj", "ms": int((time.perf_counter() - t0) * 1000)}
+            return
+        if adjunto is None and not foto and (corto := saludo_corto(p_plano)):
+            # acuerdo: si te saluda o pregunta si lo oyes, contesta corto y espera (el modelo agregaba "¿en que te
+            # puedo ayudar?")
+            yield {"t": "delta", "texto": corto}
+            yield {"t": "fin", "texto": corto, "proveedor": "saludo", "ms": int((time.perf_counter() - t0) * 1000)}
             return
         agente = getattr(self, "agente_celular", None)
         if (adjunto is None and not foto and agente is not None and PIDE_CELULAR.search(p_plano)
@@ -2728,7 +2756,7 @@ class Asistente:
                     yield trozo
                 if prov["tipo"] == "claude_code":
                     self.cuota.anotar()  # una respuesta mas de tu Claude Pro
-                proveedores._FALLOS.pop(actual, None)  # volvio a funcionar: la proxima pausa vuelve a ser corta
+                proveedores.volvio(actual)  # volvio a funcionar: la proxima pausa vuelve a ser corta
                 return
             except proveedores.ErrorProveedor as e:
                 if prov["tipo"] == "claude_code" and self.cuota.limite_del_plan(str(e), prov.get("cuenta") or "claude-pro"):
