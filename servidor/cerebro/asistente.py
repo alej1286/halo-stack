@@ -1373,8 +1373,9 @@ class Asistente:
             tipo = selector.tipo_de_pregunta(pregunta, origen, bool(foto), google, self._con_telefono())
             if sobre_ti and tipo in ("corto", "normal", "actual", "charla"):
                 tipo = "personal"
-            # cultura general estable ("capital de Australia"): el modelo ya lo sabe; buscar en la web tardaba 18 s
-            # y si el buscador fallaba el modelo decia "segun Google" sin haber leido nada
+            # cultura general ("capital de Australia"): se verifica UNA vez en internet antes de responder (acuerdo:
+            # precision y fuentes); el modelo no repite busquedas por su cuenta (tardaba 18 s) ni cita un sitio que
+            # no leyo
             self._saber_general = tipo == "corto" and not habla_de_ti and not sobre_ti
             if adjunto and adjunto.get("origen") in ("whatsapp", "correo", "agente") and not formato:
                 tipo = "resumen"  # datos que el codigo ya trajo: el modelo rapido basta
@@ -1409,6 +1410,7 @@ class Asistente:
                     {k: self.cfg.proveedores_activos()[k] for k in locales},
                     self.cfg["modelo"].get("local_preferido", "local")))
                 usa_herr = True
+                self._saber_general = False  # correo o calendario: si usa sus herramientas
         # informacion actual (precios, clima, noticias, resultados...): se busca ANTES de responder,
         # asi cualquier modelo contesta con datos reales y no de memoria
         web = None
@@ -2677,7 +2679,7 @@ class Asistente:
             dijo = False
             try:
                 herr = self.herramientas if (usa_herr or prov["tipo"] == "ollama" or prov.get("usa_herramientas")) else None
-                if getattr(self, "_saber_general", False) and not usa_herr:
+                if getattr(self, "_saber_general", False):
                     herr = None
                 lento = "pensando" in prov.get("nombre", "").lower() or actual.endswith("_pro")
                 if prov["tipo"] in ("openai", "anthropic") and not prov.get("_espera") and (
@@ -2724,6 +2726,10 @@ class Asistente:
                     for k in hermanos:
                         proveedores._PAUSA[k] = proveedores._PAUSA[actual]
                     siguientes = [x for x in siguientes if x not in hermanos]
+                if not dijo and not siguientes and locales and actual not in locales:
+                    # el ultimo de la lista fallo (p. ej. Gemini sin contestar): responde el modelo de la PC, nunca
+                    # un mensaje de error en lugar de la respuesta
+                    siguientes = [selector.local_preferido(activos, m.get("local_preferido", "local")) or locales[0]]
                 if (not dijo and seg and seg <= 8 and actual not in reintentado
                         and prov["tipo"] != "ollama"):
                     # limite por minuto con espera corta ("try again in 4s"): esperar es mejor que bajar

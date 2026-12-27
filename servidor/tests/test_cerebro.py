@@ -4141,3 +4141,41 @@ def test_pregunta_de_prueba_no_se_guarda(entorno):
         ev = recibir_hasta_fin(ws)
         assert ev[-1]["t"] == "fin"
     assert est.mem.historial(10) == []  # medir rapidez no ensucia tu historial
+
+
+def test_si_falla_el_ultimo_de_la_lista_contesta_el_local(monkeypatch):
+    """Gemini se queda sin contestar y su hermano entra en pausa con el: responde el modelo de la PC, no un error."""
+    from cerebro import proveedores
+    from cerebro.asistente import Asistente
+    llamadas = []
+
+    async def responder(p, mensajes, foto, tokens, temp, herramientas=None):
+        llamadas.append(p["nombre"])
+        if p["tipo"] != "ollama":
+            raise proveedores.ErrorProveedor("no contesto a tiempo (timeout)")
+        yield "hola"
+
+    monkeypatch.setattr(proveedores, "responder", responder)
+    def pausar(n, e):
+        proveedores._PAUSA[n] = time.monotonic() + 60
+        return 60
+    monkeypatch.setattr(proveedores, "pausar_si_toca", pausar)
+    activos = {"gemini": {"nombre": "gemini", "tipo": "openai", "url": "g"},
+               "gemini_2": {"nombre": "gemini_2", "tipo": "openai", "url": "g"},
+               "local": {"nombre": "local", "tipo": "ollama"}}
+    a = Asistente.__new__(Asistente)
+    a.cfg = type("C", (), {"__getitem__": lambda s, k: {"modelo": {"temperatura": 0.3}}[k],
+                           "proveedores_activos": lambda s: activos})()
+    a._alternativas = ["gemini_2"]
+    a.herramientas = None
+    a._tokens = lambda: 100
+
+    async def todo():
+        return [t async for t in a._con_respaldo("gemini", activos["gemini"], [], None, False)]
+
+    try:
+        out = asyncio.run(todo())
+    finally:
+        for k in ("gemini", "gemini_2"):
+            proveedores._PAUSA.pop(k, None)
+    assert "hola" in out and llamadas == ["gemini", "local"]
