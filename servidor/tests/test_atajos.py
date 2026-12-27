@@ -716,3 +716,12 @@ def test_tema_de_noticias():
     assert tema_de_noticias("¿Qué noticias hay hoy de tecnología?") == "tecnología"
     assert tema_de_noticias("dame las últimas noticias") == "noticias de hoy"
     assert tema_de_noticias("noticias sobre Springfield") == "Springfield"
+
+
+def test_titulares_rss():
+    from cerebro.herramientas import titulares_rss
+    xml = ("<rss><channel><item><title>Springfield estrena robot - Diario Moe</title><link>https://x.test/1</link>"
+           "<pubDate>Sun, 27 Dec 2026 10:00:00 GMT</pubDate><source url='https://x.test'>Diario Moe</source></item>"
+           "</channel></rss>")
+    assert titulares_rss(xml) == [("Springfield estrena robot - Diario Moe", "Sun, 27 Dec 2026 · Diario Moe",
+                                   "https://x.test/1")]

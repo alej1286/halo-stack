@@ -345,6 +345,19 @@ def _privada(host: str) -> bool:
 
 
 
+
+def titulares_rss(xml: str) -> list[tuple[str, str, str]]:
+    """(titulo, "fecha · medio", enlace) de un RSS de noticias."""
+    import xml.etree.ElementTree as ET
+    out = []
+    for it in ET.fromstring(xml).iter("item"):
+        titulo = (it.findtext("title") or "").strip()
+        medio = (it.findtext("source") or "").strip()
+        fecha = (it.findtext("pubDate") or "").strip()[:16]
+        if titulo:
+            out.append((titulo, f"{fecha} · {medio}".strip(" ·"), (it.findtext("link") or "").strip()))
+    return out
+
 def tema_de_noticias(consulta: str) -> str:
     """"¿Que noticias hay hoy de tecnologia?" -> "tecnologia": el buscador de noticias con la frase entera traia
     notas de otro tema. Sin tema, "noticias de hoy"."""
@@ -591,8 +604,15 @@ class Herramientas:
             if r.status_code == 200:
                 for x in r.json().get("web", {}).get("results", [])[:5]:
                     resultados.append((x.get("title", ""), x.get("description", ""), x.get("url", "")))
+        noticias = bool(re.search(r"(?i)\b(noticias?|news|[uú]ltima hora|titulares)\b", consulta))
+        if not resultados and noticias and not fondo:
+            # noticias: primero Google Noticias (RSS publico, no bloquea como los buscadores); trae titulares de hoy
+            with contextlib.suppress(Exception):
+                r = await self._http.get("https://news.google.com/rss/search", timeout=5, params={
+                    "q": f"{tema_de_noticias(consulta)} when:1d", "hl": "es-419", "gl": "US", "ceid": "US:es-419"})
+                if r.status_code == 200:
+                    resultados = titulares_rss(r.text)[:6]
         if not resultados:
-            noticias = bool(re.search(r"(?i)\b(noticias?|news|[uú]ltima hora|titulares)\b", consulta))
 
             def ddg(backend: str = "auto"):
                 from ddgs import DDGS
