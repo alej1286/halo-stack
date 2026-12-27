@@ -298,6 +298,25 @@ class Memoria:
                                 (ahora, int(fijo), igual["id"]))
                 return None
             vec8 = None
+            duda = ""
+            if m is not None and origen != "usuario":
+                # lo que ya se sabe con otras palabras (mismas fechas, cifras y nombres): no se repite
+                from . import anclas
+                cerca = [(i, s) for i, s in self._similares(m[0], 8)]
+                textos = {f["id"]: f["texto"] for f in self.db.execute(
+                    f"SELECT id, texto FROM recuerdos WHERE id IN ({','.join('?' * len(cerca))})",
+                    [i for i, _ in cerca])} if cerca else {}
+                afines = [textos[i] for i, s in cerca if s >= 0.55 and i in textos]
+                if afines and anclas.no_aporta(texto, afines):
+                    pid = next(i for i, s in cerca if s >= 0.55 and i in textos
+                               and anclas.cubre(texto, textos[i]))
+                    self.db.execute("UPDATE recuerdos SET peso=peso+1, usado=? WHERE id=?", (ahora, pid))
+                    return None
+                if (al_reves := anclas.fecha_al_reves(texto, list(textos.values()))) is not None:
+                    # un documento de EE. UU. escribe mes/dia: esta fecha la memoria la tiene con dia y mes cambiados
+                    confianza = reglas.POR_CONFIRMAR
+                    duda = (f"la fecha {al_reves[0]:02d}/{al_reves[1]:02d}/{al_reves[2]} puede estar leída al revés "
+                            "(día/mes): la memoria la tiene con el día y el mes cambiados")
             if m is not None:
                 vec8 = cuantizar(m[0])
                 parecidos = self._similares(m[0], 1)
@@ -305,7 +324,10 @@ class Memoria:
                     pid = parecidos[0][0]
                     previo = self.db.execute("SELECT texto FROM recuerdos WHERE id=?", (pid,)).fetchone()
                     viejas, nuevas = _clave(previo["texto"]) if previo else set(), _clave(texto)
-                    if nuevas <= viejas:  # no aporta nada nuevo (aunque lo diga el usuario): solo lo refuerza
+                    from . import anclas as _an
+                    # "02/10" y "10/02" tienen las mismas palabras pero son otra fecha: eso no es repetido
+                    misma_fecha = _an.fechas(texto) <= _an.fechas(previo["texto"]) if previo else True
+                    if nuevas <= viejas and misma_fecha:  # no aporta nada nuevo: solo lo refuerza
                         self.db.execute("UPDATE recuerdos SET peso=peso+1, usado=? WHERE id=?", (ahora, pid))
                         return None
                     if origen == "usuario":
@@ -316,7 +338,7 @@ class Memoria:
                         self._indice_quitar(pid)
                         self._indice_agregar(pid, vec8)
                         return pid
-                    if viejas <= nuevas:  # mismo recuerdo con mas detalle: se queda la version completa
+                    if viejas <= nuevas and misma_fecha:  # mismo recuerdo con mas detalle: la version completa
                         self.db.execute("UPDATE recuerdos SET texto=?, usado=?, peso=peso+1, vec=? WHERE id=?",
                                         (texto, ahora, vec8, pid))
                         self._indice_quitar(pid)
@@ -338,6 +360,8 @@ class Memoria:
                  ref[:120] if ref else None, cita))
             if vec8:
                 self._indice_agregar(cur.lastrowid, vec8)
+            if duda or motivo:
+                self._motivo(cur.lastrowid, "creado", duda or motivo)
             return cur.lastrowid
 
     async def buscar(self, consulta: str, k: int = 6) -> list[dict]:

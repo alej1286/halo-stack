@@ -127,6 +127,27 @@ async def rutinas_del_chat(estado, dias: int = 30) -> list[str]:
             if isinstance(h, dict) and h.get("texto") and _comprobar(h, preguntas)][:6]
 
 
+# lo que se pregunta para probar a Halo o de pasada no es una rutina que valga recordar
+BANAL = re.compile(r"\b(oir|oirlo|oye|escucha|escucharlo|me escuchas|calculos?|calcula|matematic|hora es|"
+                   r"probar|prueba)\b")
+
+
+def es_banal(t: str) -> bool:
+    return bool(BANAL.search(_plano(t)))
+
+
+def _pal(t: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]{4,}", _plano(t)) if w not in ("usuario", "suele", "sobre", "preguntar",
+                                                                        "consultar", "revisar", "pedir")}
+
+
+def ya_esta(t: str, existentes: list[str]) -> bool:
+    """El mismo habito con otras palabras ("suele pedir informacion de su pedido" = "suele consultar el estado de su
+    pedido"): comparten un tercio o mas de las palabras con contenido."""
+    a = _pal(t)
+    return bool(a) and any(len(a & (b := _pal(e))) / max(1, min(len(a), len(b))) >= 0.33 for e in existentes)
+
+
 # ---------------------------------------------------------------------------- todo junto
 async def aprender(estado) -> dict:
     t0 = time.perf_counter()
@@ -146,7 +167,12 @@ async def aprender(estado) -> dict:
     # a la memoria: asi el asistente los usa al responder (la memoria evita duplicados)
     textos = [f"El usuario suele recibir un correo de {m['remitente']} cerca del dia {m['dia']} de cada mes"
               for m in datos.get("mensuales", [])[:8]] + list(datos.get("rutinas", []))
+    with estado.mem._lock:
+        existentes = [f[0] for f in estado.mem.db.execute("SELECT texto FROM recuerdos WHERE tipo='habito'")]
     for t in textos:
+        if es_banal(t) or ya_esta(t, existentes):
+            continue  # "suele preguntar si lo oye" no es un habito util; el mismo con otras palabras tampoco
+        existentes.append(t)
         try:
             await estado.mem.agregar(t, origen="habitos", tipo="habito")
         except Exception as e:

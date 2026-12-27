@@ -192,6 +192,17 @@ async def revisar(estado, sesiones=None) -> dict:
                 ids = {f[0] for f in mem.db.execute("SELECT id FROM boveda")}
             return revisar_bd(mem.db, ids, mem.emb.nombre)
     await parte("bd", bd)
+
+    def repetidos():
+        from . import limpieza
+        r = limpieza.proponer(mem)
+        malos = [a for a in r["acciones"] if a["accion"] == "borrar"]
+        dudosos = [a for a in r["acciones"] if a["accion"] == "por_confirmar"]
+        return [_c("bd: sin repetidos con otras palabras ni datos basura", not malos,
+                   f"{len(malos)} para quitar" + (f" (p. ej. {malos[0]['id']}: {malos[0]['motivo']})" if malos else "")),
+                _c("bd: datos con fuente real", not dudosos, f"{len(dudosos)} sin fuente concreta o con fecha dudosa",
+                   grave=False)]
+    await parte("repetidos", lambda: asyncio.to_thread(repetidos))
     await parte("privacidad", lambda: revisar_privacidad(cfg.proveedores_activos(), cfg["proveedores"]))
 
     async def rapidez():

@@ -2161,6 +2161,24 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             out.append({"pesos": w, "acierto": round(ok / n, 2), "mrr": round(rr / n, 3), "puestos": puestos})
         return {"k": k, "resultados": sorted(out, key=lambda x: (-x["acierto"], -x["mrr"]))}
 
+    @app.post("/interno/memoria/limpiar")
+    async def interno_memoria_limpiar(request: Request, datos: dict = Body(default={})):
+        """Revisa lo guardado con las reglas de guardar (repetidos con otras palabras, texto de programa, publicidad
+        y noticias, fechas al reves, avisos como fuente, copias de notas en la boveda). Sin "aplicar" solo propone;
+        con "aplicar": true lo hace (o solo los "ids" que se pasen). Solo desde esta PC."""
+        _solo_esta_pc(request)
+        from . import limpieza
+        r = await asyncio.to_thread(limpieza.proponer, estado.mem)
+        copias = await asyncio.to_thread(limpieza.copias_boveda, estado.mem, estado.boveda)
+        r["acciones"] += copias
+        r["copias_boveda"] = len(copias)
+        if datos.get("aplicar") is True:
+            ids = set(datos.get("ids") or [])
+            elegidas = [a for a in r["acciones"] if not ids or a["id"] in ids]
+            r["hecho"] = await asyncio.to_thread(limpieza.aplicar, estado.mem, elegidas, estado.boveda)
+            await estado.avisar("memoria")
+        return r
+
     @app.get("/interno/armonia")
     async def interno_armonia(ultimo: bool = False):
         """El chequeo general (todo lo acordado a la vez, con datos reales). ?ultimo=1: el resultado guardado."""

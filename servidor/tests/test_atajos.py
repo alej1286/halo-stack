@@ -553,3 +553,103 @@ def test_agenda_se_lee_antes_de_contestar():
     assert rango_agenda(plano("¿Qué tengo pasado mañana?"), sab) == (datetime(2030, 1, 7), 1)
     assert rango_agenda(plano("¿Qué citas tengo la semana que viene?"), sab) == (datetime(2030, 1, 7), 7)
     assert rango_agenda(plano("¿Cuándo es mi cita con el abogado?"), sab) == (datetime(2030, 1, 5), 7)
+
+
+def test_anclas_repetidos_con_otras_palabras():
+    from cerebro import anclas
+    viejo = "Marta Ruiz Pino, esposa de Ramiro, nacio el 02/10/1990 en Springfield y es estilista."
+    assert anclas.no_aporta("Marta Ruiz Pino nacio el 2 de octubre de 1990.", [viejo])
+    assert not anclas.no_aporta("Marta Ruiz Pino se mudo a Shelbyville el 02/10/2020.", [viejo])
+    # una nota propia ("muy cara") no se pierde por compartir la direccion
+    lista = "Propiedades anotadas: 742 Evergreen Terrace, Springfield 12345; 19 Plympton St, Springfield 12346."
+    assert not anclas.no_aporta("La casa de 742 Evergreen Terrace, Springfield 12345 es muy cara y no bajara.", [lista])
+    # juntar anclas de varios recuerdos no vale
+    assert not anclas.no_aporta("Ramiro pago 1,450 el 05/03/2030 a Moe.",
+                                ["Ramiro pago 1,450 de renta.", "El 05/03/2030 Moe abrio su bar."])
+    # fecha leida al reves (documento de EE. UU. mes/dia)
+    assert anclas.fecha_al_reves("Ramiro entro por Springfield el 09/08/2021.",
+                                 ["Ramiro llego el 08/09/2021."]) == (9, 8, 2021)
+    assert anclas.fecha_al_reves("Ramiro llego el 08/09/2021.", ["Ramiro llego el 08/09/2021."]) is None
+
+
+def test_reglas_nuevas_al_guardar():
+    from cerebro import reglas
+    assert reglas.revisar("{'fecha': 'Fri, 25 Dec', 'detalle': 'Moe confirmo la cita'}", "fuente")[0] is None
+    assert reglas.revisar("El 03/12/2030 Springfield CU envio una oferta de APR de introduccion bajo.", "fuente")[0] is None
+    assert reglas.revisar("Se reporto un tiroteo en Springfield con un herido (WhatsApp de Noticias).", "fuente")[0] is None
+    assert reglas.revisar("Moe es el jefe de Ramiro (Memoria del usuario).", "fuente")[0] is None
+    t, conf, _ = reglas.revisar("Junio 2019-presente: Ramiro vive en 742 Evergreen Terrace con su tio.", "archivo")
+    assert t and conf == reglas.POR_CONFIRMAR
+    t, conf, _ = reglas.revisar("Ramiro tuvo una cita con el oficial y se presento el 10/09/2021.", "archivo")
+    assert conf == reglas.CONFIRMADO  # "se presento" no es "presente"
+    assert reglas.revisar("Lo que yo dije: la oferta es buena.", "usuario")[0]  # lo tuyo no se filtra
+
+
+def test_hechos_como_objeto_y_fuente_concreta():
+    from cerebro.asistente import ref_concreta, texto_de_hecho
+    assert texto_de_hecho({"fecha": "25/12/2030", "detalle": "Moe confirmo la reparacion"}) == \
+        "Moe confirmo la reparacion (25/12/2030)"
+    assert texto_de_hecho(["x"]) == ""
+    fuentes = [("gmail_buscar", "- id 1a: de Moe <m@x.org> | Reparacion del aire | Fri, 25 Dec\n  Moe confirma el lunes"),
+               ("tareas_ver", "- Comprar pan")]
+    assert ref_concreta("Moe confirmo la reparacion del aire para el lunes.", fuentes) == "correo: Reparacion del aire"
+    assert ref_concreta("Moe confirmo.", [("gmail_leer|Cita del lunes", "Moe confirmo")]) == "correo: Cita del lunes"
+
+
+def test_habitos_sin_repetir_ni_banales():
+    from cerebro import habitos
+    ya = ["El usuario suele pedir informacion sobre su pedido de la tienda."]
+    assert habitos.ya_esta("El usuario suele consultar sobre el estado de su pedido y la entrega.", ya)
+    assert not habitos.ya_esta("El usuario suele preguntar por el precio del bitcoin.", ya)
+    assert habitos.es_banal("El usuario suele preguntar si el asistente puede oirlo.")
+    assert habitos.es_banal("El usuario suele realizar cálculos matemáticos rápidos.")
+
+
+def test_copias_de_notas_en_la_boveda():
+    from cerebro import importar_keep
+
+    class B:
+        notas = {1: ("Nota de Keep: Receta", "Sopa de tomate\\n2 tazas"), 2: ("Nota de Keep: Receta", "Sopa de tomate\\n2 tazas "),
+                 3: ("Nota de Keep: Receta", "Otra receta distinta de lentejas con zanahoria"),
+                 4: ("Nota de Keep: Lista", "leche y pan")}
+
+        def lista(self):
+            return [{"id": i, "titulo": t, "categoria": "nota"} for i, (t, _) in sorted(self.notas.items(), reverse=True)]
+
+        def valor(self, i):
+            return self.notas[i][1]
+    r = importar_keep.copias_repetidas(B())
+    assert r == [{"id": 1, "titulo": "Nota de Keep: Receta", "queda": 2}]
+    assert importar_keep.copias_de(B(), "Nota de Keep: Receta", "Sopa de tomate 2 tazas") == [2, 1]
+
+
+def test_memoria_no_guarda_lo_mismo_con_otras_palabras_y_limpieza(tmp_path):
+    import asyncio
+    from cerebro.embeddings import Embeddings
+    from cerebro.memoria import Memoria
+    from cerebro import limpieza
+    mem = Memoria(tmp_path, Embeddings("prueba:hash"))
+
+    async def todo():
+        a = await mem.agregar("Marta Ruiz Pino, esposa de Ramiro, nacio el 02/10/1990 en Springfield.", "archivo",
+                              fuente="Marta Ruiz Pino, esposa de Ramiro, nacio el 02/10/1990 en Springfield.",
+                              ref="documento: acta")
+        b = await mem.agregar("Marta Ruiz Pino, esposa de Ramiro, nacio el 02/10/1990.", "archivo",
+                              fuente="Marta Ruiz Pino, esposa de Ramiro, nacio el 02/10/1990.", ref="documento: otra")
+        c = await mem.agregar("Marta Ruiz Pino, esposa de Ramiro, nacio el 10/02/1990 en Springfield.", "archivo",
+                              fuente="Marta Ruiz Pino, esposa de Ramiro, nacio el 10/02/1990 en Springfield.",
+                              ref="documento: formulario")
+        return a, b, c
+    a, b, c = asyncio.run(todo())
+    assert a and b is None  # la segunda no aporta nada: no se guarda
+    conf = mem.db.execute("SELECT confianza FROM recuerdos WHERE id=?", (c,)).fetchone()[0]
+    assert conf == "por_confirmar"  # la fecha con dia y mes cambiados queda por confirmar
+    # lo que ya estaba repetido se limpia con las mismas reglas (sin tocar lo del usuario)
+    with mem._lock:
+        mem.db.execute("INSERT INTO recuerdos (creado, usado, texto, origen, ref) VALUES (1,1,?, 'fuente', ?)",
+                       ("Se reporto un tiroteo en Springfield con un herido (WhatsApp de Noticias).", "aviso: x"))
+    r = limpieza.proponer(mem)
+    assert any(x["accion"] == "borrar" and "duradero" in x["motivo"] for x in r["acciones"])
+    hecho = limpieza.aplicar(mem, r["acciones"])
+    assert hecho["borrados"] >= 1
+    assert not mem.db.execute("SELECT 1 FROM recuerdos WHERE texto LIKE '%tiroteo%'").fetchone()

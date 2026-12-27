@@ -52,6 +52,25 @@ SIN_SUJETO = re.compile(r"^(su|sus|es|son|era|eran|fue|tiene|tienen|ella|la pers
                         r"la mencionada|esta persona|dicha persona)\b")
 
 
+# un dato que quedo como texto de programa ("{'fecha': ..., 'detalle': ...}"): el modelo devolvio un objeto
+COMO_CODIGO = re.compile(r"^\s*[\[{]|'(fecha|detalle|fuente|texto|hecho)'\s*:")
+# lo que no es un dato duradero de su vida: publicidad, noticias de grupos, avisos del dia
+NO_DURADERO = re.compile(r"\b(oferta|ofertas|promocion|promociones|descuento|apr de introduccion|apr introductori|"
+                         r"boletin|newsletter|suscribete|resumen diario de entregas|para la fecha actual|tiroteo|"
+                         r"se reporto un|accidente de transito|noticias? de ultima hora)\b")
+# un dato que dice que sale de la propia memoria: no es una fuente, es repetir lo que ya se sabia
+DE_LA_MEMORIA = re.compile(r"\((?:fuente: )?memoria(?: del usuario)?\b|\bsegun (?:la|su) memoria\b|"
+                           r"\bfuente: memoria\b")
+# "presente", "continuan viviendo" en un dato de un documento o correo viejo: era presente ENTONCES
+PRESENTE = re.compile(r"(?:[-\u2011\u2013]\s*presente\b|\bhasta (?:el )?presente\b|\bal presente\b|\bactualmente\b|"
+                      r"\bcontinuan? viviendo\b|\btodavia viven?\b|\bhasta hoy\b|\bhasta la fecha\b)")
+
+
+def presente_viejo(p: str, hoy_ano: int) -> bool:
+    anos = [int(a) for a in re.findall(r"\b(19\d\d|20\d\d)\b", p)]
+    return bool(PRESENTE.search(p)) and bool(anos) and max(anos) < hoy_ano - 1
+
+
 def revisar(texto: str, origen: str) -> tuple[str | None, str, str]:
     """Devuelve (texto a guardar o None, confianza, motivo si se rechazo o se marco)."""
     t = sin_etiqueta(" ".join((texto or "").split()))
@@ -66,6 +85,16 @@ def revisar(texto: str, origen: str) -> tuple[str | None, str, str]:
         return None, "", "regla: nunca se guardan claves, tokens ni contrasenas"
     if TARJETA.search(t) or SSN.search(t):
         return None, "", "regla: nunca se guardan numeros de tarjeta ni de seguro social completos"
+    if origen != "usuario":
+        if COMO_CODIGO.search(t):
+            return None, "", "regla: el dato quedo como texto de programa, no como frase"
+        if NO_DURADERO.search(p):
+            return None, "", "regla: no es un dato duradero de tu vida (publicidad, noticia o aviso del dia)"
+        if DE_LA_MEMORIA.search(p):
+            return None, "", "regla: dice que sale de la propia memoria (no es una fuente nueva)"
+        import datetime as _dt
+        if origen in ("archivo", "fuente", "keep") and presente_viejo(p, _dt.date.today().year):
+            return t, POR_CONFIRMAR, "dice 'presente' pero viene de una fuente vieja: queda por confirmar"
     if DE_GRUPO.search(p):
         if COMO_SI_FUERA_SUYO.search(p) and not AJENO.search(p):
             return None, "", ("regla: lo que cuenta otra persona en un grupo no es del usuario "

@@ -459,12 +459,9 @@ class Proactivo:
         self.datos.setdefault("entregas", []).append(time.time())
         self._guardar()
         self.e.mem.guardar_intercambio(titulo, texto, "aviso", "aviso", None, 0)
-        # lo que te aviso tambien queda en tu memoria, salvo los avisos de Halo sobre si mismo (entrenamiento de
-        # tu voz, copias, actualizaciones, mantenimiento): no son datos tuyos (quedaba "el entrenamiento de Whisper
-        # redujo el error..." como recuerdo)
-        if not SOBRE_HALO.search(f"{titulo}\n{texto[:200]}"):
-            with contextlib.suppress(Exception):
-                asyncio.create_task(self.e.asistente._aprender_de_fuentes(titulo, [(f"aviso: {titulo}", texto)]))
+        # un aviso es un RESUMEN de Halo, no una fuente: lo que importa ya se aprendio del correo, chat o documento
+        # original (con su fuente concreta). Aprender del aviso guardaba noticias de grupos, ofertas y repetidos con
+        # "aviso: ..." como fuente (acuerdo del 26/12: los avisos de Halo no son fuente)
         extra = {**({"remitente": remitente} if remitente else {}), **({"silencioso": True} if silencioso else {})}
         with contextlib.suppress(Exception):
             await self.e.avisar("chat", origen="aviso")
@@ -544,6 +541,12 @@ class Proactivo:
             if not r:
                 continue
             texto, nivel, critico, addr, quien, asunto, propuesta = r
+            if nivel in ("ahora", "resumen"):
+                # lo duradero del correo se aprende del CORREO (con su asunto como fuente), no del aviso
+                with contextlib.suppress(Exception):
+                    cuerpo = await h.ejecutar("gmail_leer", {"id": i})
+                    asyncio.create_task(self.e.asistente._aprender_de_fuentes(
+                        asunto or "correo", [(f"gmail_leer|{(asunto or '(sin asunto)')[:90]}", cuerpo)]))
             if nivel == "ahora":
                 avisos.append(texto)
                 remitentes.append(addr)

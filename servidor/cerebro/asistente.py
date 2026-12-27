@@ -639,6 +639,51 @@ Su memoria:
 Escribe hasta {n} preguntas concretas, como si el mismo te las hiciera, para buscarlas tu en sus cuentas.
 Responde solo el JSON: {{"preguntas": ["..."]}}"""
 
+def texto_de_hecho(x) -> str:
+    """Un hecho que el modelo devolvio como objeto ({"fecha":..., "detalle":...}) se guarda como frase, no como texto
+    de programa (quedaban recuerdos que empezaban con "{'fecha': ...")."""
+    if isinstance(x, dict):
+        partes = [str(x.get(k) or "").strip() for k in ("texto", "hecho", "detalle", "dato")]
+        t = next((p for p in partes if p), "")
+        if t and (f := str(x.get("fecha") or "").strip()) and f not in t:
+            t = f"{t} ({f})"
+        return t
+    return str(x or "").strip() if not isinstance(x, (list, tuple)) else ""
+
+
+FUENTE_LEGIBLE = {"gmail_buscar": "correo", "gmail_leer": "correo", "whatsapp_chats": "WhatsApp",
+                  "whatsapp_leer": "WhatsApp", "whatsapp_grupos": "WhatsApp", "calendario_ver": "calendario",
+                  "tareas_ver": "tareas", "drive_buscar": "Drive", "drive_leer": "Drive", "discord_leer": "Discord",
+                  "discord_buscar": "Discord", "contactos_buscar": "contactos", "investigacion": "búsqueda de Halo",
+                  "movimientos": "movimientos del banco", "keep": "Keep"}
+
+
+def ref_concreta(hecho: str, fuentes: list[tuple[str, str]]) -> str:
+    """De donde sale un dato, concreto: el bloque leido que mas palabras comparte con el y, si es un correo, su
+    asunto ("correo: Reparacion del aire"), no la lista de herramientas usadas ("gmail_buscar, tareas_ver")."""
+    pal = {w for w in re.findall(r"\w{4,}", hecho.lower())}
+    mejor, linea = None, ""
+    puntos = -1
+    for nombre, texto in fuentes:
+        for ln in texto.splitlines():
+            n = len(pal & {w for w in re.findall(r"\w{4,}", ln.lower())})
+            if n > puntos:
+                puntos, mejor, linea = n, nombre, ln
+    if mejor is None:
+        return "lo que Halo leyó"
+    if "|" in mejor:  # "gmail_leer|Asunto del correo": la fuente ya viene con su asunto
+        n, _, asunto = mejor.partition("|")
+        return f"{FUENTE_LEGIBLE.get(n, n)}: {asunto}"[:120]
+    tipo = next((v for k, v in FUENTE_LEGIBLE.items() if mejor.startswith(k)), mejor.split(",")[0].strip())
+    asunto = ""
+    if m := re.search(r"\|\s*([^|]{4,90}?)\s*\|", linea):  # "- id X: de Y | Asunto | fecha"
+        asunto = m.group(1).strip()
+    elif m := re.search(r"(?i)^asunto:\s*(.+)$", linea.strip()):
+        asunto = m.group(1).strip()
+    corto = " ".join(linea.split())[:70]
+    return (f"{tipo}: {asunto}" if asunto else f"{tipo} ({corto})")[:120]
+
+
 PROMPT_FUENTES = """Son datos reales que el asistente acaba de consultar para el usuario ({nombres}): sus correos, chats,
 agenda o archivos. Pregunto: {pregunta}
 Tu trabajo es dejar en su memoria SOLO lo duradero y util de ahi (personas y su papel, citas y fechas, plazos,
@@ -1864,11 +1909,12 @@ class Asistente:
             return 0
         d = _leer_objeto(r)
         n = await self._aplicar_cambios(d, {c["id"]: c for c in conocidos}, fuente=f"{pregunta}\n{texto}")
-        # cada dato tiene que estar escrito en lo que se leyo (o en lo que ya sabe): si no, el modelo lo invento
-        respaldo = f"{pregunta}\n{texto}\n" + "\n".join(c["texto"] for c in conocidos)
-        for h in [str(x).strip() for x in (d.get("hechos") or []) if str(x).strip()][:12]:
-            if await self.mem.agregar(h, "fuente", "hecho", fuente=respaldo,
-                                      ref=", ".join(sorted({x for x, _ in nuevas}))[:120]) is not None:
+        # un dato NUEVO tiene que estar escrito en lo que se leyo ahora: si solo esta en la memoria, no es nuevo (asi
+        # se repetian datos con "(Memoria del usuario)" como fuente)
+        respaldo = f"{pregunta}\n{texto}"
+        for h in [texto_de_hecho(x) for x in (d.get("hechos") or [])][:12]:
+            if h and await self.mem.agregar(h, "fuente", "hecho", fuente=respaldo,
+                                            ref=ref_concreta(h, nuevas)) is not None:
                 n += 1
         if n:
             log.info("[memoria] %d datos nuevos o actualizados de %s", n, ", ".join(sorted({x for x, _ in nuevas})))
@@ -1962,7 +2008,10 @@ class Asistente:
         if not fuentes or (quien and sin_respaldo(quien, respaldo)):
             es = "no_se"  # sin de donde sale, o con algo que no esta en las pruebas: no se da por sabido
         rep["es"] = es if (es in (candidatos or []) or es == "otra") else "no_se"
-        for h in ([quien] if quien else []) + [str(x) for x in r.get("hechos") or []][:6]:
+        # los datos NUEVOS tienen que salir de los correos, contactos o documentos, no de la memoria que se le mostro
+        # (asi se guardaban otra vez, con "(Memoria del usuario)" como fuente, cosas que ya se sabian)
+        respaldo = re.sub(r"MEMORIA:\n(?:- .*\n?)*", "", respaldo)
+        for h in ([quien] if quien else []) + [texto_de_hecho(x) for x in r.get("hechos") or []][:6]:
             # cada dato dice de quien es: "Su telefono es ..." suelto termina pegado a otro (o al usuario)
             if len(h) >= 12 and not g.nombre_en(nombre, h):
                 h = f"{nombre}: {h[0].lower() + h[1:] if h[:2].istitle() else h}"
@@ -2216,9 +2265,9 @@ class Asistente:
                             texto = ev.get("texto") or ""
                 await asyncio.wait_for(correr(), 240)
             if texto and "NO ENCONTRADO" not in texto.upper():
+                # lo que vio en sus cuentas ya se aprendio al contestar (con su fuente real); su propia conclusion
+                # es un resumen de Halo, no una fuente: no se guarda otra vez
                 encontradas.append((p, texto))
-                # lo que concluyo tambien se aprende (ademas de lo que vio en sus cuentas)
-                await self._aprender_de_fuentes(p, [("investigacion", f"Pregunta: {p}\nLo que encontro: {texto}")])
             else:
                 sin_respuesta.append(p)
         self.mem.meta("lagunas_buscadas", json.dumps((ya + preguntas)[-120:], ensure_ascii=False))

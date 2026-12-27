@@ -71,6 +71,39 @@ def es_sensible(texto: str) -> bool:
     return bool(_SENSIBLE.search(texto or "")) or any(c == "contrasena" for _, _, c, _ in detectar(texto or ""))
 
 
+def _parecida(a: str, b: str) -> bool:
+    import difflib
+    a, b = " ".join(a.split()).lower(), " ".join(b.split()).lower()
+    return a == b or difflib.SequenceMatcher(None, a, b).ratio() >= 0.85
+
+
+def copias_de(b, titulo: str, texto: str) -> list[int]:
+    """Las notas de la boveda con ese titulo que son la misma nota (casi el mismo texto): copias de una relectura."""
+    return [x["id"] for x in b.lista() if x["categoria"] == "nota" and x["titulo"] == titulo
+            and _parecida(b.valor(x["id"]) or "", texto)]
+
+
+def copias_repetidas(b) -> list[dict]:
+    """Copias de la misma nota de Keep en la boveda: se queda la mas nueva de cada grupo. Solo titulos e ids (nunca
+    el contenido)."""
+    grupos: dict[str, list[dict]] = {}
+    for x in b.lista():
+        if x["categoria"] == "nota" and str(x["titulo"]).startswith("Nota de Keep"):
+            grupos.setdefault(x["titulo"], []).append(x)
+    out = []
+    for titulo, xs in grupos.items():
+        xs = sorted(xs, key=lambda x: -x["id"])  # la mas nueva primero
+        quedan: list[tuple[int, str]] = []
+        for x in xs:
+            v = b.valor(x["id"]) or ""
+            igual = next((i for i, w in quedan if _parecida(v, w)), None)
+            if igual is None:
+                quedan.append((x["id"], v))
+            else:
+                out.append({"id": x["id"], "titulo": titulo, "queda": igual})
+    return out
+
+
 def titulo_seguro(tapada: str, sensible: bool) -> str:
     """Un titulo que no revela nada: las primeras palabras (sin numeros ni marcadores) y nada si es de accesos."""
     import re as _re
@@ -276,6 +309,10 @@ async def importar(estado, maximo: int = 300) -> dict:
         sensible = es_sensible(texto)
         titulo = titulo_seguro(tapada, sensible)
         if not b.tiene(texto):
+            # la misma nota apenas cambiada (un espacio, una linea editada) reemplaza a su copia vieja: antes cada
+            # relectura de Keep dejaba otra copia con el mismo titulo en la boveda
+            for viejo in copias_de(b, f"Nota de Keep: {titulo}", texto):
+                b.borrar(viejo)
             b.guardar(texto, f"Nota de Keep: {titulo}", "nota", "keep")
             ESTADO["nuevas"] += 1
         d = {}
