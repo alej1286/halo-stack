@@ -48,6 +48,13 @@ CREATE TABLE IF NOT EXISTS menciones (
     PRIMARY KEY (recuerdo, entidad)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS men_entidad ON menciones(entidad);
+CREATE TABLE IF NOT EXISTS relaciones_descartadas (  -- el usuario aprobo quitarla: no se vuelve a crear
+    a INTEGER NOT NULL,                 -- las dos entidades (a < b, sin importar la direccion)
+    b INTEGER NOT NULL,
+    recuerdo INTEGER NOT NULL,          -- con ese recuerdo de evidencia
+    creado REAL NOT NULL,
+    PRIMARY KEY (a, b, recuerdo)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS dudas (        -- un nombre que puede ser de dos personas (el usuario y su hijo...)
     recuerdo INTEGER NOT NULL,
     nombre TEXT NOT NULL,
@@ -348,8 +355,11 @@ _ROL_FAMILIA = re.compile(r"\b(padres|padre|madre|hijos|hijo|hija)\s+del\s+usuar
 _OTRO_SUJETO = re.compile(r"\b(esposa|esposo|hijos|hijo|hija|madre|padres|padre|hermano|hermana|suegro|suegra|"
                           r"pareja|novia|novio)\b")
 _SUJETO_USUARIO = re.compile(r"(?<!\bdel )(?<!\bde )(?<!\bal )\busuario\s+(?:\S+\s+){0,3}?(?:vive|vivi|vivio|naci|nacio|estuvo|estaba|llego|resid|"
-                             r"se mud|paso|viaj|entro|fue|salio|volvio|regreso)")
-_LUGAR_DEL_SUJETO = {"vive_en", "vivio_en", "nacio_en", "estuvo_en"}
+                             r"se mud|paso|viaj|entro|fue|salio|volvio|regreso|trabaj|estudi|se gradu)")
+_LUGAR_DEL_SUJETO = {"vive_en", "vivio_en", "nacio_en", "estuvo_en", "trabaja_en", "trabajo_en", "estudia_en",
+                     "estudio_en"}
+# un titulo no es una escuela: "Tu estudio_en <Bachelor of Science...>" no tiene sentido
+_TITULO = re.compile(r"\b(bachelor|master|licenciatur|t[ií]tulo|diploma|graduaci[oó]n|degree|doctorado)", re.I)
 
 
 def _tipo_efectivo(tipo: str, nombre: str) -> str:
@@ -357,7 +367,7 @@ def _tipo_efectivo(tipo: str, nombre: str) -> str:
     if tipo == "otro" and nombre:
         if clave_direccion(nombre):
             return "lugar"
-        if _COSA.search(nombre) or "_" in nombre or _COSA_MAS.search(nombre):
+        if _COSA.search(nombre) or "_" in nombre or _COSA_MAS.search(nombre) or _TITULO.search(nombre):
             return "objeto"  # "Acme_Plan_X" es un nombre de archivo; una receta es una cosa
     return tipo
 
@@ -800,6 +810,8 @@ class Conocimiento:
                         continue
                     a, b = ent(str(r[0])), ent(str(r[2]))
                     tipo_r, etiqueta_r = canon_relacion(str(r[1]))
+                    if a and b and a != b and self._descartada(a, b, recuerdo):
+                        continue  # el usuario aprobo quitarla
                     if a and b and a != b:
                         acc, tipo_r = self._orientar(tipo_r, a, b, texto)
                         if acc == "mala":
@@ -1117,10 +1129,13 @@ class Conocimiento:
         """Arreglos de direccion que el usuario aprobo, uno por uno: {"id", "accion": "invertir"|"quitar"|"cambiar",
         "antes": [origen, tipo, destino], "despues": [origen, tipo, destino] (solo "cambiar")}; o {"accion": "crear",
         "despues": [origen, tipo, destino], "recuerdo"} para volver a poner, ya corregida, una aprobada que se borro
-        antes de aplicarla (solo si encaja y su recuerdo la dice). Solo se toca una
+        antes de aplicarla (solo si encaja y su recuerdo la dice); o {"accion": "descartar", "antes", "recuerdo"} para
+        anotar que una que ya se quito no vuelva. Lo que se quita queda anotado y ningun proceso lo vuelve a crear
+        con ese recuerdo. Solo se toca una
         relacion si sigue igual que cuando se reviso; si el arreglo ya existe con el mismo recuerdo, se quita la
         repetida. Nunca toca recuerdos ni entidades. Sin "aplicar" solo dice que haria."""
-        rep = {"invertidas": 0, "cambiadas": 0, "quitadas": 0, "creadas": 0, "repetidas_quitadas": 0, "no_coinciden": [],
+        rep = {"invertidas": 0, "cambiadas": 0, "quitadas": 0, "creadas": 0, "descartadas": 0, "repetidas_quitadas": 0,
+               "no_coinciden": [],
                "aplicado": bool(aplicar)}
         with self.mem._lock:
             db = self.mem.db
@@ -1129,6 +1144,14 @@ class Conocimiento:
             try:
                 for c in cambios:
                     rid, acc = int(c.get("id") or 0), str(c.get("accion") or "")
+                    if acc == "descartar":  # ya no esta (se quito antes): solo que no vuelva
+                        par, rec = list(c.get("antes") or []), int(c.get("recuerdo") or 0)
+                        if len(par) != 3 or not rec:
+                            rep["no_coinciden"].append(rid)
+                            continue
+                        self._descartar(int(par[0]), int(par[2]), rec)
+                        rep["descartadas"] += 1
+                        continue
                     if acc == "crear":
                         desp, rec = list(c.get("despues") or []), int(c.get("recuerdo") or 0)
                         x = db.execute("SELECT texto FROM recuerdos WHERE id=?", (rec,)).fetchone()
@@ -1153,6 +1176,7 @@ class Conocimiento:
                         continue
                     if acc == "quitar":
                         db.execute("DELETE FROM relaciones WHERE id=?", (rid,))
+                        self._descartar(f[0], f[2], f[3])  # que ningun proceso la vuelva a crear
                         rep["quitadas"] += 1
                         continue
                     if acc == "invertir":
@@ -1164,6 +1188,8 @@ class Conocimiento:
                             rep["no_coinciden"].append(rid)
                             continue
                         o, t, d = int(desp[0]), canon_relacion(str(desp[1]))[0], int(desp[2])
+                        if {o, d} != {f[0], f[2]}:
+                            self._descartar(f[0], f[2], f[3])  # la relacion era entre otras dos: esa no vuelve
                     if db.execute("SELECT 1 FROM relaciones WHERE origen=? AND tipo=? AND destino=? AND recuerdo=? "
                                   "AND id<>?", (o, t, d, f[3], rid)).fetchone():
                         db.execute("DELETE FROM relaciones WHERE id=?", (rid,))  # ya estaba bien: sobra
@@ -1396,9 +1422,12 @@ class Conocimiento:
         with self.mem._lock:
             nuevo, etq = canon_relacion(nuevo)
             db = self.mem.db
-            f = db.execute("SELECT r.origen, r.destino, x.texto FROM relaciones r JOIN recuerdos x ON x.id=r.recuerdo "
-                           "WHERE r.id=?", (rid,)).fetchone()
+            f = db.execute("SELECT r.origen, r.destino, x.texto, r.recuerdo FROM relaciones r JOIN recuerdos x "
+                           "ON x.id=r.recuerdo WHERE r.id=?", (rid,)).fetchone()
             if not f:
+                return False
+            if self._descartada(f[0], f[1], f[3]):
+                db.execute("UPDATE relaciones SET revisada=1 WHERE id=?", (rid,))
                 return False
             acc, nuevo = self._orientar(nuevo, f[0], f[1], f[2] or "")
             o, d = (f[1], f[0]) if acc == "invertir" else (f[0], f[1])
@@ -1422,7 +1451,7 @@ class Conocimiento:
         with self.mem._lock:
             db = self.mem.db
             f = db.execute("SELECT texto FROM recuerdos WHERE id=?", (recuerdo,)).fetchone()
-            if not f:
+            if not f or self._descartada(a, b, recuerdo):
                 return False
             acc, tipo_c = self._orientar(_tipo_relacion(tipo), a, b, f[0])
             if acc == "mala":
@@ -1438,6 +1467,15 @@ class Conocimiento:
                               "desde) VALUES (?,?,?,?,?,?,?)", (a, _tipo_relacion(tipo), b, recuerdo, time.time(),
                                                                _etiqueta(tipo), fechas_r[0] if fechas_r else None)
                               ).rowcount > 0
+
+    def _descartada(self, a: int, b: int, recuerdo: int) -> bool:
+        """El usuario aprobo quitar la relacion entre esas dos con ese recuerdo: no se vuelve a crear."""
+        return self.mem.db.execute("SELECT 1 FROM relaciones_descartadas WHERE a=? AND b=? AND recuerdo=?",
+                                   (min(a, b), max(a, b), recuerdo)).fetchone() is not None
+
+    def _descartar(self, a: int, b: int, recuerdo: int):
+        self.mem.db.execute("INSERT OR IGNORE INTO relaciones_descartadas (a, b, recuerdo, creado) VALUES (?,?,?,?)",
+                            (min(a, b), max(a, b), recuerdo, time.time()))
 
     def _orientar(self, tipo: str, a: int, b: int, texto: str) -> tuple[str, str]:
         """orientar_relacion con las entidades de la base (quien es el usuario sale de su clave)."""
@@ -1574,13 +1612,11 @@ class Conocimiento:
                 "SELECT m2.entidad, m.recuerdo, (SELECT count(*) FROM relaciones r WHERE r.origen=m2.entidad OR "
                 "r.destino=m2.entidad) AS grado FROM menciones m JOIN menciones m2 ON m2.recuerdo=m.recuerdo "
                 "AND m2.entidad<>m.entidad WHERE m.entidad=? ORDER BY grado DESC", (entidad,)).fetchall()
-            f = next((x for x in filas if x["entidad"] in llegan), None)
-            rec = f["recuerdo"] if f else (db.execute(
-                "SELECT recuerdo FROM menciones WHERE entidad=? LIMIT 1", (entidad,)).fetchone() or [None])[0]
-        if rec is None:
-            return False
-        otro = f["entidad"] if f else self.id_usuario()
-        return self.conectar(entidad, "relacionado_con", otro, rec)
+            candidatos = [(x["entidad"], x["recuerdo"]) for x in filas if x["entidad"] in llegan]
+            candidatos += [(self.id_usuario(), x[0]) for x in db.execute(
+                "SELECT recuerdo FROM menciones WHERE entidad=?", (entidad,))]
+        # el primero que se pueda (una que el usuario aprobo quitar no se vuelve a crear: se prueba la siguiente)
+        return any(self.conectar(entidad, "relacionado_con", otro, rec) for otro, rec in candidatos[:20])
 
     def buscar_evidencia(self, entidad: int, maximo: int = 5) -> int:
         """Una entidad sin ningun recuerdo que la mencione (se edito el recuerdo y quedo por volver a enlazar): se
@@ -1894,7 +1930,12 @@ class Conocimiento:
         return True
 
     def borrar_relacion(self, rid: int) -> bool:
+        """La borra el usuario (desde la app o la web): queda anotada para que ningun proceso la vuelva a crear."""
         with self.mem._lock:
+            f = self.mem.db.execute("SELECT origen, destino, recuerdo FROM relaciones WHERE id=?", (rid,)).fetchone()
+            if not f:
+                return False
+            self._descartar(f[0], f[1], f[2])
             return self.mem.db.execute("DELETE FROM relaciones WHERE id=?", (rid,)).rowcount > 0
 
     def por_enlazar(self, limite: int = 30) -> list[dict]:

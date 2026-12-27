@@ -213,3 +213,54 @@ def test_guardar_orienta_y_arreglo_aprobado(entorno):
     assert K.relacion_valida("medico_de", "organizacion", "persona", "Acme Clinic, su medica de cabecera")
     with m._lock:
         assert m.db.execute("SELECT count(*) FROM recuerdos").fetchone()[0] == n_rec
+
+
+def test_trabajo_y_estudio_de_otra_persona_y_titulos():
+    o = K.orientar_relacion
+    t = "En una llamada el usuario confirmó que su esposa Marta trabaja en Acme Salon."
+    assert o("trabaja_en", "organizacion", "persona", t, "Acme Salon", "Tú", b_usuario=True)[0] == "mala"
+    t2 = "El usuario trabaja en Acme Trading desde 2020."
+    assert o("trabaja_en", "organizacion", "persona", t2, "Acme Trading", "Tú", b_usuario=True)[0] == "invertir"
+    t3 = "Sus estudios en la Universidad de Springfield equivalen a un Bachelor of Science."
+    assert o("estudio_en", "otro", "persona", t3, "Bachelor of Science", "Tú", b_usuario=True)[0] == "mala"
+
+
+def test_lo_que_el_usuario_aprobo_quitar_no_vuelve(entorno):
+    _, est, _, _ = entorno
+    m, g = est.mem, est.mem.grafo
+    rid = asyncio.run(m.agregar("El usuario estuvo en la Cita de Springfield con Moe en 2024.", "usuario"))
+    with m._lock:
+        db = m.db
+        yo = g.id_usuario()
+        cita = db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                          "('cita de springfield','Cita de Springfield','evento',1,1)").lastrowid
+        moe = db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                         "('moe','Moe','persona',1,1)").lastrowid
+        db.execute("INSERT INTO menciones (recuerdo, entidad) VALUES (?,?)", (rid, cita))
+        db.execute("INSERT INTO menciones (recuerdo, entidad) VALUES (?,?)", (rid, moe))
+        r = db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)",
+                       (cita, "estuvo_en", yo, rid)).lastrowid
+        db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)",
+                   (moe, "contacto_de", yo, rid))
+    g.recargar()
+    assert g.corregir_direcciones([{"id": r, "accion": "quitar", "antes": [cita, "estuvo_en", yo]}], True)["quitadas"] == 1
+    # ni el modelo, ni la extraccion, ni "conectar por menciones" la vuelven a poner con ese recuerdo
+    assert not g.conectar(cita, "relacionado_con", yo, rid)
+    assert not g.conectar(yo, "participo_en", cita, rid)
+    g.guardar(rid, {"entidades": [["Usuario", "persona"], ["Cita de Springfield", "evento"], ["Moe", "persona"]],
+                    "relaciones": [["Usuario", "participo_en", "Cita de Springfield"], ["Moe", "contacto_de", "Usuario"]]})
+    with m._lock:
+        assert not m.db.execute("SELECT 1 FROM relaciones WHERE (origen=? AND destino=?) OR (origen=? AND destino=?)",
+                                (cita, yo, yo, cita)).fetchone()
+    assert g.corregir_direcciones([{"accion": "descartar", "antes": [moe, "contacto_de", yo], "recuerdo": rid}],
+                                  True)["descartadas"] == 1
+    assert not g.conectar(moe, "relacionado_con", yo, rid)
+    # conectar por menciones prueba la siguiente: Moe, que si llega al usuario
+    assert g.conectar_por_menciones(cita)
+    with m._lock:
+        assert m.db.execute("SELECT 1 FROM relaciones WHERE origen=? AND destino=?", (cita, moe)).fetchone()
+
+    # borrarla a mano desde la app tambien la anota
+    with m._lock:
+        rel = m.db.execute("SELECT id FROM relaciones WHERE origen=? AND destino=?", (cita, moe)).fetchone()[0]
+    assert g.borrar_relacion(rel) and not g.conectar(cita, "relacionado_con", moe, rid)
