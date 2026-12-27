@@ -107,3 +107,30 @@ def fecha_al_reves(nuevo: str, conocidos: list[str]) -> tuple[int, int, int] | N
         if d != m and d <= 12 and (m, d, y) in ya and (d, m, y) not in ya:
             return (d, m, y)
     return None
+
+
+# documentos de EE. UU.: la fecha va mes/dia/ano ("Date (mm/dd/yyyy) 09/08/2021" es el 8 de septiembre)
+INGLES = {"the", "and", "of", "to", "for", "date", "number", "name", "address", "signature", "applicant", "birth",
+          "your", "you", "if", "any", "status", "place", "city", "state", "form", "page", "with", "this", "is", "are"}
+ESPANOL = {"el", "la", "los", "las", "de", "del", "y", "que", "en", "para", "con", "por", "fecha", "nombre", "es"}
+
+
+def es_ingles(fuente: str) -> bool:
+    ws = re.findall(r"[a-z]+", (fuente or "").lower())
+    en = sum(w in INGLES for w in ws)
+    es = sum(w in ESPANOL for w in ws)
+    return en >= 8 and en > 1.5 * es
+
+
+def fechas_de_eeuu(texto: str, fuente: str) -> str:
+    """Una fecha numerica copiada TAL CUAL de un documento en ingles se lee mes/dia y se escribe con el mes en
+    palabras ("09/08/2021" -> "8 de septiembre de 2021"): copiada asi, la memoria la leia como 9 de agosto."""
+    if not fuente or not es_ingles(fuente):
+        return texto
+
+    def cambiar(m):
+        a, b, y = int(m.group(1)), int(m.group(3)), m.group(4)
+        if m.group(0) not in fuente or not (1 <= a <= 12 and 1 <= b <= 31) or a == b:
+            return m.group(0)
+        return f"{b} de {MESES[a - 1]} de {y}"
+    return re.sub(r"\b(\d{1,2})([/-])(\d{1,2})\2(\d{4})\b", cambiar, texto)

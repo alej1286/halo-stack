@@ -125,6 +125,25 @@ def aplicar(mem, acciones: list[dict], boveda=None) -> dict:
         if a["accion"] == "borrar_boveda" and boveda is not None:
             hechos["copias_boveda"] += int(boveda.borrar(a["id"]))
             continue
+        if a["accion"] in ("corregir", "confirmar_fuente"):
+            # corregido o comprobado contra su fuente real: queda confirmado, con su origen y la fuente concreta
+            with mem._lock:
+                fila = mem.db.execute("SELECT origen FROM recuerdos WHERE id=?", (a["id"],)).fetchone()
+            if not fila:
+                continue
+            if a["accion"] == "corregir" and a.get("texto"):
+                import asyncio
+                ok = asyncio.run(mem.editar(a["id"], a["texto"], origen=fila[0] if fila[0] != "usuario" else "usuario",
+                                            motivo=f"limpieza: {a.get('motivo', '')}"[:200],
+                                            confianza=reglas.CONFIRMADO))
+                if not ok:
+                    continue
+            with mem._lock:
+                mem.db.execute("UPDATE recuerdos SET confianza=?, revisado=NULL" + (", ref=?" if a.get("ref") else "")
+                               + " WHERE id=?", (reglas.CONFIRMADO, *([a["ref"][:120]] if a.get("ref") else []),
+                                                 a["id"]))
+            hechos["corregidos"] = hechos.get("corregidos", 0) + 1
+            continue
         if a["accion"] == "borrar":
             hechos["borrados"] += int(mem.borrar(a["id"], f"limpieza: {a['motivo']}"))
         elif a["accion"] == "por_confirmar":

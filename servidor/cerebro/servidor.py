@@ -2168,6 +2168,13 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         con "aplicar": true lo hace (o solo los "ids" que se pasen). Solo desde esta PC."""
         _solo_esta_pc(request)
         from . import limpieza
+        if isinstance(datos.get("acciones"), list):  # acciones revisadas una por una (borrar, corregir, confirmar)
+            validas = [a for a in datos["acciones"] if isinstance(a, dict) and isinstance(a.get("id"), int)
+                       and a.get("accion") in ("borrar", "por_confirmar", "corregir", "confirmar_fuente",
+                                               "borrar_boveda")]
+            hecho = await asyncio.to_thread(limpieza.aplicar, estado.mem, validas, estado.boveda)
+            await estado.avisar("memoria")
+            return {"hecho": hecho, "aplicadas": len(validas)}
         r = await asyncio.to_thread(limpieza.proponer, estado.mem)
         copias = await asyncio.to_thread(limpieza.copias_boveda, estado.mem, estado.boveda)
         r["acciones"] += copias

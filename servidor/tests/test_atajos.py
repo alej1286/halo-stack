@@ -653,3 +653,42 @@ def test_memoria_no_guarda_lo_mismo_con_otras_palabras_y_limpieza(tmp_path):
     hecho = limpieza.aplicar(mem, r["acciones"])
     assert hecho["borrados"] >= 1
     assert not mem.db.execute("SELECT 1 FROM recuerdos WHERE texto LIKE '%tiroteo%'").fetchone()
+
+
+def test_fechas_de_formularios_de_eeuu_y_otras_ia():
+    from cerebro import anclas, reglas
+    fuente = ("c. List each entry into the U.S. beginning with your most recent entry. List date (mm/dd/yyyy), place, "
+              "and your status for each entry. Date 09/08/2021 Place Springfield TX Status of the applicant")
+    assert anclas.fechas_de_eeuu("El 09/08/2021 Ramiro entro por Springfield.", fuente) == \
+        "El 8 de septiembre de 2021 Ramiro entro por Springfield."
+    # en un documento en espanol se queda como esta (dia/mes)
+    assert anclas.fechas_de_eeuu("El 09/08/2021 Ramiro firmo.", "El dia 09/08/2021 firmo el contrato de la casa") == \
+        "El 09/08/2021 Ramiro firmo."
+    # si no esta copiada tal cual del documento, el modelo ya la convirtio: no se toca
+    assert anclas.fechas_de_eeuu("El 08/09/2021 Ramiro entro.", fuente) == "El 08/09/2021 Ramiro entro."
+    assert reglas.revisar("Moe Health envio el 25/12/2030 correos para verificar la cuenta de Ramiro.", "fuente")[0] is None
+    assert reglas.revisar("Ramiro realizo pagos a la tarjeta Moe los dias 04/12 y 08/12.", "fuente")[0] is None
+    t, conf, _ = reglas.revisar("Muse informo que Ramiro tiene cita el lunes con Moe.", "fuente")
+    assert t and conf == reglas.POR_CONFIRMAR
+
+
+def test_limpieza_corregir_y_confirmar(tmp_path):
+    from cerebro.embeddings import Embeddings
+    from cerebro.memoria import Memoria
+    from cerebro import limpieza
+    mem = Memoria(tmp_path, Embeddings("prueba:hash"))
+    with mem._lock:
+        a = mem.db.execute("INSERT INTO recuerdos (creado, usado, texto, origen, ref, confianza) VALUES "
+                           "(1,1,'El 09/10/2021 Ramiro recibio la orden de Moe.','archivo','documento: x',"
+                           "'por_confirmar')").lastrowid
+        b = mem.db.execute("INSERT INTO recuerdos (creado, usado, texto, origen, ref, confianza) VALUES "
+                           "(1,1,'Ramiro recibio un deposito de 1,200 el 09/12/2030.','fuente','investigacion',"
+                           "'por_confirmar')").lastrowid
+    r = limpieza.aplicar(mem, [{"id": a, "accion": "corregir", "texto": "El 10/09/2021 Ramiro recibio la orden de Moe.",
+                                "motivo": "fecha mes/dia del formulario"},
+                               {"id": b, "accion": "confirmar_fuente", "ref": "movimientos del banco (Plaid)"}])
+    assert r["corregidos"] == 2
+    f = mem.db.execute("SELECT texto, origen, confianza FROM recuerdos WHERE id=?", (a,)).fetchone()
+    assert tuple(f) == ("El 10/09/2021 Ramiro recibio la orden de Moe.", "archivo", "confirmado")
+    assert mem.db.execute("SELECT ref, confianza FROM recuerdos WHERE id=?", (b,)).fetchone()[0] == \
+        "movimientos del banco (Plaid)"

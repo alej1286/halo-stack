@@ -57,7 +57,11 @@ COMO_CODIGO = re.compile(r"^\s*[\[{]|'(fecha|detalle|fuente|texto|hecho)'\s*:")
 # lo que no es un dato duradero de su vida: publicidad, noticias de grupos, avisos del dia
 NO_DURADERO = re.compile(r"\b(oferta|ofertas|promocion|promociones|descuento|apr de introduccion|apr introductori|"
                          r"boletin|newsletter|suscribete|resumen diario de entregas|para la fecha actual|tiroteo|"
-                         r"se reporto un|accidente de transito|noticias? de ultima hora)\b")
+                         r"se reporto un|accidente de transito|noticias? de ultima hora|verificar (la|su|tu) cuenta|"
+                         r"completar la configuracion|configuracion del perfil|estado de cuenta (mas reciente|disponible)|"
+                         r"saldo del estado de cuenta|realizo (el )?pagos? (de|a) la tarjeta|pagos? a la tarjeta)\b")
+# lo que cuenta OTRA inteligencia artificial (Muse, otro asistente): es su resumen, no la fuente
+OTRA_IA = re.compile(r"\b(muse|meta ai|chatgpt|gemini) (informo|dijo|reporto|indico|conto)\b")
 # un dato que dice que sale de la propia memoria: no es una fuente, es repetir lo que ya se sabia
 DE_LA_MEMORIA = re.compile(r"\((?:fuente: )?memoria(?: del usuario)?\b|\bsegun (?:la|su) memoria\b|"
                            r"\bfuente: memoria\b")
@@ -92,6 +96,8 @@ def revisar(texto: str, origen: str) -> tuple[str | None, str, str]:
             return None, "", "regla: no es un dato duradero de tu vida (publicidad, noticia o aviso del dia)"
         if DE_LA_MEMORIA.search(p):
             return None, "", "regla: dice que sale de la propia memoria (no es una fuente nueva)"
+        if OTRA_IA.search(p):
+            return t, POR_CONFIRMAR, "lo cuenta otra inteligencia artificial: queda por confirmar con la fuente"
         import datetime as _dt
         if origen in ("archivo", "fuente", "keep") and presente_viejo(p, _dt.date.today().year):
             return t, POR_CONFIRMAR, "dice 'presente' pero viene de una fuente vieja: queda por confirmar"

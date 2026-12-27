@@ -263,6 +263,9 @@ class Memoria:
             if fuente:
                 for n in set(re.findall(r"‹B(\d+)›", fuente)):
                     texto = re.sub(rf"(?<![‹\w])B{n}(?![\w›])", f"‹B{n}›", texto)
+        if fuente and origen in ("archivo", "fuente"):
+            from . import anclas as _an
+            texto = _an.fechas_de_eeuu(texto, fuente)  # "09/08/2021" de un formulario de EE. UU. es 8 de septiembre
         if fuente is not None and (raro := _marcadores_ajenos(texto, fuente)):
             # un modelo copio el marcador de otro dato protegido (dijo que el numero de ponchar era el A-Number de la
             # esposa): eso no lo dice la fuente

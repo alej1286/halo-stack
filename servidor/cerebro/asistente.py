@@ -727,8 +727,9 @@ NO guardes: instrucciones genericas que traen todos los formularios (llevar iden
 telefonos generales de USCIS), campos vacios o de plantilla, publicidad, ni datos sin valor para su vida.
 El texto puede venir de OCR: corrige errores obvios (I/1, O/0, espacios pegados) solo si el formato no deja dudas;
 si un numero o fecha no se lee seguro, no lo guardes.
-Pon en cada dato la fecha del documento o del hecho ("En 2022, ...", "El 10/09/2021 ..."): asi se distingue lo
-viejo de lo actual. A las personas (abogados, oficiales, jueces) ponles su papel y la fecha: un abogado que aparece
+Pon en cada dato la fecha del documento o del hecho ("En 2022, ...", "El 10 de septiembre de 2021 ..."): asi se
+distingue lo viejo de lo actual. Los formularios de EE. UU. escriben MES/DIA/ANO ("Date (mm/dd/yyyy) 09/08/2021" es
+el 8 de septiembre de 2021): escribe las fechas con el mes en palabras, nunca copies 09/08/2021 tal cual. A las personas (abogados, oficiales, jueces) ponles su papel y la fecha: un abogado que aparece
 en un documento viejo puede no ser el actual.
 De cuentas de banco o tarjetas, solo los ultimos 4 digitos. No inventes ni interpretes. Maximo 20.
 
