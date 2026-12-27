@@ -336,3 +336,23 @@ def test_cambiar_a_tipo_actual_quita_la_fecha_de_fin(entorno):
     with m._lock:
         assert tuple(m.db.execute("SELECT tipo, vigente, hasta FROM relaciones WHERE id=?", (r,)).fetchone()) == \
             ("trabaja_en", 1, None)
+
+
+
+def test_crear_aprobada_con_entidad_que_se_borro(entorno):
+    _, est, _, _ = entorno
+    m, g = est.mem, est.mem.grafo
+    rid = asyncio.run(m.agregar("El usuario confirmó que su esposa Marta trabaja en Acme Salon.", "usuario"))
+    with m._lock:
+        marta = m.db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                             "('marta','Marta','persona',1,1)").lastrowid
+    rep = g.corregir_direcciones([
+        {"id": 1, "accion": "crear", "despues": [marta, "trabaja_en", {"nombre": "Acme Salon", "tipo": "organizacion"}],
+         "recuerdo": rid},
+        {"id": 2, "accion": "crear", "despues": [marta, "trabaja_en", {"nombre": "Moe Bar", "tipo": "organizacion"}],
+         "recuerdo": rid}], True)  # Moe Bar no esta en el recuerdo: no se inventa
+    assert rep["creadas"] == 1 and rep["no_coinciden"] == [2]
+    with m._lock:
+        acme = m.db.execute("SELECT id FROM entidades WHERE nombre='Acme Salon'").fetchone()[0]
+        assert m.db.execute("SELECT 1 FROM menciones WHERE recuerdo=? AND entidad=?", (rid, acme)).fetchone()
+        assert not m.db.execute("SELECT 1 FROM entidades WHERE nombre='Moe Bar'").fetchone()

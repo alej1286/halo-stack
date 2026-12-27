@@ -1186,6 +1186,16 @@ class Conocimiento:
                         if len(desp) != 3 or not x:
                             rep["no_coinciden"].append(rid)
                             continue
+                        # una entidad que se borro sola: {"nombre", "tipo"}, solo si su recuerdo la nombra
+                        for j in (0, 2):
+                            if isinstance(desp[j], dict):
+                                nom, tip = str(desp[j].get("nombre") or ""), str(desp[j].get("tipo") or "otro")
+                                eid = self._entidad(nom, tip if tip in TIPOS else "otro", time.time()) \
+                                    if nom and self.nombre_en(nom, x[0]) else None
+                                if eid:
+                                    db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) VALUES (?,?)",
+                                               (rec, eid))
+                                desp[j] = eid or 0
                         o, t, d = int(desp[0]), canon_relacion(str(desp[1]))[0], int(desp[2])
                         if self._orientar(t, o, d, x[0])[0] != "bien" or not self._relacion_valida(t, o, d, x[0]):
                             rep["no_coinciden"].append(rid)
