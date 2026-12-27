@@ -1981,8 +1981,10 @@ class Asistente:
             with contextlib.suppress(TypeError, ValueError):
                 previo = por_id.get(int(rid))
                 if previo and previo.get("origen") in ("archivo", "auto", "fuente") and not previo.get("fijo"):
-                    self.mem.borrar(int(rid), motivo="repetido, sin valor o desmentido por algo mas nuevo")
-                    log.info("[documentos] borrado por repetido o sin valor %s: %s", rid, previo["texto"][:60])
+                    # nunca se borra solo: queda guardado como "ya no vigente" (historia), se puede volver atras
+                    if self.mem.retirar(int(rid), motivo="repetido, sin valor o desmentido por algo mas nuevo"):
+                        log.info("[documentos] retirado (ya no vigente) por repetido o sin valor %s: %s", rid,
+                                 previo["texto"][:60])
         return n
 
     async def depurar_documentos(self, lote: int = 120) -> int:
@@ -3569,7 +3571,8 @@ class Asistente:
                         informe["problemas"].append(f"no se borro {rid} (regla {regla}): su contenido no esta en "
                                                     "ningun otro recuerdo")
                         continue
-                    if self.mem.borrar(rid, motivo=f"auditoria: regla {regla}"):
+                    # la auditoria automatica no borra: retira (queda como historia, se puede volver atras)
+                    if self.mem.retirar(rid, motivo=f"auditoria: regla {regla}"):
                         informe["borrados"].append(f"[regla {regla}] {por_id[rid]}")
             ids = [int(x) for x in (d.get("por_confirmar") or []) if str(x).isdigit() and int(x) in por_id
                    and int(x) not in del_usuario]

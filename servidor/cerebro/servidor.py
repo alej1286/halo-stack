@@ -2222,6 +2222,22 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         rep = await asyncio.to_thread(estado.mem.grafo.corregir_direcciones, list(datos.get("cambios") or []), aplicar)
         return {**rep, "copia": copia}
 
+    @app.post("/interno/memoria/restaurar")
+    async def interno_memoria_restaurar(request: Request, datos: dict = Body(default={})):
+        """Vuelve a poner recuerdos borrados (ids) desde un respaldo de la carpeta respaldos, marcados como ya no
+        vigentes. Antes guarda una copia de la base. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        nombre = Path(str(datos.get("respaldo") or "")).name
+        ruta = estado.mem.carpeta / "respaldos" / nombre
+        ids = [int(i) for i in datos.get("ids") or [] if str(i).isdigit()]
+        if not nombre.endswith(".zip") or not ruta.exists() or not ids:
+            raise HTTPException(400, "Falta un respaldo .zip de la carpeta respaldos y los ids")
+        copia = (await asyncio.to_thread(estado.mem.exportar, estado.mem.carpeta / "respaldos" /
+                 f"antes-de-restaurar-{datetime.now():%Y%m%d-%H%M%S}.zip")).name
+        rep = await asyncio.to_thread(estado.mem.restaurar_desde_respaldo, ruta, ids,
+                                      str(datos.get("motivo") or "restaurado: lo habia borrado una limpieza automatica"))
+        return {**rep, "copia": copia}
+
     @app.post("/interno/grafo/precisar")
     async def interno_grafo_precisar(request: Request, datos: dict = Body(default={})):
         """Precisa hasta N "relacionado_con" con la lista cerrada (cada una solo si el modelo copia las palabras del

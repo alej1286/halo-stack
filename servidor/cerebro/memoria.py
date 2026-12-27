@@ -593,6 +593,52 @@ class Memoria:
                 self._motivo(id_, "borrado", motivo)
             return cur.rowcount > 0
 
+    def retirar(self, id_: int, motivo: str = "") -> bool:
+        """En vez de borrar: el recuerdo queda guardado pero marcado como ya no vigente (sale como historia y se puede
+        volver atras). Asi ninguna limpieza automatica pierde un recuerdo."""
+        with self._lock:
+            n = self.db.execute("UPDATE recuerdos SET vigente_hasta=? WHERE id=? AND vigente_hasta IS NULL",
+                                (time.time(), id_)).rowcount
+            if n:
+                self.db.execute("INSERT INTO bitacora (ts, accion, recuerdo, origen, motivo) VALUES (?,?,?,?,?)",
+                                (time.time(), "retirado", id_, "limpieza", (motivo or "ya no vigente")[:200]))
+            return n > 0
+
+    def restaurar_desde_respaldo(self, zip_ruta: Path, ids: list[int], motivo: str) -> dict:
+        """Vuelve a poner recuerdos que se borraron (por id), copiados tal cual del respaldo .zip, marcados como ya no
+        vigentes (no compiten con lo actual). Los que ya existen no se tocan."""
+        rep = {"restaurados": 0, "ya_estaban": 0, "no_en_respaldo": 0}
+        with tempfile.TemporaryDirectory() as tmp:
+            with zipfile.ZipFile(zip_ruta) as z:
+                z.extract("memoria.db", tmp)
+            vieja = sqlite3.connect(Path(tmp) / "memoria.db")
+            vieja.row_factory = sqlite3.Row
+            try:
+                with self._lock:
+                    cols_vivas = {f[1] for f in self.db.execute("PRAGMA table_info(recuerdos)")}
+                    for i in ids:
+                        if self.db.execute("SELECT 1 FROM recuerdos WHERE id=?", (int(i),)).fetchone():
+                            rep["ya_estaban"] += 1
+                            continue
+                        f = vieja.execute("SELECT * FROM recuerdos WHERE id=?", (int(i),)).fetchone()
+                        if not f:
+                            rep["no_en_respaldo"] += 1
+                            continue
+                        fila = {k: f[k] for k in f.keys() if k in cols_vivas}
+                        fila["vigente_hasta"] = fila.get("vigente_hasta") or time.time()
+                        if "enlazado" in fila:
+                            fila["enlazado"] = 0  # sus relaciones se borraron con el: el grafo lo vuelve a leer
+                        self.db.execute(f"INSERT INTO recuerdos ({','.join(fila)}) VALUES ({','.join('?' * len(fila))})",
+                                        list(fila.values()))
+                        if fila.get("vec"):
+                            self._indice_agregar(int(i), fila["vec"])
+                        self.db.execute("INSERT INTO bitacora (ts, accion, recuerdo, origen, motivo) VALUES (?,?,?,?,?)",
+                                        (time.time(), "restaurado", int(i), "respaldo", motivo[:200]))
+                        rep["restaurados"] += 1
+            finally:
+                vieja.close()
+        return rep
+
     def _motivo(self, id_: int, accion: str, motivo: str):
         self.db.execute("UPDATE bitacora SET motivo=? WHERE id=(SELECT max(id) FROM bitacora WHERE recuerdo=? "
                         "AND accion=?)", (motivo[:200], id_, accion))

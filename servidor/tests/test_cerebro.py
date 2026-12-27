@@ -1613,8 +1613,10 @@ def test_aprende_de_lo_que_consulta_y_se_optimiza_sola(entorno):
         suyo = await est.mem.agregar("El usuario dijo un dato repetido que es suyo", "usuario")
         est.mem.meta("optimizado_todo", "0")
         await a.optimizar_memoria()
+        vigentes = {r["id"] for r in est.mem.db.execute("SELECT id FROM recuerdos WHERE vigente_hasta IS NULL")}
         ids = {r["id"] for r in est.mem.db.execute("SELECT id FROM recuerdos")}
-        assert rep not in ids and suyo in ids
+        # la limpieza automatica no borra: retira (queda como historia, se puede volver atras)
+        assert rep in ids and rep not in vigentes and suyo in vigentes
     asyncio.run(flujo())
 
 

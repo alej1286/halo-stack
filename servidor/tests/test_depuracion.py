@@ -476,3 +476,19 @@ def test_falta_el_dato_se_dice_corto():
     from cerebro.asistente import NO_LO_TENGO
     from cerebro.armonia import NO_SUPO
     assert NO_LO_TENGO == "Eso no lo tengo anotado." and NO_SUPO.search(NO_LO_TENGO)
+
+
+def test_limpieza_automatica_no_borra_y_se_restaura(entorno, tmp_path):
+    _, est, _, _ = entorno
+    m = est.mem
+    rid = asyncio.run(m.agregar("Acme Salon abrió una sucursal en Springfield en 2024.", "auto"))
+    zip_ = m.exportar(tmp_path / "antes.zip")
+    assert m.retirar(rid, "repetido") and not m.retirar(rid, "otra vez")
+    with m._lock:
+        assert m.db.execute("SELECT vigente_hasta FROM recuerdos WHERE id=?", (rid,)).fetchone()[0]
+    m.borrar(rid, "prueba")
+    rep = m.restaurar_desde_respaldo(zip_, [rid, 999999], "volvio")
+    assert rep == {"restaurados": 1, "ya_estaban": 0, "no_en_respaldo": 1}
+    with m._lock:
+        f = m.db.execute("SELECT texto, vigente_hasta FROM recuerdos WHERE id=?", (rid,)).fetchone()
+    assert f[0].startswith("Acme Salon") and f[1]
