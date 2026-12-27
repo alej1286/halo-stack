@@ -790,3 +790,26 @@ def test_ssn_de_la_esposa_no_queda_como_tuyo(entorno):
     t = {x["id"]: x["titulo"] for x in b.lista()}
     assert t[i] != "Seguro Social (SSN) (tú)"
     assert all(not x["mismo_titulo"] for x in b.revision())
+
+
+def test_un_marcador_nunca_se_guarda_como_clave_nueva(entorno):
+    est, b, _ = _b(entorno)
+    rid = b.guardar("Gato#2024", "clave del wifi", "contrasena")
+    m = b.marcador(rid)
+    assert not bv.detectar(f"Tu clave es {m}") and not bv.detectar(f"clave: {m}")
+    assert b.guardar(m, "clave (de tu historial)", "contrasena") == rid  # se usa el dato al que apunta
+    antes = len(b.lista())
+    texto, ids = b.tapar_nuevos(f"Tu clave es {m}. pin: {m}", "de tu historial", "memoria")
+    assert ids == [] and len(b.lista()) == antes and texto == f"Tu clave es {m}. pin: {m}"
+    # los que ya estaban mal guardados se ven en la revision (sin mostrar ningun valor)
+    with est.mem._lock:
+        import os
+        t = "clave (de tu historial)"
+        nonce = os.urandom(12)
+        cif = b._abierta().encrypt(nonce, m.encode("utf-8"), t.encode("utf-8"))
+        malo = est.mem.db.execute("INSERT INTO boveda (titulo, categoria, nonce, cifrado, huella, origen, creado) "
+                                  "VALUES (?,?,?,?,?,?,1)", (t, "contrasena", nonce, cif, "h-mala", "memoria")).lastrowid
+    b._cache = None
+    rep = {x["id"]: x for x in b.revisar_contenido()}
+    assert rep[malo]["forma"] == "solo un marcador" and rep[malo]["apunta_a"] == rid
+    assert "Gato" not in json.dumps(rep)  # nunca aparece un valor

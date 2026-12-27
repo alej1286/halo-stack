@@ -704,7 +704,7 @@ class _BovedaPantallaState extends State<BovedaPantalla> {
                       Expanded(child: Text('${it['titulo']}', maxLines: 2, overflow: TextOverflow.ellipsis)),
                     ]),
                     subtitle: Text('${_categorias[it['categoria']] ?? it['categoria']} · '
-                        '${it['origen'] == 'keep' ? 'de Google Keep' : it['origen'] == 'chat' ? 'dicho en el chat' : it['origen'] == 'documento' ? 'de un documento' : 'agregado por ti'}'),
+                        '${it['origen'] == 'keep' ? 'de Google Keep' : it['origen'] == 'chat' ? 'dicho en el chat' : it['origen'] == 'documento' ? 'de un documento' : it['origen'] == 'memoria' ? 'hallado en tu memoria o historial' : 'agregado por ti'}'),
                     onTap: () => _mostrar(it),
                     trailing: PopupMenuButton<String>(
                       onSelected: (a) {

@@ -151,14 +151,23 @@ def _es_fecha(valor: str) -> bool:
     return (1 <= m <= 12 and 1 <= d <= 31) or (1 <= d <= 12 and 1 <= m <= 31)
 
 
+def solo_marcadores(valor: str) -> bool:
+    """El "valor" es uno o mas marcadores de la boveda (con signos o espacios alrededor): no es un dato."""
+    return bool(MARCA.search(valor or "")) and not re.sub(r"[\s.,;:()\[\]'\"-]", "", MARCA.sub("", valor or ""))
+
+
 def detectar(texto: str) -> list[tuple[int, int, str, str]]:
     """[(inicio, fin, categoria, etiqueta)] de cada secreto encontrado (el valor, sin la etiqueta)."""
-    halla = list(_frases_y_codigos(texto))
+    halla = [h for h in _frases_y_codigos(texto) if "‹" not in texto[h[0]:h[1]]]
     for cat, pat in _DETECTORES:
         for m in pat.finditer(texto):
             g = m.lastindex or 0
             ini, fin = (m.start(g), m.end(g)) if g else (m.start(), m.end())
             valor = texto[ini:fin]
+            if "‹" in valor or "›" in valor:
+                # "tu clave es ‹B215›": eso ya es un marcador de la boveda, no un secreto nuevo. Antes se guardaba
+                # el marcador como clave nueva, y en cada revision del historial salia otra ("clave (de tu historial)")
+                continue
             etiqueta = m.group(1) if g >= 2 else cat
             if cat == "tarjeta" and not _luhn(valor):
                 continue
@@ -422,6 +431,11 @@ class Boveda:
         valor = valor.strip()
         if not valor:
             raise ValueError("vacio")
+        if solo_marcadores(valor):  # un marcador no se guarda como dato: se usa el dato al que apunta
+            ref = int(MARCA.search(valor).group(1))
+            if any(x["id"] == ref for x in self.lista()):
+                return ref
+            raise ValueError("el valor es un marcador de un dato que ya no existe")
         if categoria != "nota" and len(k := self._igual(valor)) >= 6:
             for i, v in self._valores().items():
                 if self._igual(v) == k:
@@ -501,6 +515,48 @@ class Boveda:
         if hecho["descartados"]:
             log.info("[boveda] descartados %s", hecho)
         return hecho
+
+    def revisar_contenido(self) -> list[dict]:
+        """Para revisar la boveda SIN mostrar ningun valor: de cada dato, si su valor es solo un marcador (y a que
+        dato apunta al final), si repite el valor de otro, cuantos textos lo usan y que forma tiene."""
+        valores = self._valores()
+        usados: dict[int, int] = {}
+        with self.mem._lock:
+            for tabla, col in (("recuerdos", "texto"), ("conversaciones", "pregunta"), ("conversaciones", "respuesta"),
+                               ("cuarentena", "texto"), ("keep_notas", "texto"), ("keep_notas", "resumen")):
+                with contextlib.suppress(Exception):
+                    for (t,) in self.mem.db.execute(f"SELECT {col} FROM {tabla} WHERE instr({col}, '‹B') > 0"):
+                        for n in MARCA.findall(t or ""):
+                            usados[int(n)] = usados.get(int(n), 0) + 1
+
+        def final(i, vistos=()):
+            v = valores.get(i, "")
+            if not solo_marcadores(v):
+                return i
+            j = int(MARCA.search(v).group(1))
+            return None if j in vistos or j not in valores else final(j, (*vistos, i))
+        por_valor: dict[str, int] = {}
+        out = []
+        for x in sorted(self.lista(), key=lambda x: x["id"]):
+            v = valores.get(x["id"])
+            fila = {"id": x["id"], "titulo": x["titulo"], "categoria": x["categoria"], "origen": x["origen"],
+                    "usos": usados.get(x["id"], 0), "se_abre": v is not None}
+            if v is None:
+                out.append({**fila, "forma": "no se puede abrir"})
+                continue
+            if solo_marcadores(v):
+                out.append({**fila, "forma": "solo un marcador", "apunta_a": final(x["id"])})
+                continue
+            clave = " ".join(v.split()).lower()
+            if clave in por_valor:
+                fila["repite"] = por_valor[clave]
+            else:
+                por_valor[clave] = x["id"]
+            fila["forma"] = ("frase" if len(v.split()) > 3 else "numero" if re.fullmatch(r"[\d\s-]+", v)
+                             else "corto" if len(v) < 6 else "texto")
+            fila["largo"] = len(v)
+            out.append(fila)
+        return out
 
     def tiene(self, valor: str) -> bool:
         """Si ya esta guardado y se puede abrir (una copia rota no cuenta: se vuelve a guardar)."""

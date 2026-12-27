@@ -2389,6 +2389,15 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         return {"datos": await asyncio.to_thread(estado.boveda.revision),
                 "no_se_pueden_abrir": await asyncio.to_thread(estado.boveda.danados)}
 
+    @app.get("/interno/boveda/revisar")
+    async def interno_boveda_revisar(request: Request):
+        """De cada dato de la boveda: forma, si es solo un marcador, si repite otro y cuantos textos lo usan. Nunca
+        muestra un valor. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        if estado.boveda is None:
+            raise HTTPException(400, "sin boveda")
+        return {"datos": await asyncio.to_thread(estado.boveda.revisar_contenido)}
+
     @app.post("/interno/boveda/descartar")
     async def interno_boveda_descartar(request: Request, datos: dict = Body(...)):
         """Saca de la boveda datos que estaban mal: {"cambios": {id: "‹B8›" o "[texto]"}}. El marcador se cambia en
