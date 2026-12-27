@@ -95,6 +95,10 @@ _COMUNES = {"para", "con", "que", "los", "las", "del", "una", "por", "como", "pe
             "were", "they", "them", "their", "there", "which", "what", "when", "where", "who", "how", "our", "its",
             "his", "her", "she", "him", "must", "should", "would", "could", "per", "via", "each", "only", "such",
             "some", "mas", "sin", "sobre", "entre", "cuando", "donde", "tiene", "puede", "sus", "les", "nos", "muy"}
+# "fechas clave", "puntos clave": la palabra clave como "importante" (ahi no viene una contrasena)
+_CLAVE_ADJETIVO = re.compile(r"(?i)\b(fechas?|puntos?|datos?|ideas?|temas?|momentos?|aspectos?|preguntas?|palabras?|"
+                             r"cosas?|partes?|pasos?|elementos?|factores?|documentos?|personas?|piezas?|hechos?|"
+                             r"razones|detalles?|cifras?|n[uú]meros?)\s+$")
 # una frase de recuperacion tiene 12, 13 (Monero corto), 15, 18, 21, 24 o 25 (Monero) palabras
 _LARGOS_SEMILLA = {12, 13, 15, 18, 21, 24, 25}
 # "Transaction ID", "Session Id", "Accession ID": numeros de un tramite o un examen, no tu identidad
@@ -181,6 +185,9 @@ def detectar(texto: str) -> list[tuple[int, int, str, str]]:
                 # el marcador como clave nueva, y en cada revision del historial salia otra ("clave (de tu historial)")
                 continue
             etiqueta = m.group(1) if g >= 2 else cat
+            if cat == "contrasena" and g >= 2 and etiqueta.strip().lower() == "clave" and \
+                    _CLAVE_ADJETIVO.search(texto[max(0, m.start(1) - 25):m.start(1)]):
+                continue  # "Fechas clave del proyecto: entrega del informe": clave de "importante", no una clave
             if cat == "tarjeta" and not _luhn(valor):
                 continue
             if cat == "tarjeta" and not (re.fullmatch(r"[3-6]\d{3}(?:[ -]?\d{4}){3}\d{0,3}", valor.strip())

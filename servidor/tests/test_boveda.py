@@ -872,3 +872,10 @@ def test_lo_que_no_era_secreto_vuelve_a_su_texto(entorno):
     assert b.devolver([rid, real])["devueltos"] == [rid]
     txt = est.mem.db.execute("SELECT texto FROM recuerdos WHERE texto LIKE '%Springfield acepto%'").fetchone()[0]
     assert "presentacion de Ramiro" in txt
+
+
+def test_clave_como_importante_no_es_contrasena():
+    assert not bv.detectar("Fechas clave del proyecto: entrega del informe el 12/10/2030")
+    assert not bv.detectar("Puntos clave: renovacion antes de marzo")
+    assert bv.detectar("La clave del wifi: Perro#7788")
+    assert bv.detectar("clave: Gato#2024")
