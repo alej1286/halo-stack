@@ -2918,7 +2918,7 @@ class Asistente:
                 if re.search(r"\bsemana\b", plano(pregunta).lower()) and "que viene" not in plano(pregunta).lower():
                     # igual que la lista de "¿que pagos tengo esta semana?": los proximos 7 dias (un sabado, "hasta
                     # el domingo" dejaba fuera los pagos del lunes y las dos respuestas se contradecian)
-                    fin7 = ahora.date() + timedelta(days=6)
+                    fin7 = ahora.date() + timedelta(days=7)  # como plazos.proximos(dias=7): hoy y 7 mas
                     contexto += (f"\n'Esta semana' son los proximos 7 dias: del {ahora:%d/%m} al {fin7:%d/%m} (asi la "
                                  "cuenta tambien su lista de pagos de la semana).")
         if PIDE_AGENDA.search(plano(pregunta).lower()) and self.herramientas is not None:
