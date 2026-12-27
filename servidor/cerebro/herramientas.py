@@ -349,6 +349,17 @@ def _privada(host: str) -> bool:
 
 
 
+
+def resultados_wikipedia(datos: dict) -> list[tuple[str, str, str]]:
+    """(titulo, resumen, enlace) de la busqueda de Wikipedia en español."""
+    out = []
+    for x in (datos.get("query") or {}).get("search") or []:
+        t = x.get("title") or ""
+        if t:
+            out.append((f"{t} - Wikipedia", re.sub(r"<[^>]+>", "", x.get("snippet") or ""),
+                        "https://es.wikipedia.org/wiki/" + urllib.parse.quote(t.replace(" ", "_"))))
+    return out
+
 def titulares_rss(xml: str) -> list[tuple[str, str, str]]:
     """(titulo, "fecha · medio", enlace) de un RSS de noticias."""
     import xml.etree.ElementTree as ET
@@ -646,6 +657,14 @@ class Herramientas:
                     break
             for x in encontrados or []:
                 resultados.append((x.get("title", ""), x.get("body", ""), x.get("href", "")))
+        if not resultados and not fondo:
+            # los buscadores bloquearon (pasa seguido de noche): Wikipedia en español, que no bloquea; asi una
+            # pregunta de cultura general igual sale con fuente
+            with contextlib.suppress(Exception):
+                r = await self._http.get("https://es.wikipedia.org/w/api.php", timeout=4, params={
+                    "action": "query", "list": "search", "srsearch": consulta, "srlimit": 4, "format": "json"})
+                if r.status_code == 200:
+                    resultados = resultados_wikipedia(r.json())
         if not resultados:
             if fondo:
                 self._web_fondo_pausa = time.monotonic() + 600  # los buscadores estan bloqueando: el fondo espera

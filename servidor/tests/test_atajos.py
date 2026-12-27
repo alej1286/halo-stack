@@ -782,3 +782,11 @@ def test_respaldos_gratis_no_van_antes_del_local_en_lo_corto():
     assert selector.alternativas("corto", act) == ["local", "groq", "zai_gratis"]
     # donde el local es el ultimo respaldo, el gratis va justo antes del local
     assert selector.alternativas("normal", act) == ["groq", "zai_gratis", "local"]
+
+
+def test_resultados_wikipedia():
+    from cerebro.herramientas import resultados_wikipedia
+    d = {"query": {"search": [{"title": "Cien años de soledad",
+                               "snippet": "novela del escritor <span>Ramiro Pino Ruiz</span>"}]}}
+    t, r, u = resultados_wikipedia(d)[0]
+    assert "Ramiro Pino Ruiz" in r and "<" not in r and u.endswith("Cien_a%C3%B1os_de_soledad")
