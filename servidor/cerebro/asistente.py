@@ -2224,7 +2224,8 @@ class Asistente:
                     and g_normal(tipo).replace(" ", "_") not in ("relacionado_con", "relacionada_con", "igual")):
                 if await asyncio.to_thread(g.precisar, f["id"], tipo):
                     n += 1
-        await asyncio.to_thread(g.marcar_revisadas, [f["id"] for f in filas])
+        if d:  # solo si el modelo contesto: sin respuesta, quedan para el proximo intento (antes se marcaban igual)
+            await asyncio.to_thread(g.marcar_revisadas, [f["id"] for f in filas])
         if n:
             log.info("[grafo] %d relaciones precisadas con la cita de su recuerdo", n)
         return n
