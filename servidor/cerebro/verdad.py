@@ -83,6 +83,26 @@ def _esta(palabra: str, ctx: str) -> bool:
             return True
     if (ab := ESTADOS_EEUU.get(p)) and re.search(rf"\b{ab}\b", ctx):
         return True
+    return _abreviatura(p, ctx)
+
+
+def _abreviatura(p: str, ctx: str) -> bool:
+    """"Moex" de "Moe Express", "BofS" de "Bank of Springfield": la palabra se arma con el comienzo de 2 o 3
+    palabras seguidas del contexto (cada pedazo empieza una palabra, en orden). Solo con 4 letras o mas."""
+    if len(p) < 4:
+        return False
+    for m in re.finditer(rf"\b{re.escape(p[0])}\w*(?:\s+\w+){{1,2}}", ctx):
+        ws = m.group(0).split()
+
+        def arma(resto: str, i: int) -> bool:
+            if not resto:
+                return i >= 2
+            if i >= len(ws):
+                return False
+            return any(resto.startswith(ws[i][:k]) and arma(resto[k:], i + 1)
+                       for k in range(min(len(ws[i]), len(resto)), 0, -1))
+        if arma(p, 0):
+            return True
     return False
 
 

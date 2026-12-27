@@ -228,6 +228,21 @@ async def revisar(estado, sesiones=None) -> dict:
             s = await sesiones()
             for v in s.values():
                 out.append(_c(f"servicio: {v['nombre']} vinculado", not v.get("caducado"), v.get("estado", "")))
+        h = getattr(estado, "herramientas", None) or getattr(getattr(estado, "asistente", None), "herramientas", None)
+        if h is not None:
+            try:
+                cal = await asyncio.wait_for(h.ejecutar("calendario_ver", {"dias": 1}), 10)
+                ok = not re.search(r"(?i)error|no pude|no esta conectad|vuelve a conectar|token", cal or "")
+                out.append(_c("servicio: calendario de Google se puede leer", ok, "sí" if ok else (cal or "")[:120]))
+            except Exception as e:  # noqa: BLE001
+                out.append(_c("servicio: calendario de Google se puede leer", False, str(e)[:120]))
+            fin = getattr(h, "finanzas", None)
+            if fin is not None and getattr(fin, "conectado", False):
+                horas = [(time.time() - float(b.get("actualizado_ts") or 0)) / 3600
+                         for b in fin.datos.get("bancos", {}).values()]
+                viejo = max(horas) if horas else 999
+                out.append(_c("servicio: bancos (solo lectura) al día", viejo < 30,
+                              f"{len(horas)} banco(s); el más viejo leído hace {viejo:.0f} h"))
         sm = salud_modelos.leer(cfg.carpeta).get("modelos") or {}
         bien = [n for n, v in sm.items() if v.get("ok")]
         claude = [n for n, v in cfg.proveedores_activos().items() if v.get("tipo") == "claude_code"]

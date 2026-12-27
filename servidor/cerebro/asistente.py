@@ -163,6 +163,31 @@ BANCO = re.compile(r"\b(banco|bancos|cuenta|cuentas|tarjeta|tarjetas|dinero|plat
                    r"debo|deuda|deudas|chequera|checking|savings)\b")
 
 
+PIDE_AGENDA = re.compile(r"\b(calendario|agenda|citas?|eventos?|reuniones?|compromisos?)\b|"
+                         r"\bque tengo (hoy|manana|pasado manana|esta semana|la semana que viene|el (lunes|martes|"
+                         r"miercoles|jueves|viernes|sabado|domingo))\b")
+
+
+def rango_agenda(p: str, hoy: datetime) -> tuple[datetime, int]:
+    """(desde, dias) de lo que pregunta: hoy, mañana, pasado mañana, un dia de la semana, esta semana; si no dice,
+    los proximos 7 dias."""
+    p = p.lower()
+    base = hoy.replace(hour=0, minute=0, second=0, microsecond=0)
+    if "pasado manana" in p:
+        return base + timedelta(days=2), 1
+    if re.search(r"\bmanana\b", p):
+        return base + timedelta(days=1), 1
+    if re.search(r"\bhoy\b", p):
+        return base, 1
+    m = re.search(r"\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b", p)
+    if m:
+        dif = (DIAS.index(m.group(1)) - base.weekday()) % 7
+        return base + timedelta(days=dif or (7 if "proximo" in p or "que viene" in p else 0)), 1
+    if "semana que viene" in p or "proxima semana" in p:
+        return base + timedelta(days=7 - base.weekday()), 7
+    return base, 7
+
+
 def pide_saldo(p: str) -> bool:
     """¿Pregunta por la plata que tiene o debe? ("¿cuanto tengo en el banco?", "¿me alcanza?"). "¿que tengo en el
     calendario?" tambien dice "tengo en", pero no es de dinero: sin palabra de banco o de dinero no cuenta."""
@@ -2773,6 +2798,16 @@ class Asistente:
                                  + "\n".join(f"- {x['fecha']:%d/%m}: {x['texto'][:160]}"
                                               + (" (estimado por el ultimo cobro)" if x["tipo"] == "estimado" else "")
                                               for x in prox[:12]))
+        if PIDE_AGENDA.search(plano(pregunta).lower()) and self.herramientas is not None:
+            # "¿que tengo mañana?": el calendario se lee ANTES de contestar (el modelo local contestaba "no tienes
+            # nada" sin mirarlo). Si no se puede leer, el modelo no lo tiene y debe decirlo.
+            desde, dias = rango_agenda(plano(pregunta), ahora)
+            with contextlib.suppress(Exception):
+                cal = await asyncio.wait_for(self.herramientas.ejecutar(
+                    "calendario_ver", {"desde": desde.isoformat(), "dias": dias}), 6)
+                contexto += (f"\nSu calendario de Google del {desde:%d/%m}"
+                             + (f" al {desde + timedelta(days=dias - 1):%d/%m}" if dias > 1 else "")
+                             + f" (leido ahora):\n{cal}")
         if (fic := getattr(self, "fichas", None)) is not None:
             with contextlib.suppress(Exception):
                 contexto += fic.para_el_modelo(pregunta, contexto)  # tambien las personas de los recuerdos hallados
