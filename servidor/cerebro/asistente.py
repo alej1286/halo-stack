@@ -2055,7 +2055,7 @@ class Asistente:
         # un dato NUEVO tiene que estar escrito en lo que se leyo ahora: si solo esta en la memoria, no es nuevo (asi
         # se repetian datos con "(Memoria del usuario)" como fuente)
         respaldo = f"{pregunta}\n{texto}"
-        for h in [texto_de_hecho(x) for x in (d.get("hechos") or [])][:12]:
+        for h in [x for x, _ in sin_repetidos([(texto_de_hecho(x), None) for x in (d.get("hechos") or [])][:12])]:
             if h and await self.mem.agregar(h, "fuente", "hecho", fuente=respaldo,
                                             ref=ref_concreta(h, nuevas)) is not None:
                 n += 1
@@ -3002,6 +3002,8 @@ class Asistente:
                 f"- {_reglas.etiqueta(*conf.get(r.get('id'), (r.get('origen', ''), 'confirmado')), r['texto'])} "
                 f"{r['texto']}"
                 + (f" ({datetime.fromtimestamp(r['creado']):%d/%m/%Y})" if r["tipo"] == "diario" else "")
+                + (f" [YA NO VIGENTE desde el {datetime.fromtimestamp(r['vigente_hasta']):%d/%m/%Y}: dilo como "
+                   "historia, no como lo actual]" if r.get("vigente_hasta") else "")
                 for r in recuerdos))
         if (b := getattr(self, "boveda", None)) is not None and not general:
             try:
@@ -3343,7 +3345,7 @@ class Asistente:
             hechos += [str(h).strip() for h in datos.get("hechos") or [] if isinstance(h, str) and h.strip()]
         # lo que dijo el asistente no es un dato: los datos salen de lo que dijo el usuario (o ya estaba en su memoria)
         del_usuario = " ".join(t["pregunta"] for t in turnos) + "\n" + "\n".join(r["texto"] for r in conocidos)
-        for h in hechos[:12]:
+        for h in [x for x, _ in sin_repetidos([(h, None) for h in hechos[:12]])]:
             if await self.mem.agregar(h, origen="auto", fuente=del_usuario,
                                       ref=f"lo dijiste en la llamada del {fecha:%d/%m/%Y}"):
                 rep["recuerdos_nuevos"] += 1
@@ -3695,7 +3697,8 @@ class Asistente:
                     await self.mem.editar(rid, nuevo, origen="auto", fuente=f"{pregunta}\n{por_id[rid]}")
                     log.info("[memoria] actualizado %s: %s -> %s", rid, por_id[rid][:60], nuevo[:60])
             respaldo = pregunta + "\n" + "\n".join(por_id.values())
-            for hecho in [h for h in hechos or [] if isinstance(h, str) and h.strip()][:5]:
+            lote = [(h, None) for h in hechos or [] if isinstance(h, str) and h.strip()][:5]
+            for hecho, _ in sin_repetidos(lote):  # el lote sin repetidos antes de guardar (menos altas y bajas)
                 await self.mem.agregar(hecho, origen="auto", fuente=respaldo, ref="de tu conversación")
             return True
         except asyncio.CancelledError:

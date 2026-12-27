@@ -122,3 +122,32 @@ def etiqueta(origen: str, confianza: str, texto: str = "") -> str:
     if DE_GRUPO.search(_plano(texto)):
         de = "grupo de WhatsApp/Discord"
     return f"[{'POR CONFIRMAR' if confianza == POR_CONFIRMAR else 'confirmado'} · {de}]"
+
+
+# ---- clase de recuerdo (fase 2): hecho estable, estado que cambia, episodio de un dia ----
+_ESTADO = re.compile(
+    r"\b(trabaja (como|en|para)|vive en|reside en|su (medico|doctor|doctora|pediatra|dentista|abogad[oa]|"
+    r"jefe|jefa|direccion|telefono|correo|plan|seguro|banco|carro|auto) (es|son|actual)|"
+    r"tiene (un|una) (cita|plan|seguro|carro|auto|cuenta|prestamo|deuda)|esta (casad[oa]|embarazada|de baja|"
+    r"desemplead[oa])|el saldo|tiene \$?[\d.,]+ (en|de)|paga\b.{0,40}\b(cada mes|al mes|mensual)|"
+    r"(renta|alquiler) mensual|su (salario|sueldo|renta|alquiler)|actualmente|ahora (es|esta|tiene|trabaja|vive))\b")
+_PASADO = re.compile(
+    r"\b(envio|envi[oó]|firmo|llego|pago|recibio|fue|tuvo|compro|llamo|hizo|vendio|viajo|termino|empezo|"
+    r"presento|aprobo|nego|ocurrio|paso|dijo|escribio|mando|visito|nacio|murio|se mudo|se caso)\b")
+_FECHA_CONCRETA = re.compile(r"\b\d{1,2}/\d{1,2}/\d{4}\b|\b\d{1,2} de [a-z]+ de \d{4}\b")
+
+
+def clase_de(texto: str) -> str:
+    """"estado" (vale hasta que cambia: donde trabaja, donde vive, su medico, un saldo), "episodio" (paso un dia: algo
+    con fecha concreta y verbo en pasado) o "hecho" (estable). Por reglas: sin modelo y sin adivinar."""
+    p = _plano_simple(texto)
+    if _ESTADO.search(p):
+        return "estado"
+    if _FECHA_CONCRETA.search(p) and _PASADO.search(p):
+        return "episodio"
+    return "hecho"
+
+
+def _plano_simple(t: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", (t or "").lower()) if unicodedata.category(c) != "Mn")

@@ -1180,7 +1180,8 @@ class Conocimiento:
                     halladas.append(eid)
         return halladas
 
-    def consultar(self, consulta: str, ids_cercanos: list[int], limite: int = 12) -> tuple[list[int], list[str]]:
+    def consultar(self, consulta: str, ids_cercanos: list[int], limite: int = 12,
+                  db=None) -> tuple[list[int], list[str]]:
         """Parte grafo de la busqueda hibrida.
         Semillas: entidades nombradas en la pregunta, relaciones cuyo tipo aparece en la
         pregunta ("esposa", "hermano", "trabaja"...) y entidades de los recuerdos que hallaron
@@ -1188,11 +1189,12 @@ class Conocimiento:
         Devuelve (recuerdos ordenados por cercania en el grafo, hechos 'A relacion B')."""
         nombradas = self.en_texto(consulta)
         palabras = [p for p in normalizar(consulta).split() if len(p) > 3 and p not in _VACIAS][:8]
-        db = self.mem.db
         usuario = self.id_usuario()
+        lectura = db is not None and db is not self.mem.db  # la conexion de solo lectura de la busqueda
+        db = db or self.mem.db
         sel = ("SELECT r.id, r.origen, r.tipo, r.destino, r.recuerdo, r.vigente, a.nombre AS na, b.nombre AS nb "
                "FROM relaciones r JOIN entidades a ON a.id=r.origen JOIN entidades b ON b.id=r.destino ")
-        with self.mem._lock:
+        with (self.mem._lock_lectura if lectura else self.mem._lock):
             de_vectores = [f[0] for f in db.execute(
                 f"SELECT DISTINCT entidad FROM menciones WHERE recuerdo IN ({','.join('?' * len(ids_cercanos))})",
                 ids_cercanos)] if ids_cercanos else []

@@ -4214,3 +4214,71 @@ def test_respuesta_vacia_pasa_al_siguiente(monkeypatch):
         proveedores._PAUSA.pop("nube", None)
         proveedores._FALLOS.pop("nube", None)
     assert "Gabo" in out and llamadas == ["nube", "local"]
+
+
+def test_cuarentena_guarda_su_fuente_y_se_puede_rescatar(tmp_path):
+    """Lo rechazado queda con su fuente: con reglas nuevas se revisa sin reimportar, y solo se guarda lo que el
+    usuario elige."""
+    from cerebro.embeddings import Embeddings
+    from cerebro.memoria import Memoria
+    m = Memoria(tmp_path, Embeddings("prueba:hash"))
+    fuente = "Ramiro escribio el 03/05/2026 que la reunion es en Springfield."
+    assert asyncio.run(m.agregar("Ramiro dijo que la reunion es el 09/09/2026.", "fuente", fuente=fuente)) is None
+    fila = m.db.execute("SELECT id, fuente FROM cuarentena").fetchone()
+    assert fila["fuente"] == fuente
+    assert m.reevaluar_cuarentena() == []  # con las reglas de hoy sigue sin respaldo: no se ofrece
+    # una entrada que hoy si pasaria (p. ej. tras arreglar una regla)
+    m.db.execute("INSERT INTO cuarentena (ts, texto, origen, motivo, fuente) VALUES (1, ?, 'fuente', 'x', ?)",
+                 ("Ramiro escribio el 03/05/2026 sobre la reunion en Springfield.", fuente))
+    r = m.reevaluar_cuarentena()
+    assert len(r) == 1 and "03/05/2026" in r[0]["texto"]
+    assert asyncio.run(m.rescatar_cuarentena([r[0]["id"]])) == 1
+    assert m.db.execute("SELECT count(*) FROM cuarentena WHERE id=?", (r[0]["id"],)).fetchone()[0] == 0
+
+
+def test_estado_nuevo_cierra_el_anterior_sin_borrarlo(tmp_path):
+    """Donde trabaja cambia: el dato nuevo queda vigente y el viejo como historia (nada se borra)."""
+    from cerebro import reglas
+    from cerebro.embeddings import Embeddings
+    from cerebro.memoria import Memoria
+    assert reglas.clase_de("El usuario trabaja como cajero en Acme.") == "estado"
+    assert reglas.clase_de("El 07/12/2026 el usuario firmó el contrato.") == "episodio"
+    assert reglas.clase_de("La renta mensual es de $1,450 y la paga cada mes.") == "estado"
+    assert reglas.clase_de("El usuario es alérgico a la penicilina.") == "hecho"
+    m = Memoria(tmp_path, Embeddings("prueba:hash"))
+    m.agregar_sync = lambda *a, **k: asyncio.run(m.agregar(*a, **k))
+    fuente = "Ramiro: el usuario trabaja como cajero en Acme Springfield. Luego: trabaja como gerente en Acme Springfield."
+    viejo = m.agregar_sync("El usuario trabaja como cajero en Acme Springfield.", "fuente", fuente=fuente)
+    # el indice de prueba no garantiza similitud semantica: se simula el caso "parecido con un dato distinto"
+    m._similares = lambda v, k: [(viejo, 0.95)]
+    nuevo = m.agregar_sync("El usuario trabaja como gerente en Acme Springfield.", "fuente", fuente=fuente)
+    assert nuevo and nuevo != viejo
+    f = m.db.execute("SELECT vigente_hasta, texto FROM recuerdos WHERE id=?", (viejo,)).fetchone()
+    assert f["vigente_hasta"] is not None and "cajero" in f["texto"]  # sigue ahi, como historia
+    assert m.db.execute("SELECT vigente_hasta FROM recuerdos WHERE id=?", (nuevo,)).fetchone()[0] is None
+
+
+def test_busqueda_no_espera_a_una_escritura_larga(tmp_path):
+    """La busqueda lee por su propia conexion: aunque una escritura tenga el lock de guardar, contesta."""
+    import threading
+    import time as _t
+    from cerebro.embeddings import Embeddings
+    from cerebro.memoria import Memoria
+    m = Memoria(tmp_path, Embeddings("prueba:hash"))
+    asyncio.run(m.agregar("Ramiro vive en Springfield y trabaja en la planta.", "usuario"))
+    soltar = threading.Event()
+
+    def escritura_larga():
+        with m._lock:
+            soltar.wait(5)
+    hilo = threading.Thread(target=escritura_larga)
+    hilo.start()
+    _t.sleep(0.1)
+    try:
+        # el indice en RAM tambien usa el lock: se prueba la parte de base (palabras y grafo) por la conexion de lectura
+        with m._lock_lectura:
+            ids = m._palabras("Ramiro Springfield", 5, db=m.db_lectura)
+        assert ids
+    finally:
+        soltar.set()
+        hilo.join()

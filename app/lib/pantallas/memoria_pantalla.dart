@@ -439,6 +439,7 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
                       else
                         'aprendido',
                       if (it['confianza'] == 'por_confirmar') '⚠ por confirmar (toca y mantén para confirmarlo)',
+                      if (it['vigente_hasta'] != null) 'ya no vigente (${_fechaCorta(it['vigente_hasta'])}): queda como historia',
                     ].join(' · ')),
                     onLongPress: it['confianza'] == 'por_confirmar' ? () => _confirmar(it) : null,
                     trailing: Wrap(children: [
@@ -462,5 +463,12 @@ class _MemoriaPantallaState extends State<MemoriaPantalla> {
         ),
       ]),
     );
+  }
+
+  String _fechaCorta(dynamic ts) {
+    final n = ts is num ? ts : num.tryParse('$ts');
+    if (n == null) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch((n * 1000).round());
+    return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
   }
 }

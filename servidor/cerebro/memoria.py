@@ -188,6 +188,11 @@ class Memoria:
         nueva = not (self.carpeta / "memoria.db").exists()
         self.db = sqlite3.connect(self.carpeta / "memoria.db", check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
+        # una segunda conexion SOLO para leer (WAL deja leer mientras otro escribe): la busqueda de cada pregunta ya
+        # no espera a que termine de guardarse un lote de un documento o de Keep
+        self.db_lectura = sqlite3.connect(self.carpeta / "memoria.db", check_same_thread=False, isolation_level=None)
+        self.db_lectura.row_factory = sqlite3.Row
+        self._lock_lectura = threading.RLock()
         if nueva:
             self.db.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self.db.executescript(ESQUEMA)
@@ -205,6 +210,15 @@ class Memoria:
             self.db.execute("ALTER TABLE recuerdos ADD COLUMN cita TEXT")
         self.db.execute("CREATE TABLE IF NOT EXISTS cuarentena (id INTEGER PRIMARY KEY, ts REAL NOT NULL, "
                         "texto TEXT NOT NULL, origen TEXT, motivo TEXT)")
+        # clase y vigencia (fase 2): un estado nuevo cierra el anterior en vez de borrarlo o reescribirlo
+        for col in ("clase TEXT", "vigente_desde REAL", "vigente_hasta REAL"):
+            with contextlib.suppress(sqlite3.OperationalError):
+                self.db.execute(f"ALTER TABLE recuerdos ADD COLUMN {col}")
+        self._clasificar_pendientes()
+        # con su fuente, lo rechazado se puede volver a revisar con reglas nuevas sin reimportar nada
+        for col in ("fuente TEXT", "ref TEXT"):
+            with contextlib.suppress(sqlite3.OperationalError):
+                self.db.execute(f"ALTER TABLE cuarentena ADD COLUMN {col}")
         try:
             self.db.executescript(FTS)
             self.fts = True
@@ -281,16 +295,17 @@ class Memoria:
         if fuente is not None and (raro := _marcadores_ajenos(texto, fuente)):
             # un modelo copio el marcador de otro dato protegido (dijo que el numero de ponchar era el A-Number de la
             # esposa): eso no lo dice la fuente
-            self.a_cuarentena(texto, origen, f"usa un dato protegido que no esta en la fuente ({raro})")
+            self.a_cuarentena(texto, origen, f"usa un dato protegido que no esta en la fuente ({raro})", fuente, ref)
             return None
         if fuente is not None:
             raros = verdad.sin_respaldo(reglas.sin_etiqueta(texto), fuente)
             if raros:
-                self.a_cuarentena(texto, origen, "no esta en la fuente (posible invento): " + ", ".join(raros[:6]))
+                self.a_cuarentena(texto, origen, "no esta en la fuente (posible invento): " + ", ".join(raros[:6]),
+                                  fuente, ref)
                 return None
         revisado, confianza, motivo = reglas.revisar(texto, origen)
         if revisado is None:
-            self.a_cuarentena(texto, origen, motivo)
+            self.a_cuarentena(texto, origen, motivo, fuente, ref)
             return None
         texto = revisado
         ahora = time.time()
@@ -314,6 +329,7 @@ class Memoria:
                 return None
             vec8 = None
             duda = ""
+            cierra = None  # estado viejo que este dato reemplaza como vigente
             if m is not None and origen != "usuario":
                 # lo que ya se sabe con otras palabras (mismas fechas, cifras y nombres): no se repite
                 from . import anclas
@@ -359,7 +375,11 @@ class Memoria:
                         self._indice_quitar(pid)
                         self._indice_agregar(pid, vec8)
                         return pid
-                    # parecido pero con un detalle distinto: se guarda aparte para no perderlo
+                    # parecido pero con un detalle distinto: se guarda aparte para no perderlo; si los dos son un
+                    # estado (donde trabaja, donde vive, su medico), el nuevo reemplaza al viejo como VIGENTE y el viejo
+                    # queda como historia (antes quedaban los dos como actuales)
+                    if reglas.clase_de(texto) == "estado" and previo and reglas.clase_de(previo["texto"]) == "estado":
+                        cierra = pid
             cita = None
             if fuente:
                 from .auditar_memoria import _cita
@@ -370,11 +390,15 @@ class Memoria:
                           "keep": "Keep", "archivo": "documento", "fuente": "lo que Halo leyó"}.get(origen, origen)
             cur = self.db.execute(
                 "INSERT INTO recuerdos (creado, usado, texto, tipo, origen, fijo, modelo_vec, vec, confianza, ref, "
-                "cita) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "cita, clase, vigente_desde) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (ahora, ahora, texto, tipo, origen, int(fijo), self.emb.nombre if vec8 else None, vec8, confianza,
-                 ref[:120] if ref else None, cita))
+                 ref[:120] if ref else None, cita, reglas.clase_de(texto), ahora))
             if vec8:
                 self._indice_agregar(cur.lastrowid, vec8)
+            if cierra:
+                self.db.execute("UPDATE recuerdos SET vigente_hasta=? WHERE id=? AND vigente_hasta IS NULL",
+                                (ahora, cierra))
+                self._motivo(cierra, "actualizado", f"ya no vigente: lo reemplaza el recuerdo {cur.lastrowid}")
             if duda or motivo:
                 self._motivo(cur.lastrowid, "creado", duda or motivo)
             return cur.lastrowid
@@ -405,20 +429,22 @@ class Memoria:
         puntos: dict[int, float] = {}
         sim_de: dict[int, float] = {}
         hechos: list[str] = []
-        with self._lock:
-            if m is not None:
-                for rango, (id_, s) in enumerate(self._similares(m[0], k * 3)):
-                    if s >= MINIMO:
-                        puntos[id_] = puntos.get(id_, 0) + w["vectores"] / (RRF_K + rango)
-                        sim_de[id_] = s
+        with self._lock:  # solo el indice en RAM (lo cambian las escrituras)
+            similares = self._similares(m[0], k * 3) if m is not None else []
+        for rango, (id_, s) in enumerate(similares):
+            if s >= MINIMO:
+                puntos[id_] = puntos.get(id_, 0) + w["vectores"] / (RRF_K + rango)
+                sim_de[id_] = s
+        with self._lock_lectura:
+            db = self.db_lectura
             self._fts_preciso = False
-            por_palabras = self._palabras(consulta, k * 3)
+            por_palabras = self._palabras(consulta, k * 3, db=db)
             peso = w["palabras_preciso"] if self._fts_preciso else w["palabras"]
             for rango, id_ in enumerate(por_palabras):
                 puntos[id_] = puntos.get(id_, 0) + peso / (RRF_K + rango)
             cercanos = sorted(puntos, key=lambda i: -puntos[i])[:3]
             try:
-                del_grafo, hechos = self.grafo.consultar(consulta, cercanos)
+                del_grafo, hechos = self.grafo.consultar(consulta, cercanos, db=db)
             except sqlite3.Error as e:
                 print(f"[memoria] grafo no disponible: {e}")
                 del_grafo = []
@@ -429,10 +455,19 @@ class Memoria:
                 return [], hechos
             mejores = sorted(puntos, key=lambda i: -puntos[i])[:k]
             marcas = ",".join("?" * len(mejores))
-            filas = {f["id"]: f for f in self.db.execute(
-                f"SELECT id, texto, tipo, origen, fijo, creado FROM recuerdos WHERE id IN ({marcas})", mejores)}
-            if pesos is None:  # una prueba de pesos no cuenta como uso
-                self.db.execute(f"UPDATE recuerdos SET usado=? WHERE id IN ({marcas})", [time.time(), *mejores])
+            filas = {f["id"]: f for f in db.execute(
+                f"SELECT id, texto, tipo, origen, fijo, creado, clase, vigente_hasta FROM recuerdos WHERE id IN ({marcas})",
+                mejores)}
+        if pesos is None:  # una prueba de pesos no cuenta como uso; anotar el uso es escribir: va aparte, sin esperar
+            ahora_ = time.time()
+
+            def _usados():
+                with self._lock:
+                    self.db.execute(f"UPDATE recuerdos SET usado=? WHERE id IN ({marcas})", [ahora_, *mejores])
+            try:
+                asyncio.get_running_loop().run_in_executor(None, _usados)
+            except RuntimeError:
+                _usados()
         self._tiempos.append((time.perf_counter() - t0) * 1000)
         return [dict(filas[i], similitud=round(sim_de.get(i, 0.0), 3)) for i in mejores if i in filas], hechos
 
@@ -486,7 +521,8 @@ class Memoria:
         return [{"id": e, "nombre": nombres[e][0], "tipo": nombres[e][1], "puntos": round(puntos[e], 3)}
                 for e in orden if e in nombres]
 
-    def _palabras(self, consulta: str, k: int) -> list[int]:
+    def _palabras(self, consulta: str, k: int, db=None) -> list[int]:
+        db = db or self.db  # la busqueda usa la conexion de solo lectura
         # sin palabras de relleno ("del", "los", "que"...): solo las que distinguen
         palabras = [p for p in "".join(c if c.isalnum() else " " for c in consulta).split()
                     if len(p) > 2 and _plano(p) not in VACIAS]
@@ -500,8 +536,8 @@ class Memoria:
                 palabras = list(dict.fromkeys(palabras + extra))
                 # las palabras que salen en casi todo ("pago", "año") tapaban la que importa ("renta"): si hay
                 # palabras raras, se busca solo con esas
-                total = max(1, self.db.execute("SELECT count(*) FROM recuerdos").fetchone()[0])
-                df = {p: self.db.execute("SELECT count(*) FROM recuerdos_fts WHERE recuerdos_fts MATCH ?",
+                total = max(1, db.execute("SELECT count(*) FROM recuerdos").fetchone()[0])
+                df = {p: db.execute("SELECT count(*) FROM recuerdos_fts WHERE recuerdos_fts MATCH ?",
                                          (f'"{p}"',)).fetchone()[0] for p in palabras}
                 # rara = sale en pocos recuerdos comparada con la mas rara de la pregunta ("renta" 1 vs "pago" 10)
                 con_df = [df[p] for p in palabras if df[p]]
@@ -512,7 +548,7 @@ class Memoria:
                     palabras = raras + [p for p in palabras if p in extra and p not in raras]
                     self._fts_preciso = True  # lo que sale aqui nombra justo lo que se pregunta: pesa el doble
                 q = " OR ".join(f'"{p}"' for p in palabras)
-                ids = [f[0] for f in self.db.execute(
+                ids = [f[0] for f in db.execute(
                     "SELECT rowid FROM recuerdos_fts WHERE recuerdos_fts MATCH ? ORDER BY rank LIMIT ?", (q, k))]
                 # "la memoria ya lo dice": el primero trae TODAS las palabras de la pregunta que existen en la memoria
                 # (no los sinonimos). Con eso no hace falta mandar al agente a buscar en el correo.
@@ -523,14 +559,14 @@ class Memoria:
                 # (las de pregunta como "donde" o "cual" no cuentan: no estan en los recuerdos)
                 faltan = [p for p in originales if not df.get(p) and _plano(p).lower() not in PREGUNTONAS]
                 if ids and propias and not faltan:
-                    t = _plano(self.db.execute("SELECT texto FROM recuerdos WHERE id=?", (ids[0],)).fetchone()[0])
+                    t = _plano(db.execute("SELECT texto FROM recuerdos WHERE id=?", (ids[0],)).fetchone()[0])
                     if all(re.search(rf"\b{re.escape(_plano(p))}\b", t) for p in propias):
                         self.completo_top = ids[0]
                 return ids
             except sqlite3.OperationalError:
                 pass
         cond = " OR ".join("texto LIKE ?" for _ in palabras)
-        return [f[0] for f in self.db.execute(
+        return [f[0] for f in db.execute(
             f"SELECT id FROM recuerdos WHERE {cond} ORDER BY usado DESC LIMIT ?", [f"%{p}%" for p in palabras] + [k])]
 
     async def olvidar(self, consulta: str) -> list[str]:
@@ -638,15 +674,58 @@ class Memoria:
                 n += 1
         return n
 
-    def a_cuarentena(self, texto: str, origen: str, motivo: str):
-        """Lo que tus reglas no dejaron guardar: se anota con el motivo (se puede revisar y rescatar)."""
+    def _clasificar_pendientes(self) -> int:
+        """Pone la clase a los recuerdos que no la tienen (solo clasifica: no borra ni cambia textos)."""
+        from . import reglas
+        with self._lock:
+            filas = self.db.execute("SELECT id, texto, creado FROM recuerdos WHERE clase IS NULL").fetchall()
+            for f in filas:
+                self.db.execute("UPDATE recuerdos SET clase=?, vigente_desde=coalesce(vigente_desde, ?) WHERE id=?",
+                                (reglas.clase_de(f["texto"]), f["creado"], f["id"]))
+        return len(filas)
+
+    def a_cuarentena(self, texto: str, origen: str, motivo: str, fuente: str | None = None, ref: str | None = None):
+        """Lo que tus reglas no dejaron guardar: se anota con el motivo y la fuente (se puede revisar y rescatar)."""
         import logging
         if (b := getattr(self, "boveda", None)) is not None:
             texto, motivo = b.tapar(texto or ""), b.tapar(motivo or "")
+            fuente = b.tapar(fuente) if fuente else fuente
         with self._lock:
-            self.db.execute("INSERT INTO cuarentena (ts, texto, origen, motivo) VALUES (?,?,?,?)",
-                            (time.time(), (texto or "")[:2000], origen, motivo))
+            self.db.execute("INSERT INTO cuarentena (ts, texto, origen, motivo, fuente, ref) VALUES (?,?,?,?,?,?)",
+                            (time.time(), (texto or "")[:2000], origen, motivo, (fuente or "")[:8000] or None, ref))
         logging.getLogger("cerebro").info("[reglas] no se guardo (%s): %s", motivo, (texto or "")[:120])
+
+    def reevaluar_cuarentena(self, limite: int = 500) -> list[dict]:
+        """Lo de la cuarentena que, con las reglas de HOY, si se guardaria (solo las entradas que guardaron su fuente).
+        No guarda ni borra nada: es la lista para que el usuario decida."""
+        from . import reglas, verdad
+        with self._lock:
+            filas = [dict(f) for f in self.db.execute(
+                "SELECT id, texto, origen, motivo, fuente, ref FROM cuarentena WHERE fuente IS NOT NULL "
+                "ORDER BY ts DESC LIMIT ?", (limite,))]
+        pasan = []
+        for f in filas:
+            if verdad.sin_respaldo(reglas.sin_etiqueta(f["texto"]), f["fuente"]):
+                continue
+            if reglas.revisar(f["texto"], f["origen"] or "auto")[0] is None:
+                continue
+            pasan.append({k: f[k] for k in ("id", "texto", "origen", "motivo", "ref")})
+        return pasan
+
+    async def rescatar_cuarentena(self, ids: list[int]) -> int:
+        """Guarda (con las reglas de hoy y su fuente) las entradas elegidas por el usuario y las saca de la cuarentena."""
+        n = 0
+        for id_ in ids:
+            with self._lock:
+                f = self.db.execute("SELECT texto, origen, fuente, ref FROM cuarentena WHERE id=? AND fuente IS NOT NULL",
+                                    (int(id_),)).fetchone()
+            if not f:
+                continue
+            if await self.agregar(f["texto"], f["origen"] or "auto", fuente=f["fuente"], ref=f["ref"]) is not None:
+                n += 1
+            with self._lock:  # guardado o repetido: ya no esta en cuarentena (si lo rechazo de nuevo, quedo otra fila)
+                self.db.execute("DELETE FROM cuarentena WHERE id=?", (int(id_),))
+        return n
 
     def cuarentena(self, limite: int = 100) -> list[dict]:
         with self._lock:
@@ -743,7 +822,8 @@ class Memoria:
                 "SELECT texto FROM recuerdos WHERE fijo=1 ORDER BY creado LIMIT ?", (maximo,))]
 
     def listar(self, limite: int = 200, desde: int = 0, tipo: str | None = None) -> list[dict]:
-        sql = "SELECT id, creado, usado, texto, tipo, origen, peso, fijo, confianza, ref, cita FROM recuerdos"
+        sql = ("SELECT id, creado, usado, texto, tipo, origen, peso, fijo, confianza, ref, cita, clase, vigente_hasta "
+               "FROM recuerdos")
         args: list = []
         if tipo:
             sql += " WHERE tipo=?"
@@ -1187,8 +1267,9 @@ class Memoria:
                 respaldos = self.carpeta / "respaldos"
                 respaldos.mkdir(exist_ok=True)
                 copia = self.exportar(respaldos / f"antes-de-importar-{datetime.now():%Y%m%d-%H%M%S}.zip")
-                with self._lock:
+                with self._lock, self._lock_lectura:
                     self.db.close()
+                    self.db_lectura.close()
                     for extra in ("memoria.db-wal", "memoria.db-shm"):
                         (self.carpeta / extra).unlink(missing_ok=True)
                     shutil.copyfile(db, self.carpeta / "memoria.db")
@@ -1300,3 +1381,5 @@ class Memoria:
                 self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             finally:
                 self.db.close()
+                with contextlib.suppress(Exception):
+                    self.db_lectura.close()

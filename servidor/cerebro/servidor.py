@@ -2180,6 +2180,23 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         from . import armonia
         return await armonia.medir_rapidez(estado, datos.get("preguntas"))
 
+    @app.get("/interno/cuarentena/rescatables")
+    async def interno_cuarentena_rescatables(request: Request):
+        """Lo de la cuarentena que con las reglas de hoy si se guardaria (solo lo que guardo su fuente). No cambia
+        nada: es la lista para que el usuario decida. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        lista = await asyncio.to_thread(estado.mem.reevaluar_cuarentena)
+        return {"rescatables": lista, "total": len(lista)}
+
+    @app.post("/interno/cuarentena/rescatar")
+    async def interno_cuarentena_rescatar(request: Request, datos: dict = Body(default={})):
+        """Guarda las entradas elegidas (ids) con las reglas de hoy. Solo con su si. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        ids = [int(i) for i in datos.get("ids") or [] if str(i).isdigit()]
+        n = await estado.mem.rescatar_cuarentena(ids)
+        await estado.avisar("memoria")
+        return {"guardados": n, "pedidos": len(ids)}
+
     @app.post("/interno/memoria/limpiar")
     async def interno_memoria_limpiar(request: Request, datos: dict = Body(default={})):
         """Revisa lo guardado con las reglas de guardar (repetidos con otras palabras, texto de programa, publicidad
