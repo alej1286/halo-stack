@@ -143,19 +143,21 @@ def fechas_sin_respaldo(texto: str, ctx: str) -> list[str]:
     raros = []
     hallado = []
     for m in re.finditer(r"\b(\d{1,2}) de (" + "|".join(MESES) + r") (?:de |del )?(\d{4})\b", t):
-        hallado.append((m.group(0), int(m.group(1)), MESES.index(m.group(2)) + 1, int(m.group(3))))
+        hallado.append((m.group(0), [(int(m.group(1)), MESES.index(m.group(2)) + 1)], int(m.group(3))))
+    # "7th", "19th", "1st" de los documentos en ingles: el numero solo
+    ctx = re.sub(r"\b(\d{1,2})(?:st|nd|rd|th)\b", r"\1", ctx)
     for m in re.finditer(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", t):
         a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        if a <= 12:
-            hallado.append((m.group(0), b if b <= 31 else a, a, y))  # el texto ya trae los dos ordenes abajo
-        elif b <= 12:
-            hallado.append((m.group(0), a, b, y))
-    for crudo, d, mes, y in hallado:
-        if not (1 <= d <= 31 and 1 <= mes <= 12):
-            continue
+        # dia/mes (como escribe Halo) y, si cabe, mes/dia: antes solo se probaba mes/dia cuando el dia era 12 o
+        # menos, y "11/12/2026" no encontraba "December 11, 2026" en la fuente (154 datos buenos en cuarentena)
+        lecturas = [(d, mes) for d, mes in ((a, b), (b, a)) if 1 <= d <= 31 and 1 <= mes <= 12]
+        if lecturas:
+            hallado.append((m.group(0), lecturas, y))
+    for crudo, lecturas, y in hallado:
         if crudo in ctx:
             continue
-        if not any(f in ctx for f in _formas_de_fecha(d, mes, y)):
+        if not any(f in ctx for d, mes in lecturas if 1 <= d <= 31 and 1 <= mes <= 12
+                   for f in _formas_de_fecha(d, mes, y)):
             raros.append(crudo)
     return raros
 

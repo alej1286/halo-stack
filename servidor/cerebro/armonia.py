@@ -335,13 +335,34 @@ async def medir_rapidez(estado, preguntas: list[str] | None = None, espera: floa
         total = time.perf_counter() - t0
         filas.append({"pregunta": q, "primera_s": round(primera if primera is not None else total, 1),
                       "total_s": round(total, 1), "quien": fin.get("proveedor"), "tipo": fin.get("auto"),
-                      "respuesta": str(fin.get("texto") or "")[:160]})
+                      "respuesta": str(fin.get("texto") or "")[:160], "etapas_ms": fin.get("etapas") or {}})
     tot = [f["total_s"] for f in filas]
+    # solo las que pasan por un modelo (los atajos dan 0 s y bajarian los percentiles)
+    con_modelo = [f for f in filas if f["total_s"] > 0.05]
+    etapas: dict[str, list[float]] = {}
+    for f in con_modelo:
+        for k, v in (f.get("etapas_ms") or {}).items():
+            etapas.setdefault(k, []).append(float(v))
     res = {"cuando": time.time(), "preguntas": filas, "promedio_total_s": round(sum(tot) / len(tot), 1) if tot else 0,
-           "mas_lenta": max(filas, key=lambda f: f["total_s"])["pregunta"] if filas else None}
+           "mas_lenta": max(filas, key=lambda f: f["total_s"])["pregunta"] if filas else None,
+           "p50_total_s": percentil([f["total_s"] for f in con_modelo], 50),
+           "p95_total_s": percentil([f["total_s"] for f in con_modelo], 95),
+           "p50_primera_s": percentil([f["primera_s"] for f in con_modelo], 50),
+           "p95_primera_s": percentil([f["primera_s"] for f in con_modelo], 95),
+           "etapas_ms": {k: {"p50": percentil(v, 50), "p95": percentil(v, 95)} for k, v in etapas.items()}}
     with contextlib.suppress(OSError):
         (carpeta / "rapidez_medida.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     return res
+
+
+def percentil(valores: list[float], p: float) -> float | None:
+    """Percentil por interpolacion lineal (p50 = mediana)."""
+    v = sorted(valores)
+    if not v:
+        return None
+    pos = (len(v) - 1) * p / 100
+    i = int(pos)
+    return round(v[i] + (v[min(i + 1, len(v) - 1)] - v[i]) * (pos - i), 2)
 
 
 def comparar_rapidez(nueva: dict, anterior: dict | None) -> list[dict]:

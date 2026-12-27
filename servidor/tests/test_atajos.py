@@ -857,3 +857,53 @@ def test_quita_marcas_de_cita_con_enlace():
     f = _SinMarcas()
     trozos = ["Canberra es la capital【1†https://es.wiki", "pedia.org/wiki/Camberra_(Australia)】 de Australia."]
     assert "".join(f(t) for t in trozos) + f.resto() == "Canberra es la capital de Australia."
+
+
+def test_fechas_con_respaldo_en_cualquier_formato():
+    from cerebro.verdad import fechas_sin_respaldo as f
+    # dia/mes de Halo contra la fuente en ingles, ISO u ordinal: tiene respaldo
+    assert f("El 11/12/2026 envio el correo.", "Sent: Thursday, December 11, 2026") == []
+    assert f("El 12/06/2024 obtuvo 76.", "2024-06-12T10:00") == []
+    assert f("El 07/12/2026 firmo.", "Signed Dec 7th, 2026") == []
+    # una fecha cambiada sigue sin respaldo
+    assert f("El 03/12/2021 llego.", "received 11 de diciembre de 2021") == ["03/12/2021"]
+    assert f("El 15/12/2026 cita.", "cita el 16/12/2026") == ["15/12/2026"]
+
+
+def test_lote_de_documento_sin_repetidos():
+    from cerebro.asistente import sin_repetidos
+    hechos = [("El usuario firmó el contrato con Acme el 07/12/2026.", 1),
+              ("El usuario firmo el contrato con Acme el 07/12/2026.", 2),  # igual salvo acentos
+              ("El usuario firmó el contrato de renta con Acme el 07/12/2026 por 12 meses.", 3),  # el mas completo
+              ("La renta mensual es de $1,450.", 4)]
+    quedan = [x[1] for x in sin_repetidos(hechos)]
+    assert quedan == [3, 4]
+
+
+def test_reprocesar_keep_solo_quita_lo_que_ya_no_sale():
+    from cerebro.importar_keep import ya_no_salen
+    viejos = {1: "La clave del wifi de Springfield está en la bóveda.",
+              2: "Moe pidió la factura del 12/03/2026.",
+              3: "Recordar comprar pan."}
+    sacados = ["La clave del wifi de Springfield esta en la boveda.", "Moe pidio la factura del 12/03/2026 al banco."]
+    assert ya_no_salen(viejos, sacados) == [3]
+
+
+def test_percentil():
+    from cerebro.armonia import percentil
+    assert percentil([1, 2, 3, 4], 50) == 2.5 and percentil([5], 95) == 5 and percentil([], 50) is None
+    assert percentil([1, 2, 3, 4, 100], 95) == 80.8
+
+
+def test_espera_adaptativa_por_modelo(tmp_path):
+    from cerebro.asistente import Asistente
+    a = Asistente.__new__(Asistente)
+    a.mem = type("M", (), {"carpeta": tmp_path})()
+    assert a.espera_de("groq") == 6.0  # sin mediciones: lo de siempre
+    a._primera_cache = {"groq": [400, 500, 600, 450, 520, 480, 700, 650, 900],
+                        "lento": [4000] * 10, "raro": [100] * 5}
+    assert a.espera_de("groq") == 3.0  # rapido: minimo 3 s
+    assert a.espera_de("lento") == 6.0  # tope de 6 s
+    assert a.espera_de("raro") == 6.0  # pocas mediciones
+    a._anotar_rapidez("groq", 800)
+    assert (tmp_path / "primera_palabra.json").exists()

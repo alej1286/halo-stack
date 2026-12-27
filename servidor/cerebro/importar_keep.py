@@ -193,11 +193,13 @@ async def reprocesar(estado) -> dict:
     accesos fuera de los modelos y de la memoria, y la clasificacion de nuevo."""
     b, mem = estado.boveda, estado.mem
     preparar(mem)
+    # antes se borraba TODO lo de Keep y se volvia a crear (1697 borrados en un dia, casi todo igual que antes).
+    # Ahora se vuelve a sacar con las reglas de ahora y solo cambia lo distinto: lo que sale igual se queda como
+    # esta y solo se quita lo que las reglas nuevas ya no sacan de ninguna nota
+    inicio = time.time()
     with mem._lock:
-        mem.db.execute("DELETE FROM keep_notas")
-        borrar = [f[0] for f in mem.db.execute("SELECT id FROM recuerdos WHERE origen='keep'")]
-    for rid in borrar:
-        mem.borrar(rid, motivo="se vuelve a sacar de Keep con reglas nuevas")
+        viejos = {f[0]: f[1] for f in mem.db.execute(
+            "SELECT id, texto FROM recuerdos WHERE origen='keep' AND fijo=0")}
     for x in b.lista():
         if x["categoria"] == "nota" and str(x["titulo"]).startswith("Nota de Keep"):
             with contextlib.suppress(Exception):
@@ -205,7 +207,15 @@ async def reprocesar(estado) -> dict:
                 t = f"Nota de Keep: {titulo_seguro(b.tapar(v), es_sensible(v))}"
                 if t != x["titulo"]:
                     b.renombrar(x["id"], t)
-    rep = await importar(estado)
+    sacados: list[str] = []
+    rep = await importar(estado, forzar=True, sacados=sacados)
+    quitar = ya_no_salen(viejos, sacados)
+    for rid in quitar:
+        mem.borrar(rid, motivo="ya no sale de ninguna nota de Keep con las reglas de ahora")
+    with mem._lock:  # fichas de notas que ya no estan en Keep
+        mem.db.execute("DELETE FROM keep_notas WHERE creado < ?", (inicio,))
+    rep["quitados_por_reglas_nuevas"] = len(quitar)
+    rep["sin_cambios"] = len(viejos) - len(quitar)
     # copias viejas de notas de Keep que no se podian abrir (cifradas con otro titulo): la nota sigue en Keep y ya
     # se volvio a guardar bien; la copia rota sobra
     rotas = [i for i in b.danados() if any(x["id"] == i and x["categoria"] == "nota"
@@ -269,8 +279,19 @@ def para_el_modelo(mem, pregunta: str, maximo: int = 3) -> str:
         f"- [{TIPOS.get(n['tipo'], n['tipo'])}] {n['titulo']}: {n['texto'][:700]}" for n in elegidas)
 
 
-async def importar(estado, maximo: int = 300) -> dict:
-    """Corre en segundo plano. Devuelve (y deja en ESTADO) lo que hizo."""
+def ya_no_salen(viejos: dict[int, str], sacados: list[str]) -> list[int]:
+    """Recuerdos de Keep que ninguna nota vuelve a dar con las reglas de ahora (ni igual ni dicho con otras palabras)."""
+    from . import anclas
+    from .memoria import _plano
+    planos = {" ".join(_plano(t).split()) for t in sacados}
+    return [rid for rid, t in viejos.items()
+            if " ".join(_plano(t).split()) not in planos
+            and not any(anclas.cubre(t, n) or anclas.cubre(n, t) for n in sacados)]
+
+
+async def importar(estado, maximo: int = 300, forzar: bool = False, sacados: list | None = None) -> dict:
+    """Corre en segundo plano. Devuelve (y deja en ESTADO) lo que hizo. forzar: vuelve a revisar tambien las notas ya
+    vistas (reglas nuevas); sacados: junta ahi cada dato que sale, se guarde o ya estuviera."""
     b, asist, mem = estado.boveda, estado.asistente, estado.mem
     if b is None:
         raise RuntimeError("La boveda no esta disponible")
@@ -302,7 +323,7 @@ async def importar(estado, maximo: int = 300) -> dict:
             continue
         huella = hashlib.sha256(texto.encode("utf-8", "replace")).hexdigest()
         with mem._lock:
-            if mem.db.execute("SELECT 1 FROM keep_notas WHERE huella=?", (huella,)).fetchone():
+            if not forzar and mem.db.execute("SELECT 1 FROM keep_notas WHERE huella=?", (huella,)).fetchone():
                 continue  # ya revisada y clasificada (la misma nota sin cambios)
         tapada, ids = b.tapar_nuevos(texto, "nota de Keep", "keep")
         ESTADO["secretos"] += len(ids)
@@ -338,7 +359,7 @@ async def importar(estado, maximo: int = 300) -> dict:
         if (ids or sensible) and tipo == "otro":
             tipo = "acceso"  # tenia contrasenas, cuentas o numeros: es de accesos
         with mem._lock:
-            mem.db.execute("INSERT OR IGNORE INTO keep_notas (huella, tipo, titulo, resumen, texto, vigente, creado) "
+            mem.db.execute("INSERT OR REPLACE INTO keep_notas (huella, tipo, titulo, resumen, texto, vigente, creado) "
                            "VALUES (?,?,?,?,?,?,?)", (huella, tipo, str(d.get("titulo") or titulo)[:120],
                                                      str(d.get("resumen") or "")[:400], tapada[:8000],
                                                      0 if d.get("vigente") is False else 1, time.time()))
@@ -347,6 +368,8 @@ async def importar(estado, maximo: int = 300) -> dict:
             continue
         for x in (d.get("datos") or [])[:12]:
             if isinstance(x, str) and len(x) >= 12:
+                if sacados is not None:
+                    sacados.append(x.strip())
                 if await mem.agregar(x.strip(), origen="keep", fuente=tapada,
                                      ref=f"Keep: {str(d.get('titulo') or titulo)[:60]}") is not None:
                     ESTADO["datos"] += 1

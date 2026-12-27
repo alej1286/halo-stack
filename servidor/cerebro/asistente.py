@@ -964,6 +964,28 @@ class Asistente:
         d[nombre] = [round(ewma * 0.7 + ms * 0.3 if n else float(ms), 1), n + 1]
         with contextlib.suppress(OSError):
             (self.mem.carpeta / "rapidez.json").write_text(json.dumps(d), encoding="utf-8")
+        # las ultimas 30 primeras palabras de cada modelo: con eso se decide cuanto esperarlo (espera_de)
+        m = self._muestras_primera()
+        m[nombre] = (m.get(nombre, []) + [int(ms)])[-30:]
+        with contextlib.suppress(OSError):
+            (self.mem.carpeta / "primera_palabra.json").write_text(json.dumps(m), encoding="utf-8")
+
+    def _muestras_primera(self) -> dict:
+        if getattr(self, "_primera_cache", None) is None:
+            try:
+                self._primera_cache = json.loads((self.mem.carpeta / "primera_palabra.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError, AttributeError):  # sin memoria todavia: sin mediciones
+                self._primera_cache = {}
+        return self._primera_cache
+
+    def espera_de(self, nombre: str, maximo: float = 6.0) -> float:
+        """Cuanto esperar la primera palabra de un modelo de la nube antes de pasar al siguiente: 1.5 veces su p95
+        medido mas 1 s, entre 3 y 6 s. Con menos de 8 mediciones, los 6 s de siempre (no se corta a nadie a ciegas)."""
+        v = sorted(self._muestras_primera().get(nombre, []))
+        if len(v) < 8:
+            return maximo
+        p95 = v[min(len(v) - 1, int(round(0.95 * (len(v) - 1))))] / 1000
+        return round(max(3.0, min(maximo, p95 * 1.5 + 1)), 1)
 
     @staticmethod
     def _fiables_primero(lista: list[str], activos: dict) -> list[str]:
@@ -1135,6 +1157,7 @@ class Asistente:
                          proveedor: str | None = None, adjunto: dict | None = None) -> AsyncIterator[dict]:
         t0 = time.perf_counter()
         self._saber_general = False
+        self._etapas = {}  # ms de cada etapa de esta pregunta (embedding, busqueda, web, bancos, calendario)
         self.ocupado(origen)  # tu pregunta tiene prioridad sobre aprender
         pregunta = unicodedata.normalize("NFC", pregunta.strip())
         if adjunto and not pregunta:
@@ -1365,6 +1388,8 @@ class Asistente:
         self._previos = (pregunta, *await self.mem.buscar_hibrido(
             pregunta, k=int(self.cfg["memoria"].get("recuerdos_por_pregunta", 6))))
         self.ms_busqueda = int((time.perf_counter() - t_mem) * 1000)
+        self._etapas["memoria"] = self.ms_busqueda
+        self._etapas["embedding"] = int(getattr(self.mem, "ms_embedding", 0))
         mejor = max((r.get("similitud", 0) for r in self._previos[1]), default=0)
         # si el mejor recuerdo trae todas las palabras de la pregunta, la memoria ya lo sabe (cuenta como seguro)
         if getattr(self.mem, "completo_top", None) in {r["id"] for r in self._previos[1][:3]}:
@@ -1476,8 +1501,11 @@ class Asistente:
             yield {"t": "herramienta", "nombre": "buscar_web"}
             if origen == "llamada" and (espera := self._espera_llamada()):
                 yield {"t": "delta", "texto": espera}
-            web = await self.herramientas.ejecutar("buscar_web", {"consulta": pregunta})
+            web = asyncio.ensure_future(_medido(self._etapas, "web", self.herramientas.ejecutar(
+                "buscar_web", {"consulta": pregunta})))
         mensajes = await self._contexto(pregunta, origen, herramientas=usa_herr, web=web, cuenta=cuenta)
+        if isinstance(web, asyncio.Future):
+            web = getattr(self, "_web_leida", None)  # el texto leido (lo usa la verificacion de la respuesta)
         ms_contexto = int((time.perf_counter() - t0) * 1000)
         partes: list[str] = []
         primer = None
@@ -1619,6 +1647,7 @@ class Asistente:
         espera = (self.herramientas.pendiente or {}) if self.herramientas is not None else {}
         yield {"t": "fin", "texto": respuesta, "proveedor": nombre, "auto": tipo, "ms": ms, "ms_primer": primer,
                "ms_contexto": ms_contexto, "ms_busqueda": getattr(self, "ms_busqueda", 0), "archivos": archivos,
+               "etapas": dict(getattr(self, "_etapas", {}) or {}),
                # algo espera su "si": la app muestra los botones Si / Si, siempre / No
                "confirmar": espera.get("resumen"), "siempre": bool(espera.get("siempre")),
                # la pagina le pidio "no soy un robot" a Halo: el celular puede hacer la consulta con el usuario
@@ -2591,6 +2620,9 @@ class Asistente:
         Un documento grande (un FOIA de cientos de paginas) se lee por partes y al final te avisa lo importante."""
         trozos = _partir(texto, parte)
         n, guardados = 0, []
+        # lo que sale de ESTA lectura se junta y se guarda al final, ya sin repetidos: antes cada parte guardaba sus
+        # datos y la siguiente los borraba o reescribia minutos despues (de ahi salia gran parte del churn)
+        inicio, por_guardar = time.time(), []
         for i, trozo in enumerate(trozos, 1):
             cual = nombres[:300] + (f" (parte {i} de {len(trozos)})" if len(trozos) > 1 else "")
             if not hasattr(self, "_progreso"):
@@ -2598,11 +2630,14 @@ class Asistente:
             self._progreso[nombres] = (i, len(trozos))
             try:
                 # lo que ya sabe de esto (para actualizar en vez de duplicar o contradecir)
-                conocidos = await self.mem.buscar(f"{nombres[:200]} {trozo[:1500]}", k=25)
+                conocidos = [c for c in await self.mem.buscar(f"{nombres[:200]} {trozo[:1500]}", k=25)
+                             if float(c.get("creado") or 0) < inicio]
                 por_id = {r["id"]: r for r in conocidos}
+                # lo ya sacado de las partes anteriores va sin numero: no se puede borrar ni corregir, solo no repetir
+                ya = [f"[ya sacado de este documento] {h}" for h, _ in por_guardar[-40:]]
                 r = await self._completar_nube(PROMPT_DOCUMENTOS.format(
                     nombres=cual, texto=trozo,
-                    conocidos="\n".join(f"[{c['id']}] {c['texto']}" for c in conocidos) or "(nada)"))
+                    conocidos="\n".join([f"[{c['id']}] {c['texto']}" for c in conocidos] + ya) or "(nada)"))
             except Exception as e:
                 log.warning("[documentos] no pude registrar %s: %s", cual, e)
                 continue
@@ -2611,11 +2646,12 @@ class Asistente:
             respaldo = f"{cual}\n{trozo}\n" + "\n".join(c["texto"] for c in conocidos)
             for h in [str(h).strip() for h in (d.get("hechos") or []) if str(h).strip()][:20]:
                 guardados.append(h)
-                if await self.mem.agregar(h, "archivo", "hecho", fuente=respaldo,
-                                          ref=f"documento: {cual}"[:120]) is not None:
-                    n += 1
+                por_guardar.append((h, (respaldo, f"documento: {cual}"[:120])))
             if len(trozos) > 1:
-                log.info("[documentos] %s: %d datos hasta ahora", cual, n)
+                log.info("[documentos] %s: %d datos sacados hasta ahora", cual, len(por_guardar))
+        for h, (respaldo, ref) in sin_repetidos(por_guardar):
+            if await self.mem.agregar(h, "archivo", "hecho", fuente=respaldo, ref=ref) is not None:
+                n += 1
         log.info("[documentos] %d datos nuevos guardados de: %s", n, nombres[:120])
         getattr(self, "_progreso", {}).pop(nombres, None)
         avisar = getattr(self, "avisar", None)
@@ -2736,7 +2772,8 @@ class Asistente:
                 lento = "pensando" in prov.get("nombre", "").lower() or actual.endswith("_pro")
                 if prov["tipo"] in ("openai", "anthropic") and not prov.get("_espera") and (
                         en_llamada or not lento):  # el que piensa a fondo tarda adrede (fuera de llamada)
-                    prov = {**prov, "_espera": espera}
+                    # segun lo que tarda de verdad ese modelo (antes: 6 s fijos para todos)
+                    prov = {**prov, "_espera": min(espera, self.espera_de(actual, espera))}
                 if prov["tipo"] == "claude_code" and en_llamada and not prov.get("_espera") and siguientes:
                     # Claude Pro abre un programa en la PC: suele empezar en 2-4 s, pero a veces se queda callado.
                     # En una llamada no se le espera mas de 9 s: contesta el siguiente
@@ -2916,6 +2953,24 @@ class Asistente:
         recuerdos van en el ultimo mensaje."""
         ahora = datetime.now()
         cm = self.cfg["memoria"]
+        # fuentes externas que no dependen entre si arrancan JUNTAS (antes: banco hasta 8 s, luego calendario hasta
+        # 6 s, una tras otra); cada una se espera despues con su propio limite y la que no llega se omite
+        etapas = getattr(self, "_etapas", None)
+        if etapas is None:
+            etapas = self._etapas = {}
+        externas: dict[str, asyncio.Future] = {}
+        p_pl = plano(pregunta)
+        fin_ = self._finanzas() if pide_saldo(p_pl) else None
+        if fin_ is not None:
+            externas["bancos"] = asyncio.ensure_future(_medido(etapas, "bancos", fin_.actualizar(si_mas_viejo_que=3600)))
+        if PIDE_AGENDA.search(p_pl.lower()) and self.herramientas is not None:
+            desde_ag, dias_ag = rango_agenda(p_pl, ahora)
+            externas["calendario"] = asyncio.ensure_future(_medido(etapas, "calendario", self.herramientas.ejecutar(
+                "calendario_ver", {"desde": desde_ag.isoformat(), "dias": dias_ag})))
+        if isinstance(web, asyncio.Future):
+            externas["web"] = web
+        for f in externas.values():  # una fuente que falla despues de su limite no deja un error sin leer
+            f.add_done_callback(lambda x: x.cancelled() or x.exception())
         reglas = self.cfg["modelo"].get("reglas", "")
         sistema = (f"{self.cfg['modelo']['instrucciones']}\n{CARACTER}\n{reglas}\n"
                    f"{ESTILO.get(origen, ESTILO['telefono'])}")
@@ -2964,8 +3019,10 @@ class Asistente:
                 prox = _pl.proximos(_pl.leer_recuerdos(self.mem), ahora.date(), 31)
                 fin = self._finanzas()
                 if fin is not None and pide_saldo(plano(pregunta)):
-                    with contextlib.suppress(Exception):
-                        await asyncio.wait_for(fin.actualizar(si_mas_viejo_que=3600), 8)
+                    if "bancos" in externas:
+                        # hasta 3 s por saldos nuevos; si no llegan, los ultimos guardados (la actualizacion sigue
+                        # sola y queda para la proxima)
+                        await asyncio.wait({externas["bancos"]}, timeout=3)
                     contexto += "\n" + fin.texto_saldos()
                 if fijos:
                     contexto += ("\nSus pagos de cada mes (de sus movimientos del banco o de lo que dijo):\n"
@@ -2984,10 +3041,9 @@ class Asistente:
         if PIDE_AGENDA.search(plano(pregunta).lower()) and self.herramientas is not None:
             # "¿que tengo mañana?": el calendario se lee ANTES de contestar (el modelo local contestaba "no tienes
             # nada" sin mirarlo). Si no se puede leer, el modelo no lo tiene y debe decirlo.
-            desde, dias = rango_agenda(plano(pregunta), ahora)
+            desde, dias = desde_ag, dias_ag
             with contextlib.suppress(Exception):
-                cal = await asyncio.wait_for(self.herramientas.ejecutar(
-                    "calendario_ver", {"desde": desde.isoformat(), "dias": dias}), 6)
+                cal = await asyncio.wait_for(externas["calendario"], 6)
                 contexto += (f"\nSu calendario de Google del {desde:%d/%m}"
                              + (f" al {desde + timedelta(days=dias - 1):%d/%m}" if dias > 1 else "")
                              + f" (leido ahora):\n{cal}")
@@ -3007,6 +3063,12 @@ class Asistente:
             contexto += "\nRelaciones que conoces (Tu = el usuario):\n" + "\n".join(f"- {h}" for h in hechos[:10])
         if cuenta:
             contexto += ("\nResultado exacto de la cuenta (ya verificado): di la cuenta y el resultado directo, sin mencionar contexto ni fuentes: " + cuenta)
+        if isinstance(web, asyncio.Future):
+            try:
+                web = await asyncio.wait_for(web, 12)  # la busqueda tiene sus propios limites por buscador
+            except Exception:  # noqa: BLE001
+                web = "No pude consultar internet a tiempo."
+            self._web_leida = web
         self._web_actual = web or ""  # lo unico (ademas de la pregunta) que reciben los planes gratis que entrenan
         if web:
             contexto += ("\nAcabas de buscar en internet. Responde con estos datos (son de hoy) citando el sitio de "
@@ -3640,6 +3702,33 @@ class Asistente:
     async def terminar(self):
         if self._vigilante and not self._vigilante.done():
             self._vigilante.cancel()
+
+
+async def _medido(etapas: dict, nombre: str, coro):
+    """Corre una fuente y anota cuanto tardo (en ms), llegue a tiempo o no."""
+    t = time.perf_counter()
+    try:
+        return await coro
+    finally:
+        etapas[nombre] = int((time.perf_counter() - t) * 1000)
+
+
+def sin_repetidos(hechos: list[tuple[str, object]]) -> list[tuple[str, object]]:
+    """Un lote de datos sacados de una misma fuente, sin los repetidos: igual salvo acentos y mayusculas, o
+    cubierto por otro del lote (mismas fechas, cifras y nombres, y casi las mismas palabras). Queda el mas completo."""
+    from . import anclas
+    from .memoria import _plano
+    orden = sorted(range(len(hechos)), key=lambda i: -len(hechos[i][0]))  # primero los mas completos
+    quedan: list[int] = []
+    vistos: set[str] = set()
+    for i in orden:
+        h = hechos[i][0]
+        p = " ".join(_plano(h).split())
+        if p in vistos or any(anclas.cubre(h, hechos[j][0]) for j in quedan):
+            continue
+        vistos.add(p)
+        quedan.append(i)
+    return [hechos[i] for i in sorted(quedan)]
 
 
 def _merece_revision(respuesta: str) -> bool:

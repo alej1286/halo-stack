@@ -398,7 +398,9 @@ class Memoria:
         if not consulta or k <= 0:
             return [], []
         w = {**self.PESOS, **(pesos or {})}
+        t_emb = time.perf_counter()
         m = await self.emb.vectores([consulta], consulta=True)
+        self.ms_embedding = (time.perf_counter() - t_emb) * 1000  # medido aparte de la busqueda
         t0 = time.perf_counter()
         puntos: dict[int, float] = {}
         sim_de: dict[int, float] = {}
