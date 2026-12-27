@@ -774,3 +774,11 @@ def test_pregunta_por_alguien_no_confunde_cultura_general():
     assert not P.search("¿Quién llamó a la puerta en el cuento?")
     for q in ("¿Ramiro me escribió?", "¿ya mandó Marta el papel?", "¿Moe respondió?", "¿me llamaron del banco?"):
         assert P.search(q), q
+
+
+def test_respaldos_gratis_no_van_antes_del_local_en_lo_corto():
+    from cerebro import selector
+    act = {"local": {"tipo": "ollama"}, "groq": {"tipo": "openai"}, "zai_gratis": {"tipo": "openai"}}
+    assert selector.alternativas("corto", act) == ["local", "groq", "zai_gratis"]
+    # donde el local es el ultimo respaldo, el gratis va justo antes del local
+    assert selector.alternativas("normal", act) == ["groq", "zai_gratis", "local"]

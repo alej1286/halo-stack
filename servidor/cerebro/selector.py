@@ -113,7 +113,12 @@ def alternativas(tipo: str, activos: dict, origen: str = "telefono", local: str 
     extra = [n for n in RESPALDOS_GRATIS if n in activos and n not in salida and n != sin
              and not (entrena_con_datos(n, activos) and (tipo in PRIVADOS or origen == "fondo"))]
     if extra:
-        i = next((k for k, n in enumerate(salida) if activos[n].get("tipo") == "ollama"), len(salida))
+        # detras de los de siempre y antes del local de respaldo; si la ruta empieza por el local ("corto",
+        # "charla": tus preguntas rapidas las contesta tu PC), van al final: antes quedaban PRIMERO y "¿donde
+        # trabajo?" esperaba 16 s a un gratis saturado
+        nube = [k for k, n in enumerate(salida) if activos[n].get("tipo") != "ollama"]
+        i = next((k for k, n in enumerate(salida) if activos[n].get("tipo") == "ollama" and nube and k > nube[0]),
+                 len(salida))
         salida[i:i] = extra
     return salida
 
