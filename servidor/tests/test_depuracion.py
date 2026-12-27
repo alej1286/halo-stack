@@ -201,5 +201,15 @@ def test_guardar_orienta_y_arreglo_aprobado(entorno):
                            (lug, "vive_en", yo, r4)).lastrowid
     rep = g.corregir_direcciones([{"id": dup, "accion": "invertir", "antes": [lug, "vive_en", yo]}], True)
     assert rep["repetidas_quitadas"] == 1
+    # una aprobada que se borro antes de aplicarla se vuelve a poner corregida, solo si encaja y su recuerdo la dice
+    with m._lock:
+        m.db.execute("DELETE FROM relaciones WHERE id=?", (mala,))
+    rep = g.corregir_direcciones([{"accion": "crear", "despues": [yo, "vive_en", lug], "recuerdo": r4},
+                                  {"id": 0, "accion": "crear", "despues": [lug, "vive_en", yo], "recuerdo": r4}], True)
+    assert rep["creadas"] == 1 and rep["no_coinciden"] == [0]
+    assert K.relaciones_sospechosas(m.db) == []
+    # el medico puede ser una persona o un consultorio, y "Dr." tambien dice que es medico
+    assert K.relacion_valida("medico_de", "persona", "persona", "El Dr. Moe Szyslak (cirugia general) lo atendio")
+    assert K.relacion_valida("medico_de", "organizacion", "persona", "Acme Clinic, su medica de cabecera")
     with m._lock:
         assert m.db.execute("SELECT count(*) FROM recuerdos").fetchone()[0] == n_rec

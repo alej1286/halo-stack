@@ -4023,8 +4023,8 @@ def test_precisar_relaciones_solo_con_cita_del_recuerdo(entorno, monkeypatch):
     assert asyncio.run(a.precisar_relaciones()) == 1
     tipos = {(r["de"], r["tipo"]) for r in g.ficha(g.lista(50)[0]["id"])["relaciones"]} | {
         (r["de"], r["tipo"]) for e in g.lista(50) for r in g.ficha(e["id"])["relaciones"]}
-    # vocabulario cerrado (fase 3): "pediatra_en" queda como medico_de (la palabra original va en la etiqueta)
-    assert ("Teresa Gil", "medico_de") in tipos and ("Banco Azul", "relacionado_con") in tipos
+    # vocabulario cerrado: "pediatra_en <clinica>" es trabajar ahi (la palabra original va en la etiqueta)
+    assert ("Teresa Gil", "trabaja_en") in tipos and ("Banco Azul", "relacionado_con") in tipos
     assert not g.relaciones_genericas()  # las dos quedaron revisadas: no se vuelve a preguntar
 
 

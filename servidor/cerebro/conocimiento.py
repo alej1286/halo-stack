@@ -97,6 +97,7 @@ _SINONIMOS = {"doctor_de": "medico_de", "doctora_de": "medico_de", "pediatra_de"
 _REGLAS_CANON = [  # en orden: la primera que encaja
     (r"^(es_|fue_)?(esposa|esposo|pareja|hijo|hija|padre|madre|hermano|hermana)_de$", None),
     (r"suegr|prim[oa]_|tio_|tia_|sobrin|abuel|cunad|pariente", "pariente_de"),
+    (r"^(pediatra|medic[oa]|doctor|doctora|enfermer[oa]|especialista)_en$", "trabaja_en"),  # "pediatra_en Clinica"
     (r"medic|doctor|pediatra|especialista|cabecera", "medico_de"),
     (r"seguro|cobertura", "seguro_medico_de"),
     (r"^fue_(abogad|represent)", "fue_abogado_de"),
@@ -275,8 +276,8 @@ _REGLAS_REL = [
      r"hij|padre|madre|mam[aá]|pap[aá]|naci|mother|father|son\b|daughter"),
     (("hermano_de", "hermana_de"), {"persona"}, {"persona"}, r"herman|sister|brother"),
     (("doctor_de", "doctora_de", "pediatra_de", "medico_de", "medica_de", "medica_de_cabecera", "especialista_de",
-      "dermatologa_de", "urologo_de"), {"persona"}, {"persona"},
-     r"m[eé]dic|doctor|pediatra|especialista|cabecera|dermat|ur[oó]log|cirujan|surgeon"),
+      "dermatologa_de", "urologo_de"), {"persona", "organizacion"}, {"persona"},
+     r"m[eé]dic|doctor|\bdr\b|pediatra|especialista|cabecera|dermat|ur[oó]log|cirujan|cirug|surgeon"),
     (("jefe_de", "jefa_de"), {"persona"}, {"persona"}, r"jef[ea]|dirig|boss"),
     (("trabaja_en", "trabajo_en", "trabaja_para", "trabajo_para"), {"persona"}, {"organizacion", "lugar"},
      r"trabaj|emplead|emple[oó]|empleo|labor|jef[ea]|desarrollador|t[eé]cnico|work|reclutador|oficial|abogad|"
@@ -1114,10 +1115,12 @@ class Conocimiento:
 
     def corregir_direcciones(self, cambios: list[dict], aplicar: bool = False) -> dict:
         """Arreglos de direccion que el usuario aprobo, uno por uno: {"id", "accion": "invertir"|"quitar"|"cambiar",
-        "antes": [origen, tipo, destino], "despues": [origen, tipo, destino] (solo "cambiar")}. Solo se toca una
+        "antes": [origen, tipo, destino], "despues": [origen, tipo, destino] (solo "cambiar")}; o {"accion": "crear",
+        "despues": [origen, tipo, destino], "recuerdo"} para volver a poner, ya corregida, una aprobada que se borro
+        antes de aplicarla (solo si encaja y su recuerdo la dice). Solo se toca una
         relacion si sigue igual que cuando se reviso; si el arreglo ya existe con el mismo recuerdo, se quita la
         repetida. Nunca toca recuerdos ni entidades. Sin "aplicar" solo dice que haria."""
-        rep = {"invertidas": 0, "cambiadas": 0, "quitadas": 0, "repetidas_quitadas": 0, "no_coinciden": [],
+        rep = {"invertidas": 0, "cambiadas": 0, "quitadas": 0, "creadas": 0, "repetidas_quitadas": 0, "no_coinciden": [],
                "aplicado": bool(aplicar)}
         with self.mem._lock:
             db = self.mem.db
@@ -1126,6 +1129,20 @@ class Conocimiento:
             try:
                 for c in cambios:
                     rid, acc = int(c.get("id") or 0), str(c.get("accion") or "")
+                    if acc == "crear":
+                        desp, rec = list(c.get("despues") or []), int(c.get("recuerdo") or 0)
+                        x = db.execute("SELECT texto FROM recuerdos WHERE id=?", (rec,)).fetchone()
+                        if len(desp) != 3 or not x:
+                            rep["no_coinciden"].append(rid)
+                            continue
+                        o, t, d = int(desp[0]), canon_relacion(str(desp[1]))[0], int(desp[2])
+                        if self._orientar(t, o, d, x[0])[0] != "bien" or not self._relacion_valida(t, o, d, x[0]):
+                            rep["no_coinciden"].append(rid)
+                            continue
+                        rep["creadas"] += db.execute(
+                            "INSERT OR IGNORE INTO relaciones (origen, tipo, destino, recuerdo, creado, revisada) "
+                            "VALUES (?,?,?,?,?,1)", (o, t, d, rec, time.time())).rowcount
+                        continue
                     f = db.execute("SELECT origen, tipo, destino, recuerdo FROM relaciones WHERE id=?",
                                    (rid,)).fetchone()
                     antes = list(c.get("antes") or [])
@@ -1384,10 +1401,11 @@ class Conocimiento:
             if not f:
                 return False
             acc, nuevo = self._orientar(nuevo, f[0], f[1], f[2] or "")
-            if acc == "mala":  # el tipo nuevo no encaja con lo que son: queda como estaba, revisada
+            o, d = (f[1], f[0]) if acc == "invertir" else (f[0], f[1])
+            # el tipo nuevo no encaja con lo que son, o el orden de cada noche lo quitaria: queda como estaba
+            if acc == "mala" or not self._relacion_valida(nuevo, o, d, f[2] or ""):
                 db.execute("UPDATE relaciones SET revisada=1 WHERE id=?", (rid,))
                 return False
-            o, d = (f[1], f[0]) if acc == "invertir" else (f[0], f[1])
             return db.execute(
                 "UPDATE OR IGNORE relaciones SET origen=?, destino=?, tipo=?, etiqueta=coalesce(?, etiqueta), "
                 "revisada=1, vigente=? WHERE id=?", (o, d, nuevo, etq, 0 if nuevo in self.PASADOS else 1, rid)
