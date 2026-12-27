@@ -1277,6 +1277,11 @@ class Conocimiento:
                         rep["creadas"] += db.execute(
                             "INSERT OR IGNORE INTO relaciones (origen, tipo, destino, recuerdo, creado, revisada) "
                             "VALUES (?,?,?,?,?,1)", (o, t, d, rec, time.time())).rowcount
+                        familia = self._familia_nombrada(x[0])
+                        for e in (o, d):  # su recuerdo la menciona: que la verificacion de cada hora no la quite
+                            n = db.execute("SELECT nombre FROM entidades WHERE id=?", (e,)).fetchone()
+                            if e != self.id_usuario() and n and (self.nombre_en(n[0], x[0]) or e in familia):
+                                db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) VALUES (?,?)", (rec, e))
                         continue
                     f = db.execute("SELECT origen, tipo, destino, recuerdo FROM relaciones WHERE id=?",
                                    (rid,)).fetchone()
@@ -1447,11 +1452,14 @@ class Conocimiento:
                 "SELECT r.id, r.origen, r.destino, r.recuerdo, a.nombre AS na, b.nombre AS nb, x.texto "
                 "FROM relaciones r JOIN entidades a ON a.id=r.origen JOIN entidades b ON b.id=r.destino "
                 "JOIN recuerdos x ON x.id=r.recuerdo").fetchall()
+            familia: dict[int, set[int]] = {}
             for f in filas:
                 for e, nombre in ((f["origen"], f["na"]), (f["destino"], f["nb"])):
                     if e == yo or (f["recuerdo"], e) in men:
                         continue
-                    if self.nombre_en(nombre, f["texto"]):
+                    if f["recuerdo"] not in familia:  # "su esposa Marta" nombra a la esposa aunque no diga apellidos
+                        familia[f["recuerdo"]] = self._familia_nombrada(f["texto"])
+                    if self.nombre_en(nombre, f["texto"]) or e in familia[f["recuerdo"]]:
                         db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) VALUES (?,?)", (f["recuerdo"], e))
                         men.add((f["recuerdo"], e))
                         rep["menciones"] += 1
@@ -1497,6 +1505,24 @@ class Conocimiento:
         for rol, f in ident["familia"].items():
             if rol in palabras and (eid := self._nombres.get(f["clave"])):
                 out.add(eid)
+        # familia que ya esta en el grafo ("X esposa_de Tu"): la nombra su rol ("su esposa", si hay una sola con ese
+        # rol) o su primer nombre ("su esposa Marta trabaja..." habla de "Marta Ruiz Pino")
+        yo = self.id_usuario()
+        if yo:
+            por_rol: dict[str, set[int]] = {}
+            with self.mem._lock:
+                filas = self.mem.db.execute(
+                    f"SELECT r.origen, r.tipo, e.nombre FROM relaciones r JOIN entidades e ON e.id=r.origen "
+                    f"WHERE r.destino=? AND r.tipo IN ({','.join('?' * len(_REL_FAMILIA))})",
+                    (yo, *_REL_FAMILIA)).fetchall()
+            for eid, tipo, nombre in filas:
+                rol = tipo.removesuffix("_de")
+                por_rol.setdefault(rol, set()).add(eid)
+                if _primera_palabra(nombre) in palabras:
+                    out.add(eid)
+            for rol, ids in por_rol.items():
+                if rol in palabras and len(ids) == 1:
+                    out |= ids
         return out
 
     def redirigir_a_familia(self) -> int:

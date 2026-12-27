@@ -400,3 +400,28 @@ def test_suelta_nombrada_en_un_recuerdo_no_se_borra(entorno):
         m.db.execute("INSERT INTO menciones (recuerdo, entidad) VALUES (?,?)", (rid, acme))
         m.db.execute("INSERT INTO menciones (recuerdo, entidad) VALUES (?,?)", (rid, moe))
     assert g.nombrada_en_recuerdos(acme) and not g.nombrada_en_recuerdos(moe)
+
+
+def test_verificar_reconoce_a_la_familia_por_su_nombre(entorno):
+    _, est, _, _ = entorno
+    m, g = est.mem, est.mem.grafo
+    rid = asyncio.run(m.agregar("Marta Ruiz Pino es la esposa del usuario.", "usuario"))
+    rid2 = asyncio.run(m.agregar("El usuario confirmó que su esposa Marta trabaja en Acme Salon.", "usuario"))
+    with m._lock:
+        db = m.db
+        yo = g.id_usuario()
+        marta = db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                           "('marta ruiz pino','Marta Ruiz Pino','persona',1,1)").lastrowid
+        acme = db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                          "('acme salon','Acme Salon','organizacion',1,1)").lastrowid
+        db.execute("INSERT INTO menciones (recuerdo, entidad) VALUES (?,?)", (rid, marta))
+        db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)",
+                   (marta, "esposa_de", yo, rid))
+        db.execute("INSERT INTO menciones (recuerdo, entidad) VALUES (?,?)", (rid2, acme))
+        r = db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)",
+                       (marta, "trabaja_en", acme, rid2)).lastrowid
+    g.recargar()
+    assert g.verificar_relaciones()["quitadas"] == 0  # "su esposa Marta" es Marta Ruiz Pino
+    with m._lock:
+        assert m.db.execute("SELECT 1 FROM relaciones WHERE id=?", (r,)).fetchone()
+        assert m.db.execute("SELECT 1 FROM menciones WHERE recuerdo=? AND entidad=?", (rid2, marta)).fetchone()
