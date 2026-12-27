@@ -431,6 +431,10 @@ def orientar_relacion(tipo: str, tipo_a: str, tipo_b: str, texto: str, nombre_a:
         acc = "invertir"
     if acc == "mala":
         return acc, tipo
+    # una organizacion no "vive" en una direccion: esta ubicada ahi (su sede)
+    org = ta if acc == "bien" else tb
+    if tipo in ("vive_en", "vivio_en") and org == "organizacion":
+        tipo = "ubicado_en"
     # padre/madre/hijo con el usuario: manda lo que dice el recuerdo ("El padre del usuario es X" -> X padre_de Tu)
     if tipo in _PADRE_HIJO and a_usuario != b_usuario:
         rol = _rol_en_texto(nombre_b if a_usuario else nombre_a, texto)
@@ -1221,6 +1225,10 @@ class Conocimiento:
                         continue
                     db.execute("UPDATE relaciones SET origen=?, tipo=?, destino=?, revisada=1 WHERE id=?",
                                (o, t, d, rid))
+                    if acc == "cambiar" and t != f[1]:  # el tipo nuevo dice si es actual o historia
+                        pasado = t in self.PASADOS
+                        db.execute("UPDATE relaciones SET vigente=?, hasta=CASE WHEN ? THEN hasta ELSE NULL END "
+                                   "WHERE id=?", (0 if pasado else 1, int(pasado), rid))
                     rep["invertidas" if acc == "invertir" else "cambiadas"] += 1
                 rep["relaciones_despues"] = db.execute("SELECT count(*) FROM relaciones").fetchone()[0]
                 rep["sospechosas_despues"] = len(relaciones_sospechosas(db))

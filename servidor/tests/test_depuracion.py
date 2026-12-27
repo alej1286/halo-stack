@@ -106,6 +106,9 @@ def test_direccion_de_relaciones_por_tipo():
     assert o("cliente_de", "organizacion", "persona", "", "Acme Clinic", "Tú", b_usuario=True)[0] == "invertir"
     assert o("trabaja_en", "organizacion", "persona", "", "Acme", "Tú", b_usuario=True)[0] == "invertir"
     assert o("trabaja_en", "persona", "organizacion", "", "Tú", "Acme", a_usuario=True) == ("bien", "trabaja_en")
+    # la sede de una empresa no es donde "vive": esta ubicada ahi
+    assert o("vive_en", "organizacion", "lugar", "", "Acme", "742 Evergreen Ter") == ("bien", "ubicado_en")
+    assert o("vive_en", "lugar", "organizacion", "", "742 Evergreen Ter", "Acme") == ("invertir", "ubicado_en")
     assert o("vivio_en", "documento", "persona", "", "Carta de Marta", "Tú", b_usuario=True)[0] == "mala"
     # un evento no es un lugar: lo que paso alli es participo_en
     assert o("estuvo_en", "evento", "persona", "", "Cita en Springfield", "Tú", b_usuario=True)[0] == "mala"
@@ -313,3 +316,23 @@ def test_medir_rapidez_es_de_fondo(entorno, monkeypatch):
     assert c.post("/interno/rapidez/medir", json={"preguntas": ["hola"]}, headers=h).json() == {"ok": True}
     assert c.post("/interno/rapidez/medir", json={"preguntas": ["hola"], "fondo": False}, headers=h).json() == {"ok": True}
     assert vistos == [True, False]  # una prueba nunca usa la cuenta personal, salvo que se pida
+
+
+
+def test_cambiar_a_tipo_actual_quita_la_fecha_de_fin(entorno):
+    _, est, _, _ = entorno
+    m, g = est.mem, est.mem.grafo
+    rid = asyncio.run(m.agregar("El usuario trabaja en Acme Trading desde 2020.", "usuario"))
+    with m._lock:
+        db = m.db
+        yo = g.id_usuario()
+        acme = db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                          "('acme trading','Acme Trading','organizacion',1,1)").lastrowid
+        r = db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado, vigente, hasta) VALUES "
+                       "(?,?,?,?,1,0,'2026-12-27')", (yo, "trabajo_en", acme, rid)).lastrowid
+    rep = g.corregir_direcciones([{"id": r, "accion": "cambiar", "antes": [yo, "trabajo_en", acme],
+                                   "despues": [yo, "trabaja_en", acme]}], True)
+    assert rep["cambiadas"] == 1
+    with m._lock:
+        assert tuple(m.db.execute("SELECT tipo, vigente, hasta FROM relaciones WHERE id=?", (r,)).fetchone()) == \
+            ("trabaja_en", 1, None)
