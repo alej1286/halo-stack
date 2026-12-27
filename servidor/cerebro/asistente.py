@@ -2331,8 +2331,12 @@ class Asistente:
                     # solo si su recuerdo nombra a los dos: una relacion sin evidencia no entra
                     if await asyncio.to_thread(g.conectar_verificada, a, str(rel[1]), b, int(rel[3])):
                         rep["conectadas"] += 1
+            ids_sueltas = {e["id"] for e in sueltas}
             for e in d.get("borrar") or []:
                 with contextlib.suppress(Exception):
+                    # una suelta que un recuerdo sigue nombrando no se borra: se intenta conectar
+                    if int(e) in ids_sueltas and await asyncio.to_thread(g.nombrada_en_recuerdos, int(e)):
+                        continue
                     if await asyncio.to_thread(g.borrar_entidad, int(e)):
                         rep["borradas"] += 1
             for e in await asyncio.to_thread(g.aisladas, 500):  # lo que quede: por con quien aparece

@@ -356,3 +356,47 @@ def test_crear_aprobada_con_entidad_que_se_borro(entorno):
         acme = m.db.execute("SELECT id FROM entidades WHERE nombre='Acme Salon'").fetchone()[0]
         assert m.db.execute("SELECT 1 FROM menciones WHERE recuerdo=? AND entidad=?", (rid, acme)).fetchone()
         assert not m.db.execute("SELECT 1 FROM entidades WHERE nombre='Moe Bar'").fetchone()
+
+
+def test_mismo_lugar_escrito_distinto():
+    m = K.mismo_lugar
+    assert m("Shelbyville, TX", "Shelbyville, Texas") and m("Shelbyville", "Shelbyville, Springfield, Acmelandia")
+    assert m("EE. UU.", "Estados Unidos") and m("San Angel, TX", "San Ángel")
+    assert m("Dirección física 742 Evergreen Ter", "742 Evergreen Terrace, Springfield, IL 62704")
+    assert m("PO Box 555, Springfield, IL 62704", "PO Box 555")
+    assert not m("PO Box 555", "PO Box 556") and not m("Springfield, IL", "Springfield, MA")
+    assert not m("Panamá", "Ciudad de Panamá") and not m("Laredo", "Nuevo Laredo") and not m("Miami", "Miami-Dade")
+
+
+def test_extraccion_no_crea_lugares_repetidos_y_dos_empleos(entorno):
+    _, est, _, _ = entorno
+    m, g = est.mem, est.mem.grafo
+
+    async def agregar():
+        return [await m.agregar(t, "usuario") for t in (
+            "El usuario vivió en Shelbyville, TX en 2019.", "El usuario estuvo en Shelbyville, Texas, Estados Unidos.",
+            "El usuario trabaja en Acme Salon y también en Moe Bar.")]
+    r1, r2, r3 = asyncio.run(agregar())
+    g.guardar(r1, {"entidades": [["Usuario", "persona"], ["Shelbyville, TX", "lugar"]],
+                   "relaciones": [["Usuario", "vivio_en", "Shelbyville, TX"]]})
+    g.guardar(r2, {"entidades": [["Usuario", "persona"], ["Shelbyville, Texas, Estados Unidos", "lugar"]],
+                   "relaciones": [["Usuario", "estuvo_en", "Shelbyville, Texas, Estados Unidos"]]})
+    lugares = [e["nombre"] for e in g.lista(100) if e["nombre"].startswith("Shelbyville")]
+    assert lugares == ["Shelbyville, Texas, Estados Unidos"], lugares  # un nodo, con el nombre mas completo
+    g.guardar(r3, {"entidades": [["Usuario", "persona"], ["Acme Salon", "organizacion"], ["Moe Bar", "organizacion"]],
+                   "relaciones": [["Usuario", "trabaja_en", "Acme Salon"], ["Usuario", "trabaja_en", "Moe Bar"]]})
+    assert not [c for c in g.conflictos() if c["tipo"] == "trabaja_en"]  # dos empleos actuales a la vez valen
+
+
+def test_suelta_nombrada_en_un_recuerdo_no_se_borra(entorno):
+    _, est, _, _ = entorno
+    m, g = est.mem, est.mem.grafo
+    rid = asyncio.run(m.agregar("Marta trabaja en Acme Salon desde 2024.", "usuario"))
+    with m._lock:
+        acme = m.db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                            "('acme salon','Acme Salon','organizacion',1,1)").lastrowid
+        moe = m.db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                           "('moe bar','Moe Bar','organizacion',1,1)").lastrowid
+        m.db.execute("INSERT INTO menciones (recuerdo, entidad) VALUES (?,?)", (rid, acme))
+        m.db.execute("INSERT INTO menciones (recuerdo, entidad) VALUES (?,?)", (rid, moe))
+    assert g.nombrada_en_recuerdos(acme) and not g.nombrada_en_recuerdos(moe)

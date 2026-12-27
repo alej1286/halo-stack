@@ -470,6 +470,49 @@ def relaciones_sospechosas(db) -> list[dict]:
     return out
 
 
+# ---- lugares escritos de varias formas ("Shelbyville, TX" = "Shelbyville, Texas"; "Shelbyville" = "Shelbyville,
+# Springfield, Acmelandia"; "Direccion fisica 742 Evergreen Ter" = "742 Evergreen Terrace"; "EE. UU." = "Estados Unidos")
+_ESTADOS = {"al": "alabama", "az": "arizona", "ca": "california", "co": "colorado", "ct": "connecticut",
+            "fl": "florida", "ga": "georgia", "il": "illinois", "ma": "massachusetts", "md": "maryland",
+            "mi": "michigan", "mn": "minnesota", "mo": "missouri", "nc": "north carolina", "nj": "new jersey",
+            "nm": "new mexico", "nv": "nevada", "ny": "new york", "oh": "ohio", "pa": "pennsylvania",
+            "tn": "tennessee", "tx": "texas", "va": "virginia", "wa": "washington"}
+_PAISES = {"ee uu": "estados unidos", "eeuu": "estados unidos", "eua": "estados unidos", "usa": "estados unidos",
+           "us": "estados unidos", "united states": "estados unidos", "estados unidos de america": "estados unidos"}
+_PREFIJO_LUGAR = re.compile(r"^\s*(direcci[oó]n\s+(f[ií]sica|postal|actual|de\s+residencia)|domicilio(\s+en)?|"
+                            r"residencia\s+en)\s*:?\s+", re.I)
+
+
+def sin_prefijo_lugar(nombre: str) -> str:
+    return _PREFIJO_LUGAR.sub("", nombre or "").strip()
+
+
+def _segmento(t: str) -> str:
+    t = " ".join(w for w in normalizar(t).split() if not w.isdigit())
+    return _PAISES.get(t, _ESTADOS.get(t, t))
+
+
+def clave_lugar(nombre: str) -> tuple[str, frozenset] | None:
+    """(lo principal, lo que lo ubica): dos nombres son el mismo lugar si lo principal es igual y lo que ubica a
+    uno esta dentro de lo del otro ("Shelbyville" y "Shelbyville, Springfield"; no "Springfield, IL" y
+    "Springfield, MA")."""
+    n = sin_prefijo_lugar(nombre)
+    if not n:
+        return None
+    if (k := clave_direccion(n)):
+        return ("dir:" + k, frozenset())
+    partes = [x for x in re.split(r",", re.sub(r"\([^)]*\)", " ", n)) if x.strip()]
+    if not partes:
+        return None
+    principal = (lambda t: _PAISES.get(t, t))(normalizar(partes[0]))  # el numero de lo principal cuenta
+    return (principal, frozenset(x for x in (_segmento(p) for p in partes[1:]) if x)) if principal else None
+
+
+def mismo_lugar(a: str, b: str) -> bool:
+    ka, kb = clave_lugar(a), clave_lugar(b)
+    return bool(ka and kb) and ka[0] == kb[0] and (ka[1] <= kb[1] or kb[1] <= ka[1])
+
+
 def es_generica(nombre: str) -> bool:
     """Una sola palabra comun ("Banco", "Empresa") no es un nodo: no dice cual."""
     toks = normalizar(nombre).split()
@@ -499,7 +542,7 @@ _CALLE = {"street": "st", "st": "st", "avenue": "ave", "ave": "ave", "av": "ave"
 
 
 def clave_direccion(nombre: str) -> str | None:
-    """'1234 SW 99th Ave, Miami, FL 33100' y '1234 SW 99 Ave' son la misma direccion: numero + calle."""
+    """'742 Evergreen Terrace, Springfield, IL 62704' y '742 Evergreen Ter' son la misma direccion: numero + calle."""
     m = re.match(r"^\s*(\d{1,6})\s+(.+)$", nombre or "")
     if not m:
         return None
@@ -730,6 +773,23 @@ class Conocimiento:
             tipo = tipo_por_nombre(nombre) or tipo
         db = self.mem.db
         fila = db.execute("SELECT id, tipo FROM entidades WHERE clave=?", (clave,)).fetchone()
+        if not fila and tipo == "lugar" and clave_lugar(nombre):
+            # el mismo lugar escrito de otra forma: el mismo nodo, con el nombre mas completo
+            principal = clave_lugar(nombre)[0]
+            for f in db.execute("SELECT id, tipo, nombre FROM entidades WHERE tipo='lugar'").fetchall():
+                kf = clave_lugar(f["nombre"])
+                if kf and kf[0] == principal and mismo_lugar(nombre, f["nombre"]):
+                    limpio = sin_prefijo_lugar(nombre)
+                    if limpio.count(",") > sin_prefijo_lugar(f["nombre"]).count(",") and not db.execute(
+                            "SELECT 1 FROM entidades WHERE clave=?", (normalizar(limpio),)).fetchone():
+                        db.execute("UPDATE entidades SET nombre=?, clave=? WHERE id=?",
+                                   (limpio, normalizar(limpio), f["id"]))
+                    fila = f
+                    break
+        if not fila and tipo == "lugar" and sin_prefijo_lugar(nombre) != nombre:
+            nombre = sin_prefijo_lugar(nombre)[:80]  # "Direccion fisica 742 ..." -> "742 ..."
+            clave = normalizar(nombre)
+            fila = db.execute("SELECT id, tipo FROM entidades WHERE clave=?", (clave,)).fetchone()
         if fila:
             if fila["tipo"] in ("otro", "objeto") and tipo not in ("otro", fila["tipo"]):
                 db.execute("UPDATE entidades SET tipo=?, usado=? WHERE id=?", (tipo, ahora, fila["id"]))
@@ -902,6 +962,17 @@ class Conocimiento:
                 "(r2.origen=relaciones.destino AND r2.destino=relaciones.origen)))", (queda, queda))
         self.recargar()
         return n
+
+    def nombrada_en_recuerdos(self, entidad: int) -> bool:
+        """Algun recuerdo que la menciona tiene su nombre escrito: no se borra sola aunque este suelta."""
+        with self.mem._lock:
+            db = self.mem.db
+            f = db.execute("SELECT nombre FROM entidades WHERE id=?", (entidad,)).fetchone()
+            if not f:
+                return False
+            textos = [x[0] for x in db.execute(
+                "SELECT r.texto FROM menciones m JOIN recuerdos r ON r.id=m.recuerdo WHERE m.entidad=?", (entidad,))]
+        return any(self.nombre_en(f[0], t) for t in textos)
 
     def borrar_entidad(self, entidad: int) -> bool:
         """Quita una entidad sin valor (una palabra suelta como 'rapido' o 'persona')."""
@@ -1098,6 +1169,7 @@ class Conocimiento:
                                       "fue_paralegal_de", "vivio_en", "trabajo_en", "trabajo_como", "estudio_en"}
 
     # "X abogada_de Tu": varias personas apuntan al mismo (su abogado actual es uno solo; los demas fueron)
+    VARIOS_ACTUALES = {"trabaja_en"}  # (el pasado "trabajo_en" se sigue poniendo a mano o por fecha)
     HACIA = {"abogada_de": "abogado", "abogado_de": "abogado", "esposa_de": "pareja", "esposo_de": "pareja"}
 
     def conflictos(self) -> list[dict]:
@@ -1122,6 +1194,8 @@ class Conocimiento:
             for f in db.execute(
                     f"SELECT origen, tipo FROM relaciones WHERE tipo IN ({marcas}) GROUP BY origen, tipo "
                     f"HAVING count(DISTINCT destino) > 1", list(self.UNICAS)):
+                if f["tipo"] in self.VARIOS_ACTUALES:
+                    continue  # se puede trabajar en dos sitios a la vez: no se pasa ninguno a historia
                 quien = db.execute("SELECT nombre FROM entidades WHERE id=?", (f["origen"],)).fetchone()
                 destinos = [dict(d) for d in db.execute(
                     "SELECT DISTINCT r.destino AS id, e.nombre, (SELECT group_concat(substr(x.texto,1,220), ' | ') "
