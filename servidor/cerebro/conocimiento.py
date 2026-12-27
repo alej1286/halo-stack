@@ -169,9 +169,48 @@ _DOC = re.compile(r"\b(?:[inwg]|ds|ar|ss)-?\d{1,4}\b|formulario|\bform\b|certifi
                   r"acuerdo de|transcripci|autorizaci[oó]n|\.txt\b|\.pdf\b|b[uú]squeda de", re.I)
 _NORMA = re.compile(r"\bley\b|art[ií]culo|\bina\b|secci[oó]n|\bcfr\b|\busc\b|c[oó]digo|reglamento|decreto|\bact\b", re.I)
 _MEDICAMENTO = re.compile(r"\b\d+\s?mg\b|\bgotas\b|tableta|c[aá]psula|\bcrema\b|jarabe|colirio|pastilla|"
-                          r"medicamento|\breceta\b|inyecci", re.I)
+                          r"medicamento|\breceta\b|prescripci|inyecci", re.I)
 _CUENTA = re.compile(r"\bcuenta\b|checking|savings|ahorro|tarjeta de cr[eé]dito|tarjeta de d[eé]bito|terminada en|"
                      r"\.{2,3}\s?\d{4}\b|…\s?\d{4}\b|^tarjeta( \w+)?$", re.I)
+
+
+_EMAIL = re.compile(r"^[\w.+-]+@[\w-]+(\.[\w-]+)+$")
+_RANGO = re.compile(r"^(?i:sargento|sgto|oficial|agente|teniente|capit[aá]n|detective|dr|dra|doctor|doctora|lic|"
+                    r"licenciad[oa]|ing|prof|profesor|profesora|sr|sra|srta)\.?\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+")
+_MARCA_CARRO = re.compile(r"^(toyota|honda|ford|chevrolet|chevy|nissan|hyundai|kia|mazda|tesla|bmw|mercedes|audi|"
+                          r"volkswagen|vw|jeep|dodge|gmc|subaru|lexus|acura|mitsubishi|buick|cadillac)\b", re.I)
+# un codigo de tramite o de servicio: letras y 6+ cifras juntas, o varias partes con guiones y cifras
+_CODIGO = re.compile(r"\b(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z\d]{8,}\b|\b[A-Z]{2,}(-[A-Z\d]+){2,}\b|"
+                     r"\b(request|item|ticket|caso|case|n[uú]mero)\b.*\d{5,}", re.I)
+_BANCO_NUM = re.compile(r"\b(?i:bank|banco|credit union)\b.*\b\d{4}\b|^(?i:tarjeta)\s+[A-ZÁÉÍÓÚÑ]")
+_CERTIFICACION = re.compile(r"\bcertifi|\bcurso\b|\bcourse\b|bachelor|master'?s?\b|licenciatura|doctorado", re.I)
+
+
+def tipo_para_otro(nombre: str) -> str | None:
+    """Lo que el modelo dejo sin tipo ("otro"), por la forma del nombre (reglas generales, no de casos): un correo
+    es una cuenta, "Sargento Perez" una persona, una direccion un lugar, un carro un objeto, un codigo de tramite o
+    un titulo un documento, un concepto en minusculas ("familia", "transferencia") un tema."""
+    n = (nombre or "").strip()
+    if not n:
+        return None
+    if (t := tipo_por_nombre(n) or tipo_por_nombre(n.replace("_", " "))):  # "carta_de_x" es "carta de x"
+        return t
+    if _EMAIL.match(n):
+        return "cuenta"
+    if clave_direccion(sin_prefijo_lugar(n)):
+        return "lugar"
+    if _RANGO.match(n):
+        return "persona"
+    if _MARCA_CARRO.match(n):
+        return "objeto"
+    if _BANCO_NUM.search(n):
+        return "cuenta"
+    if _CODIGO.search(n) or _CERTIFICACION.search(n) or ("_" in n and re.search(r"\d", n)):
+        return "documento"
+    plano = n.replace("_", " ")
+    if plano == plano.lower() and not re.search(r"\d", plano) and 1 <= len(plano.split()) <= 4:
+        return "tema"  # un concepto o una etiqueta del modelo, no un nombre propio
+    return None
 
 
 def tipo_por_nombre(nombre: str) -> str | None:
@@ -783,7 +822,9 @@ class Conocimiento:
             return None  # una fecha, un monto, un telefono o un numero suelto: queda en el recuerdo, no es un nodo
         tipo = normalizar(str(tipo)).replace(" ", "_")
         tipo = tipo if tipo in TIPOS else ("organizacion" if tipo.startswith("organiz") else "otro")
-        if tipo in ("otro", "objeto"):  # un formulario es un documento, una ley una norma, "cuenta ...2979" una cuenta
+        if tipo == "otro":  # sin tipo: por la forma del nombre (formulario, correo, direccion, concepto...)
+            tipo = tipo_para_otro(nombre) or tipo
+        elif tipo == "objeto":  # un formulario es un documento, una ley una norma, "cuenta ...2979" una cuenta
             tipo = tipo_por_nombre(nombre) or tipo
         db = self.mem.db
         fila = db.execute("SELECT id, tipo FROM entidades WHERE clave=?", (clave,)).fetchone()
@@ -1360,7 +1401,7 @@ class Conocimiento:
                 if not r["desde"] and r["texto"] and fechas_en(r["texto"]):
                     fechas += 1
             for e in ents:
-                t = tipo_por_nombre(e["nombre"])
+                t = tipo_para_otro(e["nombre"]) if e["tipo"] == "otro" else tipo_por_nombre(e["nombre"])
                 if t and t != e["tipo"]:
                     cambios_ent.append((e["id"], e["nombre"], e["tipo"], t))
             antes = {"tipos_en_uso": len({r["tipo"] for r in rels}), "relaciones": len(rels)}
@@ -1895,7 +1936,9 @@ class Conocimiento:
                 # al modelo, la palabra mas precisa: la etiqueta original ("pediatra de") si la hay, si no el tipo
                 rel_txt = (f["etiqueta"] or f["tipo"]).replace("_", " ")
                 texto = f"{f['na']} {rel_txt} {f['nb']}" + ("" if f["vigente"] else " (ya no es actual)")
-                if texto not in vistos and len(hechos) < limite:
+                # "X relacionado con Y" no le dice nada al modelo y lo invitaba a inventar una conexion: su recuerdo
+                # si cuenta (abajo), el hecho no se le muestra
+                if f["tipo"] != "relacionado_con" and texto not in vistos and len(hechos) < limite:
                     vistos.add(texto)
                     hechos.append(texto)
                 if f["recuerdo"] not in recuerdos:

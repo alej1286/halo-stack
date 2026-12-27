@@ -107,6 +107,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -173,6 +174,49 @@ class MainActivity : FlutterActivity(), SensorEventListener {
             if (!enLlamada) return
             rutear()          // si otra parte del sistema cambio la salida, se corrige
             vigia.postDelayed(this, 700)
+        }
+    }
+
+    // La voz se quedaba quieta (la pista "sonando" pero sin avanzar) al pasar de altavoz a auricular: Halo
+    // "se quedaba callado" en la oreja y seguia al separarlo. Si hay voz pendiente y no avanza en 0.6 s, se
+    // la vuelve a arrancar en la salida que toca (sin perder lo que faltaba por sonar) y se avisa a la PC.
+    private var cabezaVista = -1L
+    private var quietoDesde = 0L
+    private var atascos = 0
+    private val vigilarAtasco = object : Runnable {
+        override fun run() {
+            if (!enLlamada) return
+            try {
+                val p = pista
+                if (p != null && pistaTasa > 0 && p.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    val cabeza = p.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    val pendiente = escritosFrames - cabeza
+                    val ahora = SystemClock.elapsedRealtime()
+                    if (pendiente > pistaTasa / 5 && cabeza == cabezaVista) {
+                        if (quietoDesde == 0L) {
+                            quietoDesde = ahora
+                        } else if (ahora - quietoDesde >= 600) {
+                            atascos++
+                            try {
+                                p.pause()
+                                salidaPreferida()?.let { p.setPreferredDevice(it) }
+                                p.play()
+                            } catch (e: Exception) { }
+                            canal?.invokeMethod("pcmInfo", mapOf("evento_nativo" to "atasco", "atascos" to atascos,
+                                "cerca" to cerca, "salida" to (p.routedDevice?.type ?: -1),
+                                "pendiente_ms" to pendiente * 1000 / pistaTasa))
+                            quietoDesde = ahora
+                        }
+                    } else {
+                        quietoDesde = 0L
+                    }
+                    cabezaVista = cabeza
+                } else {
+                    quietoDesde = 0L
+                    cabezaVista = -1L
+                }
+            } catch (e: Exception) { }
+            vigia.postDelayed(this, 300)
         }
     }
 
@@ -527,9 +571,12 @@ class MainActivity : FlutterActivity(), SensorEventListener {
             } catch (e: Exception) { }
             rutear()
             vigia.postDelayed(reafirmar, 700)
+            atascos = 0
+            vigia.postDelayed(vigilarAtasco, 300)
         } else {
             sm.unregisterListener(this)
             vigia.removeCallbacks(reafirmar)
+            vigia.removeCallbacks(vigilarAtasco)
             try { bloqueoPantalla?.let { if (it.isHeld) it.release() } } catch (e: Exception) { }
             bloqueoPantalla = null
             cerca = false

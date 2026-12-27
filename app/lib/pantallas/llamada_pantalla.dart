@@ -141,7 +141,8 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     unawaited(SegundoPlano.iniciarLlamada());
     Auricular.alCambiar = (cerca) {
       unawaited(_rep.rutaOreja(cerca));
-      if (mounted) setState(() => _enOreja = cerca);
+      _enOreja = cerca; // tambien con la pantalla apagada (junto a la oreja)
+      if (mounted) setState(() {});
       _diag('oreja');
     };
     Auricular.alAudio = (info) => _diag('audio_nativo', info);
@@ -232,6 +233,10 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     _bytesMic += datos.length;
     if (!_activa || _fase == _Fase.silenciada || DateTime.now().isBefore(_ignorarHasta)) return;
     if (_fase == _Fase.hablando && !widget.s.ajustes.interrumpirConVoz) return; // no confundir su propia voz
+    // pegado a la oreja la voz de Halo sale por el auricular, a centimetros del microfono: su propio eco cortaba
+    // la respuesta a los 0.3 s ("Halo se queda callado en la oreja"). Ahi no se interrumpe con la voz: separa el
+    // telefono o toca la pantalla para cortarla.
+    if (_fase == _Fase.hablando && _enOreja) return;
     _det.agregar(datos);
   }
 
@@ -545,7 +550,8 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     _det
       ..reiniciar()
       ..estricto = false;
-    _ignorarHasta = DateTime.now().add(const Duration(milliseconds: 250)); // cola del eco
+    // cola del eco (en la oreja, el auricular deja mas eco en el microfono)
+    _ignorarHasta = DateTime.now().add(Duration(milliseconds: _enOreja ? 500 : 250));
     _ultimaVoz = DateTime.now();
     _set(() => _fase = _Fase.escuchando);
   }

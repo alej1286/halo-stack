@@ -431,3 +431,35 @@ def test_evidencia_con_nombres_abreviados():
     assert K.Conocimiento.nombre_en("Estados Unidos", "Llegó a EE. UU. en 2021")
     assert K.Conocimiento.nombre_en("Shelbyville, Texas", "Estuvo en Shelbyville, TX")
     assert not K.Conocimiento.nombre_en("Alabama", "Fue al mercado y va a volver")
+
+
+def test_tipo_para_lo_que_quedo_en_otro():
+    t = K.tipo_para_otro
+    assert t("moe@springfield.com") == "cuenta" and t("Acme Bank 1234") == "cuenta"
+    assert t("Sargento Pérez") == "persona" and t("742 Evergreen Terrace, Springfield, IL 62704") == "lugar"
+    assert t("Toyota Corolla 2019") == "objeto"
+    assert t("Service Request SR1234567890ABC") == "documento" and t("Certified Cloud Practitioner") == "documento"
+    assert t("carta_de_referencia") == "documento" and t("12_Acme-parte-1") == "documento"
+    assert t("transferencia internacional") == "tema" and t("familia") == "tema"
+    assert t("Moe Szyslak") is None and t("Springfield") is None  # un nombre propio no se adivina
+
+
+def test_memoria_primero_antes_de_investigar():
+    from cerebro import agente
+    assert agente.vale_investigar("¿Dónde queda la oficina de mi trabajo?", 0.3)
+    assert not agente.vale_investigar("¿Dónde queda la oficina de mi trabajo?", 0.7)  # la memoria ya lo sabe
+    assert agente.vale_investigar("¿Cuándo es mi próxima cita con el dentista?", 0.9)  # lo que cambia se revisa
+
+
+def test_caracter_separa_fechas_de_hechos_distintos():
+    from cerebro.config import CARACTER
+    assert "cada fecha va con SU hecho" in CARACTER and "no lo tengo anotado" in CARACTER
+
+
+def test_fondo_espera_con_poca_ram(entorno, monkeypatch):
+    _, est, _, _ = entorno
+    from cerebro import local_moe
+    monkeypatch.setattr(local_moe, "ram", lambda: {"libre_gb": 1.0})
+    assert not est.asistente._hay_ram_para_fondo()
+    monkeypatch.setattr(local_moe, "ram", lambda: {"libre_gb": 9.0})
+    assert est.asistente._hay_ram_para_fondo()

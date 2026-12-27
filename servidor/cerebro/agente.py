@@ -98,7 +98,9 @@ _IDENTIDAD = re.compile(r"\b(como se llama|como se llaman|cual es (el |su |mi )?
                         r"cumpleanos|donde vivimos|donde vivo|mi direccion|nos casamos|cuantos anos tiene|que edad tiene)\b")
 # lo que cambia con el tiempo (estado de un pedido, un pago, una respuesta): aunque la memoria lo mencione, se averigua
 _FRESCO = re.compile(r"\b(ya|hoy|ahora|todavia|aun|llego|llega|llegan|estado|nuevo|nueva|respondi|contesto|contestaron|"
-                     r"pague|debo|vence|plazo|pendiente|ultimo|ultima)\b")
+                     r"pague|debo|vence|plazo|pendiente|ultimo|ultima|proxim[oa]s?|siguiente|esta semana|manana|"
+                     r"este mes|actualizado|actualizacion)\b")
+MEMORIA_CLARA = 0.65  # similitud del mejor recuerdo desde la que la memoria ya contesta
 
 
 def vale_investigar(pregunta: str, similitud: float = 0.0) -> bool:
@@ -113,7 +115,9 @@ def vale_investigar(pregunta: str, similitud: float = 0.0) -> bool:
         return False
     if _FRESCO.search(p):
         return True
-    return not (_IDENTIDAD.search(p) or similitud >= 0.8)
+    # memoria primero: si un recuerdo ya lo contesta con claridad y no es algo que cambia, se responde con el
+    # (planear + buscar costaba de 15 a 44 s en "¿donde queda la oficina de mi trabajo?")
+    return not (_IDENTIDAD.search(p) or similitud >= MEMORIA_CLARA)
 
 
 def calcular_fechas(desde: str, hasta: str = "", **_) -> str:

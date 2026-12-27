@@ -2463,12 +2463,27 @@ class Asistente:
         for viejo in sorted(carpeta.glob("auto-*.zip"))[:-guardar]:
             viejo.unlink(missing_ok=True)
 
+    def _hay_ram_para_fondo(self, minimo_gb: float = 3.0) -> bool:
+        """Lo de fondo (ordenar el grafo, optimizar la memoria, auditar) carga modelos: con poca RAM libre o en una
+        llamada espera, asi no tumba el modelo grande ni la salud de la PC."""
+        try:
+            from . import local_moe
+            from .preparar_llamada import en_llamada
+            if en_llamada(self):
+                return False
+            return local_moe.ram().get("libre_gb", 99) >= minimo_gb
+        except Exception:  # noqa: BLE001 - sin medicion (otro sistema): no se frena nada
+            return True
+
     async def programar_optimizacion(self, cada: float = 3600):
         """Cada hora el grafo (solo si hay algo nuevo); cada 4 horas la memoria completa de lo nuevo."""
         await asyncio.sleep(300)
         vuelta = 0
         while True:
             if time.monotonic() - self._ultima < 300:  # lo estas usando: se intenta en 5 minutos
+                await asyncio.sleep(300)
+                continue
+            if not self._hay_ram_para_fondo():  # poca RAM o le hablas a Halo: lo de fondo espera, no compite
                 await asyncio.sleep(300)
                 continue
             try:
