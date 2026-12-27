@@ -425,3 +425,9 @@ def test_verificar_reconoce_a_la_familia_por_su_nombre(entorno):
     with m._lock:
         assert m.db.execute("SELECT 1 FROM relaciones WHERE id=?", (r,)).fetchone()
         assert m.db.execute("SELECT 1 FROM menciones WHERE recuerdo=? AND entidad=?", (rid2, marta)).fetchone()
+
+
+def test_evidencia_con_nombres_abreviados():
+    assert K.Conocimiento.nombre_en("Estados Unidos", "Llegó a EE. UU. en 2021")
+    assert K.Conocimiento.nombre_en("Shelbyville, Texas", "Estuvo en Shelbyville, TX")
+    assert not K.Conocimiento.nombre_en("Alabama", "Fue al mercado y va a volver")

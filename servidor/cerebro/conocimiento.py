@@ -508,6 +508,20 @@ def clave_lugar(nombre: str) -> tuple[str, frozenset] | None:
     return (principal, frozenset(x for x in (_segmento(p) for p in partes[1:]) if x)) if principal else None
 
 
+def palabras_con_alias(texto: str) -> set[str]:
+    """Las palabras del texto, mas la forma completa de lo abreviado ("EE. UU." -> estados unidos, "TX" -> texas):
+    asi un nodo con el nombre completo sigue teniendo evidencia en un recuerdo que lo escribio abreviado."""
+    t = normalizar(texto)
+    palabras = set(t.split())
+    for corto, largo in _PAISES.items():
+        if corto != "us" and re.search(rf"(?<![a-z0-9]){re.escape(corto)}(?![a-z0-9])", t):
+            palabras |= set(largo.split())
+    for corto, largo in _ESTADOS.items():  # solo en mayusculas ("al", "va", "mi" son palabras en espanol)
+        if re.search(rf"(?<![A-Za-z]){corto.upper()}(?![A-Za-z])", texto or ""):
+            palabras |= set(largo.split())
+    return palabras
+
+
 def mismo_lugar(a: str, b: str) -> bool:
     ka, kb = clave_lugar(a), clave_lugar(b)
     return bool(ka and kb) and ka[0] == kb[0] and (ka[1] <= kb[1] or kb[1] <= ka[1])
@@ -1432,7 +1446,7 @@ class Conocimiento:
         asi se comprueba que un recuerdo de verdad habla de esa entidad."""
         dentro = re.findall(r"\(([^)]*)\)", nombre)
         variantes = [nombre, re.sub(r"\([^)]*\)", " ", nombre), *dentro]
-        palabras = set(normalizar(texto).split())
+        palabras = palabras_con_alias(texto)
         for v in variantes:
             toks = [t for t in normalizar(v).split() if len(t) >= 3 and t not in _VACIAS]
             if toks and all(t in palabras for t in toks):
@@ -1698,7 +1712,7 @@ class Conocimiento:
                                 "JOIN entidades e ON e.id=m.entidad JOIN recuerdos x ON x.id=m.recuerdo "
                                 "WHERE m.entidad<>?", (yo,)).fetchall():
                 toks = [t for t in normalizar(f["nombre"]).split() if len(t) >= 3 and t not in _VACIAS]
-                palabras = set(normalizar(f["texto"]).split())
+                palabras = palabras_con_alias(f["texto"])
                 # "cubano" habla de Cuba: una palabra del texto que empieza con la del nombre tambien cuenta
                 if not toks or any(t in palabras or (len(t) >= 4 and any(p.startswith(t) for p in palabras))
                                    for t in toks) or f["entidad"] in self._familia_nombrada(f["texto"]):
