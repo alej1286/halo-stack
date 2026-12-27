@@ -410,7 +410,9 @@ class Memoria:
     # (/interno/vectores/pesos): todo igual 65%; solo significado 92%; significado x2 + palabras 88%. Se dejan las
     # palabras (numeros de recibo, codigos, marcadores de la boveda los encuentra mejor la busqueda exacta). El grafo
     # metia ruido en el orden: sus hechos siguen yendo al contexto, pero no deciden que recuerdos van primero.
-    PESOS = {"vectores": 2.0, "palabras": 1.0, "palabras_preciso": 1.0, "grafo": 0.0}
+    # "grafo_nombrado": peso del grafo SOLO cuando la pregunta nombra a alguien o algo conocido (fase 3). Queda en 0
+    # hasta que la prueba de preguntas de respuesta conocida demuestre que ayuda sin bajar del 92 %.
+    PESOS = {"vectores": 2.0, "palabras": 1.0, "palabras_preciso": 1.0, "grafo": 0.0, "grafo_nombrado": 0.0}
 
     async def buscar_hibrido(self, consulta: str, k: int = 6, pesos: dict | None = None) -> tuple[list[dict], list[str]]:
         """Lo mejor de los dos mundos, fusionado con RRF:
@@ -448,8 +450,13 @@ class Memoria:
             except sqlite3.Error as e:
                 print(f"[memoria] grafo no disponible: {e}")
                 del_grafo = []
-            for rango, id_ in enumerate(del_grafo[: k * 3] if w["grafo"] else []):
-                puntos[id_] = puntos.get(id_, 0) + w["grafo"] / (RRF_K + rango)
+            peso_g = w["grafo"]
+            if w.get("grafo_nombrado"):
+                with contextlib.suppress(Exception):
+                    if self.grafo.en_texto(consulta, parciales=False):
+                        peso_g = max(peso_g, w["grafo_nombrado"])
+            for rango, id_ in enumerate(del_grafo[: k * 3] if peso_g else []):
+                puntos[id_] = puntos.get(id_, 0) + peso_g / (RRF_K + rango)
             if not puntos:
                 self._tiempos.append((time.perf_counter() - t0) * 1000)
                 return [], hechos

@@ -2180,6 +2180,36 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         from . import armonia
         return await armonia.medir_rapidez(estado, datos.get("preguntas"))
 
+    @app.api_route("/interno/grafo/vocabulario", methods=["GET", "POST"])
+    async def interno_grafo_vocabulario(request: Request, datos: dict = Body(default={})):
+        """Fase 3: tipos de relacion al vocabulario cerrado y tipos de entidad nuevos. GET solo cuenta; POST con
+        "aplicar": true lo hace (antes guarda una copia de la base). No borra relaciones ni entidades."""
+        _solo_esta_pc(request)
+        aplicar = request.method == "POST" and bool(datos.get("aplicar"))
+        copia = None
+        if aplicar:
+            with contextlib.suppress(Exception):
+                respaldos = estado.mem.carpeta / "respaldos"
+                respaldos.mkdir(exist_ok=True)
+                copia = (await asyncio.to_thread(estado.mem.exportar, respaldos /
+                         f"antes-de-vocabulario-{datetime.now():%Y%m%d-%H%M%S}.zip")).name
+        rep = await asyncio.to_thread(estado.mem.grafo.migrar_vocabulario, aplicar)
+        if aplicar:
+            await asyncio.to_thread(estado.mem.grafo.recargar)
+        return {**rep, "copia": copia}
+
+    @app.post("/interno/grafo/precisar")
+    async def interno_grafo_precisar(request: Request, datos: dict = Body(default={})):
+        """Precisa hasta N "relacionado_con" con la lista cerrada (cada una solo si el modelo copia las palabras del
+        recuerdo que la dicen). Trabajo de fondo: nunca con la cuenta personal de Claude. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        from .memoria import SIN_PERSONAL
+        SIN_PERSONAL.set(True)
+        n = await estado.asistente.precisar_relaciones(int(datos.get("maximo") or 30))
+        tipos = await asyncio.to_thread(lambda: [f[0] for f in estado.mem.db.execute("SELECT tipo FROM relaciones")])
+        return {"precisadas": n, "relacionado_con_pct": round(100 * tipos.count("relacionado_con") / max(1, len(tipos)), 1),
+                "quedan_sin_revisar": len(await asyncio.to_thread(estado.mem.grafo.relaciones_genericas, 1000))}
+
     @app.get("/interno/cuarentena/rescatables")
     async def interno_cuarentena_rescatables(request: Request):
         """Lo de la cuarentena que con las reglas de hoy si se guardaria (solo lo que guardo su fuente). No cambia

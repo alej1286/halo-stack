@@ -560,7 +560,8 @@ SOBRE_LA_CHARLA = re.compile(r"\b(que|lo que) (te )?(pregunte|dije|hablamos|te p
                              r"\b(anteriormente|hace un momento|lo ultimo que)\b", re.I)
 
 PROMPT_ENLAZAR_LOTE = """Arma el grafo de la vida del usuario con estos recuerdos (cada uno con su numero).
-Entidades: personas, lugares, organizaciones, mascotas, documentos/tramites (I-485, NTA, FOIA), eventos.
+Entidades: personas, lugares, organizaciones, mascotas, eventos, documentos (formularios, cartas, certificados),
+normas (leyes, articulos), medicamentos, cuentas (de banco, tarjetas).
 NO son entidades: adjetivos, palabras sueltas o genericas (rapido, gratis, persona, comida, correo, documento 09).
 "El usuario" es "Usuario". Quien es quien (usa estos nombres EXACTOS para ellos, nunca otro nodo):
 {quien}
@@ -571,9 +572,13 @@ Usa SIEMPRE el nombre ya conocido si la entidad ya existe (no crees duplicados):
 {conocidas}
 Lo que ya no es actual va en pasado: vivio_en (direccion anterior), trabajo_en, fue_abogada_de, tuvo_carro; vive_en,
 trabaja_en, abogada_de, tiene_carro solo para lo de ahora. Si el recuerdo dice "desde ... hasta ...", es pasado.
-Cada entidad debe quedar unida con al menos una relacion, a otra entidad o al Usuario. Relaciones cortas en espanol
-con guion bajo, de quien hacia quien: esposa_de, hijo_de, padre_de, madre_de, abogada_de, paralegal_de, trabaja_en,
-vive_en, nacio_en, tramite_de, presento, recibio, caso_de, emitido_por, pago_a, es_parte_de, relacionado_con.
+Cada entidad debe quedar unida con al menos una relacion, a otra entidad o al Usuario. Relaciones de quien hacia
+quien, SOLO de esta lista (si ninguna encaja: relacionado_con): esposa_de, esposo_de, pareja_de, hijo_de, hija_de,
+padre_de, madre_de, hermano_de, hermana_de, pariente_de, medico_de, seguro_medico_de, trabaja_en, trabajo_en,
+trabaja_como, jefe_de, cliente_de, abogado_de, abogada_de, fue_abogada_de, paralegal_de, vive_en, vivio_en, nacio_en,
+ubicado_en, estuvo_en, arrendador_de, estudia_en, estudio_en, documento_de, tramite_de, emitido_por, presento,
+enviado_a, recibio, firmado_por, pago_a, envio_dinero_a, tiene_cuenta_en, tiene, tiene_carro, tuvo_carro,
+tiene_mascota, es_parte_de, contacto_de, compra_en, le_gusta, participo_en, consulto_datos_de.
 Recuerdos:
 {recuerdos}
 Responde solo el JSON: {{"recuerdos": {{"<numero>": {{"entidades": [["nombre","tipo"]], "relaciones": [["de","rel","a"]]}}}}}}"""
@@ -621,8 +626,12 @@ Reglas: cada nombre, fecha y cifra tiene que estar escrito en las pruebas. Si la
 "es": "no_se" y listas vacias. Nunca confundas al usuario con alguien de su familia aunque se llamen igual."""
 
 PROMPT_PRECISAR = """Estas relaciones del grafo del usuario dicen solo "relacionado_con", que no informa nada. Con el texto
-del recuerdo de cada una (su evidencia), di la relacion exacta de A hacia B, en espanol corto con guion bajo
-(trabaja_en, pediatra_de, emitido_por, pago_a, tramite_de, documento_de, cliente_de, vive_en, es_parte_de...).
+del recuerdo de cada una (su evidencia), di la relacion exacta de A hacia B, SOLO de esta lista: esposa_de, esposo_de,
+pareja_de, hijo_de, hija_de, padre_de, madre_de, hermano_de, hermana_de, pariente_de, medico_de, seguro_medico_de,
+trabaja_en, trabaja_como, jefe_de, cliente_de, abogado_de, paralegal_de, vive_en, vivio_en, nacio_en, ubicado_en,
+estuvo_en, arrendador_de, estudia_en, estudio_en, documento_de, tramite_de, emitido_por, presento, enviado_a, recibio,
+firmado_por, pago_a, envio_dinero_a, tiene_cuenta_en, tiene, tiene_carro, tiene_mascota, es_parte_de, contacto_de,
+compra_en, le_gusta, participo_en, consulto_datos_de.
 Para cada una copia en "cita" las palabras EXACTAS del recuerdo que lo dicen. Si el texto no dice una relacion mas
 precisa, pon "igual". Nada que no este escrito.
 Quien es quien:

@@ -907,3 +907,18 @@ def test_espera_adaptativa_por_modelo(tmp_path):
     assert a.espera_de("raro") == 6.0  # pocas mediciones
     a._anotar_rapidez("groq", 800)
     assert (tmp_path / "primera_palabra.json").exists()
+
+
+def test_vocabulario_cerrado_de_relaciones():
+    from cerebro.conocimiento import CANONICOS, canon_relacion, tipo_por_nombre
+    assert canon_relacion("trabaja_en") == ("trabaja_en", None)
+    assert canon_relacion("es_esposa_de") == ("esposa_de", "es_esposa_de")
+    assert canon_relacion("pediatra_de") == ("medico_de", "pediatra_de")
+    assert canon_relacion("vivir_en")[0] == "vive_en" and canon_relacion("alojo_en")[0] == "vivio_en"
+    assert canon_relacion("busca_asistente_de_voz_conectado_a")[0] in CANONICOS
+    assert canon_relacion("algo_rarisimo_x")[0] == "relacionado_con"
+    assert tipo_por_nombre("Formulario W-2 de Acme") == "documento"
+    assert tipo_por_nombre("Ley de Springfield, articulo 5") == "norma"
+    assert tipo_por_nombre("gotas de 5 mg") == "medicamento"
+    assert tipo_por_nombre("cuenta corriente terminada en 1234") == "cuenta"
+    assert tipo_por_nombre("Moe") is None

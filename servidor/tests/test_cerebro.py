@@ -4023,7 +4023,8 @@ def test_precisar_relaciones_solo_con_cita_del_recuerdo(entorno, monkeypatch):
     assert asyncio.run(a.precisar_relaciones()) == 1
     tipos = {(r["de"], r["tipo"]) for r in g.ficha(g.lista(50)[0]["id"])["relaciones"]} | {
         (r["de"], r["tipo"]) for e in g.lista(50) for r in g.ficha(e["id"])["relaciones"]}
-    assert ("Teresa Gil", "pediatra_en") in tipos and ("Banco Azul", "relacionado_con") in tipos
+    # vocabulario cerrado (fase 3): "pediatra_en" queda como medico_de (la palabra original va en la etiqueta)
+    assert ("Teresa Gil", "medico_de") in tipos and ("Banco Azul", "relacionado_con") in tipos
     assert not g.relaciones_genericas()  # las dos quedaron revisadas: no se vuelve a preguntar
 
 
@@ -4039,7 +4040,7 @@ def test_relacion_del_hijo_va_al_hijo(entorno):
     g.recargar()
     assert g.redirigir_a_familia() == 1
     rels = g.ficha(hijo)["relaciones"]
-    assert any(x["de"] == "Marta Gil" and x["tipo"] == "pediatra_de" for x in rels), rels
+    assert any(x["de"] == "Marta Gil" and x["tipo"] == "medico_de" for x in rels), rels  # pediatra_de en la etiqueta
     # y lo que propone un modelo hacia el hijo vale si el recuerdo dice "el hijo"
     otra = g._entidad("Clinica Mar", "organizacion", 1.0)
     assert g.conectar_verificada(otra, "atiende_a", hijo, r)

@@ -68,18 +68,132 @@ CREATE TRIGGER IF NOT EXISTS g_au AFTER UPDATE OF texto ON recuerdos BEGIN
     UPDATE recuerdos SET enlazado = 0 WHERE id = new.id; END;
 """
 
-TIPOS = ("persona", "lugar", "organizacion", "mascota", "objeto", "evento", "tema", "otro")
+TIPOS = ("persona", "lugar", "organizacion", "mascota", "objeto", "evento", "tema", "documento", "norma",
+         "medicamento", "cuenta", "otro")
+
+# ---- fase 3: vocabulario cerrado de relaciones. El tipo libre que diga el modelo se guarda en "etiqueta" (no se
+# pierde el matiz) y la relacion queda con uno de estos tipos; "relacionado_con" solo si ninguno encaja.
+CANONICOS = {
+    "esposa_de", "esposo_de", "pareja_de", "fue_esposa_de", "fue_esposo_de", "hijo_de", "hija_de", "padre_de",
+    "madre_de", "hermano_de", "hermana_de", "pariente_de",
+    "medico_de", "seguro_medico_de",
+    "trabaja_en", "trabajo_en", "trabaja_como", "trabajo_como", "jefe_de", "cliente_de", "abogado_de", "abogada_de",
+    "fue_abogado_de", "fue_abogada_de", "paralegal_de", "fue_paralegal_de",
+    "vive_en", "vivio_en", "nacio_en", "ubicado_en", "estuvo_en", "arrendador_de", "estudia_en", "estudio_en",
+    "documento_de", "tramite_de", "emitido_por", "presento", "enviado_a", "recibio", "firmado_por",
+    "pago_a", "envio_dinero_a", "tiene_cuenta_en",
+    "tiene", "tiene_carro", "tuvo_carro", "tiene_mascota", "es_parte_de", "contacto_de", "compra_en", "le_gusta",
+    "participo_en", "consulto_datos_de", "relacionado_con"}
+# tipos viejos con otro nombre que ya se usaban (doctor_de, pediatra_de... siguen siendo validos como medico_de)
+_SINONIMOS = {"doctor_de": "medico_de", "doctora_de": "medico_de", "pediatra_de": "medico_de",
+              "medica_de": "medico_de", "medica_de_cabecera": "medico_de", "especialista_de": "medico_de",
+              "jefa_de": "jefe_de",
+              "casado_con": "esposo_de", "casada_con": "esposa_de", "trabaja_para": "trabaja_en",
+              "trabajo_para": "trabajo_en", "residencia_en": "vive_en", "reside_en": "vive_en",
+              "estudiante_de": "estudia_en"}
+_REGLAS_CANON = [  # en orden: la primera que encaja
+    (r"^(es_|fue_)?(esposa|esposo|pareja|hijo|hija|padre|madre|hermano|hermana)_de$", None),
+    (r"suegr|prim[oa]_|tio_|tia_|sobrin|abuel|cunad|pariente", "pariente_de"),
+    (r"medic|doctor|pediatra|especialista|cabecera", "medico_de"),
+    (r"seguro|cobertura", "seguro_medico_de"),
+    (r"^fue_(abogad|represent)", "fue_abogado_de"),
+    (r"abogad|represent", "abogado_de"),
+    (r"paralegal", "paralegal_de"),
+    (r"^(jefe|jefa|presidente)", "jefe_de"),
+    (r"^trabajo_como", "trabajo_como"), (r"^trabaja_como", "trabaja_como"),
+    (r"^trabajo_(en|para)|^fue_empleado", "trabajo_en"),
+    (r"^(trabaja|es_empleado|empleado|contratado_por)", "trabaja_en"),
+    (r"cliente", "cliente_de"),
+    (r"^(vivio|alojo)", "vivio_en"),
+    (r"^(vive|vivir|reside|domicilio|tiene_direccion|direccion)", "vive_en"),
+    (r"nacio|nacimiento", "nacio_en"),
+    (r"arrendador|inquilino", "arrendador_de"),
+    (r"^(estudio_en|graduo|graduacion|titulo_de)", "estudio_en"),
+    (r"^estudi|inscrito_en", "estudia_en"),
+    (r"envio_dinero|deposito", "envio_dinero_a"),
+    (r"cuenta|banco|ahorros|tarjeta", "tiene_cuenta_en"),
+    (r"carro", "tiene_carro"),
+    (r"mascota", "tiene_mascota"),
+    (r"^(pag|tuvo_gasto|recibio_pago|documenta_pago|cobro)", "pago_a"),
+    (r"firm", "firmado_por"),
+    (r"emitido|emitio|preparado_por|regulado_por|notificado_por|cerrado_por|reparado_por|recibido_por", "emitido_por"),
+    (r"tramite|solicit|caso_de|aplic|aprob|en_revision|determino", "tramite_de"),
+    (r"documento|documenta|contiene|certifica|indico|indica|identifica|declaro|anot|^de$|captura|estado_de", "documento_de"),
+    (r"^present|^ante|entrego", "presento"),
+    (r"enviado|dirigid|avisos|envio|notific|informo|refirio|cita_a", "enviado_a"),
+    (r"^recib", "recibio"),
+    (r"ubicad|^esta_en$|^estan_en$|^es_en$|celebra_en|ocurrio_en|^en$|registrado_en", "ubicado_en"),
+    (r"estuvo|estaba|paso_por|viaj|asisti|asiste", "estuvo_en"),
+    (r"compra", "compra_en"),
+    (r"gusta|quiere|desea", "le_gusta"),
+    (r"parte_de|pertenece|miembro|vinculado", "es_parte_de"),
+    (r"contacto|consulta_con", "contacto_de"),
+    (r"particip|^celebra", "participo_en"),
+    (r"^(tiene|tuvo|usa|uso|toma|duen|propiet|guarda)", "tiene"),
+    (r"^consult", "consulto_datos_de"), (r"se_caso_con", "pareja_de"), (r"se_caso_en", "participo_en"),
+    (r"^contrato$", "tramite_de"), (r"realizo_", "participo_en"), (r"responsable_de", "jefe_de"),
+]
+
+
+def canon_relacion(tipo: str) -> tuple[str, str | None]:
+    """(tipo canonico, etiqueta original si era otro). Ej.: "es_esposa_de" -> ("esposa_de", "es_esposa_de")."""
+    t = "_".join(normalizar(tipo or "").split())[:40] or "relacionado_con"
+    if t in CANONICOS:
+        return t, None
+    if t in _SINONIMOS:
+        return _SINONIMOS[t], t
+    for patron, destino in _REGLAS_CANON:
+        m = re.search(patron, t)
+        if m:
+            if destino is None:  # familia con "es_"/"fue_" delante
+                base = f"{m.group(2)}_de"
+                destino = f"fue_{base}" if m.group(1) == "fue_" and f"fue_{base}" in CANONICOS else base
+            return destino, t
+    return "relacionado_con", t
+
+
+_DOC = re.compile(r"\b(?:[inwg]|ds|ar|ss)-?\d{1,4}\b|formulario|\bform\b|certificad|carta\b|contrato|pasaporte|licencia|"
+                  r"recibo|factura|estado de cuenta|declaraci|solicitud|aplicaci|\bpdf\b|documento|\bacta\b|p[oó]liza|"
+                  r"permiso|1099|transcript|diploma|t[ií]tulo|expediente|notice|aviso|certificaci|escrito|respuesta a|"
+                  r"acuerdo de|transcripci|autorizaci[oó]n|\.txt\b|\.pdf\b|b[uú]squeda de", re.I)
+_NORMA = re.compile(r"\bley\b|art[ií]culo|\bina\b|secci[oó]n|\bcfr\b|\busc\b|c[oó]digo|reglamento|decreto|\bact\b", re.I)
+_MEDICAMENTO = re.compile(r"\b\d+\s?mg\b|\bgotas\b|tableta|c[aá]psula|\bcrema\b|jarabe|colirio|pastilla|"
+                          r"medicamento|\breceta\b|inyecci", re.I)
+_CUENTA = re.compile(r"\bcuenta\b|checking|savings|ahorro|tarjeta de cr[eé]dito|tarjeta de d[eé]bito|terminada en|"
+                     r"\.{2,3}\s?\d{4}\b|…\s?\d{4}\b|^tarjeta( \w+)?$", re.I)
+
+
+def tipo_por_nombre(nombre: str) -> str | None:
+    """Tipo de entidad por el nombre, para lo que el modelo dejo en "otro": un formulario es un documento, una ley es
+    una norma, unas gotas son un medicamento, "cuenta ...2979" es una cuenta. None si no se sabe."""
+    n = nombre or ""
+    if _CUENTA.search(n):
+        return "cuenta"
+    if _NORMA.search(n):
+        return "norma"
+    if _MEDICAMENTO.search(n):
+        return "medicamento"
+    if _DOC.search(n):
+        return "documento"
+    return None
 USUARIO = "usuario"
 
 PROMPT_ENLAZAR = """Extrae las entidades y relaciones de este recuerdo del usuario.
-Entidades: personas, lugares, organizaciones, mascotas, objetos, eventos, temas (oficios, gustos, comidas).
+Entidades: personas, lugares, organizaciones, mascotas, objetos, eventos, temas (oficios, gustos, comidas),
+documentos, normas, medicamentos, cuentas.
 "El usuario" es la entidad "Usuario". Usa nombres propios cuando existan. Quien es quien (nombres exactos):
 {quien}
 Si un nombre puede ser de dos de ellos y el texto no lo aclara, escribelo con " (?)" al final; nunca adivines.
 "su/sus" se refiere a la persona nombrada justo antes. Solo lo que dice el texto, sin inventar.
-Relaciones cortas en espanol con guion bajo, de quien hacia quien: esposa_de, hijo_de, padre_de,
-madre_de, hermano_de, jefe_de, doctor_de, pediatra_de, trabaja_en, trabaja_como, vive_en, compra_en,
-tiene_mascota, le_gusta, nacio_en, estudia_en, es_parte_de.
+Relaciones de quien hacia quien, SOLO de esta lista (si ninguna encaja: relacionado_con):
+esposa_de, esposo_de, pareja_de, hijo_de, hija_de, padre_de, madre_de, hermano_de, hermana_de, pariente_de,
+medico_de, seguro_medico_de, trabaja_en, trabaja_como, jefe_de, cliente_de, abogado_de, paralegal_de,
+vive_en, vivio_en, nacio_en, ubicado_en, estuvo_en, arrendador_de, estudia_en, estudio_en,
+documento_de, tramite_de, emitido_por, presento, enviado_a, recibio, firmado_por,
+pago_a, envio_dinero_a, tiene_cuenta_en, tiene, tiene_carro, tiene_mascota, es_parte_de, contacto_de,
+compra_en, le_gusta, participo_en.
+Tipos de entidad: persona, lugar, organizacion, mascota, objeto, evento, tema, documento (formularios, cartas,
+certificados), norma (leyes, articulos), medicamento, cuenta (cuentas de banco, tarjetas).
 
 Ejemplo 1
 Recuerdo: La esposa del usuario se llama Ana y es estilista; tienen un perro llamado Max.
@@ -93,7 +207,7 @@ JSON: {{"entidades":[["Usuario","persona"],["Acme","organizacion"],["Laura Perez
 ["Publix","organizacion"],["Sofia","persona"],["Ana Diaz","persona"]],
 "relaciones":[["Usuario","trabaja_en","Acme"],["Laura Perez","jefe_de","Usuario"],["Rosa Perez","jefe_de","Usuario"],
 ["Rosa Perez","madre_de","Laura Perez"],["Usuario","compra_en","Publix"],["Sofia","hijo_de","Usuario"],
-["Ana Diaz","doctor_de","Sofia"]]}}
+["Ana Diaz","medico_de","Sofia"]]}}
 
 Recuerdo: {texto}
 Responde solo el JSON."""
@@ -231,7 +345,11 @@ def normalizar(texto: str) -> str:
 
 
 def _tipo_relacion(t: str) -> str:
-    return "_".join(normalizar(t).split())[:40] or "relacionado_con"
+    return canon_relacion(t)[0]
+
+
+def _etiqueta(t: str) -> str | None:
+    return canon_relacion(t)[1]
 
 
 _MESES = {"enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6, "julio": 7, "agosto": 8,
@@ -298,6 +416,10 @@ class Conocimiento:
             db.execute(f"UPDATE relaciones SET vigente=0 WHERE tipo IN ({marcas})", sorted(self.PASADOS))
         if "hasta" not in rcols:
             db.execute("ALTER TABLE relaciones ADD COLUMN hasta TEXT")
+        if "etiqueta" not in rcols:  # lo que dijo el modelo, cuando el tipo se llevo al vocabulario cerrado
+            db.execute("ALTER TABLE relaciones ADD COLUMN etiqueta TEXT")
+        if "desde" not in rcols:  # fecha del hecho (del recuerdo), AAAA-MM-DD
+            db.execute("ALTER TABLE relaciones ADD COLUMN desde TEXT")
         if "revisada" not in rcols:  # una "relacionado_con" que ya se intento precisar con su evidencia
             db.execute("ALTER TABLE relaciones ADD COLUMN revisada INTEGER NOT NULL DEFAULT 0")
         ahora = time.time()
@@ -428,10 +550,12 @@ class Conocimiento:
             return None  # una fecha, un monto, un telefono o un numero suelto: queda en el recuerdo, no es un nodo
         tipo = normalizar(str(tipo)).replace(" ", "_")
         tipo = tipo if tipo in TIPOS else ("organizacion" if tipo.startswith("organiz") else "otro")
+        if tipo in ("otro", "objeto"):  # un formulario es un documento, una ley una norma, "cuenta ...2979" una cuenta
+            tipo = tipo_por_nombre(nombre) or tipo
         db = self.mem.db
         fila = db.execute("SELECT id, tipo FROM entidades WHERE clave=?", (clave,)).fetchone()
         if fila:
-            if fila["tipo"] == "otro" and tipo != "otro":
+            if fila["tipo"] in ("otro", "objeto") and tipo not in ("otro", fila["tipo"]):
                 db.execute("UPDATE entidades SET tipo=?, usado=? WHERE id=?", (tipo, ahora, fila["id"]))
             else:
                 db.execute("UPDATE entidades SET usado=? WHERE id=?", (ahora, fila["id"]))
@@ -509,12 +633,14 @@ class Conocimiento:
                     if not isinstance(r, (list, tuple)) or len(r) < 3 or not all(r[:3]):
                         continue
                     a, b = ent(str(r[0])), ent(str(r[2]))
-                    tipo_r = _tipo_relacion(str(r[1]))
+                    tipo_r, etiqueta_r = canon_relacion(str(r[1]))
                     if a and b and a != b and not self._relacion_valida(tipo_r, a, b, texto):
                         continue  # no encaja (Tu tiene_mascota <un telefono>) o el recuerdo no la dice
                     if a and b and a != b:
-                        db.execute("INSERT OR IGNORE INTO relaciones (origen, tipo, destino, recuerdo, creado) "
-                                   "VALUES (?,?,?,?,?)", (a, tipo_r, b, recuerdo, ahora))
+                        fechas_r = fechas_en(texto)
+                        db.execute("INSERT OR IGNORE INTO relaciones (origen, tipo, destino, recuerdo, creado, "
+                                   "etiqueta, desde) VALUES (?,?,?,?,?,?,?)",
+                                   (a, tipo_r, b, recuerdo, ahora, etiqueta_r, fechas_r[0] if fechas_r else None))
                         n_rel += 1
                 for i in set(ids.values()) - {None}:
                     db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) VALUES (?,?)", (recuerdo, i))
@@ -813,6 +939,53 @@ class Conocimiento:
             db.execute("DELETE FROM relaciones WHERE origen=? AND tipo=? AND destino=?", (origen, tipo, destino))
         return n
 
+    def migrar_vocabulario(self, aplicar: bool = False) -> dict:
+        """Fase 3: lleva los tipos de relacion libres al vocabulario cerrado (el original queda en "etiqueta"), pone
+        tipo a las entidades "otro"/"objeto" que por su nombre son documento, norma, medicamento o cuenta, y llena
+        "desde" con la fecha del recuerdo. No borra ninguna relacion ni entidad. Sin aplicar: solo cuenta."""
+        with self.mem._lock:
+            db = self.mem.db
+            rels = db.execute("SELECT r.id, r.tipo, r.etiqueta, r.desde, x.texto FROM relaciones r "
+                              "LEFT JOIN recuerdos x ON x.id = r.recuerdo").fetchall()
+            ents = db.execute("SELECT id, nombre, tipo FROM entidades WHERE tipo IN ('otro', 'objeto')").fetchall()
+            cambios_rel, cambios_ent, fechas = [], [], 0
+            for r in rels:
+                nuevo, etq = canon_relacion(r["tipo"])
+                if nuevo != r["tipo"]:
+                    cambios_rel.append((r["id"], r["tipo"], nuevo, r["etiqueta"] or etq))
+                if not r["desde"] and r["texto"] and fechas_en(r["texto"]):
+                    fechas += 1
+            for e in ents:
+                t = tipo_por_nombre(e["nombre"])
+                if t and t != e["tipo"]:
+                    cambios_ent.append((e["id"], e["nombre"], e["tipo"], t))
+            antes = {"tipos_en_uso": len({r["tipo"] for r in rels}), "relaciones": len(rels)}
+            if aplicar:
+                db.execute("BEGIN")
+                for id_, _viejo, nuevo, etq in cambios_rel:
+                    # si ya existe la misma relacion con el tipo nuevo (mismo recuerdo), queda esa y esta se une
+                    if db.execute("UPDATE OR IGNORE relaciones SET tipo=?, etiqueta=coalesce(etiqueta, ?) WHERE id=?",
+                                  (nuevo, etq, id_)).rowcount == 0:
+                        db.execute("UPDATE relaciones SET etiqueta=coalesce(etiqueta, ?) WHERE id=?", (etq, id_))
+                for id_, _n, _v, t in cambios_ent:
+                    db.execute("UPDATE entidades SET tipo=? WHERE id=?", (t, id_))
+                for r in rels:
+                    if not r["desde"] and r["texto"] and (fs := fechas_en(r["texto"])):
+                        db.execute("UPDATE relaciones SET desde=? WHERE id=?", (fs[0], r["id"]))
+                # las "relacionado_con" se vuelven a intentar precisar, ahora con la lista cerrada (en el orden del
+                # grafo de cada noche, con la cita del recuerdo como prueba)
+                db.execute("UPDATE relaciones SET revisada=0 WHERE tipo='relacionado_con'")
+                db.execute("COMMIT")
+            tipos = [f[0] for f in db.execute("SELECT tipo FROM relaciones")]
+            ents_t = [f[0] for f in db.execute("SELECT tipo FROM entidades")]
+        return {"aplicado": aplicar, "antes": antes, "relaciones_a_cambiar": len(cambios_rel),
+                "entidades_a_cambiar": len(cambios_ent), "fechas_a_poner": fechas,
+                "ejemplos_rel": [f"{v} -> {n}" for _, v, n, _ in cambios_rel[:15]],
+                "ejemplos_ent": [f"{n} ({v} -> {t})" for _, n, v, t in cambios_ent[:15]],
+                "ahora": {"tipos_en_uso": len(set(tipos)),
+                          "relacionado_con_pct": round(100 * tipos.count("relacionado_con") / max(1, len(tipos)), 1),
+                          "otro_pct": round(100 * ents_t.count("otro") / max(1, len(ents_t)), 1)}}
+
     def pasar_a_pasado_hacia(self, origen: int, tipo: str, destino: int) -> int:
         """'Pedro abogado_de Tu' (un abogado anterior) -> 'fue_abogado_de'."""
         pasados = {"abogada_de": "fue_abogada_de", "abogado_de": "fue_abogado_de", "esposa_de": "fue_esposa_de",
@@ -826,8 +999,8 @@ class Conocimiento:
             return 0
         with self.mem._lock:
             db = self.mem.db
-            n = db.execute("UPDATE OR IGNORE relaciones SET tipo=?, vigente=0 WHERE origen=? AND tipo=? AND destino=?",
-                           (pasado, origen, tipo, destino)).rowcount
+            n = db.execute("UPDATE OR IGNORE relaciones SET tipo=?, vigente=0, hasta=coalesce(hasta, date('now')) "
+                           "WHERE origen=? AND tipo=? AND destino=?", (pasado, origen, tipo, destino)).rowcount
             db.execute("DELETE FROM relaciones WHERE origen=? AND tipo=? AND destino=?", (origen, tipo, destino))
         return n
 
@@ -954,13 +1127,17 @@ class Conocimiento:
                 if not fid:
                     continue
                 for r in db.execute(
-                        "SELECT r.id, r.tipo, x.texto FROM relaciones r JOIN recuerdos x ON x.id=r.recuerdo "
-                        "WHERE r.destino=? AND r.tipo LIKE ?", (yo, f"%{rol}")).fetchall():
-                    if not re.search(rf"_de_(su_)?{rol}$", r["tipo"]) or rol not in set(normalizar(r["texto"]).split()):
+                        "SELECT r.id, r.tipo, r.etiqueta, x.texto FROM relaciones r JOIN recuerdos x ON x.id=r.recuerdo "
+                        "WHERE r.destino=? AND (r.tipo LIKE ? OR r.etiqueta LIKE ?)",
+                        (yo, f"%{rol}", f"%{rol}")).fetchall():
+                    # con el vocabulario cerrado, "pediatra_de_hijo" queda como medico_de y el detalle en la etiqueta
+                    libre = r["etiqueta"] or r["tipo"]
+                    if not re.search(rf"_de_(su_)?{rol}$", libre) or rol not in set(normalizar(r["texto"]).split()):
                         continue
-                    nuevo = re.sub(rf"_de_(su_)?{rol}$", "_de", r["tipo"])
-                    n += db.execute("UPDATE OR IGNORE relaciones SET tipo=?, destino=? WHERE id=?",
-                                    (nuevo, fid, r["id"])).rowcount
+                    etq = re.sub(rf"_de_(su_)?{rol}$", "_de", libre)
+                    nuevo = canon_relacion(etq)[0]
+                    n += db.execute("UPDATE OR IGNORE relaciones SET tipo=?, etiqueta=?, destino=? WHERE id=?",
+                                    (nuevo, etq if etq != nuevo else None, fid, r["id"])).rowcount
         return n
 
     def relaciones_genericas(self, limite: int = 30) -> list[dict]:
@@ -974,10 +1151,10 @@ class Conocimiento:
 
     def precisar(self, rid: int, nuevo: str) -> bool:
         with self.mem._lock:
-            nuevo = _tipo_relacion(nuevo)
+            nuevo, etq = canon_relacion(nuevo)
             return self.mem.db.execute(
-                "UPDATE OR IGNORE relaciones SET tipo=?, revisada=1, vigente=? WHERE id=?",
-                (nuevo, 0 if nuevo in self.PASADOS else 1, rid)).rowcount > 0
+                "UPDATE OR IGNORE relaciones SET tipo=?, etiqueta=coalesce(?, etiqueta), revisada=1, vigente=? "
+                "WHERE id=?", (nuevo, etq, 0 if nuevo in self.PASADOS else 1, rid)).rowcount > 0
 
     def marcar_revisadas(self, ids: list[int]):
         if ids:
@@ -992,8 +1169,11 @@ class Conocimiento:
             f = db.execute("SELECT texto FROM recuerdos WHERE id=?", (recuerdo,)).fetchone()
             if not f or not self._relacion_valida(_tipo_relacion(tipo), a, b, f[0]):
                 return False
-            return db.execute("INSERT OR IGNORE INTO relaciones (origen, tipo, destino, recuerdo, creado) "
-                              "VALUES (?,?,?,?,?)", (a, _tipo_relacion(tipo), b, recuerdo, time.time())).rowcount > 0
+            fechas_r = fechas_en(f[0])
+            return db.execute("INSERT OR IGNORE INTO relaciones (origen, tipo, destino, recuerdo, creado, etiqueta, "
+                              "desde) VALUES (?,?,?,?,?,?,?)", (a, _tipo_relacion(tipo), b, recuerdo, time.time(),
+                                                               _etiqueta(tipo), fechas_r[0] if fechas_r else None)
+                              ).rowcount > 0
 
     def _relacion_valida(self, tipo: str, a: int, b: int, texto: str) -> bool:
         db = self.mem.db
@@ -1192,7 +1372,8 @@ class Conocimiento:
         usuario = self.id_usuario()
         lectura = db is not None and db is not self.mem.db  # la conexion de solo lectura de la busqueda
         db = db or self.mem.db
-        sel = ("SELECT r.id, r.origen, r.tipo, r.destino, r.recuerdo, r.vigente, a.nombre AS na, b.nombre AS nb "
+        sel = ("SELECT r.id, r.origen, r.tipo, r.destino, r.recuerdo, r.vigente, r.etiqueta, a.nombre AS na, "
+               "b.nombre AS nb "
                "FROM relaciones r JOIN entidades a ON a.id=r.origen JOIN entidades b ON b.id=r.destino ")
         with (self.mem._lock_lectura if lectura else self.mem._lock):
             de_vectores = [f[0] for f in db.execute(
@@ -1246,7 +1427,9 @@ class Conocimiento:
                         recuerdos.append(f["recuerdo"])
                     continue
                 # lo que ya no es actual se dice como historia (asi el modelo no lo da por vigente)
-                texto = f"{f['na']} {f['tipo'].replace('_', ' ')} {f['nb']}" + ("" if f["vigente"] else " (ya no es actual)")
+                # al modelo, la palabra mas precisa: la etiqueta original ("pediatra de") si la hay, si no el tipo
+                rel_txt = (f["etiqueta"] or f["tipo"]).replace("_", " ")
+                texto = f"{f['na']} {rel_txt} {f['nb']}" + ("" if f["vigente"] else " (ya no es actual)")
                 if texto not in vistos and len(hechos) < limite:
                     vistos.add(texto)
                     hechos.append(texto)
