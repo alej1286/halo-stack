@@ -2174,11 +2174,12 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
 
     @app.post("/interno/rapidez/medir")
     async def interno_rapidez_medir(request: Request, datos: dict = Body(default={})):
-        """Mide la rapidez real con preguntas de cada tipo (como desde el telefono, sin guardar nada). Solo desde
-        esta PC."""
+        """Mide la rapidez real con preguntas de cada tipo (como desde el telefono, sin guardar nada). Es una prueba:
+        con modelos de fondo, nunca con la cuenta personal de Claude (salvo "fondo": false, si el usuario lo pide).
+        Solo desde esta PC."""
         _solo_esta_pc(request)
         from . import armonia
-        return await armonia.medir_rapidez(estado, datos.get("preguntas"))
+        return await armonia.medir_rapidez(estado, datos.get("preguntas"), fondo=datos.get("fondo") is not False)
 
     @app.api_route("/interno/grafo/vocabulario", methods=["GET", "POST"])
     async def interno_grafo_vocabulario(request: Request, datos: dict = Body(default={})):

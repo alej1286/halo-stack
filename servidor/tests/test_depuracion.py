@@ -264,3 +264,52 @@ def test_lo_que_el_usuario_aprobo_quitar_no_vuelve(entorno):
     with m._lock:
         rel = m.db.execute("SELECT id FROM relaciones WHERE origen=? AND destino=?", (cita, moe)).fetchone()[0]
     assert g.borrar_relacion(rel) and not g.conectar(cita, "relacionado_con", moe, rid)
+
+
+def test_unir_conserva_lo_descartado_y_quita_genericas_sobrantes(entorno):
+    _, est, _, _ = entorno
+    m, g = est.mem, est.mem.grafo
+    rid = asyncio.run(m.agregar("El usuario trabaja en Acme Trading Services Inc desde 2020.", "usuario"))
+    rid2 = asyncio.run(m.agregar("Acme Trading S envio una carta al usuario.", "usuario"))
+    with m._lock:
+        db = m.db
+        yo = g.id_usuario()
+        largo = db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                           "('acme trading services inc','ACME TRADING SERVICES INC','organizacion',1,1)").lastrowid
+        corto = db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                           "('acme trading s','Acme Trading S','organizacion',1,1)").lastrowid
+        db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)",
+                   (yo, "trabaja_en", largo, rid))
+        db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)",
+                   (corto, "relacionado_con", yo, rid))
+        otra = db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)",
+                          (corto, "relacionado_con", yo, rid2)).lastrowid  # otra evidencia: se queda
+        db.execute("INSERT INTO menciones (recuerdo, entidad) VALUES (?,?)", (rid2, corto))
+        g._descartar(corto, yo, rid2)
+    assert g.unir(largo, [corto]) == 1
+    with m._lock:
+        rels = [tuple(f) for f in m.db.execute("SELECT origen, tipo, destino FROM relaciones WHERE origen=? OR destino=?",
+                                               (largo, largo))]
+        assert sorted(rels) == sorted([(yo, "trabaja_en", largo), (largo, "relacionado_con", yo)]), rels
+        assert m.db.execute("SELECT recuerdo FROM relaciones WHERE id=?", (otra,)).fetchone()[0] == rid2
+        assert m.db.execute("SELECT 1 FROM menciones WHERE recuerdo=? AND entidad=?", (rid2, largo)).fetchone()
+        assert g._descartada(largo, yo, rid2) and not m.db.execute(
+            "SELECT 1 FROM relaciones_descartadas WHERE a=? OR b=?", (corto, corto)).fetchone()
+    # si el motivo ya no existe, el usuario puede permitirla otra vez
+    rep = g.corregir_direcciones([{"accion": "permitir", "antes": [largo, "x", yo], "recuerdo": rid2}], True)
+    assert rep["permitidas"] == 1 and not g._descartada(largo, yo, rid2)
+
+
+def test_medir_rapidez_es_de_fondo(entorno, monkeypatch):
+    cfg, est, c, _ = entorno
+    from cerebro import armonia
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    vistos = []
+
+    async def medir(estado, preguntas=None, espera=90, fondo=False):
+        vistos.append(fondo)
+        return {"ok": True}
+    monkeypatch.setattr(armonia, "medir_rapidez", medir)
+    assert c.post("/interno/rapidez/medir", json={"preguntas": ["hola"]}, headers=h).json() == {"ok": True}
+    assert c.post("/interno/rapidez/medir", json={"preguntas": ["hola"], "fondo": False}, headers=h).json() == {"ok": True}
+    assert vistos == [True, False]  # una prueba nunca usa la cuenta personal, salvo que se pida

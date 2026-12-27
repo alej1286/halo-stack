@@ -880,7 +880,22 @@ class Conocimiento:
                 db.execute("INSERT OR IGNORE INTO menciones (recuerdo, entidad) "
                            "SELECT recuerdo, ? FROM menciones WHERE entidad=?", (queda, o))
                 db.execute("DELETE FROM menciones WHERE entidad=?", (o,))
+                # lo que el usuario aprobo quitar sigue quitado con el nodo que queda
+                for a_, b_, rec in db.execute("SELECT a, b, recuerdo FROM relaciones_descartadas WHERE a=? OR b=?",
+                                              (o, o)).fetchall():
+                    x, y = (queda if a_ == o else a_), (queda if b_ == o else b_)
+                    db.execute("DELETE FROM relaciones_descartadas WHERE a=? AND b=? AND recuerdo=?", (a_, b_, rec))
+                    if x != y:
+                        self._descartar(x, y, rec)
                 n += db.execute("DELETE FROM entidades WHERE id=?", (o,)).rowcount
+            # al juntar, un "relacionado_con" entre dos que ya tienen una relacion precisa con el mismo recuerdo
+            # sobra (con otro recuerdo se queda: es otra evidencia)
+            db.execute(
+                "DELETE FROM relaciones WHERE tipo='relacionado_con' AND (origen=? OR destino=?) AND EXISTS ("
+                "SELECT 1 FROM relaciones r2 WHERE r2.tipo<>'relacionado_con' AND r2.id<>relaciones.id AND "
+                "r2.recuerdo=relaciones.recuerdo AND ("
+                "(r2.origen=relaciones.origen AND r2.destino=relaciones.destino) OR "
+                "(r2.origen=relaciones.destino AND r2.destino=relaciones.origen)))", (queda, queda))
         self.recargar()
         return n
 
@@ -1134,7 +1149,7 @@ class Conocimiento:
         con ese recuerdo. Solo se toca una
         relacion si sigue igual que cuando se reviso; si el arreglo ya existe con el mismo recuerdo, se quita la
         repetida. Nunca toca recuerdos ni entidades. Sin "aplicar" solo dice que haria."""
-        rep = {"invertidas": 0, "cambiadas": 0, "quitadas": 0, "creadas": 0, "descartadas": 0, "repetidas_quitadas": 0,
+        rep = {"invertidas": 0, "cambiadas": 0, "quitadas": 0, "creadas": 0, "descartadas": 0, "permitidas": 0, "repetidas_quitadas": 0,
                "no_coinciden": [],
                "aplicado": bool(aplicar)}
         with self.mem._lock:
@@ -1144,6 +1159,15 @@ class Conocimiento:
             try:
                 for c in cambios:
                     rid, acc = int(c.get("id") or 0), str(c.get("accion") or "")
+                    if acc == "permitir":  # el usuario cambio de idea (o el motivo ya no existe): puede volver
+                        par, rec = list(c.get("antes") or []), int(c.get("recuerdo") or 0)
+                        if len(par) != 3 or not db.execute(
+                                "DELETE FROM relaciones_descartadas WHERE a=? AND b=? AND recuerdo=?",
+                                (min(int(par[0]), int(par[2])), max(int(par[0]), int(par[2])), rec)).rowcount:
+                            rep["no_coinciden"].append(rid)
+                            continue
+                        rep["permitidas"] += 1
+                        continue
                     if acc == "descartar":  # ya no esta (se quito antes): solo que no vuelva
                         par, rec = list(c.get("antes") or []), int(c.get("recuerdo") or 0)
                         if len(par) != 3 or not rec:
