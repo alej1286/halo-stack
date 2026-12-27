@@ -599,6 +599,12 @@ class Herramientas:
         return "\n\n".join(partes)
 
     # ------------------------------------------------------------------ internet
+    async def _wikipedia(self, consulta: str) -> list[tuple[str, str, str]]:
+        """Busqueda en Wikipedia en español (no bloquea como los buscadores)."""
+        r = await self._http.get("https://es.wikipedia.org/w/api.php", timeout=4, params={
+            "action": "query", "list": "search", "srsearch": consulta, "srlimit": 4, "format": "json"})
+        return resultados_wikipedia(r.json()) if r.status_code == 200 else []
+
     async def _buscar_web(self, consulta: str, fondo: bool = False, **_) -> str:
         """Busca en internet. Lo de fondo (verificar lo de tus grupos) nunca le quita cupo a tus busquedas:
         si los buscadores empiezan a bloquear, el fondo espera 10 min. Lo buscado hace poco sale de la memoria."""
@@ -642,14 +648,27 @@ class Herramientas:
                 return DDGS(timeout=5).text(consulta, region="us-es", max_results=5, backend=backend)
             inicio = time.monotonic()
             encontrados = []
+            # Wikipedia arranca a la vez (no bloquea y contesta en ~1 s): si los buscadores tardan mas de 3 s (de noche
+            # se iban a 7-8 s esperando a los que bloquean), se usa lo de Wikipedia y no se los sigue esperando
+            wiki = None if (fondo or noticias) else asyncio.ensure_future(self._wikipedia(consulta))
             # primero todos los buscadores; si fallan (suelen bloquear por rato), Google y Bing, que casi nunca
             # bloquean a la vez. El fondo no reintenta: no gasta lo que vas a necesitar tu.
             for backend in (["auto"] if fondo else ["auto", "brave, yahoo, startpage"]):
                 quedan = 9 - (time.monotonic() - inicio)  # tope: nunca mas de 9 s buscando
                 if quedan < 2:
                     break
+                tarea = asyncio.ensure_future(asyncio.to_thread(ddg, backend))
+                tarea.add_done_callback(lambda x: x.cancelled() or x.exception())
                 try:
-                    encontrados = await asyncio.wait_for(asyncio.to_thread(ddg, backend), timeout=quedan)
+                    if wiki is not None:
+                        await asyncio.wait({tarea}, timeout=max(0.0, min(quedan, 3 - (time.monotonic() - inicio))))
+                        if not tarea.done():
+                            await asyncio.wait({wiki}, timeout=1.5)
+                            if wiki.done() and not wiki.exception() and wiki.result():
+                                log.info("[web] buscadores lentos: uso Wikipedia")
+                                break  # los resultados de Wikipedia se toman abajo
+                    encontrados = await asyncio.wait_for(asyncio.shield(tarea), timeout=max(
+                        0.5, 9 - (time.monotonic() - inicio)))
                 except Exception as e:
                     log.warning("[web] busqueda %sfallo (%s): %s", "de fondo " if fondo else "", backend, str(e)[:150])
                     encontrados = []
@@ -657,14 +676,12 @@ class Herramientas:
                     break
             for x in encontrados or []:
                 resultados.append((x.get("title", ""), x.get("body", ""), x.get("href", "")))
-        if not resultados and not fondo:
-            # los buscadores bloquearon (pasa seguido de noche): Wikipedia en español, que no bloquea; asi una
-            # pregunta de cultura general igual sale con fuente
-            with contextlib.suppress(Exception):
-                r = await self._http.get("https://es.wikipedia.org/w/api.php", timeout=4, params={
-                    "action": "query", "list": "search", "srsearch": consulta, "srlimit": 4, "format": "json"})
-                if r.status_code == 200:
-                    resultados = resultados_wikipedia(r.json())
+            if not resultados and wiki is not None:
+                with contextlib.suppress(Exception):
+                    resultados = await asyncio.wait_for(wiki, 4)
+        if not resultados and not fondo and noticias:
+            with contextlib.suppress(Exception):  # ultimo recurso tambien para noticias
+                resultados = await self._wikipedia(consulta)
         if not resultados:
             if fondo:
                 self._web_fondo_pausa = time.monotonic() + 600  # los buscadores estan bloqueando: el fondo espera

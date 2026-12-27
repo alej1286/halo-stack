@@ -3071,9 +3071,13 @@ class Asistente:
             self._web_leida = web
         self._web_actual = web or ""  # lo unico (ademas de la pregunta) que reciben los planes gratis que entrenan
         if web:
+            # "busca mas" solo si de verdad tiene herramientas: sin ellas, el modelo intentaba buscar, no podia y
+            # devolvia una respuesta vacia (cuatro modelos seguidos, 40 s, el 27/12)
+            otra = "busca mas o di" if herramientas and not general else "di"
             contexto += ("\nAcabas de buscar en internet. Responde con estos datos (son de hoy) citando el sitio de "
-                         "cada dato, no con lo que recuerdes. Si no alcanzan, busca mas o di 'No puedo confirmar "
-                         "esto'. Ya dijiste 'Déjame buscarlo', no lo repitas.\n" + web[:3000])
+                         f"cada dato, no con lo que recuerdes. Si no alcanzan, {otra} 'No puedo confirmar esto' y "
+                         "lo que si sabes, sin darlo por verificado. Ya dijiste 'Déjame buscarlo', no lo repitas.\n"
+                         + web[:3000])
         mensajes = [{"role": "system", "content": sistema}]
         for c in self.mem.recientes(float(cm.get("minutos_de_contexto", 45))):
             mensajes += [{"role": "user", "content": c["pregunta"]}, {"role": "assistant", "content": c["respuesta"]}]
