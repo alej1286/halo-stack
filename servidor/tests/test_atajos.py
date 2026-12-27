@@ -703,3 +703,9 @@ def test_investigar_pone_la_fuente_real():
     assert [n for n, _ in b] == ["gmail_buscar", "gmail_leer|Reparacion del aire", "contactos_buscar"]
     assert ref_concreta("Moe confirmo que el tecnico viene el lunes.", b) == "correo: Reparacion del aire"
     assert ref_concreta("Moe Szyslak tiene el telefono +1 555 0100.", b).startswith("contactos")
+
+
+def test_pregunta_general_no_es_sobre_ti():
+    from cerebro.asistente import TUYO, plano
+    assert not TUYO.search(plano("¿Cuál es la capital de Australia?").lower())
+    assert TUYO.search(plano("¿Dónde trabajo?").lower()) and TUYO.search(plano("¿Cuánto debo?").lower())

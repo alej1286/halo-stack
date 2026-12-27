@@ -188,6 +188,11 @@ def rango_agenda(p: str, hoy: datetime) -> tuple[datetime, int]:
     return base, 7
 
 
+# la pregunta habla de ti: "mi", "tengo", "trabajo", "debo"...
+TUYO = re.compile(r"\b(mi|mis|me|yo|tengo|tuve|tenia|mio|mia|mios|mias|nuestro|nuestra|nuestros|nuestras|conmigo|"
+                  r"trabajo|vivo|debo|pago|gano|cobro|necesito|puedo|estoy|soy|fui)\b")
+
+
 def pide_saldo(p: str) -> bool:
     """¿Pregunta por la plata que tiene o debe? ("¿cuanto tengo en el banco?", "¿me alcanza?"). "¿que tengo en el
     calendario?" tambien dice "tengo en", pero no es de dinero: sin palabra de banco o de dinero no cuenta."""
@@ -1320,7 +1325,14 @@ class Asistente:
         # si el mejor recuerdo trae todas las palabras de la pregunta, la memoria ya lo sabe (cuenta como seguro)
         if getattr(self.mem, "completo_top", None) in {r["id"] for r in self._previos[1][:3]}:
             mejor = max(mejor, 0.85)
-        sobre_ti = mejor >= float(self.cfg["memoria"].get("similitud_sobre_ti", 0.6))
+        # "sobre ti" solo si la pregunta habla de ti o de alguien/algo de tu vida; si no, hace falta casi certeza
+        # ("¿cual es la capital de Australia?" se parecia a un recuerdo y se contestaba como dato tuyo, con nota)
+        umbral = float(self.cfg["memoria"].get("similitud_sobre_ti", 0.6))
+        habla_de_ti = bool(TUYO.search(plano(pregunta).lower()))
+        if not habla_de_ti:
+            with contextlib.suppress(Exception):
+                habla_de_ti = bool(self.mem.grafo.en_texto(pregunta))
+        sobre_ti = mejor >= (umbral if habla_de_ti else max(umbral, 0.85))
         if (adjunto is None and not foto and not formato and self.herramientas is not None
                 and origen != "investigacion" and self.cfg["modelo"].get("agente", True)
                 and agente_mod.vale_investigar(pregunta, mejor) and not calculo.resolver(pregunta)
@@ -1480,6 +1492,7 @@ class Asistente:
         leido = " ".join(str(t) for _, t in (getattr(self.herramientas, "registro", None) or []))
         leido += " " + " ".join(getattr(self.herramientas, "vistos", None) or [])
         con_datos = tipo in ("personal", "resumen", "google", "actual") or bool(adjunto) or bool(leido)
+        raros: list[str] = []
         if con_datos and getattr(self, "_ultimo_contexto", "") and respuesta.strip() != NO_LO_TENGO:
             raros = sin_respaldo(respuesta, f"{self._ultimo_contexto} {pregunta} {leido}")
             # un nombre dicho solo como algo que NO aparece ("no hay poliza con Seguros Ramiro ni Seguros Marta") no afirma nada
@@ -1496,9 +1509,14 @@ class Asistente:
                     yield {"t": "delta", "texto": nota}
         # solo donde se suele equivocar (listas, estados, fechas, montos de su vida): no en cada respuesta, para no
         # hacerlo esperar
+        # tu Claude Pro no necesita un segundo repaso si todo lo que dijo esta en sus datos (ahorra ~7 s en las de
+        # dinero); los modelos mas chicos, o si algo no cuadro, si se revisan
+        with contextlib.suppress(Exception):
+            confiable = False
+            confiable = self.proveedor(nombre)[1].get("tipo") == "claude_code" and not raros
         if con_datos and not formato and origen not in ("llamada", "voz", "halo", "investigacion", "automatico") \
                 and len(respuesta) > 160 and self.cfg.datos.get("asistente", {}).get("revisar_respuestas", True) \
-                and _merece_revision(respuesta):
+                and _merece_revision(respuesta) and not confiable:
             revisada = await self._revisar_respuesta(pregunta, respuesta, leido)
             if revisada:
                 respuesta = revisada  # la app cambia la burbuja por la corregida al llegar "fin"

@@ -581,8 +581,18 @@ class Herramientas:
                 for x in r.json().get("web", {}).get("results", [])[:5]:
                     resultados.append((x.get("title", ""), x.get("description", ""), x.get("url", "")))
         if not resultados:
+            noticias = bool(re.search(r"(?i)\b(noticias?|news|[uú]ltima hora|titulares)\b", consulta))
+
             def ddg(backend: str = "auto"):
                 from ddgs import DDGS
+                if noticias and backend == "auto":
+                    # noticias: el buscador de noticias trae articulos con fecha (el normal solo portadas de secciones)
+                    with contextlib.suppress(Exception):
+                        r = DDGS(timeout=5).news(consulta, region="us-es", timelimit="d", max_results=6)
+                        if r:
+                            return [{"title": x.get("title", ""), "href": x.get("url", ""),
+                                     "body": f"{(x.get('date') or '')[:10]} · {x.get('source') or ''}: {x.get('body') or ''}"}
+                                    for x in r]
                 return DDGS(timeout=5).text(consulta, region="us-es", max_results=5, backend=backend)
             inicio = time.monotonic()
             encontrados = []
