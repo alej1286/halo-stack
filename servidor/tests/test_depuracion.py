@@ -463,3 +463,16 @@ def test_fondo_espera_con_poca_ram(entorno, monkeypatch):
     assert not est.asistente._hay_ram_para_fondo()
     monkeypatch.setattr(local_moe, "ram", lambda: {"libre_gb": 9.0})
     assert est.asistente._hay_ram_para_fondo()
+
+
+def test_primera_persona_es_de_su_vida():
+    from cerebro import selector
+    assert selector.primera_persona("¿Cuándo llegué a Estados Unidos?") and selector.primera_persona("¿Dónde viví?")
+    assert selector.primera_persona("¿Cuándo fui al médico?")
+    assert not selector.primera_persona("¿Qué hora es aquí?") and not selector.primera_persona("¿Cuál es la capital?")
+
+
+def test_falta_el_dato_se_dice_corto():
+    from cerebro.asistente import NO_LO_TENGO
+    from cerebro.armonia import NO_SUPO
+    assert NO_LO_TENGO == "Eso no lo tengo anotado." and NO_SUPO.search(NO_LO_TENGO)

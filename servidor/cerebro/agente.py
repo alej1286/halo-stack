@@ -100,7 +100,9 @@ _IDENTIDAD = re.compile(r"\b(como se llama|como se llaman|cual es (el |su |mi )?
 _FRESCO = re.compile(r"\b(ya|hoy|ahora|todavia|aun|llego|llega|llegan|estado|nuevo|nueva|respondi|contesto|contestaron|"
                      r"pague|debo|vence|plazo|pendiente|ultimo|ultima|proxim[oa]s?|siguiente|esta semana|manana|"
                      r"este mes|actualizado|actualizacion)\b")
-MEMORIA_CLARA = 0.65  # similitud del mejor recuerdo desde la que la memoria ya contesta
+# similitud del mejor recuerdo desde la que la memoria ya contesta lo que no cambia (con estos vectores, un recuerdo
+# que de verdad contesta queda entre 0.35 y 0.6: "¿donde queda la oficina de mi trabajo?" -> 0.41)
+MEMORIA_CLARA = 0.33
 
 
 def vale_investigar(pregunta: str, similitud: float = 0.0) -> bool:

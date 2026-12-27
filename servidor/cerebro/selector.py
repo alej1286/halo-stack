@@ -36,6 +36,17 @@ INTERNET_FUERTE = re.compile(r"\b(busca|buscame|en internet|noticia|noticias|pre
 # preguntas sobre su propia vida: su familia, donde vive, su nombre ("¿donde vivimos actualmente?")
 SOBRE_SU_VIDA = re.compile(r"\b(mi|mis|me llamo|como me llamo|mi nombre|vivo|vivimos|nuestra|nuestro|nuestros|"
                            r"nuestras)\b")
+# verbos en primera persona ("¿cuando llegue?", "¿donde vivi?", "¿cuando naci?"): la pregunta es de su vida aunque no
+# diga "mi". Con acento final (llegué, viví) o los irregulares mas comunes.
+_PRIMERA = re.compile(r"\b(\w{3,}[éí]|fui|estuve|tuve|hice|puse|vine|dije|supe|pude|quise|traje|anduve)\b", re.I)
+_NO_ES_PRIMERA = {"aquí", "allí", "ahí", "así", "café", "bebé", "josé", "perú", "maní", "ají", "colibrí", "esquí",
+                  "sofá", "rubí", "jabalí", "tabú", "menú", "también", "después", "través", "inglés", "francés"}
+
+
+def primera_persona(pregunta: str) -> bool:
+    return any(m.group(1).lower() not in _NO_ES_PRIMERA for m in _PRIMERA.finditer(pregunta or ""))
+
+
 PERSONAL = re.compile(r"\b(mi|mis|me|yo|conmigo|recuerdas|te dije|te conte|sabes de mi|mio|mia|mi esposa|mi hijo|"
                       r"mi familia|mi casa|mi trabajo|mis jefes)\b")
 COMPLEJO = re.compile(r"\b(explica|explicame|por que|porque|como funciona|compara|comparame|diferencia|analiza|"

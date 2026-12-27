@@ -299,7 +299,7 @@ PREGUNTAS_RAPIDEZ = [  # de cada tipo; se pueden cambiar en HaloStack/rapidez_pr
     "hola", "¿Quién escribió Cien años de soledad?",
 ]
 # respuestas que dicen que no sabe algo que si tiene que saber (su trabajo, cultura general, un saludo)
-NO_SUPO = re.compile(r"(?i)no lo tengo claro|no tengo informaci[oó]n|no s[eé] (d[oó]nde|qui[eé]n)|no encontr[eé] nada|"
+NO_SUPO = re.compile(r"(?i)no lo tengo claro|no lo tengo anotado|no tengo informaci[oó]n|no s[eé] (d[oó]nde|qui[eé]n)|no encontr[eé] nada|"
                      r"d[eé]jame revisarlo")
 
 

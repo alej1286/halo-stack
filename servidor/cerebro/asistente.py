@@ -841,13 +841,13 @@ LOCAL_ESTRICTO = {"personal", "google", "actual", "resumen", "complejo", "pesado
 # fin de frase: punto, ! o ? seguido de espacio, sin cortar abreviaturas (Dra. M. EE. UU. Apt. St.) ni numeros
 FIN_DE_FRASE = re.compile(r"(?<!\b[A-ZÁÉÍÓÚÑ])(?<!\b[A-Z][a-z])(?<!\b[A-Z][a-z]{2})(?<!\bUU)(?<!\bEE)(?<!\b\d)"
                           r"[.!?]+[\"')]*\s+(?=[A-ZÁÉÍÓÚÑ¿¡\"(\d])")
-NO_LO_TENGO = "No lo tengo claro ahora mismo; déjame revisarlo bien y te confirmo."
+NO_LO_TENGO = "Eso no lo tengo anotado."  # corto y verdadero: antes prometia revisarlo y nunca volvia
 REGLA_LOCAL = ("REGLA ESTRICTA PARA ESTA RESPUESTA: responde SOLO con datos que aparezcan escritos arriba "
                "(su memoria, sus documentos, sus correos o los resultados de internet). No supongas ni completes "
                "nombres, fechas, lugares ni cifras. Si el dato no esta escrito arriba, di exactamente: \""
                + NO_LO_TENGO + "\" Maximo 3 frases, directo a lo que pregunto. Hablale de tu, sin saludarlo "
                "por un nombre. Empieza por el dato concreto que pidio, sin rodeos ni respuestas vagas; no agregues fechas, "
-               "direcciones ni otros datos que no pidio.")
+               "direcciones ni otros datos que no pidio. Sin listas, vinetas, negritas ni titulos: frases normales.")
 
 
 # lo que se revisa para no decir ni guardar nada inventado (nombres, fechas y cifras sin respaldo): ver verdad.py
@@ -1406,7 +1406,7 @@ class Asistente:
         # "sobre ti" solo si la pregunta habla de ti o de alguien/algo de tu vida; si no, hace falta casi certeza
         # ("¿cual es la capital de Australia?" se parecia a un recuerdo y se contestaba como dato tuyo, con nota)
         umbral = float(self.cfg["memoria"].get("similitud_sobre_ti", 0.6))
-        habla_de_ti = bool(TUYO.search(plano(pregunta).lower()))
+        habla_de_ti = bool(TUYO.search(plano(pregunta).lower()) or selector.primera_persona(pregunta))
         if not habla_de_ti:
             with contextlib.suppress(Exception):
                 # nombre completo de alguien/algo de tu vida, o un nombre propio (con mayuscula) que sea parte de uno;
@@ -2807,7 +2807,9 @@ class Asistente:
                     # Claude Pro abre un programa en la PC: suele empezar en 2-4 s, pero a veces se queda callado.
                     # En una llamada no se le espera mas de 9 s: contesta el siguiente
                     prov = {**prov, "_espera": 9}
-                if prov["tipo"] == "ollama" and getattr(self, "_tipo_actual", None) in LOCAL_ESTRICTO:
+                # escribir un documento que pidio (carta, PDF) no es contestar con sus datos: ahi no se recorta
+                if prov["tipo"] == "ollama" and getattr(self, "_tipo_actual", None) in LOCAL_ESTRICTO \
+                        and not (getattr(self, "_doc", None) or {}).get("formato"):
                     # el modelo local con datos tuyos o de hechos: solo lo que esta escrito, y se revisa antes de
                     # decirlo (un 9B confundia nombres: "Hola" con un nombre equivocado)
                     async for trozo in self._local_estricto(prov, mensajes, foto, herr):
@@ -2930,7 +2932,8 @@ class Asistente:
         if SOBRE_LA_CHARLA.search(plano(pregunta).lower()):
             return False
         p_vida = re.sub(r"[¿?¡!.,;:]", " ", plano(pregunta).lower())
-        if selector.SOBRE_SU_VIDA.search(p_vida) and not selector.INTERNET_FUERTE.search(p_vida):
+        if (selector.SOBRE_SU_VIDA.search(p_vida) or selector.primera_persona(pregunta)) and \
+                not selector.INTERNET_FUERTE.search(p_vida):
             # su familia, su nombre, donde vive: se contesta con su memoria. Nunca se manda a un buscador
             # (antes "¿donde vivimos actualmente?" en una llamada buscaba en internet con datos de su familia)
             return False
