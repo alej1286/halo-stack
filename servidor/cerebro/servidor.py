@@ -2198,6 +2198,29 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             await asyncio.to_thread(estado.mem.grafo.recargar)
         return {**rep, "copia": copia}
 
+    @app.api_route("/interno/grafo/direcciones", methods=["GET", "POST"])
+    async def interno_grafo_direcciones(request: Request, datos: dict = Body(default={})):
+        """GET: relaciones que la regla de direccion no dejaria pasar (solo ids, no cambia nada). POST con la lista
+        que el usuario aprobo ("cambios") y "aplicar": true las arregla (antes guarda una copia de la base); sin
+        "aplicar" solo dice que haria. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        from .conocimiento import relaciones_sospechosas
+        if request.method == "GET":
+            def leer():
+                with estado.mem._lock_lectura:
+                    return relaciones_sospechosas(estado.mem.db_lectura)
+            lista = await asyncio.to_thread(leer)
+            return {"sospechosas": lista, "total": len(lista)}
+        aplicar = bool(datos.get("aplicar"))
+        copia = None
+        if aplicar:
+            respaldos = estado.mem.carpeta / "respaldos"
+            respaldos.mkdir(exist_ok=True)
+            copia = (await asyncio.to_thread(estado.mem.exportar, respaldos /
+                     f"antes-de-direcciones-{datetime.now():%Y%m%d-%H%M%S}.zip")).name
+        rep = await asyncio.to_thread(estado.mem.grafo.corregir_direcciones, list(datos.get("cambios") or []), aplicar)
+        return {**rep, "copia": copia}
+
     @app.post("/interno/grafo/precisar")
     async def interno_grafo_precisar(request: Request, datos: dict = Body(default={})):
         """Precisa hasta N "relacionado_con" con la lista cerrada (cada una solo si el modelo copia las palabras del

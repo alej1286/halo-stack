@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 
 import json
+import logging
 import re
 import time
 import unicodedata
@@ -67,6 +68,8 @@ CREATE TRIGGER IF NOT EXISTS g_au AFTER UPDATE OF texto ON recuerdos BEGIN
     DELETE FROM relaciones WHERE recuerdo = old.id;
     UPDATE recuerdos SET enlazado = 0 WHERE id = new.id; END;
 """
+
+log = logging.getLogger("cerebro")
 
 TIPOS = ("persona", "lugar", "organizacion", "mascota", "objeto", "evento", "tema", "documento", "norma",
          "medicamento", "cuenta", "otro")
@@ -315,6 +318,164 @@ def relacion_valida(tipo: str, tipo_a: str, tipo_b: str, texto: str, nombre_a: s
     if (tipo_b == "otro" and a == {"mascota"}) or (tipo_a == "otro" and de == {"persona"} and tipo_b == "otro"):
         return False
     return re.search(palabra, normalizar(texto) + " " + (texto or "").lower()) is not None
+
+
+# ---- direccion de las relaciones: de que tipo es cada lado. Si encaja al reves, se guarda al reves; si no encaja
+# de ninguna forma, no se guarda. "otro" (sin tipo) encaja en cualquier lado. Un evento no es un lugar: "estuvo_en"
+# va a lugares u organizaciones (lo que paso en un evento es "participo_en").
+_P, _O, _L = frozenset({"persona"}), frozenset({"organizacion"}), frozenset({"lugar"})
+FIRMAS: dict[str, tuple[frozenset, frozenset]] = {
+    "trabaja_en": (_P, _O | _L), "trabajo_en": (_P, _O | _L),
+    "vive_en": (_P | _O, _L), "vivio_en": (_P | _O, _L), "nacio_en": (_P, _L),
+    "estuvo_en": (_P, _L | _O), "estudia_en": (_P, _O | _L), "estudio_en": (_P, _O | _L),
+    "medico_de": (_P | _O, _P | _O), "seguro_medico_de": (_O, _P), "arrendador_de": (_P | _O, _P),
+    "tiene_cuenta_en": (_P | _O, _O | {"cuenta"}), "cliente_de": (_P | _O, _P | _O),
+    "tiene_mascota": (_P, frozenset({"mascota"})), "tiene_carro": (_P | _O, frozenset({"objeto"})),
+    "tuvo_carro": (_P | _O, frozenset({"objeto"})), "pariente_de": (_P, _P),
+    **{t: (_P | _O, _P | _O | {"documento", "evento", "tema"}) for t in (
+        "abogado_de", "abogada_de", "fue_abogado_de", "fue_abogada_de", "paralegal_de", "fue_paralegal_de")},
+    **{t: (_P, _P) for t in ("esposa_de", "esposo_de", "pareja_de", "fue_esposa_de", "fue_esposo_de", "hijo_de",
+                             "hija_de", "padre_de", "madre_de", "hermano_de", "hermana_de")},
+}
+# una organizacion no tiene cuenta, ni es cliente, ni trabaja en una persona: es al reves
+_NUNCA_DESDE_ORG = {"tiene_cuenta_en", "cliente_de", "trabaja_en", "trabajo_en"}
+# al reves no se sabe que quiso decir ("Clinica medico_de Teresa" no es "Teresa medico_de Clinica"): si no encaja, fuera
+_SIN_INVERTIR = {"medico_de"}
+_PADRE_HIJO = {"padre_de", "madre_de", "hijo_de", "hija_de"}
+_ROL_FAMILIA = re.compile(r"\b(padres|padre|madre|hijos|hijo|hija)\s+del\s+usuario\b")
+# alguien de la familia es el sujeto de la frase ("su esposa nacio en...", "la madre del usuario vivio en...")
+_OTRO_SUJETO = re.compile(r"\b(esposa|esposo|hijos|hijo|hija|madre|padres|padre|hermano|hermana|suegro|suegra|"
+                          r"pareja|novia|novio)\b")
+_SUJETO_USUARIO = re.compile(r"(?<!\bdel )(?<!\bde )(?<!\bal )\busuario\s+(?:\S+\s+){0,3}?(?:vive|vivi|vivio|naci|nacio|estuvo|estaba|llego|resid|"
+                             r"se mud|paso|viaj|entro|fue|salio|volvio|regreso)")
+_LUGAR_DEL_SUJETO = {"vive_en", "vivio_en", "nacio_en", "estuvo_en"}
+
+
+def _tipo_efectivo(tipo: str, nombre: str) -> str:
+    """Sin tipo pero con forma de direccion es un lugar; con nombre de papel o tramite es una cosa."""
+    if tipo == "otro" and nombre:
+        if clave_direccion(nombre):
+            return "lugar"
+        if _COSA.search(nombre) or "_" in nombre or _COSA_MAS.search(nombre):
+            return "objeto"  # "Acme_Plan_X" es un nombre de archivo; una receta es una cosa
+    return tipo
+
+
+_COSA_MAS = re.compile(r"prescripci|receta", re.I)
+
+
+def _primera_palabra(nombre: str) -> str:
+    return next((w for w in normalizar(nombre).split() if len(w) >= 3 and w not in _VACIAS), "")
+
+
+def _rol_en_texto(nombre: str, texto: str) -> str | None:
+    """Que es esa persona del usuario segun el recuerdo ("La madre del usuario es X" -> "madre"); el rol mas cercano
+    al nombre, para no mezclar "la madre ... es X; el padre ... es Y"."""
+    t, w = normalizar(texto), _primera_palabra(nombre)
+    if not w:
+        return None
+    pos = next((m.start() for m in re.finditer(rf"\b{re.escape(w)}\b", t)), -1)
+    if pos < 0:
+        return None
+    mejor = None
+    for m in _ROL_FAMILIA.finditer(t):
+        d = pos - m.end() if pos >= m.end() else (m.start() - pos) + 20  # antes del nombre cuenta un poco mas
+        if d <= 120 and (mejor is None or d < mejor[0]):
+            mejor = (d, m.group(1))
+    return mejor[1] if mejor else None
+
+
+# "y su esposa", "con su hijo", "(su hijo)", "de su madre": acompana al usuario o lo aclara, no es el sujeto
+_ACOMPANA = re.compile(r"(?:\b(?:y|con|para|de|a)|\()\s*(?:su|sus|el|la|los|las)?\s*$")
+
+
+def _sin_acentos(t: str) -> str:
+    t = unicodedata.normalize("NFKD", (t or "").lower())
+    return "".join(c for c in t if not unicodedata.combining(c))
+
+
+def _habla_de_otra_persona(texto: str, nombre_lugar: str) -> bool:
+    """La frase que nombra el lugar tiene como sujeto a otra persona de la familia, no al usuario."""
+    frases = re.split(r"(?<=[a-záéíóúñ]{3})\.\s+|;\s*|\n", texto or "")
+    w = _primera_palabra(nombre_lugar)
+    frase = next((f for f in frases if w and re.search(rf"\b{re.escape(w)}", normalizar(f))), texto or "")
+    f = _sin_acentos(frase)
+    if _SUJETO_USUARIO.search(normalizar(frase)):
+        return False
+    return any(not _ACOMPANA.search(f[max(0, m.start() - 12):m.start()]) for m in _OTRO_SUJETO.finditer(f))
+
+
+def orientar_relacion(tipo: str, tipo_a: str, tipo_b: str, texto: str, nombre_a: str = "", nombre_b: str = "",
+                      a_usuario: bool = False, b_usuario: bool = False) -> tuple[str, str]:
+    """Antes de guardar "A tipo B": ("bien" | "invertir" | "mala", tipo). "invertir" = se guarda "B tipo A";
+    "mala" = no se guarda. El tipo puede cambiar de genero en padre/madre si el recuerdo lo dice."""
+    ta, tb = _tipo_efectivo(tipo_a, nombre_a), _tipo_efectivo(tipo_b, nombre_b)
+    acc = "bien"
+    if tipo in FIRMAS:
+        de, a = FIRMAS[tipo]
+        cabe = lambda x, s: x in s or x == "otro"  # noqa: E731
+        if not (cabe(ta, de) and cabe(tb, a)):
+            acc = "invertir" if cabe(tb, de) and cabe(ta, a) and tipo not in _SIN_INVERTIR else "mala"
+    if acc == "bien" and tipo in _NUNCA_DESDE_ORG and ta == "organizacion" and tb == "persona":
+        acc = "invertir"
+    if acc == "mala":
+        return acc, tipo
+    # padre/madre/hijo con el usuario: manda lo que dice el recuerdo ("El padre del usuario es X" -> X padre_de Tu)
+    if tipo in _PADRE_HIJO and a_usuario != b_usuario:
+        rol = _rol_en_texto(nombre_b if a_usuario else nombre_a, texto)
+        if rol:
+            x_mayor = rol.startswith(("padre", "madre"))
+            tipo_mayor = tipo in ("padre_de", "madre_de")  # el origen es el padre o la madre
+            x_origen = b_usuario
+            if (x_origen == x_mayor) != tipo_mayor:
+                acc = "invertir"
+            if rol in ("padre", "madre", "hijo", "hija") and tipo_mayor == x_mayor:
+                tipo = rol + "_de"
+    # "Tu nacio_en X" solo si la frase habla del usuario y no de su esposa, su hijo...
+    usuario_origen = a_usuario if acc == "bien" else b_usuario
+    if tipo in _LUGAR_DEL_SUJETO and usuario_origen:
+        if _habla_de_otra_persona(texto, nombre_b if acc == "bien" else nombre_a):
+            return "mala", tipo
+    return acc, tipo
+
+
+def relaciones_sospechosas(db) -> list[dict]:
+    """Las relaciones guardadas que la regla de direccion no dejaria pasar: [{"id", "accion", "tipo"}]. Sin
+    nombres (va a la armonia de cada noche). No cambia nada."""
+    out = []
+    if not {"tipo", "clave"} <= {c[1] for c in db.execute("PRAGMA table_info(entidades)")}:
+        return out
+    for f in db.execute(
+            "SELECT r.id, r.tipo, a.tipo, a.nombre, a.clave, b.tipo, b.nombre, b.clave, x.texto FROM relaciones r "
+            "JOIN entidades a ON a.id=r.origen JOIN entidades b ON b.id=r.destino "
+            "JOIN recuerdos x ON x.id=r.recuerdo").fetchall():
+        acc, tipo = orientar_relacion(f[1], f[2], f[5], f[8] or "", f[3], f[6], f[4] == USUARIO, f[7] == USUARIO)
+        if acc != "bien" or tipo != f[1]:
+            out.append({"id": f[0], "accion": acc, "tipo": tipo})
+    return out
+
+
+def es_generica(nombre: str) -> bool:
+    """Una sola palabra comun ("Banco", "Empresa") no es un nodo: no dice cual."""
+    toks = normalizar(nombre).split()
+    return len(toks) == 1 and toks[0] in _GENERICAS_SIEMPRE
+
+
+_GENERICAS_SIEMPRE = {"banco", "empresa", "compania", "seguro", "aseguradora", "oficina", "tarjeta", "cuenta",
+                      "agencia"}
+
+
+def completar_nombre(nombre: str, texto: str) -> str:
+    """El modelo a veces corta el nombre ("Acme Trading S"): si la ultima palabra es una o dos letras y el recuerdo
+    sigue esa palabra ("Acme Trading Services"), queda el nombre completo."""
+    nom = (nombre or "").strip()
+    toks = nom.split()
+    if len(toks) < 2 or len(toks[-1]) > 2 or not texto:
+        return nombre
+    if re.search(rf"(?<!\w){re.escape(nom)}(?!\w)", texto, re.I):
+        return nombre  # esta escrito asi: no esta cortado
+    m = re.search(rf"(?<!\w){re.escape(nom)}(\w+)", texto, re.I)
+    return texto[m.start():m.end()] if m else nombre
 
 
 _CALLE = {"street": "st", "st": "st", "avenue": "ave", "ave": "ave", "av": "ave", "terrace": "ter", "terr": "ter",
@@ -594,6 +755,10 @@ class Conocimiento:
                     clave = normalizar(nombre)
                     if clave not in ids:
                         nom, tipo = tipos.get(clave, (nombre, "otro"))
+                        nom = completar_nombre(nom, texto)  # "Acme Trading S" -> el nombre como esta escrito
+                        if es_generica(nom):
+                            ids[clave] = None  # "Banco" solo no dice cual: no es un nodo
+                            return None
                         res = None
                         if normalizar(str(tipo)) in ("persona", "otro", ""):
                             res = self.resolver(nom, texto, ident)
@@ -634,6 +799,14 @@ class Conocimiento:
                         continue
                     a, b = ent(str(r[0])), ent(str(r[2]))
                     tipo_r, etiqueta_r = canon_relacion(str(r[1]))
+                    if a and b and a != b:
+                        acc, tipo_r = self._orientar(tipo_r, a, b, texto)
+                        if acc == "mala":
+                            log.info("[grafo] relacion descartada (no encaja ni al reves): recuerdo %s, %s",
+                                     recuerdo, tipo_r)
+                            continue
+                        if acc == "invertir":
+                            a, b = b, a
                     if a and b and a != b and not self._relacion_valida(tipo_r, a, b, texto):
                         continue  # no encaja (Tu tiene_mascota <un telefono>) o el recuerdo no la dice
                     if a and b and a != b:
@@ -939,6 +1112,59 @@ class Conocimiento:
             db.execute("DELETE FROM relaciones WHERE origen=? AND tipo=? AND destino=?", (origen, tipo, destino))
         return n
 
+    def corregir_direcciones(self, cambios: list[dict], aplicar: bool = False) -> dict:
+        """Arreglos de direccion que el usuario aprobo, uno por uno: {"id", "accion": "invertir"|"quitar"|"cambiar",
+        "antes": [origen, tipo, destino], "despues": [origen, tipo, destino] (solo "cambiar")}. Solo se toca una
+        relacion si sigue igual que cuando se reviso; si el arreglo ya existe con el mismo recuerdo, se quita la
+        repetida. Nunca toca recuerdos ni entidades. Sin "aplicar" solo dice que haria."""
+        rep = {"invertidas": 0, "cambiadas": 0, "quitadas": 0, "repetidas_quitadas": 0, "no_coinciden": [],
+               "aplicado": bool(aplicar)}
+        with self.mem._lock:
+            db = self.mem.db
+            rep["relaciones_antes"] = db.execute("SELECT count(*) FROM relaciones").fetchone()[0]
+            db.execute("BEGIN")
+            try:
+                for c in cambios:
+                    rid, acc = int(c.get("id") or 0), str(c.get("accion") or "")
+                    f = db.execute("SELECT origen, tipo, destino, recuerdo FROM relaciones WHERE id=?",
+                                   (rid,)).fetchone()
+                    antes = list(c.get("antes") or [])
+                    igual = bool(f) and len(antes) == 3 and [f[0], f[1], f[2]] == [int(antes[0]), str(antes[1]),
+                                                                                   int(antes[2])]
+                    if not igual or acc not in ("invertir", "quitar", "cambiar"):
+                        rep["no_coinciden"].append(rid)  # cambio desde que se reviso: no se toca
+                        continue
+                    if acc == "quitar":
+                        db.execute("DELETE FROM relaciones WHERE id=?", (rid,))
+                        rep["quitadas"] += 1
+                        continue
+                    if acc == "invertir":
+                        o, t, d = f[2], f[1], f[0]
+                    else:
+                        desp = list(c.get("despues") or [])
+                        if len(desp) != 3 or not all(db.execute("SELECT 1 FROM entidades WHERE id=?", (int(x),))
+                                                     .fetchone() for x in (desp[0], desp[2])):
+                            rep["no_coinciden"].append(rid)
+                            continue
+                        o, t, d = int(desp[0]), canon_relacion(str(desp[1]))[0], int(desp[2])
+                    if db.execute("SELECT 1 FROM relaciones WHERE origen=? AND tipo=? AND destino=? AND recuerdo=? "
+                                  "AND id<>?", (o, t, d, f[3], rid)).fetchone():
+                        db.execute("DELETE FROM relaciones WHERE id=?", (rid,))  # ya estaba bien: sobra
+                        rep["repetidas_quitadas"] += 1
+                        continue
+                    db.execute("UPDATE relaciones SET origen=?, tipo=?, destino=?, revisada=1 WHERE id=?",
+                               (o, t, d, rid))
+                    rep["invertidas" if acc == "invertir" else "cambiadas"] += 1
+                rep["relaciones_despues"] = db.execute("SELECT count(*) FROM relaciones").fetchone()[0]
+                rep["sospechosas_despues"] = len(relaciones_sospechosas(db))
+                db.execute("COMMIT" if aplicar else "ROLLBACK")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        if aplicar:
+            self.recargar()
+        return rep
+
     def migrar_vocabulario(self, aplicar: bool = False) -> dict:
         """Fase 3: lleva los tipos de relacion libres al vocabulario cerrado (el original queda en "etiqueta"), pone
         tipo a las entidades "otro"/"objeto" que por su nombre son documento, norma, medicamento o cuenta, y llena
@@ -1152,9 +1378,20 @@ class Conocimiento:
     def precisar(self, rid: int, nuevo: str) -> bool:
         with self.mem._lock:
             nuevo, etq = canon_relacion(nuevo)
-            return self.mem.db.execute(
-                "UPDATE OR IGNORE relaciones SET tipo=?, etiqueta=coalesce(?, etiqueta), revisada=1, vigente=? "
-                "WHERE id=?", (nuevo, etq, 0 if nuevo in self.PASADOS else 1, rid)).rowcount > 0
+            db = self.mem.db
+            f = db.execute("SELECT r.origen, r.destino, x.texto FROM relaciones r JOIN recuerdos x ON x.id=r.recuerdo "
+                           "WHERE r.id=?", (rid,)).fetchone()
+            if not f:
+                return False
+            acc, nuevo = self._orientar(nuevo, f[0], f[1], f[2] or "")
+            if acc == "mala":  # el tipo nuevo no encaja con lo que son: queda como estaba, revisada
+                db.execute("UPDATE relaciones SET revisada=1 WHERE id=?", (rid,))
+                return False
+            o, d = (f[1], f[0]) if acc == "invertir" else (f[0], f[1])
+            return db.execute(
+                "UPDATE OR IGNORE relaciones SET origen=?, destino=?, tipo=?, etiqueta=coalesce(?, etiqueta), "
+                "revisada=1, vigente=? WHERE id=?", (o, d, nuevo, etq, 0 if nuevo in self.PASADOS else 1, rid)
+            ).rowcount > 0
 
     def marcar_revisadas(self, ids: list[int]):
         if ids:
@@ -1167,13 +1404,31 @@ class Conocimiento:
         with self.mem._lock:
             db = self.mem.db
             f = db.execute("SELECT texto FROM recuerdos WHERE id=?", (recuerdo,)).fetchone()
-            if not f or not self._relacion_valida(_tipo_relacion(tipo), a, b, f[0]):
+            if not f:
+                return False
+            acc, tipo_c = self._orientar(_tipo_relacion(tipo), a, b, f[0])
+            if acc == "mala":
+                return False
+            if acc == "invertir":
+                a, b = b, a
+            if tipo_c != _tipo_relacion(tipo):
+                tipo = tipo_c
+            if not self._relacion_valida(_tipo_relacion(tipo), a, b, f[0]):
                 return False
             fechas_r = fechas_en(f[0])
             return db.execute("INSERT OR IGNORE INTO relaciones (origen, tipo, destino, recuerdo, creado, etiqueta, "
                               "desde) VALUES (?,?,?,?,?,?,?)", (a, _tipo_relacion(tipo), b, recuerdo, time.time(),
                                                                _etiqueta(tipo), fechas_r[0] if fechas_r else None)
                               ).rowcount > 0
+
+    def _orientar(self, tipo: str, a: int, b: int, texto: str) -> tuple[str, str]:
+        """orientar_relacion con las entidades de la base (quien es el usuario sale de su clave)."""
+        db = self.mem.db
+        ta = db.execute("SELECT tipo, nombre, clave FROM entidades WHERE id=?", (a,)).fetchone()
+        tb = db.execute("SELECT tipo, nombre, clave FROM entidades WHERE id=?", (b,)).fetchone()
+        if not (ta and tb):
+            return "mala", tipo
+        return orientar_relacion(tipo, ta[0], tb[0], texto, ta[1], tb[1], ta[2] == USUARIO, tb[2] == USUARIO)
 
     def _relacion_valida(self, tipo: str, a: int, b: int, texto: str) -> bool:
         db = self.mem.db

@@ -63,6 +63,11 @@ def revisar_bd(db, ids_boveda: set[int] | None, modelo_vec: str) -> list[dict]:
                          "OR m.entidad NOT IN (SELECT id FROM entidades)").fetchone()[0]
         out.append(_c("bd: grafo sin piezas sueltas", rel + men == 0,
                       f"{rel} relaciones y {men} menciones que apuntan a algo borrado"))
+        from .conocimiento import relaciones_sospechosas
+        malas = relaciones_sospechosas(db)
+        out.append(_c("bd: grafo sin relaciones al revés", not malas,
+                      f"{len(malas)} al revés o sin sentido" + (f" (ids {', '.join(str(m['id']) for m in malas[:10])})"
+                                                                if malas else ""), grave=False))
     if ids_boveda is not None:
         usados: set[int] = set()
         for (t,) in db.execute("SELECT texto FROM recuerdos WHERE texto LIKE '%‹B%'"):

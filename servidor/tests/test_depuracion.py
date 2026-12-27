@@ -97,3 +97,109 @@ def test_depurar_grafo_y_restaurar_lo_del_usuario(entorno):
     assert asyncio.run(pisar()) == 1
     with m._lock:
         assert m.db.execute("SELECT texto FROM recuerdos WHERE id=?", (r3,)).fetchone()[0].endswith("la clinica Sol.")
+
+
+def test_direccion_de_relaciones_por_tipo():
+    o = K.orientar_relacion
+    assert o("seguro_medico_de", "persona", "organizacion", "", "Tú", "Acme Salud", a_usuario=True)[0] == "invertir"
+    assert o("tiene_cuenta_en", "organizacion", "persona", "", "Acme Bank", "Tú", b_usuario=True)[0] == "invertir"
+    assert o("cliente_de", "organizacion", "persona", "", "Acme Clinic", "Tú", b_usuario=True)[0] == "invertir"
+    assert o("trabaja_en", "organizacion", "persona", "", "Acme", "Tú", b_usuario=True)[0] == "invertir"
+    assert o("trabaja_en", "persona", "organizacion", "", "Tú", "Acme", a_usuario=True) == ("bien", "trabaja_en")
+    assert o("vivio_en", "documento", "persona", "", "Carta de Marta", "Tú", b_usuario=True)[0] == "mala"
+    # un evento no es un lugar: lo que paso alli es participo_en
+    assert o("estuvo_en", "evento", "persona", "", "Cita en Springfield", "Tú", b_usuario=True)[0] == "mala"
+    assert o("estuvo_en", "lugar", "persona", "", "Springfield", "Tú", b_usuario=True)[0] == "invertir"
+    assert o("medico_de", "otro", "persona", "", "receta de gotas", "Tú", b_usuario=True)[0] == "mala"
+    assert o("medico_de", "lugar", "persona", "", "Springfield", "Tú", b_usuario=True)[0] == "mala"  # no se invierte
+    assert o("medico_de", "organizacion", "persona", "", "Clinica Mar", "Tú", b_usuario=True)[0] == "bien"
+    assert o("seguro_medico_de", "otro", "persona", "", "Acme_Plan_Basico", "Tú", b_usuario=True)[0] == "mala"
+
+
+def test_direccion_de_parentesco_sale_del_recuerdo():
+    o = K.orientar_relacion
+    t = "La madre del usuario es Marta Ruiz Pino, nacida en Springfield; el padre del usuario es Ramiro Pino."
+    assert o("padre_de", "persona", "persona", t, "Tú", "Ramiro Pino", a_usuario=True) == ("invertir", "padre_de")
+    assert o("padre_de", "persona", "persona", t, "Tú", "Marta Ruiz Pino", a_usuario=True) == ("invertir", "madre_de")
+    assert o("madre_de", "persona", "persona", t, "Marta Ruiz Pino", "Tú", b_usuario=True) == ("bien", "madre_de")
+    assert o("hijo_de", "persona", "persona", t, "Tú", "Ramiro Pino", a_usuario=True) == ("bien", "hijo_de")
+    t2 = "El hijo del usuario es Moe y nacio en 2024."
+    assert o("padre_de", "persona", "persona", t2, "Moe", "Tú", b_usuario=True) == ("invertir", "padre_de")
+    assert o("hijo_de", "persona", "persona", t2, "Moe", "Tú", b_usuario=True) == ("bien", "hijo_de")
+
+
+def test_lugar_de_otra_persona_no_va_al_usuario():
+    o = K.orientar_relacion
+    def v(tipo, texto, lugar):
+        return o(tipo, "persona", "lugar", texto, "Tú", lugar, a_usuario=True)[0]
+    assert v("nacio_en", "Marta Ruiz Pino, esposa del usuario, nació el 02/10/1990 en Springfield.", "Springfield") == "mala"
+    assert v("estuvo_en", "En el formulario el usuario declara que su esposa entró por Springfield.", "Springfield") == "mala"
+    assert v("vivio_en", "El documento indica que su madre residía entonces en Springfield.", "Springfield") == "mala"
+    assert v("vivio_en", "El usuario y su esposa Marta vivieron en 742 Evergreen Ter.", "742 Evergreen Ter") == "bien"
+    assert v("vivio_en", "Desde 2021 Ramiro Pino y su esposa Marta vivieron en Springfield.", "Springfield") == "bien"
+    assert v("estuvo_en", "El usuario busca casa en Springfield para Marta y Moe (su hijo).", "Springfield") == "bien"
+    assert v("vivio_en", "El usuario vivió en la casa de su madre en Shelbyville.", "Shelbyville") == "bien"
+    # la otra persona en otra frase no cuenta
+    assert v("nacio_en", "El usuario nació en Shelbyville. Su hijo nació en Springfield.", "Shelbyville") == "bien"
+    assert v("nacio_en", "El usuario nació en Shelbyville. Su hijo nació en Springfield.", "Springfield") == "mala"
+
+
+def test_nombres_cortados_y_genericos():
+    assert K.completar_nombre("Acme Trading S", "trabaja en Acme Trading Services desde 2020") == "Acme Trading Services"
+    assert K.completar_nombre("Acme Co", "Acme Co vende cosas") == "Acme Co"
+    assert K.completar_nombre("Moe Szyslak", "Moe Szyslak") == "Moe Szyslak"
+    assert K.es_generica("Banco") and K.es_generica("empresa")
+    assert not K.es_generica("Banco Springfield") and not K.es_generica("Moe")
+
+
+def test_guardar_orienta_y_arreglo_aprobado(entorno):
+    _, est, _, _ = entorno
+    m, g = est.mem, est.mem.grafo
+
+    async def agregar():
+        r1 = await m.agregar("El padre del usuario es Ramiro Pino y vive en Springfield.", "usuario")
+        r2 = await m.agregar("El usuario trabaja en Acme Trading Services y tiene cuenta en Banco.", "usuario")
+        r3 = await m.agregar("Marta Ruiz Pino, esposa del usuario, nació en Shelbyville.", "usuario")
+        r4 = await m.agregar("El usuario vive en Springfield desde 2020.", "usuario")
+        return r1, r2, r3, r4
+    r1, r2, r3, r4 = asyncio.run(agregar())
+    g.guardar(r1, {"entidades": [["Usuario", "persona"], ["Ramiro Pino", "persona"]],
+                   "relaciones": [["Usuario", "padre_de", "Ramiro Pino"]]})
+    g.guardar(r2, {"entidades": [["Usuario", "persona"], ["Acme Trading S", "organizacion"], ["Banco", "organizacion"]],
+                   "relaciones": [["Acme Trading S", "trabaja_en", "Usuario"], ["Banco", "tiene_cuenta_en", "Usuario"]]})
+    g.guardar(r3, {"entidades": [["Usuario", "persona"], ["Shelbyville", "lugar"]],
+                   "relaciones": [["Usuario", "nacio_en", "Shelbyville"]]})
+    rels = {(x["de"], x["tipo"], x["a"]) for x in g.detalle(g.id_usuario())["relaciones"]}
+    assert ("Ramiro Pino", "padre_de", "Tú") in rels and ("Tú", "padre_de", "Ramiro Pino") not in rels, rels
+    assert ("Tú", "trabaja_en", "Acme Trading Services") in rels, rels
+    assert not any(r[2] == "Banco" or r[0] == "Banco" for r in rels), rels
+    assert not any(r[1] == "nacio_en" for r in rels), rels
+    with m._lock:
+        assert K.relaciones_sospechosas(m.db) == []
+        db = m.db
+        yo = g.id_usuario()
+        lug = db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                         "('springfield','Springfield','lugar',1,1)").lastrowid
+        mala = db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)",
+                          (lug, "vive_en", yo, r4)).lastrowid
+    assert [x["id"] for x in K.relaciones_sospechosas(m.db)] == [mala]
+    cambios = [{"id": mala, "accion": "invertir", "antes": [lug, "vive_en", yo]}]
+    prueba = g.corregir_direcciones(cambios)  # sin aplicar: no cambia nada
+    assert prueba["invertidas"] == 1 and prueba["sospechosas_despues"] == 0
+    assert [x["id"] for x in K.relaciones_sospechosas(m.db)] == [mala]
+    # si cambio desde que se reviso, no se toca
+    assert g.corregir_direcciones([{**cambios[0], "antes": [yo, "vive_en", lug]}], True)["no_coinciden"] == [mala]
+    rep = g.corregir_direcciones(cambios, True)
+    assert rep["invertidas"] == 1 and rep["relaciones_antes"] == rep["relaciones_despues"]
+    assert K.relaciones_sospechosas(m.db) == []
+    with m._lock:
+        assert tuple(m.db.execute("SELECT origen, destino FROM relaciones WHERE id=?", (mala,)).fetchone()) == (yo, lug)
+    # quitar y una inversion que ya existia (se quita la repetida); nunca se tocan recuerdos
+    with m._lock:
+        n_rec = m.db.execute("SELECT count(*) FROM recuerdos").fetchone()[0]
+        dup = m.db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)",
+                           (lug, "vive_en", yo, r4)).lastrowid
+    rep = g.corregir_direcciones([{"id": dup, "accion": "invertir", "antes": [lug, "vive_en", yo]}], True)
+    assert rep["repetidas_quitadas"] == 1
+    with m._lock:
+        assert m.db.execute("SELECT count(*) FROM recuerdos").fetchone()[0] == n_rec
