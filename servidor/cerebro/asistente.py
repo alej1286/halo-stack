@@ -2915,6 +2915,12 @@ class Asistente:
                                  + "\n".join(f"- {x['fecha']:%d/%m}: {x['texto'][:160]}"
                                               + (" (estimado por el ultimo cobro)" if x["tipo"] == "estimado" else "")
                                               for x in prox[:12]))
+                if re.search(r"\bsemana\b", plano(pregunta).lower()) and "que viene" not in plano(pregunta).lower():
+                    # igual que la lista de "¿que pagos tengo esta semana?": los proximos 7 dias (un sabado, "hasta
+                    # el domingo" dejaba fuera los pagos del lunes y las dos respuestas se contradecian)
+                    fin7 = ahora.date() + timedelta(days=6)
+                    contexto += (f"\n'Esta semana' son los proximos 7 dias: del {ahora:%d/%m} al {fin7:%d/%m} (asi la "
+                                 "cuenta tambien su lista de pagos de la semana).")
         if PIDE_AGENDA.search(plano(pregunta).lower()) and self.herramientas is not None:
             # "¿que tengo mañana?": el calendario se lee ANTES de contestar (el modelo local contestaba "no tienes
             # nada" sin mirarlo). Si no se puede leer, el modelo no lo tiene y debe decirlo.

@@ -709,3 +709,10 @@ def test_pregunta_general_no_es_sobre_ti():
     from cerebro.asistente import TUYO, plano
     assert not TUYO.search(plano("¿Cuál es la capital de Australia?").lower())
     assert TUYO.search(plano("¿Dónde trabajo?").lower()) and TUYO.search(plano("¿Cuánto debo?").lower())
+
+
+def test_tema_de_noticias():
+    from cerebro.herramientas import tema_de_noticias
+    assert tema_de_noticias("¿Qué noticias hay hoy de tecnología?") == "tecnología"
+    assert tema_de_noticias("dame las últimas noticias") == "noticias de hoy"
+    assert tema_de_noticias("noticias sobre Springfield") == "Springfield"

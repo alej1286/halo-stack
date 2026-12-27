@@ -344,6 +344,17 @@ def _privada(host: str) -> bool:
     return False
 
 
+
+def tema_de_noticias(consulta: str) -> str:
+    """"¿Que noticias hay hoy de tecnologia?" -> "tecnologia": el buscador de noticias con la frase entera traia
+    notas de otro tema. Sin tema, "noticias de hoy"."""
+    t = re.sub(r"[¿?¡!.,;:]", " ", consulta)
+    t = re.sub(r"(?i)\b(qu[eé]|cu[aá]les|hay|son|las|los|el|la|de|del|sobre|en|hoy|ahora|dime|dame|me|"
+               r"[uú]ltimas?|noticias?|news|titulares|[uú]ltima hora|principales|importantes|recientes|del d[ií]a)\b",
+               " ", t)
+    t = " ".join(t.split())
+    return t or "noticias de hoy"
+
 class Herramientas:
     def __init__(self, cfg, google: CuentaGoogle, telefono=None, discord=None):
         self.cfg = cfg
@@ -588,7 +599,8 @@ class Herramientas:
                 if noticias and backend == "auto":
                     # noticias: el buscador de noticias trae articulos con fecha (el normal solo portadas de secciones)
                     with contextlib.suppress(Exception):
-                        r = DDGS(timeout=5).news(consulta, region="us-es", timelimit="d", max_results=6)
+                        r = DDGS(timeout=5).news(tema_de_noticias(consulta), region="us-es", timelimit="d",
+                                                 max_results=6)
                         if r:
                             return [{"title": x.get("title", ""), "href": x.get("url", ""),
                                      "body": f"{(x.get('date') or '')[:10]} · {x.get('source') or ''}: {x.get('body') or ''}"}
