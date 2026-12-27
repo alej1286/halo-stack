@@ -297,9 +297,12 @@ PIDE_SU_DIA = re.compile(
 PIDE_LEER = re.compile(r"^\W*(l[eé]e(me|lo|la|los|las)\b|lee en voz alta|lee(me)? (el|los|la|las|mis|lo) )", re.I)
 
 # alguien le respondio / escribio / mando algo: se revisa su correo y chats (no se contesta de memoria)
+# ("¿quien escribio Cien años de soledad?" no: escribir, mandar, llamar... solo cuentan dirigidos a el: "me escribio",
+# "ya mando"; responder y contestar siempre son a alguien)
 PREGUNTA_POR_ALGUIEN = re.compile(
-    r"\b(me |te |le |ya )?(respondi[oó]|contest[oó]|escribi[oó]|mand[oó]|envi[oó]|confirm[oó]|llam[oó]|"
-    r"respondieron|contestaron|escribieron|mandaron|enviaron|confirmaron|llamaron)\b", re.I)
+    r"\b(?:(?:me|te|le|les|nos|ya) (?:escribi[oó]|mand[oó]|envi[oó]|confirm[oó]|llam[oó]|escribieron|mandaron|"
+    r"enviaron|confirmaron|llamaron)|(?:me |te |le |ya )?(?:respondi[oó]|contest[oó]|respondieron|contestaron))\b",
+    re.I)
 
 # lo que dicen sus documentos guardados (FOIA, formularios, avisos, actas, contratos)
 SOBRE_SUS_DOCUMENTOS = re.compile(

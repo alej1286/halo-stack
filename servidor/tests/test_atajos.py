@@ -766,3 +766,11 @@ def test_ruta_general_primero_el_rapido():
     from cerebro import selector
     act = {"groq": {"tipo": "openai"}, "local": {"tipo": "ollama"}}
     assert selector.alternativas("general", act)[0] == "groq"
+
+
+def test_pregunta_por_alguien_no_confunde_cultura_general():
+    from cerebro.herramientas import PREGUNTA_POR_ALGUIEN as P
+    assert not P.search("¿Quién escribió Cien años de soledad?")
+    assert not P.search("¿Quién llamó a la puerta en el cuento?")
+    for q in ("¿Ramiro me escribió?", "¿ya mandó Marta el papel?", "¿Moe respondió?", "¿me llamaron del banco?"):
+        assert P.search(q), q
