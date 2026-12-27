@@ -692,3 +692,14 @@ def test_limpieza_corregir_y_confirmar(tmp_path):
     assert tuple(f) == ("El 10/09/2021 Ramiro recibio la orden de Moe.", "archivo", "confirmado")
     assert mem.db.execute("SELECT ref, confianza FROM recuerdos WHERE id=?", (b,)).fetchone()[0] == \
         "movimientos del banco (Plaid)"
+
+
+def test_investigar_pone_la_fuente_real():
+    from cerebro.asistente import bloques_de_pruebas, ref_concreta
+    pruebas = ("Moe Szyslak\nRECUERDO QUE HAY QUE ACLARAR:\nx\n\nCORREOS ENCONTRADOS:\n- id 1a: de Moe | Reparacion | Fri\n"
+               "  Moe confirma\n\nCORREO 1a:\nDe: Moe <m@x.org>\nPara: Ramiro\nFecha: Fri\nAsunto: Reparacion del aire\n\n"
+               "Moe confirma que el tecnico viene el lunes\n\nCONTACTOS:\n- Moe Szyslak: +1 555 0100")
+    b = bloques_de_pruebas(pruebas)
+    assert [n for n, _ in b] == ["gmail_buscar", "gmail_leer|Reparacion del aire", "contactos_buscar"]
+    assert ref_concreta("Moe confirmo que el tecnico viene el lunes.", b) == "correo: Reparacion del aire"
+    assert ref_concreta("Moe Szyslak tiene el telefono +1 555 0100.", b).startswith("contactos")

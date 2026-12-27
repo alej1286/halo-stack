@@ -651,6 +651,31 @@ def texto_de_hecho(x) -> str:
     return str(x or "").strip() if not isinstance(x, (list, tuple)) else ""
 
 
+def bloques_de_pruebas(pruebas: str) -> list[tuple[str, str]]:
+    """Las pruebas de investigar() en bloques con su herramienta (para poner de fuente el correo o el contacto real,
+    no "investigación sobre X")."""
+    nombres = {"CORREOS ENCONTRADOS": "gmail_buscar", "CORREO": "gmail_leer", "CONTACTOS": "contactos_buscar",
+               "DISCORD": "discord_buscar", "DOCUMENTOS": "drive_leer"}
+    bloques: list[list] = []
+    for ln in pruebas.splitlines():
+        m = re.fullmatch(r"([A-ZÁÉÍÓÚ][A-ZÁÉÍÓÚ ]{3,}?)(?: (?=\S*[a-z0-9])\S+)?:", ln.strip())
+        if m and m.group(1).strip() in nombres:
+            bloques.append([nombres[m.group(1).strip()], []])
+        elif m:
+            bloques.append([None, []])
+        elif bloques:
+            bloques[-1][1].append(ln)
+    out = []
+    for nombre, lineas in bloques:
+        if nombre is None:
+            continue
+        texto = "\n".join(lineas)
+        if nombre == "gmail_leer" and (a := re.search(r"(?im)^(?:asunto|subject):\s*(.+)$", texto)):
+            nombre = f"gmail_leer|{a.group(1).strip()[:90]}"
+        out.append((nombre, texto))
+    return out or [("investigacion", pruebas)]
+
+
 FUENTE_LEGIBLE = {"gmail_buscar": "correo", "gmail_leer": "correo", "whatsapp_chats": "WhatsApp",
                   "whatsapp_leer": "WhatsApp", "whatsapp_grupos": "WhatsApp", "calendario_ver": "calendario",
                   "tareas_ver": "tareas", "drive_buscar": "Drive", "drive_leer": "Drive", "discord_leer": "Discord",
@@ -2017,7 +2042,7 @@ class Asistente:
             if len(h) >= 12 and not g.nombre_en(nombre, h):
                 h = f"{nombre}: {h[0].lower() + h[1:] if h[:2].istitle() else h}"
             if len(h) >= 12 and await self.mem.agregar(h, "fuente", "hecho", fuente=respaldo,
-                                                       ref=f"investigación sobre {nombre}"[:120]) is not None:
+                                                       ref=ref_concreta(h, bloques_de_pruebas(respaldo))) is not None:
                 rep["guardados"] += 1
         log.info("[investigar] %s: es %s, %d datos guardados (%s)", nombre, rep["es"], rep["guardados"],
                  "; ".join(fuentes)[:200])
