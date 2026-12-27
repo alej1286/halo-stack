@@ -834,3 +834,41 @@ def test_arreglar_marcadores_pasa_los_textos_al_dato_real(entorno):
     txt = est.mem.db.execute("SELECT texto FROM recuerdos WHERE texto LIKE '%router de Ramiro%'").fetchone()[0]
     assert b.marcador(real) in txt and b.marcador(malo) not in txt
     assert not any(x["id"] == malo for x in b.lista())
+
+
+def test_reglas_nuevas_de_deteccion():
+    assert not bv.detectar("Transaction ID: 4815162342  Customer ID: 2239")
+    assert not bv.detectar("Acme Sign Session Id: 0a1b2c3d4e")
+    assert bv.detectar("Passport ID: X1234567")  # un documento tuyo si
+    # 1 de cada 10 numeros largos pasa Luhn: sin forma ni nombre de tarjeta no es una tarjeta
+    assert not bv.detectar("Miami, FL 33173 Date: 4000 0012 3456 788")
+    assert bv.detectar("Tarjeta 4111 1111 1111 1111")
+    assert bv.detectar("4111 1111 1111 1111")
+    prosa = "pick your payment date and enjoy automatic reviews when your account stays current every single month"
+    assert not bv.detectar(prosa)
+    semilla = "abandon ability able about above absent absorb abstract absurd abuse access accident"
+    assert bv.detectar(semilla)
+
+
+def test_lo_que_no_era_secreto_vuelve_a_su_texto(entorno):
+    import os
+    est, b, _ = _b(entorno)
+    with est.mem._lock:
+        t = "clave (de tu historial)"
+        nonce = os.urandom(12)
+        cif = b._abierta().encrypt(nonce, "presentacion".encode("utf-8"), t.encode("utf-8"))
+        rid = est.mem.db.execute("INSERT INTO boveda (titulo, categoria, nonce, cifrado, huella, origen, creado) "
+                                 "VALUES (?,?,?,?,?,?,1)", (t, "contrasena", nonce, cif, "h-palabra", "memoria")).lastrowid
+        est.mem.db.execute("INSERT INTO recuerdos (creado, usado, texto, origen) VALUES (1,1,?, 'usuario')",
+                           (f"El juzgado de Springfield acepto la {b.marcador(rid)} de Ramiro.",))
+    b._cache = None
+    falsos = [x["id"] for x in b.falsos_positivos()]
+    assert rid in falsos
+    real = b.guardar("Gato#2024", "clave del wifi", "contrasena")
+    with est.mem._lock:
+        est.mem.db.execute("INSERT INTO recuerdos (creado, usado, texto, origen) VALUES (1,1,?, 'usuario')",
+                           (f"La clave del wifi es {b.marcador(real)}.",))
+    assert real not in [x["id"] for x in b.falsos_positivos()]  # un secreto de verdad no se toca
+    assert b.devolver([rid, real])["devueltos"] == [rid]
+    txt = est.mem.db.execute("SELECT texto FROM recuerdos WHERE texto LIKE '%Springfield acepto%'").fetchone()[0]
+    assert "presentacion de Ramiro" in txt

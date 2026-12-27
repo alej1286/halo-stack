@@ -2403,6 +2403,20 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
                     x["donde"] = await asyncio.to_thread(estado.boveda.donde_se_usa, x["id"])
         return {"datos": datos}
 
+    @app.post("/interno/boveda/no-secretos")
+    async def interno_boveda_no_secretos(request: Request, datos: dict = Body(default={})):
+        """Datos que con las reglas de ahora no son secretos (palabras comunes, numeros de tramites, lineas de OCR).
+        Sin "ids" solo los lista; con "ids" los devuelve a sus textos y los saca de la boveda. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        if estado.boveda is None:
+            raise HTTPException(400, "sin boveda")
+        if isinstance(datos.get("ids"), list):
+            r = await asyncio.to_thread(estado.boveda.devolver, [int(i) for i in datos["ids"]])
+            if r["devueltos"]:
+                await estado.avisar("boveda")
+            return r
+        return {"falsos": await asyncio.to_thread(estado.boveda.falsos_positivos)}
+
     @app.post("/interno/boveda/arreglar-marcadores")
     async def interno_boveda_arreglar(request: Request, datos: dict = Body(default={})):
         """Quita de la boveda los datos que solo guardaban un marcador o repetian otro (sus marcadores pasan al dato

@@ -89,7 +89,19 @@ def _luhn(numero: str) -> bool:
 
 _PALABRA_SEMILLA = re.compile(r"[a-z]{3,12}")  # Monero y otras listas tienen palabras de 9 o mas
 _COMUNES = {"para", "con", "que", "los", "las", "del", "una", "por", "como", "pero", "the", "and", "for", "with",
-            "that", "this", "you", "are", "from", "have", "not", "your", "una", "este", "esta", "son", "hay"}
+            "that", "this", "you", "are", "from", "have", "not", "your", "una", "este", "esta", "son", "hay",
+            # palabras de union que nunca trae una frase de billetera (las cartas del banco en ingles si)
+            "will", "can", "may", "more", "than", "into", "after", "before", "also", "been", "has", "had", "was",
+            "were", "they", "them", "their", "there", "which", "what", "when", "where", "who", "how", "our", "its",
+            "his", "her", "she", "him", "must", "should", "would", "could", "per", "via", "each", "only", "such",
+            "some", "mas", "sin", "sobre", "entre", "cuando", "donde", "tiene", "puede", "sus", "les", "nos", "muy"}
+# una frase de recuperacion tiene 12, 13 (Monero corto), 15, 18, 21, 24 o 25 (Monero) palabras
+_LARGOS_SEMILLA = {12, 13, 15, 18, 21, 24, 25}
+# "Transaction ID", "Session Id", "Accession ID": numeros de un tramite o un examen, no tu identidad
+_ID_DE_TRAMITE = re.compile(r"(?i)\b(transaction|session|accession|spec(?:imen)?|event|order|confirmation|customer|"
+                            r"ref(?:erence)?|request|message|device|scan|lab|claim|ticket|invoice|sign)\W{0,3}$")
+_ETIQUETA_TARJETA = re.compile(r"(?i)(card|tarjeta|visa|master ?card|amex|american express|discover|cr[eé]dito|"
+                               r"debit|d[eé]bito|ending in|terminada en)")
 _CODIGO = re.compile(r"(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{6,12}")
 
 
@@ -106,7 +118,7 @@ def _frases_y_codigos(texto: str) -> list[tuple[int, int, str, str]]:
                 j == i or "\n" not in texto[toks[j - 1].end():toks[j].start()]):  # en la misma linea
             j += 1
         comunes = sum(t.group(0) in _COMUNES for t in toks[i:j])
-        if j - i >= 12 and comunes < 2:  # una frase normal en espanol o ingles tiene "de", "the", "para"...
+        if j - i in _LARGOS_SEMILLA and comunes < 2:  # una frase normal tiene "de", "the", "your"...
             out.append((toks[i].start(), toks[j - 1].end(), "contrasena", "frase de recuperación"))
             i = j
             continue
@@ -171,6 +183,12 @@ def detectar(texto: str) -> list[tuple[int, int, str, str]]:
             etiqueta = m.group(1) if g >= 2 else cat
             if cat == "tarjeta" and not _luhn(valor):
                 continue
+            if cat == "tarjeta" and not (re.fullmatch(r"[3-6]\d{3}(?:[ -]?\d{4}){3}\d{0,3}", valor.strip())
+                                         or _ETIQUETA_TARJETA.search(texto[max(0, ini - 50):ini])):
+                continue  # 1 de cada 10 numeros largos pasa Luhn de casualidad: sin forma ni nombre de tarjeta, no es
+            if cat == "identidad" and g >= 2 and re.fullmatch(r"(?i)id", etiqueta.strip()) and \
+                    _ID_DE_TRAMITE.search(texto[max(0, m.start(1) - 25):m.start(1)]):
+                continue  # "Transaction ID: 123456" es el numero de un tramite, no un documento tuyo
             if cat != "contrasena" and _es_fecha(valor):
                 continue  # una fecha ("Credit to your account 03-17-2025") no es un numero de cuenta
             d = re.sub(r"\D", "", valor)
@@ -589,6 +607,76 @@ class Boveda:
                     if len(out) >= maximo:
                         break
         return [self.tapar(x) for x in out]
+
+    def _textos_con(self, marca: str) -> list[str]:
+        out = []
+        with self.mem._lock:
+            for tabla, col in (("recuerdos", "texto"), ("conversaciones", "pregunta"), ("conversaciones", "respuesta"),
+                               ("cuarentena", "texto"), ("keep_notas", "texto")):
+                with contextlib.suppress(Exception):
+                    out += [t for (t,) in self.mem.db.execute(
+                        f"SELECT {col} FROM {tabla} WHERE instr({col}, ?) > 0", (marca,))]
+        import gzip
+        carpeta = self.carpeta / "biblioteca"
+        for f in (carpeta.glob("*.txt.gz") if carpeta.is_dir() else []):
+            with contextlib.suppress(Exception):
+                t = gzip.decompress(f.read_bytes()).decode("utf-8", "ignore")
+                if marca in t:
+                    out.append(t)
+        return out
+
+    def falsos_positivos(self) -> list[dict]:
+        """Datos que las reglas de ahora ya NO tomarian por secretos en ninguno de los textos donde estan (una
+        palabra comun, el numero de un tramite, una linea de OCR). Solo ids y titulos, nunca valores."""
+        out = []
+        for x in self.lista():
+            if x["categoria"] == "nota":
+                continue
+            v = self.valor(x["id"])
+            if not v or solo_marcadores(v):
+                continue
+            marca = self.marcador(x["id"])
+            textos = self._textos_con(marca)
+            if not textos:
+                continue
+            secreto = False
+            for t in textos:
+                for k in [m.start() for m in re.finditer(re.escape(marca), t)][:5]:
+                    ventana = t[max(0, k - 120):k] + v + t[k + len(marca):k + len(marca) + 80]
+                    ini = len(t[max(0, k - 120):k])
+                    if any(not (b <= ini or a >= ini + len(v)) for a, b, *_ in detectar(ventana)):
+                        secreto = True
+                        break
+                if secreto:
+                    break
+            if not secreto:
+                out.append({"id": x["id"], "titulo": x["titulo"], "categoria": x["categoria"], "textos": len(textos)})
+        return out
+
+    def devolver(self, ids: list[int]) -> dict:
+        """Lo que no era secreto vuelve a su lugar en cada texto (el valor reemplaza al marcador) y sale de la
+        boveda. Solo para los que falsos_positivos() senala."""
+        import gzip
+        permitidos = {x["id"] for x in self.falsos_positivos()}
+        hecho = []
+        for i in ids:
+            if i not in permitidos or (v := self.valor(i)) is None:
+                continue
+            marca = self.marcador(i)
+            with self.mem._lock:
+                db = self.mem.db
+                for tabla, col in (("recuerdos", "texto"), ("conversaciones", "pregunta"), ("conversaciones", "respuesta"),
+                                   ("cuarentena", "texto"), ("keep_notas", "texto"), ("keep_notas", "resumen"),
+                                   ("entidades", "nombre")):
+                    with contextlib.suppress(Exception):
+                        db.execute(f"UPDATE {tabla} SET {col}=replace({col}, ?, ?) WHERE instr({col}, ?) > 0",
+                                   (marca, v, marca))
+            self._quitar_de_biblioteca(marca, v)
+            if self.borrar(i):
+                hecho.append(i)
+        if hecho:
+            log.info("[boveda] %d datos que no eran secretos devueltos a sus textos", len(hecho))
+        return {"devueltos": hecho}
 
     def arreglar_marcadores(self, aplicar: bool = False) -> dict:
         """Datos cuyo "valor" es solo un marcador (o que repiten exacto el valor de otro): no sirven. Cada marcador
