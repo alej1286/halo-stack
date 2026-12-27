@@ -47,6 +47,7 @@ def pausar_si_toca(nombre: str, error: Exception) -> float:
     if m:  # el servicio dice cuanto esperar (limite por minuto): solo eso, no 10 minutos
         n = float(m.group(1)) * {"ms": 0.001, "s": 1, "m": 60}[m.group(2).lower()]
         _PAUSA[nombre] = time.monotonic() + max(5.0, min(n + 2, 600))
+        guardar_fallos()
         return max(5.0, min(n + 2, 600))
     if " 429" in t and __import__("re").search(r"per ?day|perday|daily", t, __import__("re").I):
         # cupo del DIA agotado (Gemini gratis): no vuelve hasta la medianoche del Pacifico; probarlo antes es perder
@@ -56,6 +57,7 @@ def pausar_si_toca(nombre: str, error: Exception) -> float:
         manana = (ahora_pt + _td(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
         segundos = max(600.0, (manana - ahora_pt).total_seconds())
         _PAUSA[nombre] = time.monotonic() + segundos
+        guardar_fallos()
         return segundos
     segundos = 600 if (" 429" in t or "quota" in t.lower() or "rate limit" in t.lower()) else \
         180 if (" 503" in t or " 502" in t or " 500" in t or "overloaded" in t.lower() or "demand" in t.lower()) else \
@@ -273,7 +275,8 @@ class _SinMarcas:
             self.buf = self.buf[i:]
             j = self.buf.find("】")
             if j == -1:
-                if len(self.buf) > 40:  # no era una marca: se suelta
+                # no era una marca: se suelta (las que traen un enlace, 【1†https://...】, son largas)
+                if len(self.buf) > (400 if re.match(r"【\d+†", self.buf) else 40):
                     salida, self.buf = salida + self.buf, ""
                 break
             self.buf = self.buf[j + 1:]

@@ -850,3 +850,10 @@ def test_medicion_nocturna_sin_cuenta_personal():
     finally:
         SIN_PERSONAL.reset(tok)
     assert a._orden_con_cuota("complejo", "telefono")[0] == "claude_pro_2"
+
+
+def test_quita_marcas_de_cita_con_enlace():
+    from cerebro.proveedores import _SinMarcas
+    f = _SinMarcas()
+    trozos = ["Canberra es la capital【1†https://es.wiki", "pedia.org/wiki/Camberra_(Australia)】 de Australia."]
+    assert "".join(f(t) for t in trozos) + f.resto() == "Canberra es la capital de Australia."
