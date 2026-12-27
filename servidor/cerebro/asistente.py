@@ -1097,6 +1097,7 @@ class Asistente:
     async def _responder(self, pregunta: str, foto: bytes | None = None, origen: str = "telefono",
                          proveedor: str | None = None, adjunto: dict | None = None) -> AsyncIterator[dict]:
         t0 = time.perf_counter()
+        self._saber_general = False
         self.ocupado(origen)  # tu pregunta tiene prioridad sobre aprender
         pregunta = unicodedata.normalize("NFC", pregunta.strip())
         if adjunto and not pregunta:
@@ -1372,6 +1373,9 @@ class Asistente:
             tipo = selector.tipo_de_pregunta(pregunta, origen, bool(foto), google, self._con_telefono())
             if sobre_ti and tipo in ("corto", "normal", "actual", "charla"):
                 tipo = "personal"
+            # cultura general estable ("capital de Australia"): el modelo ya lo sabe; buscar en la web tardaba 18 s
+            # y si el buscador fallaba el modelo decia "segun Google" sin haber leido nada
+            self._saber_general = tipo == "corto" and not habla_de_ti and not sobre_ti
             if adjunto and adjunto.get("origen") in ("whatsapp", "correo", "agente") and not formato:
                 tipo = "resumen"  # datos que el codigo ya trajo: el modelo rapido basta
             elif (adjunto or formato) and tipo not in ("foto", "pesado"):
@@ -2673,6 +2677,8 @@ class Asistente:
             dijo = False
             try:
                 herr = self.herramientas if (usa_herr or prov["tipo"] == "ollama" or prov.get("usa_herramientas")) else None
+                if getattr(self, "_saber_general", False) and not usa_herr:
+                    herr = None
                 lento = "pensando" in prov.get("nombre", "").lower() or actual.endswith("_pro")
                 if prov["tipo"] in ("openai", "anthropic") and not prov.get("_espera") and (
                         en_llamada or not lento):  # el que piensa a fondo tarda adrede (fuera de llamada)

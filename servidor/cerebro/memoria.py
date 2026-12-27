@@ -166,6 +166,11 @@ def _titular_en_silencio(b):
 PRUEBA: contextvars.ContextVar[bool] = contextvars.ContextVar("halo_prueba", default=False)
 
 
+
+# palabras de pregunta: no salen en los recuerdos, asi que no cuentan para "la memoria ya lo sabe"
+PREGUNTONAS = {"donde", "cuando", "cual", "cuales", "como", "cuanto", "cuanta", "cuantos", "cuantas", "quien",
+               "quienes", "que", "porque", "dime", "sabes", "recuerdas", "acuerdas", "esta", "estan", "queda", "hay"}
+
 class Memoria:
     def __init__(self, carpeta: Path, emb: Embeddings, lado_foto: int = 1024):
         self.carpeta = Path(carpeta)
@@ -511,7 +516,9 @@ class Memoria:
                 self.completo_top = None
                 # todas las palabras de la pregunta tienen que existir en la memoria: "capital de Australia" no la
                 # completa un recuerdo de "Capital Springfield" (Australia no sale en ninguno)
-                if ids and propias and all(df.get(p) for p in originales):
+                # (las de pregunta como "donde" o "cual" no cuentan: no estan en los recuerdos)
+                faltan = [p for p in originales if not df.get(p) and _plano(p).lower() not in PREGUNTONAS]
+                if ids and propias and not faltan:
                     t = _plano(self.db.execute("SELECT texto FROM recuerdos WHERE id=?", (ids[0],)).fetchone()[0])
                     if all(re.search(rf"\b{re.escape(_plano(p))}\b", t) for p in propias):
                         self.completo_top = ids[0]

@@ -1324,6 +1324,8 @@ def test_memoria_se_actualiza_sola(entorno):
     assert m.completo_top is None
     m._palabras("tarjeta Capital", 5)
     assert m.completo_top is not None
+    m._palabras("¿Dónde está mi tarjeta Capital?", 5)  # las palabras de pregunta no cuentan
+    assert m.completo_top is not None
     # los datos fijados van en el mensaje fijo (cache del modelo), no se repiten en cada pregunta
     asyncio.run(m.agregar("El usuario se llama Carlos.", fijo=True))
     msgs = asyncio.run(a._contexto("¿cómo me llamo?", "telefono"))
