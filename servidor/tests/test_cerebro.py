@@ -4180,3 +4180,37 @@ def test_si_falla_el_ultimo_de_la_lista_contesta_el_local(monkeypatch):
         for k in ("gemini", "gemini_2"):
             proveedores._PAUSA.pop(k, None)
     assert "hola" in out and llamadas == ["gemini", "local"]
+
+
+def test_respuesta_vacia_pasa_al_siguiente(monkeypatch):
+    """Un modelo gratis que contesta 200 sin texto cuenta como fallo: responde el siguiente, no una disculpa."""
+    from cerebro import proveedores
+    from cerebro.asistente import Asistente
+    llamadas = []
+
+    async def responder(p, mensajes, foto, tokens, temp, herramientas=None):
+        llamadas.append(p["nombre"])
+        if p["nombre"] == "nube":
+            return
+            yield  # noqa
+        yield "Gabo"
+
+    monkeypatch.setattr(proveedores, "responder", responder)
+    activos = {"nube": {"nombre": "nube", "tipo": "openai", "url": "c"},
+               "local": {"nombre": "local", "tipo": "ollama"}}
+    a = Asistente.__new__(Asistente)
+    a.cfg = type("C", (), {"__getitem__": lambda s, k: {"modelo": {"temperatura": 0.3}}[k],
+                           "proveedores_activos": lambda s: activos})()
+    a._alternativas = []
+    a.herramientas = None
+    a._tokens = lambda: 100
+
+    async def todo():
+        return [t async for t in a._con_respaldo("nube", activos["nube"], [], None, False)]
+
+    try:
+        out = asyncio.run(todo())
+    finally:
+        proveedores._PAUSA.pop("nube", None)
+        proveedores._FALLOS.pop("nube", None)
+    assert "Gabo" in out and llamadas == ["nube", "local"]

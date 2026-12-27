@@ -2754,6 +2754,10 @@ class Asistente:
                                                          float(m["temperatura"]), herramientas=herr):
                     dijo = dijo or isinstance(trozo, str)
                     yield trozo
+                if not dijo and prov["tipo"] != "ollama" and (siguientes or locales):
+                    # termino sin decir nada (Cloudflare gratis contesto 200 vacio): eso es un fallo, contesta el
+                    # siguiente; antes salia "Perdona, se me fue la idea"
+                    raise proveedores.ErrorProveedor(f"{prov.get('nombre', actual)}: respuesta vacia")
                 if prov["tipo"] == "claude_code":
                     self.cuota.anotar()  # una respuesta mas de tu Claude Pro
                 proveedores.volvio(actual)  # volvio a funcionar: la proxima pausa vuelve a ser corta

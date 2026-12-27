@@ -61,7 +61,8 @@ def pausar_si_toca(nombre: str, error: Exception) -> float:
         return segundos
     segundos = 600 if (" 429" in t or "quota" in t.lower() or "rate limit" in t.lower()) else \
         180 if (" 503" in t or " 502" in t or " 500" in t or "overloaded" in t.lower() or "demand" in t.lower()) else \
-        60 if isinstance(error, httpx.TimeoutException) or "timed out" in t.lower() or "timeout" in t.lower() else 0
+        60 if (isinstance(error, httpx.TimeoutException) or "timed out" in t.lower() or "timeout" in t.lower()
+               or "respuesta vacia" in t.lower()) else 0
     if segundos:
         # si sigue fallando (Gemini gratis en horas pico), cada vez descansa el doble, hasta 20 minutos:
         # asi no se pierden 6 s por pregunta probandolo
