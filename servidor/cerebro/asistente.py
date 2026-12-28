@@ -17,6 +17,7 @@ from typing import AsyncIterator
 
 from . import boveda as boveda_mod
 from . import agente as agente_mod
+from . import conocimiento as conocimiento_mod
 from . import calculo, catalogo, documentos, proveedores, selector
 from .config import CARACTER, entrena_con_datos
 from .cuota import Cuota
@@ -1415,6 +1416,12 @@ class Asistente:
                 habla_de_ti = bool(self.mem.grafo.en_texto(pregunta, parciales=False)
                                    or (propios and self.mem.grafo.en_texto(propios)))
         sobre_ti = mejor >= (umbral if habla_de_ti else max(umbral, 0.85))
+        # lo tuyo que ya esta escrito en un recuerdo (palabra por palabra) se contesta con la memoria: sin planear ni
+        # buscar en internet ("¿donde queda la oficina de mi trabajo?" tardaba 30-80 s con similitud 0.30)
+        if habla_de_ti and not agente_mod.es_fresco(pregunta):
+            with contextlib.suppress(Exception):
+                if conocimiento_mod.memoria_contesta(pregunta, [r["texto"] for r in self._previos[1][:8]]):
+                    mejor = max(mejor, agente_mod.MEMORIA_CLARA + 0.1)
         if (adjunto is None and not foto and not formato and self.herramientas is not None
                 and origen != "investigacion" and self.cfg["modelo"].get("agente", True)
                 and agente_mod.vale_investigar(pregunta, mejor) and not calculo.resolver(pregunta)
@@ -1587,7 +1594,9 @@ class Asistente:
         # herramientas) se marca como no confirmado: nada inventado se da por seguro
         leido = " ".join(str(t) for _, t in (getattr(self.herramientas, "registro", None) or []))
         leido += " " + " ".join(getattr(self.herramientas, "vistos", None) or [])
-        con_datos = tipo in ("personal", "resumen", "google", "actual") or bool(adjunto) or bool(leido)
+        # cultura general (sin nada suyo): no se revisa contra su memoria, alli nunca esta "Canberra"
+        con_datos = tipo != "general" and (tipo in ("personal", "resumen", "google", "actual") or bool(adjunto)
+                                           or bool(leido))
         raros: list[str] = []
         if con_datos and getattr(self, "_ultimo_contexto", "") and respuesta.strip() != NO_LO_TENGO:
             raros = sin_respaldo(respuesta, f"{self._ultimo_contexto} {pregunta} {leido}")
@@ -2209,9 +2218,19 @@ class Asistente:
         """Las "relacionado_con" pasan a la relacion exacta que dice su recuerdo. Solo si el modelo copia las
         palabras del recuerdo que lo dicen y esas palabras estan de verdad ahi (se comprueba)."""
         g = self.mem.grafo
+        # primero lo que la frase del recuerdo dice con todas sus letras (sin modelo, al instante)
+        por_reglas = await asyncio.to_thread(g.precisar_por_reglas, 400)
+        if por_reglas:
+            log.info("[grafo] %d relaciones precisadas por la frase de su recuerdo", por_reglas)
         filas = await asyncio.to_thread(g.relaciones_genericas, maximo)
         if not filas:
-            return 0
+            return por_reglas
+        # el resto necesita un modelo de fondo: si hoy estan todos en pausa, no se espera (queda para la proxima)
+        libres = [n for n in self._orden_con_cuota("complejo", "fondo") if not self._entrena(n)
+                  and not proveedores.en_pausa(n)]
+        if not libres:
+            log.info("[grafo] precisar: ningun modelo de fondo libre ahora; queda para la proxima")
+            return por_reglas
         lista = "\n".join(f"[{i}] A = {f['de']} | B = {f['a']} | recuerdo: {f['texto'][:500]}"
                           for i, f in enumerate(filas))
         d = _leer_objeto(await self._completar_nube(PROMPT_PRECISAR.format(
@@ -2230,7 +2249,7 @@ class Asistente:
             await asyncio.to_thread(g.marcar_revisadas, [f["id"] for f in filas])
         if n:
             log.info("[grafo] %d relaciones precisadas con la cita de su recuerdo", n)
-        return n
+        return n + por_reglas
 
     async def resolver_dudas(self) -> dict:
         """Nombres que pueden ser de dos personas (el usuario y su hijo): se averigua con lo que se sabe de cada

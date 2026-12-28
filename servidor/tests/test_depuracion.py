@@ -542,3 +542,33 @@ def test_retirado_no_cuenta_como_repetido(entorno):
     assert b not in {x["id"] for x in limpieza.proponer(m)["acciones"]}
     with m._lock:
         assert m.db.execute("SELECT 1 FROM recuerdos WHERE id=?", (b,)).fetchone()  # sigue guardado
+
+
+def test_memoria_contesta_por_palabras():
+    assert K.memoria_contesta("¿Dónde queda la oficina de mi trabajo?",
+                              ["El usuario trabaja en Acme Trading, cuya oficina está en Springfield."])
+    assert K.memoria_contesta("¿Dónde trabajo?", ["El usuario trabaja en Acme Trading."])
+    assert not K.memoria_contesta("¿Cómo se llama mi profesor de piano?", ["El usuario toca guitarra."])
+
+
+def test_precisar_por_la_frase_del_recuerdo(entorno):
+    _, est, _, _ = entorno
+    m, g = est.mem, est.mem.grafo
+    rid = asyncio.run(m.agregar("El usuario trabaja en Acme Trading desde 2020.", "usuario"))
+    rid2 = asyncio.run(m.agregar("Acme Trading tiene su oficina en Springfield.", "archivo"))
+    with m._lock:
+        db = m.db
+        yo = g.id_usuario()
+        acme = db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                          "('acme trading','Acme Trading','organizacion',1,1)").lastrowid
+        sp = db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                        "('springfield','Springfield','lugar',1,1)").lastrowid
+        r1 = db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)",
+                        (acme, "relacionado_con", yo, rid)).lastrowid
+        r2 = db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)",
+                        (acme, "relacionado_con", sp, rid2)).lastrowid
+    assert g.precisar_por_reglas() == 2
+    with m._lock:
+        assert tuple(m.db.execute("SELECT origen, tipo, destino FROM relaciones WHERE id=?", (r1,)).fetchone()) == \
+            (yo, "trabaja_en", acme)
+        assert m.db.execute("SELECT tipo FROM relaciones WHERE id=?", (r2,)).fetchone()[0] == "ubicado_en"

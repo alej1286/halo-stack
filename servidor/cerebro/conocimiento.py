@@ -186,6 +186,26 @@ _BANCO_NUM = re.compile(r"\b(?i:bank|banco|credit union)\b.*\b\d{4}\b|^(?i:tarje
 _CERTIFICACION = re.compile(r"\bcertifi|\bcurso\b|\bcourse\b|bachelor|master'?s?\b|licenciatura|doctorado", re.I)
 
 
+_PREGUNTA_VACIAS = {"donde", "queda", "cual", "cuales", "como", "cuando", "quien", "quienes", "cuanto", "cuantos",
+                    "cuanta", "esta", "estan", "tengo", "tiene", "tienen", "hay", "para", "sobre", "dime", "sabes",
+                    "eres", "puedes", "favor", "decir", "dice", "llama", "llamo"}
+
+
+def memoria_contesta(pregunta: str, textos: list[str]) -> bool:
+    """Algun recuerdo tiene las palabras de lo que se pregunta ("oficina" y "trabajo" en "El usuario trabaja en
+    Acme, cuya oficina esta en..."): la respuesta ya esta en la memoria aunque la similitud de vectores sea baja."""
+    claves = {w[:5] for w in normalizar(pregunta).split() if len(w) >= 4 and w not in _VACIAS
+              and w not in _PREGUNTA_VACIAS}
+    if not claves:
+        return False
+    hace_falta = min(2, len(claves))
+    for t in textos:
+        raices = {w[:5] for w in normalizar(t).split() if len(w) >= 4}
+        if len(claves & raices) >= hace_falta:
+            return True
+    return False
+
+
 def tipo_para_otro(nombre: str) -> str | None:
     """Lo que el modelo dejo sin tipo ("otro"), por la forma del nombre (reglas generales, no de casos): un correo
     es una cuenta, "Sargento Perez" una persona, una direccion un lugar, un carro un objeto, un codigo de tramite o
@@ -1701,6 +1721,52 @@ class Conocimiento:
                 "JOIN entidades a ON a.id=r.origen JOIN entidades b ON b.id=r.destino JOIN recuerdos x ON x.id=r.recuerdo "
                 "WHERE r.tipo IN ('relacionado_con', 'relacionada_con') AND r.revisada=0 ORDER BY r.id LIMIT ?",
                 (int(limite),))]
+
+    # lo que el recuerdo dice con todas sus letras entre el usuario (o una organizacion) y la otra cosa: sin modelo
+    _VERBO_LUGAR = (("nacio_en", r"naci[oó]"), ("vivio_en", r"vivi[oó]|resid[ií][oó]"), ("vive_en", r"vive|reside"),
+                    ("estudio_en", r"estudi[oó]|se gradu[oó]"), ("trabajo_en", r"trabaj[oó]"),
+                    ("trabaja_en", r"trabaja|labora"), ("estuvo_en", r"estuvo|viaj[oó] a|lleg[oó] a|fue a"))
+
+    def precisar_por_reglas(self, maximo: int = 200) -> int:
+        """Las "relacionado_con" donde la frase del recuerdo dice la relacion ("el usuario trabaja en <org>", "<org>
+        esta en <direccion>") se precisan sin gastar un modelo; pasan por la misma revision de direccion y validez
+        que todo lo demas."""
+        n = 0
+        with self.mem._lock:
+            filas = self.mem.db.execute(
+                "SELECT r.id, r.origen, r.destino, a.nombre na, a.tipo ta, a.clave ca, b.nombre nb, b.tipo tb, "
+                "b.clave cb, x.texto FROM relaciones r JOIN entidades a ON a.id=r.origen JOIN entidades b "
+                "ON b.id=r.destino JOIN recuerdos x ON x.id=r.recuerdo WHERE r.tipo IN ('relacionado_con', "
+                "'relacionada_con') LIMIT ?", (int(maximo),)).fetchall()
+        for f in filas:
+            tipo = self._tipo_por_frase(f)
+            if tipo and self.precisar(f["id"], tipo):
+                n += 1
+        return n
+
+    def _tipo_por_frase(self, f) -> str | None:
+        t = _sin_acentos(f["texto"])
+        usuario_a, usuario_b = f["ca"] == USUARIO, f["cb"] == USUARIO
+        otro_nombre, otro_tipo = (f["nb"], f["tb"]) if usuario_a else (f["na"], f["ta"])
+        w = _primera_palabra(otro_nombre)
+        if not w:
+            return None
+        if usuario_a or usuario_b:
+            if otro_tipo in ("lugar", "organizacion"):
+                for tipo, verbo in self._VERBO_LUGAR:
+                    if re.search(rf"(?<!del )\busuario\s+(?:[^\s.;]+\s+){{0,10}}?(?:{verbo})\b[^.;]{{0,90}}?\b{re.escape(w)}",
+                                 t):
+                        return tipo
+            return None
+        # una organizacion y un lugar: "<org> esta en / ubicada en / queda en <lugar>" o la direccion de la org
+        if {f["ta"], f["tb"]} == {"organizacion", "lugar"}:
+            org = f["na"] if f["ta"] == "organizacion" else f["nb"]
+            lug = f["nb"] if f["ta"] == "organizacion" else f["na"]
+            wo, wl = _primera_palabra(org), _primera_palabra(lug)
+            if wo and wl and re.search(rf"\b{re.escape(wo)}\b[^.;]{{0,80}}\b(esta|queda|ubicad[ao]|con sede|"
+                                       rf"oficina[s]?|direccion)\b[^.;]{{0,60}}\b{re.escape(wl)}", t):
+                return "ubicado_en"
+        return None
 
     def precisar(self, rid: int, nuevo: str) -> bool:
         with self.mem._lock:

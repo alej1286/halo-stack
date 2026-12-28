@@ -105,6 +105,10 @@ _FRESCO = re.compile(r"\b(ya|hoy|ahora|todavia|aun|llego|llega|llegan|estado|nue
 MEMORIA_CLARA = 0.33
 
 
+def es_fresco(pregunta: str) -> bool:
+    return bool(_FRESCO.search(_plano(pregunta)))
+
+
 def vale_investigar(pregunta: str, similitud: float = 0.0) -> bool:
     """¿Es una pregunta de su vida que pide averiguar algo? (el planificador igual puede decir que no hace falta).
     similitud: la del mejor recuerdo. Si la memoria ya lo sabe con mucha seguridad y no es algo que cambia, no se
