@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../main.dart';
+import 'barra_carga.dart';
 import 'consulta_asistida.dart';
 import '../servicios/conexion.dart';
 import '../servicios/microfono.dart';
@@ -355,11 +356,10 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
         _fase = _Fase.escuchando;
       });
     } else if (_fase == _Fase.hablando) {
-      // interrupcion con la voz (solo si la activaste)
-      _diag('voz_interrumpe');
-      HapticFeedback.lightImpact();
-      _cancelarRespuesta();
-      _set(() => _fase = _Fase.escuchando);
+      // posible interrupcion con la voz: no se corta nada todavia. Primero se transcribe lo que dijiste; si era
+      // silencio, ruido, el eco de la voz de Halo o un "¿qué?" suelto, Halo sigue con lo que estaba haciendo
+      // (antes se cancelaba al primer sonido y se perdian tareas a medias, como un borrador de correo)
+      _diag('voz_posible');
     }
   }
 
@@ -370,20 +370,101 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     _continuando = false;
     if (!valido || audio == null) return; // tos, golpe, ruido corto
     if (_fase == _Fase.pensando && continuacion) return; // ruido mientras pensaba: sigue la respuesta
-    if (_fase == _Fase.pensando && widget.s.ajustes.interrumpirConVoz) {
-      // le dijiste otra cosa mientras pensaba: vale lo ultimo que dijiste (se cancela la respuesta anterior)
-      _diag('nueva_pregunta');
-      _cancelarRespuesta();
-      _set(() {
-        if (_turnoHalo != null) _turnos.remove(_turnoHalo);
-        _turnoHalo = null;
-        _fase = _Fase.escuchando;
-      });
-      _enviar(audio);
+    if ((_fase == _Fase.pensando || _fase == _Fase.hablando) && widget.s.ajustes.interrumpirConVoz) {
+      // le dijiste algo mientras pensaba o hablaba: se transcribe aparte y solo si de verdad dijiste otra cosa
+      // reemplaza a la respuesta en curso
+      _enviarCandidato(audio);
       return;
     }
     if (_fase != _Fase.escuchando) return;
     _enviar(audio);
+  }
+
+  static final _parar = RegExp(r'^(para|parar|detente|cállate|callate|espera|stop|ya|basta|no)\b', caseSensitive: false);
+
+  /// Palabras de un texto, sin acentos ni signos (para comparar lo que dijiste con lo que decia Halo).
+  static Set<String> _palabras(String t) {
+    const de = 'áéíóúüñ', a = 'aeiouun';
+    final b = StringBuffer();
+    for (final c in t.toLowerCase().split('')) {
+      final i = de.indexOf(c);
+      b.write(i >= 0 ? a[i] : c);
+    }
+    return b.toString().split(RegExp(r'[^a-z0-9]+')).where((w) => w.length > 1).toSet();
+  }
+
+  /// true si lo transcrito es casi lo mismo que Halo estaba diciendo: el microfono oyo su propia voz.
+  bool _esEco(String texto) {
+    final suyo = _palabras(_turnoHalo?.texto ?? '');
+    final mio = _palabras(texto);
+    if (mio.isEmpty || suyo.isEmpty) return false;
+    return mio.where(suyo.contains).length >= (mio.length * 0.6).ceil();
+  }
+
+  /// Lo que dijiste mientras Halo pensaba o hablaba: se manda aparte. Si sale vacio (silencio o ruido), es el eco
+  /// de Halo o una o dos palabras sueltas que no son "para"/"espera", la respuesta en curso sigue. Si es otra
+  /// cosa de verdad, se cancela la anterior y sigue esta.
+  void _enviarCandidato(Uint8List audio) {
+    if (_c.estado != EstadoConexion.conectado) return;
+    final conVoz = _usaPc;
+    _diag('candidato', {'audio_ms': audio.length ~/ 32});
+    final (id, eventos) = _c.audioInicio(origen: 'llamada', proveedor: _modelo(), voz: conVoz);
+    for (var i = 0; i < audio.length; i += 32000) {
+      _c.audio(Uint8List.sublistView(audio, i, i + 32000 > audio.length ? audio.length : i + 32000));
+    }
+    _c.audioFin(id);
+    final cola = StreamController<Evento>();
+    var decidido = false;
+    late final StreamSubscription<Evento> sub;
+    sub = eventos.listen((ev) {
+      if (decidido) {
+        if (!cola.isClosed) cola.add(ev);
+        return;
+      }
+      if (ev.tipo == 'transcripcion') {
+        decidido = true;
+        final texto = ev.texto.trim();
+        final pocas = _palabras(texto).length <= 2 && !_parar.hasMatch(texto);
+        if (texto.isEmpty || _esEco(texto) || pocas) {
+          _diag('candidato_ignorado', {'motivo': texto.isEmpty ? 'vacio' : (_esEco(texto) ? 'eco' : 'pocas_palabras')});
+          _c.cancelar(id);
+          unawaited(sub.cancel());
+          unawaited(cola.close());
+          return;
+        }
+        // de verdad le dijiste otra cosa: lo nuevo reemplaza lo anterior
+        _diag('nueva_pregunta');
+        HapticFeedback.lightImpact();
+        _cancelarRespuesta();
+        _ultimoAudio = audio;
+        _enviadoEn = DateTime.now();
+        _respuestaTerminada = false;
+        _set(() {
+          if (_turnoHalo != null) _turnos.remove(_turnoHalo);
+          _turnoHalo = null;
+          _turnoUsuario = _Turno(true, '…');
+          _turnos.add(_turnoUsuario!);
+          _fase = _Fase.pensando;
+        });
+        if (conVoz) _turnoRep = _rep.empezar();
+        _idActual = id;
+        _escuchar(id, cola.stream, conVoz);
+        cola.add(ev);
+        if (_parar.hasMatch(texto) && _palabras(texto).length <= 2) {
+          // "para", "espera": solo callarse y escuchar
+          _cancelarRespuesta();
+          _volverAEscuchar();
+        }
+        return;
+      }
+      if (ev.tipo == 'fin' || ev.tipo == 'error' || ev.tipo == 'cancelado') {
+        decidido = true;
+        unawaited(sub.cancel());
+        unawaited(cola.close());
+      }
+    }, onDone: () {
+      if (!cola.isClosed) unawaited(cola.close());
+    });
   }
 
   // ------------------------------------------------------------------ enviar y recibir
@@ -737,6 +818,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
         const SizedBox(height: 12),
         Text(antes ? 'Preparando la llamada...' : 'Volviendo al modo normal...',
             textAlign: TextAlign.center, style: tema.textTheme.titleLarge?.copyWith(color: Colors.white)),
+        BarraCarga(widget.s),
         const SizedBox(height: 6),
         Text(
             antes
@@ -1015,6 +1097,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
             child: Text(_aviso!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.orangeAccent)),
           ),
         const SizedBox(height: 12),
+        BarraCarga(widget.s), // si la PC esta cargando el modelo en la tarjeta de video: cuanto falta
         Expanded(
           child: ListView(
             controller: _scroll,

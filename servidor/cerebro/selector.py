@@ -86,13 +86,14 @@ RUTAS_LLAMADA = {
     # Claude Pro (proceso ya arrancado) contesta en ~1.5-2 s; Groq a veces rechaza el pedido por grande y
     # Gemini se tarda: en llamada manda la rapidez
     "corto": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
-    "general": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
+    # cultura general (sin tus datos): Groq da la primera palabra en ~0.6 s; Claude tardaba 2.5 a 7.7 s en llamada
+    "general": ["groq", "claude_pro", "gemini_rapido", "LOCAL"],
     "normal": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
     "actual": ["claude_pro", "groq", "gemini_rapido", "gemini", "LOCAL"],
     "complejo": ["claude_pro", "groq", "gemini", "LOCAL"],
     # "no te oigo", "¿me escuchas?": en llamada tambien rapido (el local tardaba ~9 s con la GPU ocupada
     # transcribiendo y hablando)
-    "charla": ["claude_pro", "groq", "gemini_rapido", "LOCAL"],
+    "charla": ["groq", "claude_pro", "gemini_rapido", "LOCAL"],
 }
 PRIVADOS = {"personal", "resumen", "google", "foto"}
 # Claude Pro: modelo segun la dificultad (Haiku rapido; Sonnet para lo pesado)

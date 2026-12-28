@@ -9,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
+import 'barra_carga.dart';
 import 'consulta_asistida.dart';
 import 'texto_rico.dart';
 import '../servicios/conexion.dart';
@@ -663,6 +664,7 @@ class _ChatPantallaState extends State<ChatPantalla> {
     final conectado = _c.estado == EstadoConexion.conectado;
     return Column(children: [
       _estadoBarra(),
+      BarraCarga(widget.s), // la PC cargando el modelo en la tarjeta de video: barra con cuanto falta
       Expanded(
         child: _mensajes.isEmpty
             ? Center(

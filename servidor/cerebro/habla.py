@@ -151,12 +151,15 @@ class ServicioLocal:
             log.warning("[habla] voz local: %s", self.error)
             return
         e = await self._estado()
+        from . import cargas
         if e is None:
             log.info("[habla] voz local: arrancando el servicio")
+            cargas.empezar("voz")
             await asyncio.to_thread(self._lanzar)
         for _ in range(240):  # hasta 8 min (la primera vez baja paquetes)
             e = await self._estado()
             if e and e.get("listo"):
+                cargas.terminar("voz")
                 self.listo, self.error = True, ""
                 log.info("[habla] voz local lista: %s (RAM %s MB)", e.get("voces"), e.get("ram_mb"))
                 if self.al_listo:
@@ -165,6 +168,7 @@ class ServicioLocal:
             if e and e.get("error"):
                 break
             await asyncio.sleep(2)
+        cargas.terminar("voz", ok=False)
         self.error = (e or {}).get("error") or "el servicio de voz local no arranco"
         self._pausa = time.monotonic() + 600  # se reintenta en 10 min
         log.warning("[habla] voz local no disponible: %s", self.error)

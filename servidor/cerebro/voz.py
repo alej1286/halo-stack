@@ -27,6 +27,26 @@ ALUCINACIONES = re.compile(
     r"m[uú]sica de fondo|♪|\[m[uú]sica\]|transcripci[oó]n)", re.I)
 
 
+# medidos con tus grabaciones reales: en silencio el sonido mas fuerte (percentil 90 de ventanas de 30 ms) queda
+# por debajo de ~250; al hablar pasa de 500. Una o dos palabras con menos de 0.3 s de voz son ruido.
+NIVEL_MINIMO = 300.0
+VOZ_MINIMA_S = 0.3
+
+
+def energia(audio) -> tuple[float, float]:
+    """(nivel: percentil 90 del volumen por ventanas de 30 ms en escala de 16 bits, segundos con voz)."""
+    a = np.asarray(audio, dtype=np.float32)
+    v = 480
+    n = len(a) // v
+    if n == 0:
+        return 0.0, 0.0
+    rms = np.sqrt(np.mean((a[: n * v].reshape(n, v) * 32768.0) ** 2, axis=1))
+    piso = float(np.percentile(rms, 10))  # el ruido de fondo (lo mas bajo del audio)
+    nivel = float(np.percentile(rms, 90))
+    con_voz = float(np.sum(rms > max(600.0, piso * 3)) * v / TASA)
+    return nivel, con_voz
+
+
 def _preparar_cuda():
     """En Windows las DLL de CUDA vienen en los paquetes nvidia-* de pip: se agregan a la busqueda."""
     if sys.platform != "win32":
@@ -67,6 +87,14 @@ class Whisper:
             return self._m
         from faster_whisper import WhisperModel
 
+        from . import cargas
+        cargas.empezar("whisper")
+        try:
+            return self._cargar_de_verdad(WhisperModel)
+        finally:
+            cargas.terminar("whisper", ok=self._m is not None)
+
+    def _cargar_de_verdad(self, WhisperModel):  # noqa: N803
         errores = []
         for nombre, disp, tipo in self._intentos():
             try:
@@ -194,6 +222,14 @@ class Whisper:
 
     def _transcribir(self, audio, prompt: str, idioma: str | None = "config", claves: str = "") -> str:
         t0 = time.perf_counter()
+        nivel, con_voz = energia(audio)
+        propia = idioma == "config"  # tu voz en llamada o dictado; las notas de voz de otros pueden venir bajas
+        if propia and nivel < float(self.cfg.get("nivel_minimo", NIVEL_MINIMO)):
+            # silencio o un ruido muy bajo: Whisper (sobre todo el entrenado con tu voz) "oye" un "¿Qué?" o un
+            # "Gracias" que nadie dijo, y eso cortaba la respuesta en curso
+            self._seguridad = 0.0
+            log.info("[voz] silencio (nivel %.0f, %.1f s de audio): no se transcribe", nivel, len(audio) / TASA)
+            return ""
         m = self._cargar()
         lengua = (self.cfg.get("idioma") or None) if idioma == "config" else idioma
         if lengua == "es":
@@ -218,6 +254,11 @@ class Whisper:
                 partes.append(t)
         texto = " ".join(partes).strip()
         if texto and texto.strip(" .,¿?¡!") == "":
+            texto = ""
+        palabras = [w for w in re.split(r"[\s,.;:¿?¡!]+", texto) if w]
+        if propia and texto and len(palabras) <= 2 and con_voz < float(self.cfg.get("voz_minima_s", VOZ_MINIMA_S)):
+            # una o dos palabras con apenas un golpe de sonido: es ruido que Whisper convirtio en palabra
+            log.info("[voz] descartado por ruido (%.2f s con voz): %s", con_voz, texto[:40])
             texto = ""
         # que tan seguro estuvo Whisper (0 a 1): sirve para mostrarte solo las frases que pudieron salir mal
         self._seguridad = round(float(np.exp(min(probs))), 2) if probs else 0.0

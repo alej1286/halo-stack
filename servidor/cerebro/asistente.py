@@ -375,8 +375,9 @@ USO_HERRAMIENTAS = (
     "ver detalles de un resultado) antes de contestar; puedes buscar varias veces para atar cabos paso a paso. "
     "Responde solo con lo encontrado, citando el sitio. Usa las de Gmail, Calendar, Drive y el celular solo cuando el usuario lo pide. Para enviar un "
     "correo, un WhatsApp o un SMS, o para llamar, usa gmail_enviar, mensaje_enviar o llamar: NO envian, te dicen "
-    "que preguntar; pregunta exactamente eso, corto, y nunca digas que ya se envio. Si pide un borrador, usa "
-    "gmail_borrador. Para 'recuerdame' usa recordatorio_crear con fecha y hora exactas (mira 'Ahora' en el "
+    "que preguntar; pregunta exactamente eso, corto, y nunca digas que ya se envio. Si pide escribir un correo o un "
+    "borrador, usa correo_redactar con a quien y para que, con todos los detalles que dio en la conversacion (escribe "
+    "con su voz y el contexto); gmail_borrador solo si te dicto el texto exacto. Para 'recuerdame' usa recordatorio_crear con fecha y hora exactas (mira 'Ahora' en el "
     "contexto). Para ir a un lugar usa navegar. Antes de crear un evento, di los datos y pregunta si lo agendas; crealo "
     "con confirmado=true solo despues de que el usuario diga que si. Para Discord y WhatsApp hazlo tu con "
     "las herramientas en vez de preguntar que necesita: para '¿se ha dicho algo de X?' o '¿quien dijo...?' usa "
@@ -3459,6 +3460,28 @@ class Asistente:
         partes = [t async for t in proveedores.responder(p, [{"role": "user", "content": prompt}], None,
                                                            max_tokens, 0.1)]
         return "".join(partes)
+
+    async def escribir_bien(self, prompt: str, max_tokens: int = 1800) -> str:
+        """Lo que escribe Halo por el usuario (un correo): el mejor modelo, su Claude primero (con Sonnet, que escribe
+        mejor), luego los que no entrenan con sus datos y el local. Lo pidio el usuario: no es trabajo de fondo."""
+        activos = self._activos_sin_pausa()
+        claude = [n for n, p in activos.items() if p.get("tipo") == "claude_code"]
+        resto = [n for n in self._orden_con_cuota("complejo", "telefono") if n not in claude
+                 and not self._entrena(n)]
+        for nombre in (claude + resto)[:5]:
+            try:
+                _, p = self.proveedor(nombre)
+                if p.get("tipo") == "claude_code":
+                    p = {**p, "modelo": "sonnet"}
+                partes = [t async for t in proveedores.responder(p, [{"role": "user", "content": prompt}], None,
+                                                                 max_tokens, 0.3) if isinstance(t, str)]
+                texto = "".join(partes).strip()
+                if texto:
+                    log.info("[redactor] escribio %s", nombre)
+                    return texto
+            except Exception as e:  # noqa: BLE001
+                log.info("[redactor] %s no pudo: %s", nombre, str(e)[:160])
+        return ""
 
     async def completar_rapido(self, prompt: str, max_tokens: int = 900, espera: float = 10) -> str:
         """Una respuesta corta del modelo que de verdad contesta mas rapido EN TU PC (medido: rapidez.json, al menos 3

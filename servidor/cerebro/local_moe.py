@@ -674,12 +674,16 @@ async def iniciar(asist) -> bool:
     if not p:
         return False
     usar(p.get("clave", "gemma4"))
+    from . import cargas
+    cargas.empezar("local_moe")  # la app muestra una barra con cuanto falta (sale de las cargas anteriores)
     await _vaciar_ollama()
     t0 = time.perf_counter()
     if not await arrancar(int(p.get("n_cpu_moe", 99)), int(p.get("hilos", 6))):
+        cargas.terminar("local_moe", ok=False)
         log.warning("[moe] no arranco el modelo grande; sigue el de respaldo")
         return False
     ms = await calentar(asist, p)
+    cargas.terminar("local_moe")
     _listo = True
     global _listo_desde
     _listo_desde = time.monotonic()

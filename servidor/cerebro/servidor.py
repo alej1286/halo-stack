@@ -142,6 +142,8 @@ class Estado:
         self.discord = DiscordWeb(cfg, self.whatsapp)  # tu Discord, en otra pestana del mismo navegador oculto
         self.herramientas = Herramientas(cfg, self.google, self.telefono, self.discord)
         self.asistente = Asistente(cfg, self.mem, self.herramientas)
+        self.herramientas.mem = self.mem  # para escribir correos con el contexto de lo que venian hablando
+        self.herramientas.escribir = self.asistente.escribir_bien
         self.proactivo = Proactivo(self)
         self.asistente.avisar = self.proactivo.avisar  # "termine de leer tu documento grande" llega como aviso
         self.herramientas.triaje = self.proactivo.triaje  # "no me avises de esto" tambien se dice en el chat
@@ -345,7 +347,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     @contextlib.asynccontextmanager
     async def ciclo(app: FastAPI):
         tareas = []
-        from . import automejora
+        from . import automejora, cargas
+        cargas.configurar(cfg.carpeta)
         try:  # tablas de la automejora; la primera vez, antes, una copia .zip de la memoria en respaldos/
             if (copia := await asyncio.to_thread(automejora.preparar, estado.mem)):
                 log.info("[automejora] tablas nuevas; copia previa: %s", copia)
@@ -2514,6 +2517,13 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
                 _EXAMEN["corriendo"] = False
         asyncio.create_task(correr())
         return {"ok": True}
+
+    @app.get("/pc/cargando")
+    async def pc_cargando():
+        """Lo que se esta cargando ahora (modelo local en la tarjeta de video, Whisper, la voz) con su progreso
+        estimado y cuanto falta: la app muestra una barra. Lista vacia = nada cargando."""
+        from . import cargas
+        return {"cargando": cargas.estado()}
 
     @app.get("/pc/recursos")
     async def pc_recursos(fresco: bool = False):

@@ -3756,7 +3756,8 @@ def test_buscar_web_recuerda_y_el_fondo_no_insiste(entorno, monkeypatch):
 def test_charla_en_llamada_no_espera_al_local():
     from cerebro import selector
     activos = {"claude_pro": {"tipo": "claude_code"}, "groq": {"tipo": "openai"}, "local": {"tipo": "ollama"}}
-    assert selector.alternativas("charla", activos, "llamada")[0] == "claude_pro"  # "no te oigo": al instante
+    # "no te oigo": al instante (Groq ~0.6 s; Claude, que iba primero, tardaba 2.5 a 7.7 s en llamada)
+    assert selector.alternativas("charla", activos, "llamada")[:2] == ["groq", "claude_pro"]
     assert selector.alternativas("charla", activos, "telefono")[0] == "local"       # fuera de llamada, igual que antes
 
 

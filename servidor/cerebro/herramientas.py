@@ -88,8 +88,19 @@ GOOGLE = [
     _f("gmail_adjuntos", "Descarga los adjuntos de un correo (id de gmail_buscar), los guarda en la carpeta "
        "'Halo Temporal' del Google Drive del usuario y devuelve su contenido para explicarlos.",
        {"id": {"type": "string"}}, ["id"]),
-    _f("gmail_borrador", "Crea un BORRADOR de correo en Gmail (no lo envia). Para responder, pasa responder_a con "
-       "el id del correo original.",
+    _f("correo_redactar", "Para ESCRIBIR un correo o borrador (nuevo o respuesta) cuando el usuario dice a quien y "
+       "para que, pero no te dicta el texto exacto. Halo junta de que venian hablando, quienes son, la ultima "
+       "conversacion por correo con ellos y como les escribe el usuario, y lo escribe con su voz. Queda en "
+       "Borradores de Gmail (NO se envia). Despues leele lo esencial y pregunta si cambia algo o si lo envias.",
+       {"para": {"type": "string", "description": "nombres o correos de los destinatarios, separados por coma"},
+        "proposito": {"type": "string", "description": "que quiere decir y lograr, con TODOS los detalles que dio el "
+                                                       "usuario en esta conversacion (sus palabras)"},
+        "cc": {"type": "string", "description": "nombres o correos en copia"},
+        "responder_a": {"type": "string", "description": "id del correo al que responde (de gmail_buscar)"},
+        "asunto": {"type": "string"}},
+       ["para", "proposito"]),
+    _f("gmail_borrador", "Crea un BORRADOR con el texto EXACTO que te dicto el usuario (si no te lo dicto, usa "
+       "correo_redactar). Para responder, pasa responder_a con el id del correo original.",
        {"para": {"type": "string", "description": "correo del destinatario"}, "asunto": {"type": "string"},
         "cuerpo": {"type": "string"}, "responder_a": {"type": "string", "description": "id del correo original"}},
        ["cuerpo"]),
@@ -260,7 +271,7 @@ def palabras_clave(pregunta: str, maximo: int = 8) -> str:
 
 
 FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar": "Reviso tu correo. ",
-          "gmail_leer": "", "gmail_adjuntos": "Bajo los adjuntos. ", "gmail_borrador": "Preparo el borrador. ", "calendario_ver": "Reviso tu calendario. ",
+          "gmail_leer": "", "gmail_adjuntos": "Bajo los adjuntos. ", "gmail_borrador": "Preparo el borrador. ", "correo_redactar": "Escribo el correo. ", "calendario_ver": "Reviso tu calendario. ",
           "calendario_crear": "", "drive_buscar": "Busco en tu Drive. ", "drive_leer": "",
           "drive_crear_documento": "Creo el documento. ", "drive_crear_hoja": "Creo la hoja. ",
           "tareas_ver": "Reviso tus tareas. ", "contactos_buscar": "Busco el contacto. ",
@@ -486,8 +497,10 @@ class Herramientas:
     async def ejecutar(self, nombre: str, args: dict) -> str:
         args = args if isinstance(args, dict) else {}
         b = getattr(self, "boveda", None)
-        if b is not None and nombre == "navegar_web" and "‹B" in json.dumps(args, ensure_ascii=False):
-            # solo aqui se pone el valor real: lo escribe Halo en la pagina que pediste, el modelo no lo ve
+        if b is not None and nombre in ("navegar_web", "gmail_borrador", "gmail_enviar") and \
+                "‹B" in json.dumps(args, ensure_ascii=False):
+            # solo aqui se pone el valor real: lo escribe Halo en la pagina o en el correo que pediste; el modelo no
+            # lo ve (antes un borrador podia quedar con el marcador en vez del numero)
             args = json.loads(b.destapar(json.dumps(args, ensure_ascii=False)))
         resultado = await self._ejecutar(nombre, args)
         if b is not None and isinstance(resultado, str):
@@ -506,7 +519,7 @@ class Herramientas:
             fn = getattr(self, "_" + nombre, None)
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
-            plazo = {"completar_ficha": 200, "navegar_web": 90, "keep_buscar": 60, "keep_revisar": 30, "consulta_oficial": 10, "gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
+            plazo = {"correo_redactar": 150, "completar_ficha": 200, "navegar_web": 90, "keep_buscar": 60, "keep_revisar": 30, "consulta_oficial": 10, "gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
                      "finanzas_saldos": 45, "finanzas_movimientos": 45, "finanzas_resumen": 45,
                      "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
@@ -940,6 +953,11 @@ class Herramientas:
                 "(es una imagen o un escaneo sin texto)" if a["imagen"] else "(sin texto)")
             partes.append(f"### {a['nombre']}\nGuardado en Drive (carpeta Halo Temporal): {a['enlace']}\n{contenido}")
         return EXTERNO + "\n\n".join(partes)
+
+    async def _correo_redactar(self, para: str, proposito: str, cc: str = "", responder_a: str = "",
+                               asunto: str = "", **_) -> str:
+        from . import redactor
+        return await redactor.redactar(self, para, proposito, cc, responder_a, asunto)
 
     async def _gmail_borrador(self, cuerpo: str, para: str = "", asunto: str = "", responder_a: str = "",
                               **_) -> str:

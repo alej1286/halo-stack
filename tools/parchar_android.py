@@ -151,9 +151,38 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     // La salida que toca: auricular junto a la oreja, altavoz lejos. Se le dice directo a la pista, porque en
     // algunos Samsung una pista ya abierta no sigue el cambio del modo llamada y la voz no se oia en la oreja.
     private fun salidaPreferida(): AudioDeviceInfo? {
+        externaSalida()?.let { return it }  // carro (Android Auto / Bluetooth), audifonos: ahi va la voz
         val tipo = if (cerca) AudioDeviceInfo.TYPE_BUILTIN_EARPIECE else AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
         return try { am().getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == tipo } } catch (e: Exception) { null }
     }
+
+    // Lo que no es el telefono: el carro por Bluetooth (Android Auto usa el manos libres del carro para la voz),
+    // audifonos Bluetooth, de cable o USB. Si hay uno, la llamada con Halo suena ahi y usa su microfono, como una
+    // llamada normal (antes se forzaba el altavoz del telefono y en el carro se oia por el telefono).
+    private val tiposExternos = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, 26 /* TYPE_BLE_HEADSET */,
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET,
+        21 /* TYPE_BUS (carros) */, 23 /* TYPE_HEARING_AID */)
+
+    private fun externaComunicacion(): AudioDeviceInfo? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        return try {
+            val d = am().availableCommunicationDevices
+            // el carro o un Bluetooth primero; luego cable o USB
+            d.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == 26 || it.type == 21 }
+                ?: d.firstOrNull { it.type in tiposExternos }
+        } catch (e: Exception) { null }
+    }
+
+    private fun externaSalida(): AudioDeviceInfo? {
+        return try {
+            val salidas = am().getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            externaComunicacion()?.let { c -> salidas.firstOrNull { it.type == c.type } ?: c }
+                ?: salidas.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO && scoActivo }
+                ?: salidas.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+        } catch (e: Exception) { null }
+    }
+
+    private var scoActivo = false
 
     private fun pistaParar() {
         val p = pista ?: return
@@ -524,7 +553,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         val a = am()
         try {
             if (a.mode != AudioManager.MODE_IN_COMMUNICATION) a.mode = AudioManager.MODE_IN_COMMUNICATION
-            if (cerca && !volumenSubido) {
+            if (cerca && !volumenSubido && externaComunicacion() == null) {
                 volumenSubido = true  // una vez por cada vez que lo pegas: si luego lo bajas con los botones, se respeta
                 // el volumen del auricular (llamadas) suele estar bajo o en 0: se sube para que se oiga
                 // (en el auricular, casi al maximo: a 10/15 la voz puede quedar baja en la oreja)
@@ -534,12 +563,21 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                     a.setStreamVolume(AudioManager.STREAM_VOICE_CALL, meta, 0)
                 }
             }
-            if (Build.VERSION.SDK_INT >= 31) {
+            val externa = externaComunicacion()
+            if (externa != null && Build.VERSION.SDK_INT >= 31) {
+                // en el carro o con audifonos: todo por ahi (voz y microfono); la oreja no cuenta
+                if (a.communicationDevice?.id != externa.id) a.setCommunicationDevice(externa)
+            } else if (Build.VERSION.SDK_INT >= 31) {
                 val tipo = if (cerca) AudioDeviceInfo.TYPE_BUILTIN_EARPIECE else AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                 val actual = a.communicationDevice
                 if (actual?.type != tipo) {
                     a.availableCommunicationDevices.firstOrNull { it.type == tipo }?.let { a.setCommunicationDevice(it) }
                 }
+            } else if (a.isBluetoothScoAvailableOffCall &&
+                a.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }) {
+                // Android 11 o menos con el carro o audifonos Bluetooth: el manos libres
+                if (!scoActivo) { a.isSpeakerphoneOn = false; a.startBluetoothSco(); a.isBluetoothScoOn = true; scoActivo = true }
             } else {
                 if (a.isSpeakerphoneOn == cerca) a.isSpeakerphoneOn = !cerca
             }
@@ -582,6 +620,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
             cerca = false
             val a = am()
             try {
+                if (scoActivo) { a.isBluetoothScoOn = false; a.stopBluetoothSco(); scoActivo = false }
                 if (Build.VERSION.SDK_INT >= 31) {
                     a.clearCommunicationDevice()
                 } else {
