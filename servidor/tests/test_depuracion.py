@@ -572,3 +572,37 @@ def test_precisar_por_la_frase_del_recuerdo(entorno):
         assert tuple(m.db.execute("SELECT origen, tipo, destino FROM relaciones WHERE id=?", (r1,)).fetchone()) == \
             (yo, "trabaja_en", acme)
         assert m.db.execute("SELECT tipo FROM relaciones WHERE id=?", (r2,)).fetchone()[0] == "ubicado_en"
+
+
+def test_pareja_del_usuario_va_hacia_el():
+    t = "En el formulario, el usuario declara que su esposa, Marta Ruiz Pino, nacio el 02/10/1990."
+    assert K.orientar_relacion("esposa_de", "persona", "persona", t, "Tú", "Marta Ruiz Pino", True, False) == \
+        ("invertir", "esposa_de")
+    assert K.orientar_relacion("esposa_de", "persona", "persona", t, "Marta Ruiz Pino", "Tú", False, True) == \
+        ("bien", "esposa_de")
+    t2 = "Moe Szyslak, esposo del usuario, trabaja en Springfield."
+    assert K.orientar_relacion("esposa_de", "persona", "persona", t2, "Tú", "Moe Szyslak", True, False) == \
+        ("invertir", "esposo_de")
+
+
+def test_consultar_trabajo_halla_trabaja_en_y_no_lo_que_solo_comparte_una_palabra(entorno):
+    _, est, _, _ = entorno
+    m, g = est.mem, est.mem.grafo
+    rid = asyncio.run(m.agregar("El usuario trabaja en Acme Trading.", "usuario"))
+    rid2 = asyncio.run(m.agregar("Acme Trading esta en 742 Evergreen, Springfield.", "archivo"))
+    rid3 = asyncio.run(m.agregar("La Oficina del Alguacil de Shelbyville esta en Shelbyville.", "archivo"))
+    with m._lock:
+        db = m.db
+        yo = g.id_usuario()
+        ins = lambda c, n, t: db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "  # noqa
+                                         "(?,?,?,1,1)", (c, n, t)).lastrowid
+        acme, dire = ins("acme trading", "Acme Trading", "organizacion"), ins("742 evergreen", "742 Evergreen", "lugar")
+        ofi, sh = ins("oficina del alguacil", "Oficina del Alguacil", "organizacion"), ins("shelbyville", "Shelbyville",
+                                                                                          "lugar")
+        for o, t, d, r in ((yo, "trabaja_en", acme, rid), (acme, "ubicado_en", dire, rid2), (ofi, "ubicado_en", sh, rid3)):
+            db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado, vigente) VALUES (?,?,?,?,1,1)",
+                       (o, t, d, r))
+    _, hechos = g.consultar("¿Dónde queda la oficina de mi trabajo?", [])
+    assert "Acme Trading ubicado en 742 Evergreen" in hechos[:2], hechos
+    otra = "Oficina del Alguacil ubicado en Shelbyville"
+    assert otra not in hechos or hechos.index(otra) > hechos.index("Acme Trading ubicado en 742 Evergreen")

@@ -455,6 +455,24 @@ def _rol_en_texto(nombre: str, texto: str) -> str | None:
     return mejor[1] if mejor else None
 
 
+_ROL_PAREJA = re.compile(r"\b(?:su|sus)\s+(esposa|esposo)\b|\b(esposa|esposo)\s+del\s+usuario\b")
+
+
+def _pareja_en_texto(nombre: str, texto: str) -> str | None:
+    """"su esposa, X" / "X, esposa del usuario" -> "esposa": el rol que el recuerdo le da a esa persona (el mas
+    cercano a su nombre)."""
+    t, w = normalizar(texto), _primera_palabra(nombre)
+    pos = next((m.start() for m in re.finditer(rf"\b{re.escape(w)}\b", t)), -1) if w else -1
+    if pos < 0:
+        return None
+    mejor = None
+    for m in _ROL_PAREJA.finditer(t):
+        d = pos - m.end() if pos >= m.end() else (m.start() - pos) + 20
+        if d <= 80 and (mejor is None or d < mejor[0]):
+            mejor = (d, m.group(1) or m.group(2))
+    return mejor[1] if mejor else None
+
+
 # "y su esposa", "con su hijo", "(su hijo)", "de su madre": acompana al usuario o lo aclara, no es el sujeto
 _ACOMPANA = re.compile(r"(?:\b(?:y|con|para|de|a)|\()\s*(?:su|sus|el|la|los|las)?\s*$")
 
@@ -505,6 +523,13 @@ def orientar_relacion(tipo: str, tipo_a: str, tipo_b: str, texto: str, nombre_a:
                 acc = "invertir"
             if rol in ("padre", "madre", "hijo", "hija") and tipo_mayor == x_mayor:
                 tipo = rol + "_de"
+    # esposa/esposo con el usuario: "su esposa X" -> X esposa_de Tu (no "Tu esposa_de X")
+    if tipo in ("esposa_de", "esposo_de") and a_usuario != b_usuario:
+        rol = _pareja_en_texto(nombre_b if a_usuario else nombre_a, texto)
+        if rol:
+            if (a_usuario if acc == "bien" else b_usuario):  # el usuario quedaria de origen
+                acc = "invertir" if acc == "bien" else "bien"
+            tipo = rol + "_de"
     # "Tu nacio_en X" solo si la frase habla del usuario y no de su esposa, su hijo...
     usuario_origen = a_usuario if acc == "bien" else b_usuario
     if tipo in _LUGAR_DEL_SUJETO and usuario_origen:
@@ -2027,7 +2052,12 @@ class Conocimiento:
         los vectores. Desde lo nombrado se dan 2 saltos; desde lo demas, 1.
         Devuelve (recuerdos ordenados por cercania en el grafo, hechos 'A relacion B')."""
         nombradas = self.en_texto(consulta)
+        # nombre completo en la pregunta: punto de partida; una sola palabra comun que coincide con parte de un nombre
+        # ("oficina" -> "Oficina del Sheriff") queda un paso mas lejos, detras de lo que de verdad se pregunta
+        completas = set(self.en_texto(consulta, parciales=False))
         palabras = [p for p in normalizar(consulta).split() if len(p) > 3 and p not in _VACIAS][:8]
+        # raiz de cada palabra para el tipo de relacion: "trabajo" tambien halla trabaja_en (no solo trabajo_en)
+        raices = [p[:-1] if len(p) > 5 else p for p in palabras]
         usuario = self.id_usuario()
         lectura = db is not None and db is not self.mem.db  # la conexion de solo lectura de la busqueda
         db = db or self.mem.db
@@ -2038,17 +2068,17 @@ class Conocimiento:
             de_vectores = [f[0] for f in db.execute(
                 f"SELECT DISTINCT entidad FROM menciones WHERE recuerdo IN ({','.join('?' * len(ids_cercanos))})",
                 ids_cercanos)] if ids_cercanos else []
-            dist: dict[int, int] = {e: 0 for e in nombradas}
+            dist: dict[int, int] = {e: (0 if e in completas else 1) for e in nombradas}
             relaciones: dict[int, tuple] = {}
             # relaciones nombradas por su tipo ("mi esposa" -> esposa_de), solo alrededor de ti
             # o de lo que nombraste (asi "hermano" no trae a todos los hermanos del mundo)
             anclas = [usuario, *nombradas]
-            if palabras:
+            if raices:
                 marcas = ",".join("?" * len(anclas))
                 for f in db.execute(sel + f"WHERE (r.origen IN ({marcas}) OR r.destino IN ({marcas})) AND ("
-                                    + " OR ".join("r.tipo LIKE ?" for _ in palabras)
+                                    + " OR ".join("r.tipo LIKE ?" for _ in raices)
                                     + ") ORDER BY r.creado DESC LIMIT 40",
-                                    [*anclas, *anclas, *[f"%{p}%" for p in palabras]]):
+                                    [*anclas, *anclas, *[f"%{p}%" for p in raices]]):
                     relaciones[f["id"]] = (0, f)
                     for e in (f["origen"], f["destino"]):
                         if e != usuario:
