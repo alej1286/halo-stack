@@ -4285,3 +4285,25 @@ def test_busqueda_no_espera_a_una_escritura_larga(tmp_path):
     finally:
         soltar.set()
         hilo.join()
+
+
+def test_lo_que_ya_esta_en_memoria_no_se_busca_en_internet(entorno, monkeypatch):
+    cfg, est, c, _ = entorno
+    vistos = []
+
+    async def falso_ejecutar(nombre, args):
+        vistos.append((nombre, args))
+        return "Resultados de internet:\n1. nada"
+
+    monkeypatch.setattr(est.herramientas, "ejecutar", falso_ejecutar)
+    asyncio.run(est.mem.agregar("El usuario trabaja en Acme Trading, cuya oficina queda en 742 Evergreen, "
+                                "Springfield.", "usuario"))
+    PEDIDOS.clear()
+    with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:
+        ws.receive_text()
+        ws.send_text(json.dumps({"t": "pregunta", "id": "1", "texto": "¿Dónde queda la oficina de mi trabajo?",
+                                 "proveedor": "rapido"}))
+        recibir_hasta_fin(ws)
+    assert vistos == []
+    assert not PEDIDOS[0].get("tools")
+    assert "742 Evergreen" in json.dumps(PEDIDOS[0]["messages"], ensure_ascii=False)

@@ -1167,6 +1167,7 @@ class Asistente:
                          proveedor: str | None = None, adjunto: dict | None = None) -> AsyncIterator[dict]:
         t0 = time.perf_counter()
         self._saber_general = False
+        self._memoria_basta = False
         self._etapas = {}  # ms de cada etapa de esta pregunta (embedding, busqueda, web, bancos, calendario)
         self.ocupado(origen)  # tu pregunta tiene prioridad sobre aprender
         pregunta = unicodedata.normalize("NFC", pregunta.strip())
@@ -1418,10 +1419,15 @@ class Asistente:
         sobre_ti = mejor >= (umbral if habla_de_ti else max(umbral, 0.85))
         # lo tuyo que ya esta escrito en un recuerdo (palabra por palabra) se contesta con la memoria: sin planear ni
         # buscar en internet ("¿donde queda la oficina de mi trabajo?" tardaba 30-80 s con similitud 0.30)
-        if habla_de_ti and not agente_mod.es_fresco(pregunta):
+        self._memoria_basta = False
+        if (habla_de_ti and not agente_mod.es_fresco(pregunta) and not NECESITA_GOOGLE.search(pregunta)
+                and not NECESITA_FINANZAS.search(pregunta) and not foto and not adjunto and not formato):
             with contextlib.suppress(Exception):
                 if conocimiento_mod.memoria_contesta(pregunta, [r["texto"] for r in self._previos[1][:8]]):
                     mejor = max(mejor, agente_mod.MEMORIA_CLARA + 0.1)
+                    # ya esta en su memoria: se contesta con ella, sin buscar antes ni dejar que el modelo busque
+                    # (el modelo buscaba la direccion por su cuenta: 18 s esperando a Brave/DuckDuckGo)
+                    sobre_ti = self._memoria_basta = True
         if (adjunto is None and not foto and not formato and self.herramientas is not None
                 and origen != "investigacion" and self.cfg["modelo"].get("agente", True)
                 and agente_mod.vale_investigar(pregunta, mejor) and not calculo.resolver(pregunta)
@@ -2826,7 +2832,7 @@ class Asistente:
             dijo = False
             try:
                 herr = self.herramientas if (usa_herr or prov["tipo"] == "ollama" or prov.get("usa_herramientas")) else None
-                if getattr(self, "_saber_general", False):
+                if getattr(self, "_saber_general", False) or getattr(self, "_memoria_basta", False):
                     herr = None
                 lento = "pensando" in prov.get("nombre", "").lower() or actual.endswith("_pro")
                 if prov["tipo"] in ("openai", "anthropic") and not prov.get("_espera") and (
