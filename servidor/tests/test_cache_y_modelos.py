@@ -134,9 +134,10 @@ def test_si_el_grande_se_apago_contesta_el_9b(monkeypatch):
 
 def test_ram_baja_al_cargar_no_apaga(monkeypatch):
     from cerebro import local_moe
-    monkeypatch.setattr(local_moe, "_listo_desde", time.monotonic() - 30)
+    monkeypatch.setattr(local_moe, "_listo_desde", 1000.0)  # sin depender de cuanto lleva encendida la maquina
+    monkeypatch.setattr(local_moe.time, "monotonic", lambda: 1030.0)
     assert not local_moe.asentado()
-    monkeypatch.setattr(local_moe, "_listo_desde", time.monotonic() - 400)
+    monkeypatch.setattr(local_moe.time, "monotonic", lambda: 1400.0)
     assert local_moe.asentado()
 
 

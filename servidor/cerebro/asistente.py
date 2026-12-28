@@ -2877,6 +2877,14 @@ class Asistente:
         espera = 4 if en_llamada else 6
         while True:
             dijo = False
+            if siguientes and selector.es_cloudflare(actual, prov):
+                largo = selector.tokens_aprox(mensajes, self.herramientas if usa_herr else None)
+                if selector.salta_por_largo(actual, prov, largo):
+                    # contexto largo: Cloudflare gratis casi nunca contesta y costaba 6-13 s; pasa directo al siguiente
+                    log.info("[asistente] %s saltado: contexto largo (~%d tokens)", actual, largo)
+                    actual = siguientes.pop(0)
+                    prov = _tuyo(activos[actual])
+                    continue
             if prov.get("motor") == "llamacpp":
                 from . import local_moe as _lm
                 if not _lm.disponible():
@@ -2902,6 +2910,10 @@ class Asistente:
                         en_llamada or not lento):  # el que piensa a fondo tarda adrede (fuera de llamada)
                     # segun lo que tarda de verdad ese modelo (antes: 6 s fijos para todos)
                     prov = {**prov, "_espera": min(espera, self.espera_de(actual, espera))}
+                if selector.es_cloudflare(actual, prov) and siguientes:
+                    # lo corto si va a Cloudflare gratis, pero si no empieza en 4 s contesta el siguiente
+                    prov = {**prov, "_espera": min(prov.get("_espera") or selector.CLOUDFLARE_ESPERA_S,
+                                                   selector.CLOUDFLARE_ESPERA_S)}
                 if prov["tipo"] == "claude_code" and en_llamada and not prov.get("_espera") and siguientes:
                     # Claude Pro abre un programa en la PC: suele empezar en 2-4 s, pero a veces se queda callado.
                     # En una llamada no se le espera mas de 9 s: contesta el siguiente

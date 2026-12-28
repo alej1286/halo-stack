@@ -187,3 +187,36 @@ def elegir(pregunta: str, activos: dict, origen: str = "telefono", foto: bool = 
     if lista:
         return lista[0], tipo
     return (next(iter(activos)) if activos else None), tipo
+
+
+# ---------------------------------------------------------------- Cloudflare gratis con contexto largo
+# En los registros (27-28/12) Cloudflare gratis falla ("no contesto a tiempo" o "respuesta vacia") con las preguntas
+# de contexto completo (~14 000 caracteres de reglas + 4 000-6 500 de pregunta y memoria + herramientas: unos
+# 5 000-7 000 tokens) y perdia 6-13 s antes de pasar al siguiente; con lo corto (su prueba) contesta en 0.7-1.4 s.
+CLOUDFLARE_MAX_TOKENS = 3000  # por encima, se salta directo al siguiente (o al local)
+CLOUDFLARE_ESPERA_S = 4.0     # lo corto: si no dice la primera palabra en 4 s, contesta el siguiente
+
+
+def es_cloudflare(nombre: str, prov: dict) -> bool:
+    return nombre.startswith("cloudflare") or "api.cloudflare.com" in str(prov.get("url") or "")
+
+
+def tokens_aprox(mensajes: list[dict], herramientas=None) -> int:
+    """Cuantos tokens lleva el pedido, por encima (unos 3.5 caracteres por token en espanol), con las herramientas."""
+    import json
+
+    texto = sum(len(m["content"]) if isinstance(m.get("content"), str) else len(json.dumps(m.get("content"),
+                                                                                         ensure_ascii=False))
+                for m in mensajes)
+    if herramientas is not None:
+        try:
+            texto += len(json.dumps(herramientas.esquemas(), ensure_ascii=False))
+        except Exception:  # noqa: BLE001
+            pass
+    return int(texto / 3.5)
+
+
+def salta_por_largo(nombre: str, prov: dict, tokens: int) -> bool:
+    """Cloudflare gratis no se usa con contexto largo: casi nunca contesta y frena la respuesta."""
+    return es_cloudflare(nombre, prov) and tokens > CLOUDFLARE_MAX_TOKENS
+
