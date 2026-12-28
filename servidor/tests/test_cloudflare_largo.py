@@ -50,6 +50,7 @@ def test_contexto_largo_salta_cloudflare_sin_llamarlo(monkeypatch):
 
     out = asyncio.run(todo())
     assert "listo" in out and llamadas == ["groq"]  # Cloudflare ni se intento
+    assert {"t": "respaldo", "nombre": "groq"} in out  # la respuesta dice quien contesto de verdad
 
 
 def test_contexto_corto_espera_4s_y_pasa_al_siguiente(monkeypatch):

@@ -882,6 +882,7 @@ def con_nota(mensajes: list[dict], nota: str) -> list[dict]:
 # fin de frase: punto, ! o ? seguido de espacio, sin cortar abreviaturas (Dra. M. EE. UU. Apt. St.) ni numeros
 FIN_DE_FRASE = re.compile(r"(?<!\b[A-ZÁÉÍÓÚÑ])(?<!\b[A-Z][a-z])(?<!\b[A-Z][a-z]{2})(?<!\bUU)(?<!\bEE)(?<!\b\d)"
                           r"[.!?]+[\"')]*\s+(?=[A-ZÁÉÍÓÚÑ¿¡\"(\d])")
+ORIGENES_CACHE = ("telefono", "voz", "llamada", "halo", "reloj", "web")
 NO_LO_TENGO = "Eso no lo tengo anotado."  # corto y verdadero: antes prometia revisarlo y nunca volvia
 REGLA_LOCAL = ("REGLA ESTRICTA PARA ESTA RESPUESTA: responde SOLO con datos que aparezcan escritos arriba "
                "(su memoria, sus documentos, sus correos o los resultados de internet). No supongas ni completes "
@@ -1208,6 +1209,9 @@ class Asistente:
         t0 = time.perf_counter()
         self._saber_general = False
         self._memoria_basta = False
+        self._vec_pregunta = None  # el vector de la pregunta (lo calcula la cache; la busqueda lo reusa)
+        self._nota_oro = ""
+        self._usadas = []  # herramientas que uso el modelo en esta respuesta
         self._etapas = {}  # ms de cada etapa de esta pregunta (embedding, busqueda, web, bancos, calendario)
         self._t_inicio = time.perf_counter()
         self.ocupado(origen)  # tu pregunta tiene prioridad sobre aprender
@@ -1312,6 +1316,19 @@ class Asistente:
                 yield {"t": "fin", "texto": texto, "proveedor": f"ya revisado ({previa.get('proveedor', '')})",
                        "ms": int((time.perf_counter() - t0) * 1000)}
                 return
+            # lo tuyo que ya contesto solo con tu memoria y cuyos recuerdos no cambiaron: al instante, sin modelo
+            if origen in ORIGENES_CACHE and self.cfg["memoria"].get("cache_respuestas", True):
+                with contextlib.suppress(Exception):
+                    from . import automejora
+                    hit, self._vec_pregunta = await automejora.buscar_cache(self.mem, pregunta)
+                    if hit:
+                        texto = hit["texto"]
+                        ms_hit = int((time.perf_counter() - t0) * 1000)
+                        self.mem.guardar_intercambio(pregunta, texto, origen, "memoria (al instante)", None, ms_hit)
+                        yield {"t": "delta", "texto": texto}
+                        yield {"t": "fin", "texto": texto, "proveedor": "memoria (al instante)", "auto": "personal",
+                               "ms": ms_hit, "etapas": {"cache": ms_hit}}
+                        return
         if adjunto is None and not foto and origen != "investigacion" and ENSENA.search(p_plano):
             # "correccion: mi hijo se llama X sin acentos": se cambia en su memoria YA (con el mejor modelo) y la
             # respuesta dice exactamente que cambio. Antes quedaba para "aprender luego" con el modelo local, que
@@ -1439,7 +1456,9 @@ class Asistente:
         t_mem = time.perf_counter()
         self._etapas["antes_de_memoria"] = int((t_mem - getattr(self, "_t_inicio", t_mem)) * 1000)
         self._previos = (pregunta, *await self.mem.buscar_hibrido(
-            pregunta, k=int(self.cfg["memoria"].get("recuerdos_por_pregunta", 6))))
+            pregunta, k=int(self.cfg["memoria"].get("recuerdos_por_pregunta", 6)), vec=self._vec_pregunta))
+        if self._vec_pregunta is None and (uv := getattr(self.mem, "ultimo_vec", None)) and uv[0] == pregunta.strip():
+            self._vec_pregunta = uv[1]  # solo si es el de ESTA pregunta (el fondo tambien busca)
         self.ms_busqueda = int((time.perf_counter() - t_mem) * 1000)
         self._etapas["memoria"] = self.ms_busqueda
         self._etapas["embedding"] = int(getattr(self.mem, "ms_embedding", 0))
@@ -1459,6 +1478,11 @@ class Asistente:
                 habla_de_ti = bool(self.mem.grafo.en_texto(pregunta, parciales=False)
                                    or (propios and self.mem.grafo.en_texto(propios)))
         sobre_ti = mejor >= (umbral if habla_de_ti else max(umbral, 0.85))
+        if not sobre_ti and habla_de_ti and mejor >= agente_mod.MEMORIA_CLARA:
+            with contextlib.suppress(Exception):
+                from . import automejora
+                # esta clase de pregunta se busco en internet sin hacer falta (lo vio la reflexion nocturna)
+                sobre_ti = automejora.evitar_web(self.mem, pregunta)
         # lo tuyo que ya esta escrito en un recuerdo (palabra por palabra) se contesta con la memoria: sin planear ni
         # buscar en internet ("¿donde queda la oficina de mi trabajo?" tardaba 30-80 s con similitud 0.30)
         self._memoria_basta = False
@@ -1592,6 +1616,8 @@ class Asistente:
             # 4 s (llamada) o 6 s (voz, lentes) sin nada: una frase corta, asi sabes que te oyo y que sigue en eso
             fuente = aviso_si_tarda(fuente, 4.0 if origen == "llamada" else 6.0)
         async for trozo in fuente:
+            if isinstance(trozo, dict) and trozo.get("t") == "herramienta":
+                self._usadas.append(str(trozo.get("nombre") or ""))
             if isinstance(trozo, dict) and trozo.get("t") == "tarda":
                 if not dicho and not "".join(partes).strip():
                     dicho = True
@@ -1704,8 +1730,21 @@ class Asistente:
         if adjunto and (adjunto.get("grande") or adjunto.get("incompleto")) and not adjunto.get("seguimiento"):
             asyncio.create_task(self.archivar_pendientes(minimo_segundos=0))  # leerlo completo ya, no en 5 minutos
 
+        conv_id = 0
         if origen != "investigacion":  # lo que busca solo no ensucia tu historial (te llega como aviso)
-            self.mem.guardar_intercambio(guardada, respuesta, origen, nombre, ruta_foto, ms)
+            conv_id = self.mem.guardar_intercambio(guardada, respuesta, origen, nombre, ruta_foto, ms)
+        with contextlib.suppress(Exception):
+            from . import automejora
+            fuentes_ids = [r["id"] for r in (getattr(self, "_previos", None) or ("", [], []))[1][:8]]
+            if conv_id:
+                automejora.anotar_interaccion(self.mem, conv_id, fuentes_ids, self._usadas,
+                                              bool(web) or "buscar_web" in self._usadas, tipo == "personal",
+                                              bool(getattr(self, "_memoria_basta", False)))
+            # contestada solo con su memoria (sin internet, cuentas ni documentos): la proxima vez, al instante
+            if (getattr(self, "_memoria_basta", False) and not leido.strip() and not web and not adjunto and not formato
+                    and not foto and not self._usadas and not ensenado and origen in ORIGENES_CACHE
+                    and respuesta.strip() != NO_LO_TENGO and self.cfg["memoria"].get("cache_respuestas", True)):
+                automejora.guardar_cache(self.mem, pregunta, respuesta, fuentes_ids, self._vec_pregunta, nombre)
         if primer is not None and not leido.strip() and not adjunto and not formato:
             self._anotar_rapidez(nombre, primer - ms_contexto)  # solo el modelo (sin buscar ni leer)
         # lo que costo revisar en sus cuentas se recuerda 12 h (si vuelve a preguntar lo mismo, sale al instante)
@@ -2866,7 +2905,27 @@ class Asistente:
                 siguientes = siguientes[1:]
         if not siguientes and locales and nombre not in locales:
             siguientes = [selector.local_preferido(activos, m.get("local_preferido", "local")) or locales[0]]
+        # el orden de los gratis/de pago por uso segun lo que paso de verdad en 24 h (tus cuentas Claude y el local
+        # no se mueven; los que estan en pausa ya no vienen)
+        tipo_m = "corta"
+        nombre_pedido = nombre
+        with contextlib.suppress(Exception):
+            from . import automejora
+            tipo_m = automejora.tipo_consulta(usa_herr, selector.tokens_aprox(
+                mensajes, self.herramientas if usa_herr else None))
+            def movible(k):
+                return k in activos and activos[k].get("tipo") not in ("claude_code", "ollama")
+            if movible(nombre):
+                orden = automejora.ordenar(self.mem, [nombre, *siguientes], tipo_m, movible)
+                if orden[0] != nombre:
+                    log.info("[metricas] %s antes que %s (%s, ultimas 24 h)", orden[0], nombre, tipo_m)
+                    nombre, p = orden[0], activos[orden[0]]
+                siguientes = orden[1:]
+            else:
+                siguientes = automejora.ordenar(self.mem, siguientes, tipo_m, movible)
         actual, prov = nombre, p
+        if nombre != nombre_pedido:
+            yield {"t": "respaldo", "nombre": nombre}
         reintentado: set[str] = set()
         def _tuyo(x):  # el motor local guarda tu conversacion en su propio espacio (no se la pisa el fondo)
             return {**x, "_slot": 0} if x.get("motor") == "llamacpp" else x
@@ -2877,6 +2936,7 @@ class Asistente:
         espera = 4 if en_llamada else 6
         while True:
             dijo = False
+            t_intento, primera = time.perf_counter(), None
             if siguientes and selector.es_cloudflare(actual, prov):
                 largo = selector.tokens_aprox(mensajes, self.herramientas if usa_herr else None)
                 if selector.salta_por_largo(actual, prov, largo):
@@ -2884,6 +2944,7 @@ class Asistente:
                     log.info("[asistente] %s saltado: contexto largo (~%d tokens)", actual, largo)
                     actual = siguientes.pop(0)
                     prov = _tuyo(activos[actual])
+                    yield {"t": "respaldo", "nombre": actual}  # asi la respuesta dice quien contesto de verdad
                     continue
             if prov.get("motor") == "llamacpp":
                 from . import local_moe as _lm
@@ -2923,16 +2984,29 @@ class Asistente:
                         and not (getattr(self, "_doc", None) or {}).get("formato"):
                     # el modelo local con datos tuyos o de hechos: solo lo que esta escrito, y se revisa antes de
                     # decirlo (un 9B confundia nombres: "Hola" con un nombre equivocado)
-                    async for trozo in self._local_estricto(prov, mensajes, foto, herr):
-                        dijo = dijo or isinstance(trozo, str)
-                        yield trozo
+                    try:
+                        async for trozo in self._local_estricto(prov, mensajes, foto, herr):
+                            if not dijo and isinstance(trozo, str):
+                                dijo, primera = True, time.perf_counter()
+                            yield trozo
+                    except (GeneratorExit, asyncio.CancelledError):
+                        if dijo:  # quien lee corto antes del final (ya contesto): igual cuenta como acierto
+                            self._metrica(actual, prov, tipo_m, True, t_intento, primera)
+                        raise
+                    self._metrica(actual, prov, tipo_m, True, t_intento, primera)
                     return
                 privado = self._entrena(actual)
                 async for trozo in proveedores.responder(prov, self._sin_datos_personales(mensajes) if privado
                                                          else mensajes, None if privado else foto, self._tokens(),
                                                          float(m["temperatura"]), herramientas=herr):
-                    dijo = dijo or isinstance(trozo, str)
-                    yield trozo
+                    if not dijo and isinstance(trozo, str):
+                        dijo, primera = True, time.perf_counter()
+                    try:
+                        yield trozo
+                    except (GeneratorExit, asyncio.CancelledError):
+                        if dijo:  # quien lee corto antes del final (ya contesto): igual cuenta como acierto
+                            self._metrica(actual, prov, tipo_m, True, t_intento, primera)
+                        raise
                 if not dijo and prov["tipo"] != "ollama" and (siguientes or locales):
                     # termino sin decir nada (Cloudflare gratis contesto 200 vacio): eso es un fallo, contesta el
                     # siguiente; antes salia "Perdona, se me fue la idea"
@@ -2940,8 +3014,10 @@ class Asistente:
                 if prov["tipo"] == "claude_code":
                     self.cuota.anotar()  # una respuesta mas de tu Claude Pro
                 proveedores.volvio(actual)  # volvio a funcionar: la proxima pausa vuelve a ser corta
+                self._metrica(actual, prov, tipo_m, True, t_intento, primera)
                 return
             except proveedores.ErrorProveedor as e:
+                self._metrica(actual, prov, tipo_m, False, t_intento, primera, e)
                 if prov["tipo"] == "claude_code" and self.cuota.limite_del_plan(str(e), prov.get("cuenta") or "claude-pro"):
                     log.warning("[cuota] la cuenta %s de Claude Pro llego al limite del plan: sigo con la siguiente",
                                 prov.get("cuenta") or "claude-pro")
@@ -2986,11 +3062,32 @@ class Asistente:
             prov = _tuyo(activos[actual])
             yield {"t": "respaldo", "nombre": actual}
 
+    def _metrica(self, nombre: str, prov: dict, tipo: str, ok: bool, t0: float, primera: float | None, error=None):
+        """Un intento de un modelo a las metricas (para el orden de 24 h). Nada de esto frena la respuesta."""
+        try:
+            from . import automejora
+            texto = str(error or "").lower()
+            timeout = bool(error) and (isinstance(error, TimeoutError) or "timeout" in texto or "tiempo" in texto
+                                       or "no empezo" in texto or "tardo" in texto)
+            automejora.anotar_modelo(self.mem, nombre, str(prov.get("modelo") or ""), tipo, ok, timeout,
+                                     (primera - t0) if (ok and primera) else None)
+        except Exception as e:  # noqa: BLE001
+            log.info("[metricas] no anote %s: %s", nombre, str(e)[:120])
+
     async def _local_estricto(self, prov, mensajes, foto, herr):
         """El modelo local contesta solo con lo escrito en su contexto. Cada frase se revisa ANTES de decirla
         (asi la primera sale en cuanto esta lista, sin esperar la respuesta entera): si nombra a alguien, algo o
         una fecha que no aparece en ningun lado, esa frase no se dice y ahi se para."""
         msgs = [dict(x) for x in mensajes]
+        with contextlib.suppress(Exception):
+            # dos respuestas buenas parecidas como ejemplo de estilo (datos tapados), al final de la pregunta: el
+            # comienzo fijo que el modelo ya tiene leido no cambia
+            from . import automejora
+            if not getattr(self, "_nota_oro", ""):
+                self._nota_oro = automejora.nota_ejemplos(automejora.ejemplos_parecidos(
+                    self.mem, getattr(self, "_vec_pregunta", None), (getattr(self, "_previos", None) or [""])[0]))
+            if self._nota_oro:
+                msgs = con_nota(msgs, self._nota_oro)
         if prov.get("motor") == "llamacpp" and isinstance(msgs[-1].get("content"), str):
             # en el modelo grande la regla va al final de la pregunta: la plantilla junta los mensajes de sistema al
             # principio (antes de las herramientas) y con o sin la regla el comienzo cambiaba y releia todo (7 s)

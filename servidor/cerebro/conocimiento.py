@@ -2055,6 +2055,12 @@ class Conocimiento:
         # nombre completo en la pregunta: punto de partida; una sola palabra comun que coincide con parte de un nombre
         # ("oficina" -> "Oficina del Sheriff") queda un paso mas lejos, detras de lo que de verdad se pregunta
         completas = set(self.en_texto(consulta, parciales=False))
+        # como suele llamar a alguien sin su nombre ("la doctora del nino"), aprendido de noche: tambien punto de partida
+        with contextlib.suppress(Exception):
+            from . import automejora
+            por_alias = automejora.entidades_por_alias(self.mem, consulta)
+            nombradas += [e for e in por_alias if e not in nombradas]
+            completas.update(por_alias)
         palabras = [p for p in normalizar(consulta).split() if len(p) > 3 and p not in _VACIAS][:8]
         # raiz de cada palabra para el tipo de relacion: "trabajo" tambien halla trabaja_en (no solo trabajo_en)
         raices = [p[:-1] if len(p) > 5 else p for p in palabras]

@@ -414,7 +414,8 @@ class Memoria:
     # hasta que la prueba de preguntas de respuesta conocida demuestre que ayuda sin bajar del 92 %.
     PESOS = {"vectores": 2.0, "palabras": 1.0, "palabras_preciso": 1.0, "grafo": 0.0, "grafo_nombrado": 0.0}
 
-    async def buscar_hibrido(self, consulta: str, k: int = 6, pesos: dict | None = None) -> tuple[list[dict], list[str]]:
+    async def buscar_hibrido(self, consulta: str, k: int = 6, pesos: dict | None = None,
+                             vec=None) -> tuple[list[dict], list[str]]:
         """Lo mejor de los dos mundos, fusionado con RRF:
         - vectores (significado: "algo parecido a esto"),
         - palabras exactas (FTS5: nombres, numeros, siglas),
@@ -425,8 +426,10 @@ class Memoria:
             return [], []
         w = {**self.PESOS, **(pesos or {})}
         t_emb = time.perf_counter()
-        m = await self.emb.vectores([consulta], consulta=True)
+        # vec: el de la misma pregunta ya calculado (la cache de respuestas lo calcula primero): no se repite
+        m = vec[None, :] if vec is not None else await self.emb.vectores([consulta], consulta=True)
         self.ms_embedding = (time.perf_counter() - t_emb) * 1000  # medido aparte de la busqueda
+        self.ultimo_vec = (consulta, m[0]) if m is not None and pesos is None else None  # de que pregunta es
         t0 = time.perf_counter()
         puntos: dict[int, float] = {}
         sim_de: dict[int, float] = {}

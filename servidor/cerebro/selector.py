@@ -220,3 +220,21 @@ def salta_por_largo(nombre: str, prov: dict, tokens: int) -> bool:
     """Cloudflare gratis no se usa con contexto largo: casi nunca contesta y frena la respuesta."""
     return es_cloudflare(nombre, prov) and tokens > CLOUDFLARE_MAX_TOKENS
 
+
+
+def ordenar_por_metricas(lista: list[str], resumen: dict[str, dict], movible, puntaje, minimo: int = 3) -> list[str]:
+    """Orden de respaldo por lo que de verdad paso en las ultimas 24 h (acierto, latencia, tiempos agotados, con un
+    poco de exploracion). Solo se mueven los `movible(nombre)`, dentro de sus mismos lugares: tus cuentas Claude y el
+    modelo local quedan donde estaban; los que estan en pausa ya vienen fuera de la lista. Con menos de 2 modelos con
+    `minimo` intentos no se cambia nada (sin datos no se adivina)."""
+    lugares = [i for i, k in enumerate(lista) if movible(k)]
+    con_datos = [k for k in (lista[i] for i in lugares) if (resumen.get(k) or {}).get("intentos", 0) >= minimo]
+    if len(lugares) < 2 or len(con_datos) < 2:
+        return lista
+    total = sum((resumen.get(lista[i]) or {}).get("intentos", 0) for i in lugares)
+    ordenados = sorted((lista[i] for i in lugares),
+                       key=lambda k: (-puntaje(resumen.get(k) or {}, total), lugares.index(lista.index(k))))
+    out = list(lista)
+    for i, k in zip(lugares, ordenados):
+        out[i] = k
+    return out

@@ -345,6 +345,12 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
     @contextlib.asynccontextmanager
     async def ciclo(app: FastAPI):
         tareas = []
+        from . import automejora
+        try:  # tablas de la automejora; la primera vez, antes, una copia .zip de la memoria en respaldos/
+            if (copia := await asyncio.to_thread(automejora.preparar, estado.mem)):
+                log.info("[automejora] tablas nuevas; copia previa: %s", copia)
+        except Exception as e:  # noqa: BLE001
+            log.warning("[automejora] no prepare las tablas: %s", e)
         if tareas_fondo:
             # tu Claude Pro recibe las herramientas de Halo por MCP (llama de vuelta a este servidor)
             proveedores.MCP_HALO = {"url": f"http://127.0.0.1:{int(cfg['servidor'].get('puerto', 8765))}",
@@ -2327,6 +2333,21 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             r["hecho"] = await asyncio.to_thread(limpieza.aplicar, estado.mem, elegidas, estado.boveda)
             await estado.avisar("memoria")
         return r
+
+    @app.get("/interno/automejora")
+    async def interno_automejora():
+        """Cuantas respuestas al instante, metricas, alias, ejemplos y pendientes de revisar hay."""
+        from . import automejora
+        r = await asyncio.to_thread(automejora.estado, estado.mem)
+        r["metricas_24h"] = {t: await asyncio.to_thread(automejora.resumen_24h, estado.mem, t)
+                             for t in ("corta", "larga", "con_herramientas")}
+        return r
+
+    @app.post("/interno/automejora/reflexionar")
+    async def interno_reflexionar():
+        """La reflexion nocturna ahora (modelo local, espera RAM libre y que no haya llamada)."""
+        from . import automejora
+        return await automejora.noche(estado.mem, estado.asistente, espera_max=120)
 
     @app.get("/interno/armonia")
     async def interno_armonia(ultimo: bool = False):

@@ -202,6 +202,13 @@ async def ejecutar(cfg, mem, asistente) -> dict:
 
     mem.meta("ultimo_mantenimiento", datetime.now().isoformat(timespec="seconds"))
     rep["segundos"] = round(time.perf_counter() - inicio, 2)
+    # automejora: repasar lo de hoy con el modelo local (nunca tu cuenta personal), esperando RAM libre y que no estes
+    # en una llamada
+    try:
+        from . import automejora
+        rep["automejora"] = await automejora.noche(mem, asistente)
+    except Exception as e:  # noqa: BLE001
+        print(f"[mantenimiento] automejora: {e!r}")
     rep.update(mem.estadisticas())
     print(f"[mantenimiento] {rep}")
     return rep
