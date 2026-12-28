@@ -496,3 +496,35 @@ def test_limpieza_automatica_no_borra_y_se_restaura(entorno, tmp_path):
     assert m.restaurar_desde_respaldo(zip_, [rid], "volvio igual", como_estaban=True)["restaurados"] == 1
     with m._lock:
         assert m.db.execute("SELECT vigente_hasta FROM recuerdos WHERE id=?", (rid,)).fetchone()[0] is None
+
+
+def test_unir_solo_lo_mismo_y_respeta_lo_separado(entorno, tmp_path):
+    _, est, _, _ = entorno
+    m, g = est.mem, est.mem.grafo
+    rid = asyncio.run(m.agregar("Moe Szyslak trabaja en Moe Bar de Springfield y viajo a Shelbyville.", "usuario"))
+    with m._lock:
+        ins = lambda c, n, t: m.db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES "
+                                           "(?,?,?,1,1)", (c, n, t)).lastrowid
+        moe, moe2 = ins("moe szyslak", "Moe Szyslak", "persona"), ins("moe", "Moe", "persona")
+        bar = ins("moe bar", "Moe Bar", "organizacion")
+        sh, sh2 = ins("shelbyville", "Shelbyville", "lugar"), ins("nuevo shelbyville", "Nuevo Shelbyville", "lugar")
+        sp, sp2 = ins("springfield", "Springfield", "lugar"), ins("springfield il", "Springfield, IL", "lugar")
+        m.db.execute("INSERT INTO menciones (recuerdo, entidad) VALUES (?,?)", (rid, moe))
+        m.db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)",
+                     (moe, "trabaja_en", bar, rid))
+    assert g.se_pueden_unir(moe, moe2) and not g.se_pueden_unir(moe, bar)  # otro tipo
+    assert not g.se_pueden_unir(sh, sh2) and g.se_pueden_unir(sp, sp2)
+    g.marcar_distintos([["Springfield", "Springfield, IL"]])
+    assert not g.se_pueden_unir(sp, sp2)
+    # volver el grafo a un respaldo: los recuerdos no cambian, lo nuevo se vuelve a leer
+    zip_ = m.exportar(tmp_path / "grafo.zip")
+    import time as _t
+    desde = _t.time()
+    g.borrar_entidad(bar)
+    rid2 = asyncio.run(m.agregar("Moe Szyslak abrio otro bar en 2025.", "usuario"))
+    rep = g.restaurar_grafo(zip_, desde)
+    with m._lock:
+        assert m.db.execute("SELECT 1 FROM entidades WHERE id=?", (bar,)).fetchone()
+        assert m.db.execute("SELECT enlazado FROM recuerdos WHERE id=?", (rid2,)).fetchone()[0] == 0
+        assert m.db.execute("SELECT count(*) FROM recuerdos").fetchone()[0] >= 2
+    assert rep["relaciones"] >= 1

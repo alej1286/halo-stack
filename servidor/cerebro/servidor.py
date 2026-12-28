@@ -2239,6 +2239,25 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
                                       bool(datos.get("como_estaban")))
         return {**rep, "copia": copia}
 
+    @app.post("/interno/grafo/restaurar")
+    async def interno_grafo_restaurar(request: Request, datos: dict = Body(default={})):
+        """Vuelve el grafo al de un respaldo (no toca recuerdos) y anota pares que el usuario dijo que son distintos
+        ("distintos": [[nombre, nombre]]). Antes guarda una copia. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        g = estado.mem.grafo
+        rep = {}
+        if datos.get("distintos"):
+            rep["no_unir"] = await asyncio.to_thread(g.marcar_distintos, list(datos["distintos"]))
+        nombre = Path(str(datos.get("respaldo") or "")).name
+        if nombre:
+            ruta = estado.mem.carpeta / "respaldos" / nombre
+            if not nombre.endswith(".zip") or not ruta.exists():
+                raise HTTPException(400, "Ese respaldo no esta en la carpeta respaldos")
+            rep["copia"] = (await asyncio.to_thread(estado.mem.exportar, estado.mem.carpeta / "respaldos" /
+                            f"antes-de-restaurar-grafo-{datetime.now():%Y%m%d-%H%M%S}.zip")).name
+            rep |= await asyncio.to_thread(g.restaurar_grafo, ruta, float(datos.get("desde_ts") or 0))
+        return rep
+
     @app.post("/interno/grafo/precisar")
     async def interno_grafo_precisar(request: Request, datos: dict = Body(default={})):
         """Precisa hasta N "relacionado_con" con la lista cerrada (cada una solo si el modelo copia las palabras del

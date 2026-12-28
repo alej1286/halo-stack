@@ -2311,12 +2311,21 @@ class Asistente:
             validos = {e["id"] for e in ents}
             for grupo in d.get("unir") or []:
                 with contextlib.suppress(Exception):
-                    queda, otras = int(grupo[0]), [int(x) for x in grupo[1] if int(x) in validos]
-                    if queda in validos:
+                    queda = int(grupo[0])
+                    # solo lo que de verdad es lo mismo por su nombre y su tipo, y nunca lo que el usuario dijo
+                    # que va separado (el 27/12 el modelo junto 40 nodos de una vez, entre ellos lugares que el
+                    # usuario habia dicho que son distintos)
+                    otras = [int(x) for x in grupo[1] if int(x) in validos
+                             and await asyncio.to_thread(g.se_pueden_unir, queda, int(x))]
+                    if queda in validos and otras:
                         rep["unidas"] += await asyncio.to_thread(g.unir, queda, otras)
             for e in d.get("borrar") or []:
                 with contextlib.suppress(Exception):
-                    if int(e) in validos and await asyncio.to_thread(g.borrar_entidad, int(e)):
+                    # un nodo con nombre propio que un recuerdo nombra no se borra solo (se borraron 45 asi el
+                    # 27/12); una palabra suelta en minusculas ("rapido") si puede irse
+                    if int(e) in validos and (await asyncio.to_thread(g.palabra_suelta, int(e))
+                                              or not await asyncio.to_thread(g.nombrada_en_recuerdos, int(e))) \
+                            and await asyncio.to_thread(g.borrar_entidad, int(e)):
                         rep["borradas"] += 1
         sueltas = await asyncio.to_thread(g.aisladas, 60)
         if sueltas:

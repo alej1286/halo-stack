@@ -1018,6 +1018,93 @@ class Conocimiento:
         self.recargar()
         return n
 
+    def no_unir(self) -> set[frozenset]:
+        """Pares de nombres que el usuario dijo que son distintos (no se juntan nunca solos)."""
+        try:
+            return {frozenset(p) for p in json.loads(self.mem.meta("grafo_no_unir") or "[]") if len(p) == 2}
+        except (ValueError, TypeError):
+            return set()
+
+    def marcar_distintos(self, pares: list[list[str]]) -> int:
+        actuales = self.no_unir() | {frozenset((normalizar(a), normalizar(b))) for a, b in pares
+                                     if normalizar(a) != normalizar(b)}
+        self.mem.meta("grafo_no_unir", json.dumps(sorted(sorted(p) for p in actuales), ensure_ascii=False))
+        return len(actuales)
+
+    def se_pueden_unir(self, a: int, b: int) -> bool:
+        """Dos nodos se juntan solos solo si son lo mismo por su nombre (todas las palabras del corto estan en el
+        largo; en lugares, el mismo lugar), del mismo tipo, y el usuario no dijo que son distintos."""
+        if a == b:
+            return False
+        with self.mem._lock:
+            fa = self.mem.db.execute("SELECT nombre, tipo, clave FROM entidades WHERE id=?", (a,)).fetchone()
+            fb = self.mem.db.execute("SELECT nombre, tipo, clave FROM entidades WHERE id=?", (b,)).fetchone()
+        if not fa or not fb or USUARIO in (fa[2], fb[2]):
+            return False
+        if frozenset((fa[2], fb[2])) in self.no_unir():
+            return False
+        if fa[1] != fb[1] and "otro" not in (fa[1], fb[1]):
+            return False
+        if "lugar" in (fa[1], fb[1]):
+            return mismo_lugar(fa[0], fb[0])
+        ta = {w for w in normalizar(fa[0]).split() if w not in _VACIAS}
+        tb = {w for w in normalizar(fb[0]).split() if w not in _VACIAS}
+        corto, largo = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+        return self._cabe(corto, largo)
+
+    def restaurar_grafo(self, zip_ruta, desde_ts: float) -> dict:
+        """Vuelve el grafo (entidades, relaciones, menciones, descartadas) al del respaldo. Los recuerdos no se
+        tocan; los creados o cambiados despues del respaldo se vuelven a leer (enlazado=0), y lo que apunta a un
+        recuerdo que ya no existe se quita."""
+        import sqlite3 as _sq
+        import tempfile as _tf
+        import zipfile as _zf
+        from pathlib import Path as _P
+        tablas = ("entidades", "relaciones", "menciones", "relaciones_descartadas", "dudas")
+        rep = {}
+        with _tf.TemporaryDirectory() as tmp:
+            with _zf.ZipFile(zip_ruta) as z:
+                z.extract("memoria.db", tmp)
+            ruta = str(_P(tmp) / "memoria.db")
+            with self.mem._lock:
+                db = self.mem.db
+                db.execute("ATTACH DATABASE ? AS viejo", (ruta,))
+                try:
+                    db.execute("BEGIN")
+                    for t in tablas:
+                        if not db.execute("SELECT 1 FROM viejo.sqlite_master WHERE type='table' AND name=?",
+                                          (t,)).fetchone():
+                            continue
+                        cols = [c[1] for c in db.execute(f"PRAGMA table_info({t})")]
+                        viejas = {c[1] for c in db.execute(f"PRAGMA viejo.table_info({t})")}
+                        comunes = ",".join(c for c in cols if c in viejas)
+                        db.execute(f"DELETE FROM main.{t}")
+                        db.execute(f"INSERT INTO main.{t} ({comunes}) SELECT {comunes} FROM viejo.{t}")
+                        rep[t] = db.execute(f"SELECT count(*) FROM main.{t}").fetchone()[0]
+                    rep["sin_recuerdo_quitadas"] = db.execute(
+                        "DELETE FROM relaciones WHERE recuerdo NOT IN (SELECT id FROM recuerdos)").rowcount
+                    db.execute("DELETE FROM menciones WHERE recuerdo NOT IN (SELECT id FROM recuerdos)")
+                    # lo nuevo o cambiado despues del respaldo: el grafo lo vuelve a leer
+                    rep["a_releer"] = db.execute(
+                        "UPDATE recuerdos SET enlazado=0 WHERE creado > ? OR id IN (SELECT recuerdo FROM bitacora "
+                        "WHERE ts > ? AND accion IN ('actualizado', 'creado', 'restaurado'))",
+                        (desde_ts, desde_ts)).rowcount
+                    db.execute("COMMIT")
+                except Exception:
+                    db.execute("ROLLBACK")
+                    raise
+                finally:
+                    db.execute("DETACH DATABASE viejo")
+        self.recargar()
+        return rep
+
+    def palabra_suelta(self, entidad: int) -> bool:
+        """Una sola palabra en minusculas ("rapido", "familia"): no es un nombre propio."""
+        with self.mem._lock:
+            f = self.mem.db.execute("SELECT nombre FROM entidades WHERE id=?", (entidad,)).fetchone()
+        n = (f[0] if f else "").strip()
+        return bool(n) and len(n.split()) == 1 and n == n.lower()
+
     def nombrada_en_recuerdos(self, entidad: int) -> bool:
         """Algun recuerdo que la menciona tiene su nombre escrito: no se borra sola aunque este suelta."""
         with self.mem._lock:
