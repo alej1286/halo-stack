@@ -422,10 +422,19 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 with contextlib.suppress(Exception):
                     salud_modelos.aplicar_al_arrancar(cfg.carpeta)
                 await asyncio.sleep(300)
+                completa = 0.0
+                d: dict = {}
                 while True:
                     with contextlib.suppress(Exception):
-                        await salud_modelos.revisar(cfg, estado.proactivo.avisar)
-                    await asyncio.sleep(salud_modelos.CADA)
+                        if time.time() - completa >= salud_modelos.CADA or not d:
+                            d = await salud_modelos.revisar(cfg, estado.proactivo.avisar)
+                            completa = time.time()
+                        elif salud_modelos.pasajeros(d):
+                            # los que estaban ocupados o no contestaron: se vuelven a probar a la media hora y, si
+                            # funcionan, vuelven ya (sin esperar 6 h)
+                            d = await salud_modelos.revisar(cfg, estado.proactivo.avisar,
+                                                            solo=salud_modelos.pasajeros(d))
+                    await asyncio.sleep(salud_modelos.proxima(d) if d else 1800)
 
             async def _armonia_nocturna():
                 """Cada dia a las 5:30 (despues del mantenimiento y los examenes): el chequeo general de todo lo

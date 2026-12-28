@@ -839,6 +839,46 @@ log = logging.getLogger("cerebro")
 
 # El modelo local (9B) como respaldo en preguntas de datos: solo lo escrito, corto, y revisado antes de decirlo
 LOCAL_ESTRICTO = {"personal", "google", "actual", "resumen", "complejo", "pesado", "normal"}
+# "¿donde trabajo?", "¿en que trabajo?", "¿cual es mi puesto?", "¿de que trabajo?", "¿a que me dedico?"
+PREGUNTA_TRABAJO = re.compile(r"\b(d[oó]nde|en que|de que|para quien|para que empresa) trabajo\b|\bmi (puesto|cargo|"
+                              r"empleo|trabajo actual)\b|\ba que me dedico\b|\bcual es mi (puesto|cargo|trabajo)\b")
+
+
+def puesto_actual(mem, maximo: int = 2) -> list[str]:
+    """Los recuerdos vigentes que dicen su puesto ("El usuario trabaja como X en Y"), el mas nuevo primero."""
+    with mem._lock:
+        filas = mem.db.execute(
+            "SELECT texto FROM recuerdos WHERE (texto LIKE 'El usuario trabaja como %' OR texto LIKE "
+            "'El usuario es % en %' AND texto LIKE '%trabaj%') AND vigente_hasta IS NULL ORDER BY creado DESC LIMIT ?",
+            (maximo,)).fetchall()
+    return [f[0] for f in filas]
+
+
+NOTA_SOLO_MEMORIA = "(Esto ya esta en su memoria, arriba: contesta con eso, sin usar herramientas.)"
+
+
+class SoloMemoria:
+    """Las herramientas de siempre (mismo comienzo para el modelo: su cache sirve), pero sin salir a buscar: la
+    respuesta ya esta en la memoria."""
+
+    def __init__(self, herramientas):
+        self._h = herramientas
+
+    def __getattr__(self, nombre):
+        return getattr(self._h, nombre)
+
+    async def ejecutar(self, nombre: str, args: dict) -> str:
+        log.info("[asistente] %s no hacia falta: la respuesta esta en su memoria", nombre)
+        return "No hace falta buscar: la respuesta ya esta en su memoria (arriba). Contesta con eso."
+
+
+def con_nota(mensajes: list[dict], nota: str) -> list[dict]:
+    """La nota va al final del ultimo mensaje (lo que cambia en cada pregunta): no toca lo que el modelo ya leyo."""
+    if not mensajes or not isinstance(mensajes[-1].get("content"), str) or mensajes[-1]["content"].endswith(nota):
+        return mensajes
+    return [*mensajes[:-1], {**mensajes[-1], "content": mensajes[-1]["content"] + "\n\n" + nota}]
+
+
 # fin de frase: punto, ! o ? seguido de espacio, sin cortar abreviaturas (Dra. M. EE. UU. Apt. St.) ni numeros
 FIN_DE_FRASE = re.compile(r"(?<!\b[A-ZÁÉÍÓÚÑ])(?<!\b[A-Z][a-z])(?<!\b[A-Z][a-z]{2})(?<!\bUU)(?<!\bEE)(?<!\b\d)"
                           r"[.!?]+[\"')]*\s+(?=[A-ZÁÉÍÓÚÑ¿¡\"(\d])")
@@ -1169,6 +1209,7 @@ class Asistente:
         self._saber_general = False
         self._memoria_basta = False
         self._etapas = {}  # ms de cada etapa de esta pregunta (embedding, busqueda, web, bancos, calendario)
+        self._t_inicio = time.perf_counter()
         self.ocupado(origen)  # tu pregunta tiene prioridad sobre aprender
         pregunta = unicodedata.normalize("NFC", pregunta.strip())
         if adjunto and not pregunta:
@@ -1396,6 +1437,7 @@ class Asistente:
         # primero la memoria (~15 ms): si ya sabe la respuesta con mucha seguridad, la pregunta es sobre ti
         # (no hace falta internet) y el resultado se reusa para el contexto
         t_mem = time.perf_counter()
+        self._etapas["antes_de_memoria"] = int((t_mem - getattr(self, "_t_inicio", t_mem)) * 1000)
         self._previos = (pregunta, *await self.mem.buscar_hibrido(
             pregunta, k=int(self.cfg["memoria"].get("recuerdos_por_pregunta", 6))))
         self.ms_busqueda = int((time.perf_counter() - t_mem) * 1000)
@@ -1439,6 +1481,7 @@ class Asistente:
             self.herramientas.registro = []
             self.herramientas.pregunta = pregunta
             avisado = False
+            t_agente = time.perf_counter()
             try:
                 async for ev in agente_mod.Agente(self).investigar(pregunta, origen, memoria):
                     if ev["t"] == "informe":
@@ -1457,6 +1500,7 @@ class Asistente:
                 log.warning("[agente] %s: %s", e.__class__.__name__, str(e)[:200])
             if adjunto is not None:
                 self._doc = {"adjunto": adjunto, "formato": formato, "pregunta": pregunta}
+            self._etapas["agente"] = int((time.perf_counter() - t_agente) * 1000)
         if proveedor in (None, "", "auto") and (proveedor == "auto" or self.cfg["modelo"]["principal"] == "auto"):
             # modo automatico: el modelo mas rapido y eficiente para esta pregunta
             google = self.herramientas is not None and self.herramientas.google.conectada
@@ -1483,6 +1527,7 @@ class Asistente:
                 proveedor = orden[0]
         # el tipo tambien cuando eliges el modelo a mano (el local elegido a mano tampoco debe inventar)
         self._tipo_actual = tipo or selector.tipo_de_pregunta(pregunta, origen, bool(foto))
+        self._etapas["hasta_ruta"] = int((time.perf_counter() - getattr(self, "_t_inicio", time.perf_counter())) * 1000)
         log.info("[ruta] %s -> %s (memoria %.2f%s)", self._tipo_actual, proveedor, mejor, ", tuya" if sobre_ti else "")
         nombre, p = self.proveedor(proveedor)
         if p.get("tipo") == "claude_code":
@@ -1525,7 +1570,9 @@ class Asistente:
                 yield {"t": "delta", "texto": espera}
             web = asyncio.ensure_future(_medido(self._etapas, "web", self.herramientas.ejecutar(
                 "buscar_web", {"consulta": pregunta})))
+        t_ctx = time.perf_counter()
         mensajes = await self._contexto(pregunta, origen, herramientas=usa_herr, web=web, cuenta=cuenta)
+        self._etapas["contexto"] = int((time.perf_counter() - t_ctx) * 1000)
         if isinstance(web, asyncio.Future):
             web = getattr(self, "_web_leida", None)  # el texto leido (lo usa la verificacion de la respuesta)
         ms_contexto = int((time.perf_counter() - t0) * 1000)
@@ -2830,10 +2877,26 @@ class Asistente:
         espera = 4 if en_llamada else 6
         while True:
             dijo = False
+            if prov.get("motor") == "llamacpp":
+                from . import local_moe as _lm
+                if not _lm.disponible():
+                    # el modelo grande se apago justo ahora (poca RAM o una llamada): contesta el 9B, nunca un error
+                    otro = next((k for k, v in self.cfg.proveedores_activos().items()
+                                 if v.get("tipo") == "ollama" and v.get("motor") != "llamacpp"), None)
+                    if otro:
+                        log.info("[asistente] %s no esta listo: contesta %s", actual, otro)
+                        actual, prov = otro, self.cfg.proveedores_activos()[otro]
             try:
                 herr = self.herramientas if (usa_herr or prov["tipo"] == "ollama" or prov.get("usa_herramientas")) else None
                 if getattr(self, "_saber_general", False) or getattr(self, "_memoria_basta", False):
-                    herr = None
+                    if prov.get("motor") == "llamacpp" and herr is not None and getattr(self, "_memoria_basta", False):
+                        # al modelo grande de la PC se le dan LAS MISMAS herramientas: quitarlas cambia el comienzo de
+                        # lo que lee y tiraba su cache (releia ~9 000 tokens, 8-11 s). No busca afuera: si lo intenta,
+                        # se le contesta al instante que use su memoria
+                        herr = SoloMemoria(herr)
+                        mensajes = con_nota(mensajes, NOTA_SOLO_MEMORIA)
+                    else:
+                        herr = None
                 lento = "pensando" in prov.get("nombre", "").lower() or actual.endswith("_pro")
                 if prov["tipo"] in ("openai", "anthropic") and not prov.get("_espera") and (
                         en_llamada or not lento):  # el que piensa a fondo tarda adrede (fuera de llamada)
@@ -2881,9 +2944,14 @@ class Asistente:
                 if prov["tipo"] != "ollama" and (seg := proveedores.pausar_si_toca(actual, e)):
                     log.info("[asistente] %s en pausa %d s", actual, seg)
                     # el mismo servicio (p. ej. Google) ocupado: sus otros modelos tambien, y se saltan ya
-                    hermanos = [k for k, v in activos.items() if k != actual and v.get("url") == prov.get("url")
-                                and v["tipo"] != "ollama"]
-                    for k in hermanos:
+                    # solo si el SERVICIO no responde (sin conexion): el cupo y el "ocupado" de Google son por modelo,
+                    # y pausar a los hermanos por un 429 de uno dejaba a los tres de Gemini parados
+                    # (para ESTA pregunta se saltan igual: otro intento al mismo servicio costaria otros 6 s)
+                    caido = isinstance(e, (proveedores.httpx.ConnectError, proveedores.httpx.ConnectTimeout)) or (
+                        "sin conexion" in str(e).lower())
+                    hermanos = [k for k, v in activos.items() if k != actual
+                                and v.get("url") == prov.get("url") and v["tipo"] != "ollama"]
+                    for k in hermanos if caido else []:
                         proveedores._PAUSA[k] = proveedores._PAUSA[actual]
                     siguientes = [x for x in siguientes if x not in hermanos]
                 if not dijo and not siguientes and locales and actual not in locales:
@@ -2911,7 +2979,12 @@ class Asistente:
         (asi la primera sale en cuanto esta lista, sin esperar la respuesta entera): si nombra a alguien, algo o
         una fecha que no aparece en ningun lado, esa frase no se dice y ahi se para."""
         msgs = [dict(x) for x in mensajes]
-        msgs.insert(len(msgs) - 1, {"role": "system", "content": REGLA_LOCAL})
+        if prov.get("motor") == "llamacpp" and isinstance(msgs[-1].get("content"), str):
+            # en el modelo grande la regla va al final de la pregunta: la plantilla junta los mensajes de sistema al
+            # principio (antes de las herramientas) y con o sin la regla el comienzo cambiaba y releia todo (7 s)
+            msgs = con_nota(msgs, REGLA_LOCAL)
+        else:
+            msgs.insert(len(msgs) - 1, {"role": "system", "content": REGLA_LOCAL})
         contexto = " ".join(str(x.get("content") or "") for x in mensajes)
         buf, dicho = "", []
 
@@ -3058,6 +3131,13 @@ class Asistente:
             recuerdos, hechos = await self.mem.buscar_hibrido(pregunta, k=int(cm.get("recuerdos_por_pregunta", 6)))
             self.ms_busqueda = int((time.perf_counter() - t) * 1000)
         contexto = f"Ahora: {DIAS[ahora.weekday()]} {ahora:%d/%m/%Y %H:%M}."
+        if not general and PREGUNTA_TRABAJO.search(plano(pregunta).lower()):
+            # "¿donde trabajo?": la empresa y tambien el puesto, si esta en su memoria
+            with contextlib.suppress(Exception):
+                if puestos := puesto_actual(self.mem):
+                    contexto += ("\nSu puesto de trabajo (de su memoria): " + " ".join(puestos)
+                                 + "\nAl decir donde trabaja, di tambien su puesto (por ejemplo: 'Trabajas como"
+                                 " <puesto> en <empresa>').")
         if general:
             recuerdos, hechos = [], []
         recuerdos = [r for r in recuerdos if not r.get("fijo")]  # ya estan en el mensaje fijo

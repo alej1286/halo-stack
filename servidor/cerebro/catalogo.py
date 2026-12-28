@@ -82,7 +82,8 @@ _SIN_CUPO = re.compile(r"\b429\b|quota|rate.?limit|resource.?exhausted|limit: ?0
 _OCUPADO = re.compile(r"\b50[0234]\b|high demand|overloaded|unavailable|try again later|timeout|no contesto a tiempo|"
                       r"sin conexion", re.I)
 # el modelo existe pero se paga (Z.ai "Insufficient balance", Cloudflare "not available on the Workers Free plan")
-_DE_PAGO = re.compile(r"insufficient balance|recharge|no resource package|not available on the .{0,20}free plan",
+_DE_PAGO = re.compile(r"insufficient balance|recharge|no resource package|not available on the .{0,20}free plan|"
+                      r"no credits|credits remaining|add credits|insufficient_quota",
                       re.I)
 _SIN_PLAN = re.compile(r"\b402\b|subscription|billing_no|payment required", re.I)
 _SIN_HERRAMIENTAS = re.compile(r"function calling is not enabled|does not support tools|tool.{0,20}not supported|"
@@ -308,7 +309,9 @@ async def probar(p: dict, modelo: str) -> dict:
     """Una pregunta minima con respuesta conocida. ok = contesto en tu plan; bien = la respuesta fue correcta."""
     from . import proveedores
 
-    q = {**p, "modelo": modelo, "_espera": 30, "razonamiento": "low" if p.get("razonamiento") else None}
+    # los que piensan antes de contestar no dicen nada en 30-40 s: necesitan mas plazo para la primera palabra
+    q = {**p, "modelo": modelo, "_espera": 60 if p.get("razonamiento") else 30,
+         "razonamiento": "low" if p.get("razonamiento") else None}
     t0 = time.perf_counter()
     partes: list[str] = []
     try:

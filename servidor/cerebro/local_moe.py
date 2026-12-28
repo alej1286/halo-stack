@@ -58,6 +58,7 @@ estado: dict = {"fase": "nada", "detalle": "", "progreso": 0.0, "error": "", "me
                 "elegido": None, "comparacion": []}
 _proc: subprocess.Popen | None = None
 _tarea: asyncio.Task | None = None
+_listo_desde = 0.0  # cuando quedo listo: al cargar (y un rato despues) la RAM baja de paso y no es falta de RAM
 _listo = False  # llama-server arrancado Y calentado: recien ahi se le mandan preguntas
 RAM_MINIMA_GB = 1.5  # por debajo (dos revisiones seguidas) se pasa al modelo de respaldo para no trabar la PC
 RAM_PARA_VOLVER_GB = 8.0
@@ -216,6 +217,11 @@ async def _vaciar_ollama(url: str = "http://127.0.0.1:11434"):
         await asyncio.sleep(3)
     except Exception as e:
         log.warning("[moe] no pude vaciar Ollama: %s", e)
+
+
+def asentado(segundos: float = 180) -> bool:
+    """Ya paso un rato desde que quedo listo (al cargar, Windows tarda en devolver la RAM del motor anterior)."""
+    return _listo_desde > 0 and time.monotonic() - _listo_desde >= segundos
 
 
 def disponible() -> bool:
@@ -483,7 +489,8 @@ async def calentar(asist, p: dict) -> int:
 
     t0 = time.perf_counter()
     msgs = await asist._contexto("hola", "telefono", herramientas=asist.herramientas is not None)
-    msgs.insert(len(msgs) - 1, {"role": "system", "content": REGLA_LOCAL})
+    from .asistente import con_nota
+    msgs = con_nota(msgs, REGLA_LOCAL)  # igual que las preguntas de verdad: el comienzo queda identico
     with __import__("contextlib").suppress(Exception):
         async for _ in proveedores.responder({**p, "_slot": 0}, msgs, None, 1, 0.1, herramientas=asist.herramientas):
             pass
@@ -674,6 +681,8 @@ async def iniciar(asist) -> bool:
         return False
     ms = await calentar(asist, p)
     _listo = True
+    global _listo_desde
+    _listo_desde = time.monotonic()
     log.info("[moe] %s listo en %.0f s (calentado en %d ms)", p.get("nombre"), time.perf_counter() - t0, ms)
     return True
 
@@ -764,6 +773,8 @@ async def vigilar(asist):
                     elif not corriendo() and not hablando and libre >= RAM_PARA_VOLVER_GB:
                         await _liberar(asist)
                         await iniciar(asist)
+                    elif corriendo() and libre < RAM_MINIMA_GB and not (disponible() and asentado()):
+                        bajas = 0  # cargando o recien cargado: la RAM baja un momento (no es que falte)
                     elif corriendo() and libre < RAM_MINIMA_GB:
                         bajas += 1
                         if bajas >= 3:
