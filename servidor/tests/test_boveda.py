@@ -884,3 +884,47 @@ def test_clave_como_importante_no_es_contrasena():
 def test_tarjeta_con_el_banco_despues():
     assert bv.detectar("RAMIRO PEREZ 4111111 11111 1111 x.07/30 bancomoe.com")
     assert not bv.detectar("Miami 33173 Date: 4111111 11111 1111")  # sin nombre de tarjeta ni forma, no
+
+
+def test_valores_que_no_son_el_dato():
+    from cerebro.boveda import motivo_dudoso
+    assert motivo_dudoso("CardNumber3", "identidad", "ID (de tus documentos)")
+    assert motivo_dudoso("A-Number", "identidad", "A-Number (tú)")
+    assert motivo_dudoso("N/A", "cuenta", "Número de cuenta")
+    assert motivo_dudoso("aparec", "identidad", "Pasaporte (sin confirmar)")
+    assert motivo_dudoso("4111111111111112", "tarjeta", "tarjeta")
+    assert motivo_dudoso("12345678", "identidad", "Seguro Social (SSN) (tú)")
+    assert motivo_dudoso("021000022", "cuenta", "Número de ruta del banco")
+    for v, c, t in [("K123456", "identidad", "Pasaporte (tú)"), ("123-45-6789", "identidad", "Seguro Social (SSN)"),
+                    ("A123456789", "identidad", "A-Number (tú)"), ("4111111111111111", "tarjeta", "tarjeta"),
+                    ("021000021", "cuenta", "Número de ruta del banco"), ("XYZ1234567890", "identidad", "ID")]:
+        assert motivo_dudoso(v, c, t) == "", v
+
+
+def test_quitar_mal_leidos_no_borra_recuerdos(entorno):
+    est, b, _ = _b(entorno)
+    malo = b.guardar("CardNumber3", "ID (de tus documentos)", "identidad", origen="documento")
+    bueno = b.guardar("K7654321", "Pasaporte (tú)", "identidad")
+    with est.mem._lock:
+        rid = est.mem.db.execute("INSERT INTO recuerdos (creado, usado, texto, origen) VALUES (1,1,?, 'archivo')",
+                                 (f"En el formulario figura el pasaporte {b.marcador(malo)}.",)).lastrowid
+    assert [x["id"] for x in b.auditar()] == [malo]
+    assert b.quitar_mal_leidos([malo, bueno]) == {"quitados": [malo]}  # el bueno no se toca
+    texto = est.mem.db.execute("SELECT texto FROM recuerdos WHERE id=?", (rid,)).fetchone()[0]
+    assert "mal leído" in texto and b.valor(bueno) == "K7654321"
+
+
+def test_no_guarda_el_nombre_de_un_campo():
+    t = "1.Alien Registration Number(A-Number) 2.Passport/ID CardNumber3 .Marital Status"
+    assert not any(t[a:b] == "CardNumber3" for a, b, *_ in bv.detectar(t))
+
+
+def test_devolver_la_palabra_al_texto(entorno):
+    est, b, _ = _b(entorno)
+    malo = b.guardar("Passport", "Pasaporte (sin confirmar)", "identidad", origen="documento")
+    with est.mem._lock:
+        rid = est.mem.db.execute("INSERT INTO recuerdos (creado, usado, texto, origen) VALUES (1,1,?, 'archivo')",
+                                 (f"ESTE PASAPORTE {b.marcador(malo)} DE 32 PAGINAS",)).lastrowid
+    assert b.quitar_mal_leidos([malo], devolver_texto=True) == {"quitados": [malo]}
+    assert est.mem.db.execute("SELECT texto FROM recuerdos WHERE id=?", (rid,)).fetchone()[0] == \
+        "ESTE PASAPORTE Passport DE 32 PAGINAS"

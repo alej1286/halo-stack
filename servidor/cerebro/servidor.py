@@ -2608,6 +2608,46 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
                     x["donde"] = await asyncio.to_thread(estado.boveda.donde_se_usa, x["id"])
         return {"datos": datos}
 
+    @app.get("/interno/boveda/auditar")
+    async def interno_boveda_auditar(request: Request):
+        """Datos de la boveda cuyo valor no parece el dato real (nombre de un campo, relleno, sin cifras...), con
+        donde se usan (con marcadores). Nunca muestra un valor. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        if estado.boveda is None:
+            raise HTTPException(400, "sin boveda")
+        datos = await asyncio.to_thread(estado.boveda.auditar)
+        for x in datos:
+            x["donde"] = await asyncio.to_thread(estado.boveda.donde_se_usa, x["id"], 2)
+        total = len([x for x in estado.boveda.lista() if x["categoria"] != "nota"])
+        return {"revisados": total, "dudosos": datos}
+
+    @app.get("/interno/boveda/contexto")
+    async def interno_boveda_contexto(request: Request, id: int, antes: int = 1200, despues: int = 400):
+        """Mas texto alrededor de un dato (con marcadores, nunca valores), para saber de quien es. Solo esta PC."""
+        _solo_esta_pc(request)
+        if estado.boveda is None:
+            raise HTTPException(400, "sin boveda")
+        return {"donde": await asyncio.to_thread(estado.boveda.donde_se_usa, id, 4, min(antes, 3000),
+                                                 min(despues, 1500))}
+
+    @app.post("/interno/boveda/quitar-mal-leidos")
+    async def interno_boveda_quitar(request: Request, datos: dict = Body(default={})):
+        """{"ids": [...]} de los que auditar() senala: salen de la boveda y su marcador dice "dato mal leido" en cada
+        texto (ningun recuerdo se borra). Solo desde esta PC y con el si del usuario."""
+        _solo_esta_pc(request)
+        if estado.boveda is None:
+            raise HTTPException(400, "sin boveda")
+        respaldos = estado.mem.carpeta / "respaldos"
+        respaldos.mkdir(exist_ok=True)
+        copia = (await asyncio.to_thread(estado.mem.exportar, respaldos /
+                 f"antes-de-boveda-{datetime.now():%Y%m%d-%H%M%S}.zip", False)).name  # antes de tocar nada
+        r = await asyncio.to_thread(estado.boveda.quitar_mal_leidos, [int(i) for i in datos.get("ids") or []],
+                                    devolver_texto=bool(datos.get("devolver_texto")))
+        r["copia"] = copia
+        if r["quitados"]:
+            await estado.avisar("boveda")
+        return r
+
     @app.post("/interno/boveda/no-secretos")
     async def interno_boveda_no_secretos(request: Request, datos: dict = Body(default={})):
         """Datos que con las reglas de ahora no son secretos (palabras comunes, numeros de tramites, lineas de OCR).

@@ -167,6 +167,55 @@ def _es_fecha(valor: str) -> bool:
     return (1 <= m <= 12 and 1 <= d <= 31) or (1 <= d <= 12 and 1 <= m <= 31)
 
 
+# palabras de los nombres de campos de formularios (PDF rellenables, OCR de cabeceras)
+_CAMPO = re.compile(r"(?i)(number|num|card|field|text|name|date|line|box|part|item|page|check|sig|code|acct|"
+                    r"account|ssn|alien|receipt|passport|license|cuenta|numero|campo|fecha|nombre)")
+_ETIQUETAS = re.compile(r"(?i)^(a[- ]?number|alien registration number|uscis online account number|passport number|"
+                        r"social security number|ssn|card number|receipt number|account number|routing number|"
+                        r"driver'?s? license number|document number|id number|numero de cuenta|numero de pasaporte|"
+                        r"numero de seguro social|n[uú]mero)\s*:?$")
+_RELLENO = re.compile(r"(?i)^(n/?a|none|null|unknown|desconocido|no aplica|x+|\*+|-+|0+|9+|"
+                      r"000-00-0000|xxx-xx-xxxx)$")
+
+
+def motivo_dudoso(valor: str, categoria: str, titulo: str = "") -> str:
+    """Por que un valor guardado no parece el dato real ('' si parece bien). No devuelve ni repite el valor."""
+    v = " ".join(str(valor or "").split())
+    if not v:
+        return "vacío"
+    if _ETIQUETAS.match(v):
+        return "es el nombre de un campo, no el dato"
+    if re.fullmatch(r"[A-Za-z_]+\d{0,3}", v) and re.search(r"[a-z][A-Z]|_", v) and _CAMPO.search(v):
+        return "parece el nombre de un campo de un formulario (letras pegadas), no el dato"
+    if re.fullmatch(r"[A-Za-z]+\d{1,3}", v) and _CAMPO.search(v):
+        return "parece el nombre de un campo de un formulario, no el dato"
+    if _RELLENO.match(re.sub(r"[\s.]", "", v)) or len(set(re.sub(r"\W", "", v))) == 1:
+        return "es un relleno, no el dato"
+    digitos = re.sub(r"\D", "", v)
+    if categoria in ("identidad", "cuenta", "tarjeta") and not digitos and len(v) < 25:
+        return "un número de identidad, cuenta o tarjeta sin ninguna cifra"
+    if categoria in ("identidad", "cuenta", "tarjeta") and len(re.sub(r"\W", "", v)) < 4:
+        return "demasiado corto para ese tipo de dato"
+    if categoria == "tarjeta" and 13 <= len(digitos) <= 19 and not _luhn(digitos):
+        return "el número de tarjeta no pasa la comprobación (puede estar mal leído)"
+    if categoria == "tarjeta" and not 13 <= len(digitos) <= 19:
+        return "no tiene la forma de un número de tarjeta (puede ser texto mal leído de un escaneo)"
+    # la forma que debe tener segun lo que dice el titulo
+    t = _sin_acentos(titulo or "").lower()
+    letras = re.sub(r"[^A-Za-z]", "", v)
+    if "pasaporte" in t and not (5 <= len(digitos) <= 9 and len(letras) <= 3):
+        return "no tiene la forma de un pasaporte (letras y cifras)"
+    if "a-number" in t and len(digitos) not in (8, 9):
+        return "un A-Number tiene 8 o 9 cifras"
+    if ("seguro social" in t or "ssn" in t) and len(digitos) != 9:
+        return "un Seguro Social tiene 9 cifras"
+    if "cuenta uscis" in t and len(digitos) != 12:
+        return "un número de cuenta de USCIS tiene 12 cifras"
+    if "ruta" in t and (len(digitos) != 9 or sum(int(a) * b for a, b in zip(digitos, (3, 7, 1) * 3)) % 10):
+        return "un número de ruta del banco tiene 9 cifras con su comprobación"
+    return ""
+
+
 def solo_marcadores(valor: str) -> bool:
     """El "valor" es uno o mas marcadores de la boveda (con signos o espacios alrededor): no es un dato."""
     return bool(MARCA.search(valor or "")) and not re.sub(r"[\s.,;:()\[\]'\"-]", "", MARCA.sub("", valor or ""))
@@ -209,6 +258,8 @@ def detectar(texto: str) -> list[tuple[int, int, str, str]]:
                 continue
             if re.fullmatch(r"\d{3}[-. ]\d{2}[-. ]\d{4}", valor) and not Boveda.es_ssn(valor):
                 continue  # con forma de SSN pero imposible (000-xx, 666, 9xx, -00-, -0000)
+            if cat in ("identidad", "cuenta", "tarjeta") and motivo_dudoso(valor, cat):
+                continue  # el nombre de un campo de un formulario ("CardNumber3"), un relleno o algo sin cifras
             if any(not (fin <= a or ini >= b) for a, b, *_ in halla):
                 continue  # ya cubierto por otro detector
             halla.append((ini, fin, cat, etiqueta.strip()))
@@ -591,7 +642,52 @@ class Boveda:
             out.append(fila)
         return out
 
-    def donde_se_usa(self, id_: int, maximo: int = 3) -> list[str]:
+    def auditar(self) -> list[dict]:
+        """Datos guardados cuyo valor NO parece el dato real: el nombre de un campo de un formulario ("CardNumber3"),
+        un relleno (N/A, XXXX, 000000), un numero de identidad o de cuenta sin cifras, una tarjeta que no pasa la
+        prueba de Luhn o algo demasiado corto. Solo ids, titulos y el motivo: nunca el valor."""
+        out = []
+        for x in self.lista():
+            if x["categoria"] == "nota":
+                continue
+            v = self.valor(x["id"])
+            if v is None or solo_marcadores(v):
+                continue
+            motivo = motivo_dudoso(v, x["categoria"], x["titulo"])
+            if motivo:
+                out.append({"id": x["id"], "titulo": x["titulo"], "categoria": x["categoria"], "origen": x["origen"],
+                            "motivo": motivo, "largo": len(v)})
+        return out
+
+    def quitar_mal_leidos(self, ids: list[int], texto: str = "[dato mal leído del documento]",
+                          devolver_texto: bool = False) -> dict:
+        """Saca de la boveda datos cuyo valor no es el dato real (lo que auditar() senala). En cada texto el marcador
+        pasa a decir que el dato estaba mal leido, o, con devolver_texto, vuelve la palabra que de verdad decia el
+        documento (no era secreta: "ESTE PASAPORTE CONSTA DE 32 PAGINAS"). Nunca borra un recuerdo."""
+        permitidos = {x["id"] for x in self.auditar()}
+        hecho = []
+        for i in ids:
+            if int(i) not in permitidos:
+                continue
+            marca = self.marcador(int(i))
+            if devolver_texto:
+                texto = self.valor(int(i)) or texto
+            with self.mem._lock:
+                db = self.mem.db
+                for tabla, col in (("recuerdos", "texto"), ("conversaciones", "pregunta"), ("conversaciones", "respuesta"),
+                                   ("cuarentena", "texto"), ("keep_notas", "texto"), ("keep_notas", "resumen"),
+                                   ("entidades", "nombre")):
+                    with contextlib.suppress(Exception):
+                        db.execute(f"UPDATE {tabla} SET {col}=replace({col}, ?, ?) WHERE instr({col}, ?) > 0",
+                                   (marca, texto, marca))
+            self._quitar_de_biblioteca(marca, texto)
+            if self.borrar(int(i)):
+                hecho.append(int(i))
+        if hecho:
+            log.info("[boveda] %d datos mal leidos quitados (sin borrar recuerdos)", len(hecho))
+        return {"quitados": hecho}
+
+    def donde_se_usa(self, id_: int, maximo: int = 3, antes: int = 140, despues: int = 60) -> list[str]:
         """Pedazos de texto (con marcadores, nunca valores) donde aparece un dato: para saber que es."""
         marca, out = self.marcador(id_), []
         with self.mem._lock:
@@ -601,7 +697,7 @@ class Boveda:
                     for (t,) in self.mem.db.execute(f"SELECT {col} FROM {tabla} WHERE instr({col}, ?) > 0 LIMIT 3",
                                                     (marca,)):
                         i = t.index(marca)
-                        out.append(f"{tabla}: …{t[max(0, i - 140):i + 60]}…")
+                        out.append(f"{tabla}: …{t[max(0, i - antes):i + despues]}…")
                         if len(out) >= maximo:
                             return [self.tapar(x) for x in out]
         import gzip
@@ -611,7 +707,7 @@ class Boveda:
                 t = gzip.decompress(f.read_bytes()).decode("utf-8", "ignore")
                 if marca in t:
                     i = t.index(marca)
-                    out.append(f"documento {f.name[:-7]}: …{t[max(0, i - 140):i + 60]}…")
+                    out.append(f"documento {f.name[:-7]}: …{t[max(0, i - antes):i + despues]}…")
                     if len(out) >= maximo:
                         break
         return [self.tapar(x) for x in out]
