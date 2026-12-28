@@ -24,8 +24,11 @@ def _valor(f: dict) -> tuple:
 
 def proponer(mem) -> dict:
     with mem._lock:
+        # lo ya retirado ("ya no vigente") es historia: no cuenta como repetido de lo actual
+        vigencia = "vigente_hasta" in {c[1] for c in mem.db.execute("PRAGMA table_info(recuerdos)")}
         filas = [dict(f) for f in mem.db.execute(
-            "SELECT id, texto, origen, tipo, fijo, ref, confianza FROM recuerdos")]
+            "SELECT id, texto, origen, tipo, fijo, ref, confianza FROM recuerdos"
+            + (" WHERE vigente_hasta IS NULL" if vigencia else ""))]
     por_id = {f["id"]: f for f in filas}
     acciones: dict[int, dict] = {}
 

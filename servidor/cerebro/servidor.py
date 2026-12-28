@@ -1338,6 +1338,13 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
             raise HTTPException(404, "no existe o ya no esta por confirmar")
         return {"ok": True}
 
+    @app.post("/memorias/{id_}/retirar")
+    async def memoria_retirar(id_: int, datos: dict = Body(default={})):
+        """Marca un recuerdo como ya no vigente sin borrarlo (queda como historia y se puede volver atras)."""
+        if not estado.mem.retirar(id_, str(datos.get("motivo") or "lo marco el usuario como ya no vigente")):
+            raise HTTPException(404, "no existe o ya estaba retirado")
+        return {"ok": True}
+
     @app.delete("/memoria/cuarentena/{id_}")
     async def memoria_descartar(id_: int):
         if not estado.mem.descartar_cuarentena(id_):

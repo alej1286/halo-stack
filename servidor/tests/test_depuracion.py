@@ -528,3 +528,17 @@ def test_unir_solo_lo_mismo_y_respeta_lo_separado(entorno, tmp_path):
         assert m.db.execute("SELECT enlazado FROM recuerdos WHERE id=?", (rid2,)).fetchone()[0] == 0
         assert m.db.execute("SELECT count(*) FROM recuerdos").fetchone()[0] >= 2
     assert rep["relaciones"] >= 1
+
+
+def test_retirado_no_cuenta_como_repetido(entorno):
+    cfg, est, c, _ = entorno
+    from cerebro import limpieza
+    m = est.mem
+    a = asyncio.run(m.agregar("Moe Szyslak vive en Springfield desde 2010 y tiene un bar.", "archivo"))
+    b = asyncio.run(m.agregar("Desde 2010 Moe Szyslak vive en Springfield, donde tiene un bar.", "archivo"))
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    assert c.post(f"/memorias/{b}/retirar", json={"motivo": "repite"}, headers=h).json() == {"ok": True}
+    assert c.post(f"/memorias/{b}/retirar", json={}, headers=h).status_code == 404
+    assert b not in {x["id"] for x in limpieza.proponer(m)["acciones"]}
+    with m._lock:
+        assert m.db.execute("SELECT 1 FROM recuerdos WHERE id=?", (b,)).fetchone()  # sigue guardado
