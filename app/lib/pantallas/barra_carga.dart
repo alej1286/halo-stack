@@ -49,6 +49,8 @@ class _BarraCargaState extends State<BarraCarga> {
     }
   }
 
+  static String _tiempo(int s) => s < 90 ? '$s s' : '${s ~/ 60} min ${(s % 60).toString().padLeft(2, '0')} s';
+
   @override
   Widget build(BuildContext context) {
     if (_cargando.isEmpty) return const SizedBox.shrink();
@@ -60,7 +62,8 @@ class _BarraCargaState extends State<BarraCarga> {
         children: [
           for (final c in _cargando) ...[
             Text(
-              'Cargando ${c['nombre'] ?? 'un modelo'}… faltan ~${c['faltan_s'] ?? '?'} s',
+              '${c['etapa'] == 'calentando' ? 'Dejando listo' : 'Cargando'} ${c['nombre'] ?? 'un modelo'}… '
+              'faltan ~${_tiempo(((c['faltan_s'] ?? 0) as num).toInt())}',
               style: tema.textTheme.bodySmall,
             ),
             const SizedBox(height: 4),

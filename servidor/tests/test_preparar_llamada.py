@@ -28,8 +28,9 @@ def test_estado_progreso():
     pl._pasos("uno", "dos")
     pl._hecho(0)
     pl.ESTADO["fase"] = "preparando"
+    pl.ESTADO["desde"] = time.time() - pl._FIJO  # la barra va por tiempo: lo que lleva contra lo que falta
     e = pl.estado()
-    assert e["progreso"] == 0.5 and not e["lista"]
+    assert abs(e["progreso"] - 0.5) <= 0.02 and not e["lista"] and e["faltan_s"] == pl._FIJO
 
 
 def test_todo_cargado_no_aparta_nada():

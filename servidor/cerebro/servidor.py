@@ -2365,6 +2365,17 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         d = await asyncio.to_thread(seguimiento.leer, cfg.carpeta)
         return {**rep, "lineas": seguimiento.lineas(d)}
 
+    @app.post("/interno/grupos/utiles")
+    async def interno_grupos_utiles(forzar: bool = False):
+        """Prueba del filtro de tus grupos con lo ya leido hoy: tus temas (de la memoria) y los mensajes que te
+        sirven, completos. ?forzar=1: vuelve a sacar tus temas de la memoria."""
+        from . import grupos_utiles
+        tms = await grupos_utiles.temas(estado, forzar=forzar)
+        grupos = estado.proactivo.grupos_de_hoy()
+        ut = await grupos_utiles.utiles(estado, grupos, tms)
+        return {"temas": tms, "mensajes": sum(len(g["mensajes"]) for g in grupos), "utiles": len(ut),
+                "texto": grupos_utiles.formatear(ut)}
+
     @app.get("/interno/presupuesto")
     async def interno_presupuesto():
         from . import presupuesto

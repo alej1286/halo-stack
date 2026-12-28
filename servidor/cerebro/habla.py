@@ -152,12 +152,15 @@ class ServicioLocal:
             return
         e = await self._estado()
         from . import cargas
+        if e is None or not e.get("listo"):
+            cargas.empezar("voz")
         if e is None:
             log.info("[habla] voz local: arrancando el servicio")
-            cargas.empezar("voz")
             await asyncio.to_thread(self._lanzar)
         for _ in range(240):  # hasta 8 min (la primera vez baja paquetes)
             e = await self._estado()
+            if e and e.get("ram_mb"):
+                cargas.avance("voz", e.get("ram_mb"))  # lo que lleva cargado de verdad (para la barra)
             if e and e.get("listo"):
                 cargas.terminar("voz")
                 self.listo, self.error = True, ""

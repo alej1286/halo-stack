@@ -43,11 +43,40 @@ def en_llamada(asist) -> bool:
             and getattr(asist, "_ultimo_origen", "") in ("llamada", "voz", "halo"))
 
 
+# que modulo carga cada paso (para medir cuanto falta de verdad) y lo que tarda un paso sin modulo
+_MODULOS = {"Preparar tu voz": "voz", "Preparar el oído (Whisper)": "whisper", "Cargar el modelo grande": "local_moe"}
+_FIJO = 3.0
+
+
 def estado() -> dict:
+    """Los pasos y una barra por TIEMPO: lo hecho y lo que falta de cada paso, medido (la voz tarda unos 2 minutos,
+    el oido unos 20 s); antes la barra iba por pasos (un tercio cada uno) y no decia cuanto faltaba."""
+    from . import cargas
     pasos = ESTADO["pasos"]
-    hechos = sum(1 for p in pasos if p["hecho"])
-    return {**ESTADO, "progreso": round(hechos / len(pasos), 2) if pasos else 1.0,
-            "lista": ESTADO["fase"] in ("lista", "normal")}
+    if not pasos:
+        return {**ESTADO, "progreso": 1.0, "faltan_s": 0, "lista": ESTADO["fase"] in ("lista", "normal")}
+    activos = {x["que"]: x for x in cargas.estado()}
+    lleva = max(0.0, time.time() - (ESTADO.get("desde") or time.time()))
+    faltan = 0.0
+    vista = []
+    for p in pasos:
+        if p["hecho"]:
+            vista.append(p)
+            continue
+        m = _MODULOS.get(p["texto"])
+        este = (activos[m]["faltan_s"] if m in activos else cargas.esperado(m)) if m else _FIJO
+        faltan += este
+        # en la app, junto a cada paso: cuanto le falta (la app ya muestra la nota de cada paso)
+        vista.append({**p, "nota": f"~{_tiempo(este)}"})
+    terminado = ESTADO["fase"] in ("lista", "normal")
+    progreso = 1.0 if terminado else min(lleva / (lleva + faltan), 0.97) if (lleva + faltan) else 0.0
+    return {**ESTADO, "pasos": vista, "progreso": round(progreso, 2),
+            "faltan_s": 0 if terminado else int(round(faltan)), "lista": terminado}
+
+
+def _tiempo(s: float) -> str:
+    s = int(round(s))
+    return f"{s} s" if s < 90 else f"{s // 60} min {s % 60:02d} s"
 
 
 def _pasos(*textos: str):

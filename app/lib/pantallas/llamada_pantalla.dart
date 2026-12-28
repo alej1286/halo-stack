@@ -803,6 +803,8 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     }
   }
 
+  static String _tiempoTexto(int s) => s < 90 ? '$s s' : '${s ~/ 60} min ${(s % 60).toString().padLeft(2, '0')} s';
+
   /// Pantalla de espera mientras la PC acomoda todo (antes de la llamada y despues de colgar).
   Widget _esperaPc(BuildContext context) {
     final tema = Theme.of(context);
@@ -828,6 +830,12 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
             style: const TextStyle(color: Colors.white70)),
         const SizedBox(height: 20),
         LinearProgressIndicator(value: (progreso == null || progreso == 0) ? null : progreso),
+        if ((p?['faltan_s'] as num?) != null && (p?['faltan_s'] as num) > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text('Faltan ~${_tiempoTexto((p!['faltan_s'] as num).toInt())}',
+                textAlign: TextAlign.center, style: const TextStyle(color: Colors.white70)),
+          ),
         const SizedBox(height: 16),
         for (final paso in pasos)
           Padding(

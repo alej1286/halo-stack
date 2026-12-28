@@ -69,12 +69,65 @@ def test_barra_de_carga(tmp_path):
     e = cargas.estado()
     assert e[0]["que"] == "local_moe" and 0 <= e[0]["progreso"] <= 0.95 and e[0]["faltan_s"] >= 1
     cargas._activas["local_moe"]["desde"] -= 30  # como si llevara 30 s
+    cargas.avance("local_moe", 9000)
+    cargas.avance("local_moe", etapa="calentando")
     cargas.terminar("local_moe")
-    assert cargas.estado() == [] and 29 <= cargas.esperado("local_moe") <= 32  # la proxima vez estima con esto
+    h = cargas._historial()["local_moe"]
+    assert cargas.estado() == [] and 29 <= cargas.esperado("local_moe") <= 32 and h["final_mb"] == [9000]
     cargas.empezar("whisper")
     cargas._activas["whisper"]["desde"] = time.time() - 100  # tarda mas que lo normal: nunca llega a 100 %
     assert cargas.estado()[0]["progreso"] <= 0.95
     cargas.terminar("whisper", ok=False)
+
+
+def test_la_cuenta_sale_del_avance_real(tmp_path):
+    cargas.configurar(tmp_path)
+    cargas._guardar({"voz": {"dur": [120, 118], "final_mb": [2000, 2200]}})
+    cargas.empezar("voz")
+    a = cargas._activas["voz"]
+    a["desde"] = time.time() - 30
+    cargas.avance("voz", 1050)  # la mitad de la memoria en 30 s: faltan unos 30 s, no los 90 del promedio
+    e = cargas.estado()[0]
+    assert 25 <= e["faltan_s"] <= 35 and 0.4 <= e["progreso"] <= 0.6
+    cargas.terminar("voz", ok=False)
+    # sin medida de memoria: el tiempo de las otras veces
+    cargas.empezar("voz")
+    cargas._activas["voz"]["desde"] = time.time() - 30
+    assert 85 <= cargas.estado()[0]["faltan_s"] <= 95
+    cargas.terminar("voz", ok=False)
+
+
+def test_calentando(tmp_path):
+    cargas.configurar(tmp_path)
+    cargas._guardar({"local_moe": {"dur": [35], "calentar": [10, 12]}})
+    cargas.empezar("local_moe")
+    cargas._activas["local_moe"]["desde"] = time.time() - 25
+    cargas.avance("local_moe", etapa="calentando")
+    e = cargas.estado()[0]
+    assert e["etapa"] == "calentando" and 9 <= e["faltan_s"] <= 11
+    cargas.terminar("local_moe", ok=False)
+
+
+def test_historial_inicial_del_registro(tmp_path):
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "cerebro.log").write_text(
+        "2031-03-10 14:47:31,339 INFO cerebro: [habla] voz local: arrancando el servicio\n"
+        "2031-03-10 14:49:30,946 INFO cerebro: [habla] voz local lista: ['x'] (RAM 2190 MB)\n", encoding="utf-8")
+    cargas.configurar(tmp_path)
+    assert 118 <= cargas.esperado("voz") <= 121  # 2 minutos de verdad, no 10 s
+
+
+def test_preparar_llamada_por_tiempo(tmp_path):
+    from cerebro import preparar_llamada as pl
+    cargas.configurar(tmp_path)
+    cargas._guardar({"voz": {"dur": [120]}, "whisper": {"dur": [20]}})
+    pl.ESTADO.update(fase="preparando", desde=time.time() - 10, hasta=0.0)
+    pl._pasos("Apartar el modelo grande de la tarjeta de video", "Preparar tu voz", "Preparar el oído (Whisper)")
+    pl._hecho(0, "apartado")
+    e = pl.estado()
+    assert 135 <= e["faltan_s"] <= 145 and e["progreso"] < 0.1  # no un tercio por paso
+    assert e["pasos"][1]["nota"].startswith("~2 min") and pl.ESTADO["pasos"][1]["nota"] == ""
+    pl.ESTADO.update(fase="normal", pasos=[])
 
 
 def test_llamada_rapida_para_charla_y_general():

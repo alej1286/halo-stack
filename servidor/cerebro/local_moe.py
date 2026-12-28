@@ -348,6 +348,11 @@ async def _arrancar(n_cpu_moe: int, hilos: int, extra: list[str]) -> bool:
             # si mientras cargaba lo apartaron (llamada o entrenamiento de tu voz), parar() ya lo cerro
             if _proc is not mio or mio.poll() is not None:
                 return False
+            with contextlib.suppress(Exception):  # cuanto lleva cargado de verdad (para la barra de la app)
+                import psutil
+
+                from . import cargas
+                cargas.avance("local_moe", psutil.Process(mio.pid).memory_info().rss / 2**20)
             try:
                 if (await c.get(f"http://127.0.0.1:{PUERTO}/health")).status_code == 200:
                     await asyncio.sleep(1)
@@ -682,6 +687,7 @@ async def iniciar(asist) -> bool:
         cargas.terminar("local_moe", ok=False)
         log.warning("[moe] no arranco el modelo grande; sigue el de respaldo")
         return False
+    cargas.avance("local_moe", etapa="calentando")  # ya esta en memoria: falta dejarlo caliente
     ms = await calentar(asist, p)
     cargas.terminar("local_moe")
     _listo = True

@@ -982,8 +982,13 @@ class Proactivo:
                 for bloque in str(n.get("texto") or "").split("## Grupo: ")[1:]:
                     cab, _, cuerpo = bloque.partition("\n")
                     chat = re.sub(r"\s*\(\d+ mensajes? sin leer\)\s*$", "", cab).strip()
-                    msgs = [{"cuando": l[2:7], "de": "", "texto": l[8:], "tipo": "texto"}
-                            for l in cuerpo.splitlines() if l.startswith("- ") and "(hay mensajes mas viejos" not in l]
+                    msgs = []
+                    for l in cuerpo.splitlines():
+                        if not l.startswith("- ") or "(hay mensajes mas viejos" in l:
+                            continue
+                        h = re.match(r"- (\d{1,2}:\d{2}(?:\s*[AP]M)?(?:,\s*\d{1,2}/\d{1,2}/\d{2,4})?)\s+(.*)", l)
+                        msgs.append({"cuando": h.group(1) if h else "", "de": "",
+                                     "texto": h.group(2) if h else l[2:], "tipo": "texto"})
                     grupos.append({"chat": chat, "mensajes": msgs})
         return grupos
 
@@ -1212,11 +1217,20 @@ class Proactivo:
         verificados = []
         with contextlib.suppress(Exception):
             verificados = await self.verificar_grupos(texto_grupos)
-        texto = await self.e.asistente.completar(PROMPT_GRUPOS.format(estilo=RESUMEN_HABLADO,
+        tuyos = []  # lo que toca tus propios temas va completo, sin cortar, debajo del resumen
+        with contextlib.suppress(Exception):
+            from . import grupos_utiles
+            tuyos = await grupos_utiles.utiles(self.e, grupos)
+        nota = ("\nLos mensajes sobre los temas propios del usuario se le muestran completos aparte, debajo de tu "
+                "resumen: no los repitas con detalle, menciona en una frase que estan abajo.") if tuyos else ""
+        texto = await self.e.asistente.completar(PROMPT_GRUPOS.format(estilo=RESUMEN_HABLADO + nota,
                                                                      grupos=texto_grupos), max_tokens=900)
         texto = (texto or "").strip()
         if texto:
             texto = _sin_inventos(texto, texto_grupos, "")
+        if tuyos:
+            from . import grupos_utiles
+            texto = (texto + "\n\n" if texto else "") + grupos_utiles.formatear(tuyos)
         if texto and verificados:
             texto += "\n\n" + formatear_verificados(verificados)
         if texto:
