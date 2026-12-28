@@ -1936,12 +1936,21 @@ class Asistente:
                  len(adjunto["texto"]), len(adjunto["relacion"]))
         return adjunto, foto
 
-    async def _completar_nube(self, prompt: str, max_tokens: int = 2500, espera: float = 150) -> str:
-        """Una respuesta entera (sin streaming) del mejor modelo libre, de fondo; el local si los demas fallan."""
+    async def _completar_nube(self, prompt: str, max_tokens: int = 2500, espera: float = 150,
+                              claude_primero: bool = False) -> str:
+        """Una respuesta entera (sin streaming) del mejor modelo libre, de fondo; el local si los demas fallan.
+        claude_primero: lo que pide pensar de verdad (atar cabos de tu dia) va primero a tu Claude de trabajo (nunca
+        el personal: el fondo no lo usa); los gratis quedan de respaldo."""
         mensajes = [{"role": "user", "content": prompt}]
         from . import tope_fondo
         tope = int(self.cfg["modelo"].get("tope_fondo_dia", tope_fondo.TOPE))
-        for nombre in [n for n in self._orden_con_cuota("complejo", "fondo") if not self._entrena(n)][:6]:
+        orden = [n for n in self._orden_con_cuota("complejo", "fondo") if not self._entrena(n)]
+        if claude_primero:
+            activos = self.cfg.proveedores_activos()
+            claude = [n for n in orden if activos.get(n, {}).get("tipo") == "claude_code"
+                      and activos.get(n, {}).get("rol") != "personal"]
+            orden = claude + [n for n in orden if n not in claude]
+        for nombre in orden[:6]:
             # lo de fondo lleva tus datos (documentos, correos, notas): nunca a los que entrenan con lo que reciben
             _, p = self.proveedor(nombre)
             gratis = p.get("tipo") not in ("claude_code", "ollama")

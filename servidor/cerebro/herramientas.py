@@ -528,7 +528,15 @@ class Herramientas:
 
     async def _finanzas_saldos(self, **_) -> str:
         await self._finanzas_al_dia()
-        return self.finanzas.texto_saldos()
+        texto = self.finanzas.texto_saldos()
+        with contextlib.suppress(Exception):  # cuanto puede gastar por semana sin tocar sus pagos fijos
+            from . import presupuesto
+            datos = getattr(getattr(self.finanzas, "cfg", None), "datos", None) or {}
+            colchon = float((datos.get("asistente", {}) or {}).get("colchon", 0) or 0)
+            r = presupuesto.calcular(self.finanzas._cuentas(), self.finanzas._movs(), colchon=colchon)
+            if not r["sin_datos"]:
+                texto += "\n\nPresupuesto: " + presupuesto.texto(r)
+        return texto
 
     async def _finanzas_movimientos(self, desde: str = "", hasta: str = "", buscar: str = "", categoria: str = "",
                                     cantidad: int = 40, **_) -> str:

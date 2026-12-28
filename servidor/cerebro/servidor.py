@@ -2334,6 +2334,48 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             await estado.avisar("memoria")
         return r
 
+    @app.post("/interno/vigia")
+    async def interno_vigia(dia: bool = False, ver: bool = False):
+        """Prueba del vigia sin avisar nada: cuantas lineas leyo por fuente y que hallaria ahora (?dia=1: la nota de
+        lo de hoy)."""
+        from . import vigia
+        lineas = await vigia.lineas_recientes(estado.proactivo)
+        if ver:  # solo en esta PC: que leyo, linea por linea (para revisar que no falte nada)
+            return {"lineas": lineas}
+        if dia:
+            return {"lineas": len(lineas), "nota": await vigia.lo_de_hoy(estado.proactivo, lineas)}
+        fuentes: dict[str, int] = {}
+        for x in lineas:
+            k = x[1:].split("]", 1)[0].split(" ")[0]
+            fuentes[k] = fuentes.get(k, 0) + 1
+        return {"lineas": len(lineas), "fuentes": fuentes, "hallazgos": await vigia.pensar(estado.proactivo, lineas)}
+
+    @app.post("/interno/seguimiento")
+    async def interno_seguimiento(revisar: bool = False, desde_cero: bool = False):
+        """Lo que Halo tiene en mente de tus correos. ?revisar=1: lee los correos nuevos ahora (la primera vez, 30 dias).
+        ?desde_cero=1: vuelve a leer los 30 dias (lo que tenia en mente se rehace; tu memoria no se toca)."""
+        from . import seguimiento
+        if desde_cero:
+            await asyncio.to_thread(seguimiento.guardar, cfg.carpeta, {"asuntos": [], "vistos": []})
+        rep = await seguimiento.revisar(estado.proactivo, inicio=True if desde_cero else None) if (
+            revisar or desde_cero) else {}
+        d = await asyncio.to_thread(seguimiento.leer, cfg.carpeta)
+        return {**rep, "lineas": seguimiento.lineas(d)}
+
+    @app.get("/interno/presupuesto")
+    async def interno_presupuesto():
+        from . import presupuesto
+        fin = estado.finanzas
+        if not fin.conectado:
+            return {"conectado": False}
+        with contextlib.suppress(Exception):
+            await fin.actualizar(si_mas_viejo_que=3600)
+        r = presupuesto.calcular(fin._cuentas(), fin._movs(),
+                                 colchon=float(estado.proactivo.conf.get("colchon", 0) or 0))
+        return {"texto": presupuesto.texto(r), "libre_semana": r["libre_semana"],
+                "ingresos": [{k: i[k] for k in ("nombre", "cada", "monto", "proxima", "sueldo")} for i in r["ingresos"]],
+                "pagos": r["pagos"], "raros": [x["texto"] for x in presupuesto.fuera_de_lo_normal(fin._movs())]}
+
     @app.get("/interno/automejora")
     async def interno_automejora():
         """Cuantas respuestas al instante, metricas, alias, ejemplos y pendientes de revisar hay."""

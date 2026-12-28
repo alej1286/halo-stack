@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
 import json
 import logging
 import re
@@ -152,11 +153,13 @@ Mensajes (numerados):
 
 Cada aviso suena como lo diria una persona de confianza: una o dos frases naturales (donde, quien, que quiere o que
 pasa y, si hace falta, que podria hacer el), hablandole de tu.
+"respuesta": SOLO si le preguntan o le piden algo a el directamente: como podria contestar el, corto y natural, en el
+idioma del mensaje, con lo que sabes de el; sin prometer ni dar por hecho lo que no sabes. Si no, vacio.
 
 {propuesta}
 
 Responde SOLO un JSON: {{"decisiones": [{{"n": numero, "nivel": "ahora"|"resumen"|"nada", "critico": true|false, \
-"para_el": true|false, "aviso": "...", "motivo": "por que, corto", "propuesta": {{"tipo": "ninguna"}}}}]}}"""
+"para_el": true|false, "aviso": "...", "respuesta": "", "motivo": "por que, corto", "propuesta": {{"tipo": "ninguna"}}}}]}}"""
 
 _DIAS = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
 
@@ -249,7 +252,10 @@ Mensajes (numerados):
 
 Cada aviso suena como lo diria una persona de confianza: una frase natural y tranquila (quien, que quiere y, si
 hace falta, que podria hacer). "urgente" es true solo si no puede esperar.
-Responde SOLO un JSON: {{"avisos": [{{"n": numero, "aviso": "...", "urgente": true|false}}]}} (lista vacia si nada importa)"""
+"respuesta": si una persona le pregunta o le pide algo directo a el, como podria contestarle el, corto y natural, en
+el idioma del mensaje y como lo diria el, con lo que sabes de el; nunca prometas ni des por hecho lo que no sabes (si
+falta un dato, que diga que lo revisa). Vacio si no hace falta contestar o si no sabes que decir.
+Responde SOLO un JSON: {{"avisos": [{{"n": numero, "aviso": "...", "urgente": true|false, "respuesta": "..."}}]}} (lista vacia si nada importa)"""
 
 
 def _plano(t: str) -> str:
@@ -287,7 +293,13 @@ class Proactivo:
              "avisar_whatsapp": False,
              # lo que llega y no merece interrumpirte sale junto, en silencio, a estas horas ("" = apagado)
              "resumen_avisos": "12:30,18:30",
-             "resumen_grupos": "07:15"}  # resumen diario de lo que no leiste en tus grupos de WhatsApp ("" = apagado)
+             "resumen_grupos": "07:15",  # resumen diario de lo que no leiste en tus grupos de WhatsApp ("" = apagado)
+             # el vigia: cada pocas horas ata cabos entre todo (correo, chats, banco, agenda, memoria) de 8 a 21 h
+             "vigia": True, "vigia_cada_horas": 3,
+             # a quien te pregunta algo directo (WhatsApp, Discord): te muestro como podrias responder (no se envia)
+             "sugerir_respuestas": True,
+             # saldo que no se toca al calcular lo libre por semana
+             "colchon": 0}
         c.update(self.e.cfg.datos.get("asistente", {}) or {})
         return c
 
@@ -344,6 +356,7 @@ class Proactivo:
                 with contextlib.suppress(Exception):
                     await self.revisar_mensajes()
                 self._guardar()
+            await self._vigia(forzar)
             await self._liberar_pendientes()
             return
         if not self._aprendiendo or self._aprendiendo.done():  # una vez al dia, de fondo y despacio
@@ -355,6 +368,19 @@ class Proactivo:
                 await self.revisar_plazos()
         if c.get("resumen_manana") and self._toca_resumen(c["resumen_manana"]):
             await self.resumen_del_dia()
+        hoy_txt = datetime.now().strftime("%Y-%m-%d")
+        if (c.get("vigia", True) and c.get("resumen_manana") and self.datos.get("ultimo_resumen") == hoy_txt
+                and self.datos.get("ultimo_lo_de_hoy") != hoy_txt):
+            # despues del resumen: la nota que ata lo de hoy con lo que sabes de el (como lo haria un secretario)
+            self.datos["ultimo_lo_de_hoy"] = hoy_txt
+            self._guardar()
+            try:
+                from . import vigia
+                nota = await vigia.lo_de_hoy(self)
+                if nota:
+                    await self._entregar(nota, "🗓️ Lo de hoy")
+            except Exception as ex:  # noqa: BLE001
+                log.info("[vigia] lo de hoy: %s", str(ex)[:200])
         for hora in [x.strip() for x in str(c.get("resumen_avisos") or "").split(",") if x.strip()]:
             if self._toca_a_la_hora(hora, f"ultimo_resumen_avisos_{hora}"):
                 with contextlib.suppress(Exception):
@@ -386,7 +412,49 @@ class Proactivo:
             with contextlib.suppress(Exception):
                 await self.revisar_mensajes()
             self._guardar()
+        await self._vigia(forzar)
         await self._liberar_pendientes()
+
+    async def _vigia(self, forzar: bool = False):
+        """Atar cabos entre todo (cada pocas horas, de dia) y lo raro del banco (cada hora)."""
+        c, ahora = self.conf, time.time()
+        if c.get("vigia", True) and (forzar or ahora - self.datos.get("ultimo_seguimiento", 0) >= 600):
+            # lo pendiente de tus correos (plazos, citas, esperas): se tiene en mente y se avisa a tiempo (los
+            # correos nuevos se leen cada 30 min; el recordatorio de una cita se mira cada 10)
+            self.datos["ultimo_seguimiento"] = ahora
+            leer_correos = ahora - self.datos.get("ultimo_seguimiento_correos", 0) >= 1800
+            if leer_correos:
+                self.datos["ultimo_seguimiento_correos"] = ahora
+            try:
+                from . import seguimiento
+                t = getattr(self, "_seguimiento", None)
+                if leer_correos and (t is None or t.done()):  # leer correos con el modelo tarda: de fondo, sin frenar los avisos
+                    self._seguimiento = asyncio.create_task(seguimiento.revisar(self))
+                d = seguimiento.leer(self.e.cfg.carpeta)
+                for a in seguimiento.por_recordar(d):
+                    texto = f"{a['que']}" + (f" — {a['detalles']}" if a.get("detalles") else "")
+                    if await self.avisar(texto, f"⏰ Hoy a las {a['hora']}", clave=f"seg:{a['id']}", urgente=True):
+                        a["recordado"] = time.time()
+                seguimiento.guardar(self.e.cfg.carpeta, d)
+            except Exception as ex:  # noqa: BLE001
+                log.info("[seguimiento] %s: %s", type(ex).__name__, str(ex)[:200])
+        if ahora - self.datos.get("ultimo_dinero", 0) >= 3600:
+            self.datos["ultimo_dinero"] = ahora
+            try:
+                from . import vigia
+                await vigia.dinero_raro(self)
+            except Exception as ex:  # noqa: BLE001
+                log.info("[vigia] banco: %s", str(ex)[:200])
+        hora = datetime.now().hour
+        if c.get("vigia", True) and (forzar or (8 <= hora < 21 and ahora - self.datos.get("ultima_vigia", 0)
+                                                >= 3600 * float(c.get("vigia_cada_horas", 3) or 3))):
+            self.datos["ultima_vigia"] = ahora
+            self._guardar()
+            try:
+                from . import vigia
+                await vigia.ronda(self)
+            except Exception as ex:  # noqa: BLE001
+                log.info("[vigia] %s: %s", type(ex).__name__, str(ex)[:200])
 
     def _toca_a_la_hora(self, hora: str, clave: str) -> bool:
         """Una vez al dia, a partir de esa hora (lo marca como hecho)."""
@@ -621,7 +689,13 @@ class Proactivo:
         senal = self.triaje.describir(addr)
         if regla == "importante":
             senal += " El usuario pidio que siempre le avises de este remitente."
-        propuesta = PROPUESTA.format(borrador=BORRADOR.format(), hoy=_ahora_texto())
+        estilo = ""
+        if not masivo and self.conf.get("sugerir_respuestas", True):
+            with contextlib.suppress(Exception):
+                estilo = await self._como_le_escribe(addr)
+        borrador = BORRADOR.format() + (f"  Asi le ha escrito el antes (imita su tono, su saludo y su largo; no copies "
+                                        f"datos de ahi): {estilo}\n" if estilo else "")
+        propuesta = PROPUESTA.format(borrador=borrador, hoy=_ahora_texto())
         prompt = PROMPT_CORREO.format(recuerdos=sabe, de=de, asunto=asunto, fecha=cab.get("date", ""),
                                       cuerpo=cuerpo, adjuntos=texto_adj, senal=senal, masivo="si" if masivo else "no",
                                       situacion=situacion or "(nada reciente)", propuesta=propuesta)
@@ -659,6 +733,20 @@ class Proactivo:
             nombres = ", ".join(a["nombre"] for a in adjuntos)
             texto += f"\n📎 Guardé {nombres} en tu Drive, carpeta Halo Temporal."
         return texto, nivel, critico, addr, quien, asunto, (d.get("propuesta") or {})
+
+    async def _como_le_escribe(self, addr: str, n: int = 2) -> str:
+        """Como le escribio el usuario a esa persona antes (sus correos enviados, solo el comienzo): para que la
+        respuesta propuesta suene como el."""
+        h = self.e.herramientas
+        if not addr or "@" not in addr:
+            return ""
+        r = await h.google.api("GET", f"{h.GMAIL}/messages", params={"q": f"in:sent to:{addr}", "maxResults": n})
+        trozos = []
+        for x in (r.json().get("messages") or [])[:n]:
+            m = (await h.google.api("GET", f"{h.GMAIL}/messages/{x['id']}", params={"format": "minimal"})).json()
+            if m.get("snippet"):
+                trozos.append(_corto(html.unescape(m["snippet"]), 220))
+        return " | ".join(trozos)
 
     async def _plan(self, de: str, asunto: str, fecha: str, cuerpo: str, adjuntos: str, fuente: str) -> str:
         """Lo pendiente de un correo y que hacer para resolver su asunto mas importante relacionado (lo piensa Claude
@@ -846,6 +934,10 @@ class Proactivo:
             if probar or not aviso or nivel == "nada":
                 continue
             if nivel == "ahora":
+                sug = sugerencia(d.get("respuesta"), d["item"]["texto"]) if (
+                    para_el and self.conf.get("sugerir_respuestas", True)) else ""
+                if sug:
+                    aviso += f"\n💡 Podrías responder: «{sug}»"
                 ahora.append((aviso, critico, d.get("propuesta"), m))
             else:
                 self.triaje.al_resumen(fuente.lower(), _corto(aviso, 140), aviso)
@@ -952,7 +1044,9 @@ class Proactivo:
         nuevos: list[dict] = []
         wa = getattr(self.e, "whatsapp", None)
         # WhatsApp ya te notifica cada mensaje en el telefono y el reloj: repetirlo era doble aviso
-        if c.get("vigilar_whatsapp") and c.get("avisar_whatsapp") and wa is not None and wa.conf.get("activo"):
+        solo_sugerir = not c.get("avisar_whatsapp") and bool(c.get("sugerir_respuestas", True))
+        if c.get("vigilar_whatsapp") and (c.get("avisar_whatsapp") or solo_sugerir) and wa is not None \
+                and wa.conf.get("activo"):
             try:
                 chats = await wa.chats(solo_sin_leer=True, cantidad=12)  # solo vistas previas: no los abre
             except Exception as ex:
@@ -965,10 +1059,12 @@ class Proactivo:
                 if clave in vistos:
                     continue
                 vistos.append(clave)
-                if not primera and ch.get("vista"):
+                if not primera and ch.get("vista") and not (solo_sugerir and ch.get("grupo")):
+                    # con los avisos de WhatsApp apagados (el telefono ya te avisa) solo se mira lo directo, para
+                    # sugerirte como responder
                     nuevos.append({"origen": "WhatsApp", "chat": ch.get("nombre", "?"), "de": ch.get("nombre", "?"),
                                    "texto": str(ch["vista"])[:400], "clave": clave,
-                                   "sin_leer": ch.get("sin_leer")})
+                                   "sin_leer": ch.get("sin_leer"), "solo_sugerir": solo_sugerir})
             self.datos["wa_vistos"] = vistos[-300:]
             self.datos["wa_iniciado"] = True
         dc = getattr(self.e, "discord", None)
@@ -1016,7 +1112,11 @@ class Proactivo:
             if not texto:
                 continue
             texto = _sin_inventos(texto, f"{m['chat']} {m['de']} {m['texto']}\n{sabe}", m["texto"][:280])
-            avisos.append(f"{m['origen']} · {m['chat']}: {texto}")
+            sug = sugerencia(a.get("respuesta"), f"{m['chat']} {m['de']} {m['texto']}\n{sabe}") \
+                if self.conf.get("sugerir_respuestas", True) else ""
+            if m.get("solo_sugerir") and not sug:
+                continue  # el telefono ya te aviso del mensaje: sin una respuesta que proponer, no se repite
+            avisos.append(f"{m['origen']} · {m['chat']}: {texto}" + (f"\n💡 Podrías responder: «{sug}»" if sug else ""))
             claves.append(m["clave"])
             urgente = urgente or bool(a.get("urgente"))
         if len(avisos) == 1:
@@ -1249,6 +1349,15 @@ class Proactivo:
             partes.append(f"✉️ Correos sin leer de ayer y hoy: {n}.")
         with contextlib.suppress(Exception):
             partes += await asyncio.to_thread(self._plazos_y_pagos)
+        with contextlib.suppress(Exception):  # lo libre de la semana sin tocar tus pagos (de tu banco)
+            fin = getattr(self.e, "finanzas", None)
+            if fin is not None and fin.conectado:
+                from . import presupuesto
+                with contextlib.suppress(Exception):
+                    await fin.actualizar(si_mas_viejo_que=3600)
+                r = presupuesto.calcular(fin._cuentas(), fin._movs(), colchon=float(self.conf.get("colchon", 0) or 0))
+                if not r["sin_datos"]:
+                    partes.append("💵 " + presupuesto.texto(r))
         pend = self._tomar_pendientes()
         if pend:
             partes.append("🔔 Mientras dormias:\n" + "\n".join(f"- {p['titulo']}: {p['texto']}" for p in pend))
@@ -1278,6 +1387,18 @@ class Proactivo:
         d = json.loads(re.search(r"\{.*\}", crudo, re.S).group(0))
         return [str(x).strip() for x in d.get("sugerencias", []) if str(x).strip()][:3]
 
+
+
+def sugerencia(texto, fuente: str) -> str:
+    """Una respuesta propuesta para que TU la envies si quieres (Halo no la envia): corta, sin prometer adjuntos ni
+    dar por hecho lo que no sabemos y sin nombres, fechas o cifras que no esten en el mensaje o en tu memoria."""
+    t = " ".join(str(texto or "").split()).strip("«»\"' ")
+    if not t or len(t) > 400 or _BORRADOR_FALSO.search(t):
+        return ""
+    from .verdad import sin_respaldo
+    if sin_respaldo(t, fuente):
+        return ""
+    return t
 
 
 def sin_respaldo_avisos(texto: str, fuente: str) -> list[str]:
