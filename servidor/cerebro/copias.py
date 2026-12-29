@@ -43,7 +43,7 @@ INCLUIR_CARPETAS = ("adjuntos", "biblioteca", "documentos", "fotos", "auditorias
 INCLUIR_ARCHIVOS = ("adjuntos_archivados.json", "habitos.json", "proactivo.json", "triaje.json", "grupos_hoy.json",
                     "catalogo_modelos.json", "uso_modelos.json", "cuota_claude.json", "discord_visto.json")
 # nunca viajan: sesiones y accesos (google/, whatsapp/, plaid.json, claude-pro*, mcp-halo.json)
-NO_CONFIG = (("discord", "token"),)
+NO_CONFIG = (("discord", "token"), ("composio", "api_key"))
 
 ESTADO: dict = {"estado": "sin copias"}
 

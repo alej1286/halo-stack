@@ -181,6 +181,9 @@ class Estado:
         self.whatsapp.dia.verificar = self.proactivo.verificar_grupos  # datos de tus grupos: comprobados en internet
         self.finanzas = Finanzas(cfg)  # tus bancos por Plaid (solo lectura; llaves y accesos solo en esta PC)
         self.herramientas.finanzas = self.finanzas
+        from .composio import Composio
+        self.composio = Composio(cfg)  # mas apps con tu cuenta de Composio (solo las que agregues)
+        self.herramientas.composio = self.composio
         self.asistente.agente_celular = AgenteCelular(self)
         self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos(),
                                           vocabulario=lambda: self.mem.grafo.vocabulario_voz(),
@@ -732,6 +735,65 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         if provs[nombre]["tipo"] == "claude_code" and nombre in cfg.proveedores_activos():
             asyncio.get_running_loop().create_task(proveedores.precalentar(provs[nombre]))
         return cfg.publico()
+
+    # ------------------------------------------------------------------ Composio (mas herramientas)
+    def _composio_error(e: Exception):
+        from .composio import ErrorComposio
+        if isinstance(e, ErrorComposio):
+            raise HTTPException(400, str(e))
+        log.info("[composio] %s", str(e)[:200])
+        raise HTTPException(502, "No pude hablar con Composio ahora. Intenta en un rato.")
+
+    @app.get("/composio")
+    async def composio_estado(revisar: bool = False):
+        d = estado.composio.publico()
+        if revisar and estado.composio.configurado and estado.composio.apps:
+            try:
+                d["detalle"] = await estado.composio.estado_apps()
+            except Exception as e:  # noqa: BLE001
+                d["error"] = str(e)[:200]
+        return d
+
+    @app.put("/composio/clave")
+    async def composio_clave(datos: dict = Body(...)):
+        """La API key va directo a la PC y se queda solo alli (el telefono nunca la vuelve a ver)."""
+        from .composio import ErrorComposio
+        clave = str(datos.get("api_key") or "")
+        anterior = str(estado.composio.conf.get("api_key") or "")
+        try:
+            estado.composio.guardar_clave(clave)
+            if clave:
+                await estado.composio.probar()
+        except Exception as e:  # noqa: BLE001
+            if clave:  # no funciono: se deja la que habia
+                with contextlib.suppress(ErrorComposio):
+                    estado.composio.guardar_clave(anterior)
+            _composio_error(e)
+        return estado.composio.publico()
+
+    @app.get("/composio/apps")
+    async def composio_apps(buscar: str = "", cursor: str = ""):
+        try:
+            return await estado.composio.explorar(buscar, cursor)
+        except Exception as e:  # noqa: BLE001
+            _composio_error(e)
+
+    @app.post("/composio/apps/{slug}")
+    async def composio_agregar(slug: str):
+        estado.composio.agregar(slug)
+        return estado.composio.publico()
+
+    @app.delete("/composio/apps/{slug}")
+    async def composio_quitar(slug: str):
+        estado.composio.quitar(slug)
+        return estado.composio.publico()
+
+    @app.post("/composio/apps/{slug}/conectar")
+    async def composio_conectar(slug: str):
+        try:
+            return await estado.composio.conectar(slug)
+        except Exception as e:  # noqa: BLE001
+            _composio_error(e)
 
     @app.get("/claude/cuota")
     async def claude_cuota():

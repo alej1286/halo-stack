@@ -20,6 +20,7 @@ import 'recursos_tarjeta.dart';
 import 'examen_tarjeta.dart';
 import 'volver_tarjeta.dart';
 import 'google_tarjeta.dart';
+import 'composio_tarjeta.dart';
 
 class AjustesPantalla extends StatefulWidget {
   final Servicios s;
@@ -1522,6 +1523,12 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       if (conectado) ...[
         _seccion(Icons.account_circle_outlined, 'Cuentas de Google', [
         GoogleTarjeta(_c),
+        const SizedBox(height: 12),
+        ]),
+      ],
+      if (conectado) ...[
+        _seccion(Icons.extension_outlined, 'Más herramientas (Composio)', [
+        ComposioTarjeta(_c),
         const SizedBox(height: 12),
         ]),
       ],

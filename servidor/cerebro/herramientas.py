@@ -410,6 +410,7 @@ class Herramientas:
         self.seguir: tuple[str, str] | None = None
         self.asistida: list[str] = []  # consultas oficiales que el celular hace solo (corte, USCIS) en esta respuesta
         self.boveda = None  # datos confidenciales cifrados (los modelos solo ven marcadores)
+        self.composio = None  # lo pone el servidor (mas apps por tu cuenta de Composio; solo las que agregues)
         self._http = httpx.AsyncClient(timeout=10, follow_redirects=True, headers=_UA)
 
     def esquemas(self) -> list[dict]:
@@ -431,7 +432,37 @@ class Herramientas:
             lista += FINANZAS
         if getattr(self, "triaje", None) is not None and self.google.conectada:
             lista += AVISOS
+        cp = getattr(self, "composio", None)
+        if cp is not None and cp.activo:
+            from . import composio
+            lista += composio.ESQUEMAS
         return lista
+
+    async def _composio_buscar(self, tarea: str, **_) -> str:
+        try:
+            return EXTERNO + await self.composio.buscar_herramientas(tarea)
+        except Exception as e:  # noqa: BLE001
+            return fallo("composio_buscar", str(e)[:300])
+
+    async def _composio_usar(self, herramienta: str, datos: dict | None = None, **_) -> str:
+        from . import composio
+        datos = datos if isinstance(datos, dict) else {}
+        slug = str(herramienta or "").strip().upper()
+        if not slug:
+            return fallo("composio_usar", "falta el nombre de la herramienta")
+
+        async def hacer():
+            r = await self.composio.ejecutar(slug, datos)
+            return "Listo." if r.strip() in ("", "{}", "null") else f"Listo. {r[:600]}"
+
+        if not composio.solo_lee(slug):
+            texto = self._pedir_confirmacion(composio.resumen_accion(slug, datos), hacer)
+            self.pendiente["plazo"] = 95
+            return texto
+        try:
+            return EXTERNO + await self.composio.ejecutar(slug, datos)
+        except Exception as e:  # noqa: BLE001
+            return fallo("composio_usar", str(e)[:300])
 
     async def _avisos_ajustar(self, quien: str, opinion: str, **_) -> str:
         hechos = self.triaje.opinar(quien, opinion)
@@ -520,7 +551,7 @@ class Herramientas:
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
             plazo = {"correo_redactar": 150, "completar_ficha": 200, "navegar_web": 90, "keep_buscar": 60, "keep_revisar": 30, "consulta_oficial": 10, "gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
-                     "finanzas_saldos": 45, "finanzas_movimientos": 45, "finanzas_resumen": 45,
+                     "composio_buscar": 50, "composio_usar": 95, "finanzas_saldos": 45, "finanzas_movimientos": 45, "finanzas_resumen": 45,
                      "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
         except asyncio.TimeoutError:
