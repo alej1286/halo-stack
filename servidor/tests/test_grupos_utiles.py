@@ -79,3 +79,16 @@ def test_repetidos_una_sola_vez(tmp_path):
     e = _e(tmp_path, juzga=False)
     ut = asyncio.run(gu.utiles(e, GRUPOS + GRUPOS))
     assert len(ut) == 1
+
+
+def test_lo_leido_de_fondo_espera_al_resumen(tmp_path):
+    from cerebro.whatsapp import GruposDelDia
+    dia = GruposDelDia(SimpleNamespace(), tmp_path / "grupos_hoy.json")
+    dia._agregar([{"chat": "A", "mensajes": [{"cuando": "06:50", "texto": LARGO, "tipo": "texto"}]}])
+    dia._agregar([{"chat": "A", "mensajes": [{"cuando": "06:50", "texto": LARGO, "tipo": "texto"},
+                                            {"cuando": "07:00", "texto": "otro", "tipo": "texto"}]}])
+    p = dia.pendientes()
+    assert [m["cuando"] for m in p[0]["mensajes"]] == ["06:50", "07:00"]
+    assert p[0]["mensajes"][0]["texto"] == LARGO  # entero
+    dia.limpiar_pendientes()
+    assert dia.pendientes() == []

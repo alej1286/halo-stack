@@ -129,8 +129,10 @@ def terminar(nombre: str, ok: bool = True) -> None:
     h = _historial()
     d = h.setdefault(nombre, {})
     d["dur"] = (d.get("dur", []) + [dur])[-10:]
-    if a.get("cantidad"):
-        d["final_mb"] = (d.get("final_mb", []) + [round(a["cantidad"])])[-10:]
+    previos = d.get("final_mb", [])
+    # Windows a veces recorta la RAM del proceso al cargar (la medida sale muy baja): ese dato no se guarda
+    if a.get("cantidad") and (len(previos) < 2 or a["cantidad"] >= 0.5 * _mediana(previos, 0.0)):
+        d["final_mb"] = (previos + [round(a["cantidad"])])[-10:]
     if a.get("cargado_en") is not None:
         d["calentar"] = (d.get("calentar", []) + [round(dur - a["cargado_en"], 1)])[-10:]
     _guardar(h)

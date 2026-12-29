@@ -1210,8 +1210,18 @@ class Proactivo:
         from .whatsapp import RESUMEN_HABLADO, formatear_grupos
         whisper = getattr(self.e, "whisper", None)
         transcribir = (lambda pcm: whisper.transcribir(pcm, idioma=None)) if whisper is not None else None
-        grupos = await wa.grupos_no_leidos(transcribir)
+        grupos = []
+        with contextlib.suppress(Exception):
+            grupos = await wa.grupos_no_leidos(transcribir)
+        # lo leido de fondo desde el ultimo resumen va primero (ya quedo marcado como leido en WhatsApp)
+        guardados = wa.dia.pendientes()
+        if guardados:
+            juntos: dict[str, list] = {}
+            for g in guardados + grupos:
+                juntos.setdefault(g["chat"], []).extend(g.get("mensajes") or [])
+            grupos = [{"chat": k, "mensajes": v} for k, v in juntos.items()]
         if not grupos:
+            log.info("[grupos] resumen: nada nuevo desde el ultimo")
             return ""
         texto_grupos = formatear_grupos(grupos, 20000)
         verificados = []
@@ -1235,6 +1245,9 @@ class Proactivo:
             texto += "\n\n" + formatear_verificados(verificados)
         if texto:
             wa.dia.guardar_resumen(texto)  # para contestar al instante "¿que se hablo en mis grupos?"
+            wa.dia.limpiar_pendientes()
+            log.info("[grupos] resumen: %d grupos, %d mensajes, %d tuyos completos", len(grupos),
+                     sum(len(g["mensajes"]) for g in grupos), len(tuyos))
             await self._entregar(texto, "💬 Tus grupos de WhatsApp")
         return texto
 

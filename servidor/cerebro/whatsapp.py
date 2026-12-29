@@ -658,10 +658,50 @@ class GruposDelDia:
         d["verificados"] = (d.get("verificados") or []) + verificados
         self._guardar(d)
 
+    MAX_PENDIENTES = 800  # mensajes leidos de fondo que esperan al resumen (los mas recientes)
+
+    def _ruta_pendientes(self) -> Path:
+        return self.ruta.with_name("grupos_pendientes.json")
+
+    def pendientes(self) -> list[dict]:
+        """Lo leido de fondo desde el ultimo resumen, ENTERO (con fecha que pase la medianoche). Al leer de fondo se
+        abre el grupo y WhatsApp lo marca como leido: sin esto, el resumen de la manana ya no encontraba nada."""
+        import json
+        with contextlib.suppress(OSError, ValueError):
+            return json.loads(self._ruta_pendientes().read_text(encoding="utf-8")).get("grupos") or []
+        return []
+
+    def _guardar_pendientes(self, grupos: list[dict]):
+        import json
+        juntos: dict[str, list] = {}
+        vistos = set()
+        for g in grupos:
+            for m in g.get("mensajes") or []:
+                clave = (g["chat"], m.get("cuando", ""), m.get("texto", ""))
+                if clave not in vistos:
+                    vistos.add(clave)
+                    juntos.setdefault(g["chat"], []).append(
+                        {k: m.get(k, "") for k in ("cuando", "de", "texto", "tipo")})
+        total = sum(len(v) for v in juntos.values())
+        while total > self.MAX_PENDIENTES:  # se van primero los mas viejos del grupo mas lleno
+            mas = max(juntos, key=lambda k: len(juntos[k]))
+            juntos[mas].pop(0)
+            total -= 1
+        with contextlib.suppress(OSError):
+            self._ruta_pendientes().write_text(json.dumps(
+                {"grupos": [{"chat": k, "mensajes": v} for k, v in juntos.items() if v]}, ensure_ascii=False),
+                encoding="utf-8")
+
+    def limpiar_pendientes(self):
+        with contextlib.suppress(OSError):
+            self._ruta_pendientes().unlink()
+
     def _agregar(self, grupos: list[dict]):
         from datetime import datetime
         if not grupos:
             return
+        with contextlib.suppress(Exception):
+            self._guardar_pendientes(self.pendientes() + [g for g in grupos if g.get("mensajes")])
         d = self._hoy()
         nuevo = formatear_grupos(grupos, 8000)
         d["nuevos"].append({"hora": datetime.now().strftime("%H:%M"), "texto": nuevo})

@@ -135,3 +135,17 @@ def test_llamada_rapida_para_charla_y_general():
     assert selector.ruta("general", "llamada")[0] == "groq"
     assert selector.ruta("personal", "llamada")[0] == "claude_pro"  # lo tuyo sigue con Claude
     assert selector.ruta("complejo", "llamada")[0] == "claude_pro"
+
+
+def test_medida_rara_no_se_guarda(tmp_path, monkeypatch):
+    from cerebro import cargas
+    monkeypatch.setattr(cargas, "_ruta", lambda: tmp_path / "cargas.json", raising=False)
+    h = {"x": {"dur": [30, 30], "final_mb": [8000, 8200]}}
+    monkeypatch.setattr(cargas, "_historial", lambda: h)
+    monkeypatch.setattr(cargas, "_guardar", lambda d: None)
+    cargas._activas["x"] = {"desde": 0, "cantidad": 1900}
+    cargas.terminar("x")
+    assert h["x"]["final_mb"] == [8000, 8200]
+    cargas._activas["x"] = {"desde": 0, "cantidad": 8100}
+    cargas.terminar("x")
+    assert h["x"]["final_mb"][-1] == 8100
