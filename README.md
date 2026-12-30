@@ -87,6 +87,7 @@ assistant's `instrucciones`, the recognition language `[voz] idioma` and the voi
 | Know what leaves the PC | [Security & privacy](docs/SECURITY.md) |
 | Build, test and release | [Development](docs/DEVELOPMENT.md) |
 | Fix a problem | [Troubleshooting](docs/TROUBLESHOOTING.md) |
+| See what changed and when | [Changelog](docs/CHANGELOG.md) |
 
 ## Repository layout
 

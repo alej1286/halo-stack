@@ -1,0 +1,24 @@
+# Changelog
+
+What changed in the system, newest first. Every change adds a line here and updates the guides it affects
+(see [Development > Conventions](DEVELOPMENT.md#conventions)).
+
+## 2026-12-30
+
+- Guide rewritten with diagrams: installation from scratch with system requirements, moving to a new PC, phone,
+  glasses or watch, architecture, memory rules and lifecycle, models and publishing. Front page shows the minimum
+  hardware, the default language (Spanish, any language usable) and that all tests ran on Windows.
+- Memory: nothing is deleted automatically any more. Repeated, merged and cleaned up memories are hidden
+  (restorable); outdated ones are kept as history. Merges are capped at 500 letters. New verified tool splits long
+  mixed memories into single facts. Backups can restore memories as hidden.
+- Document library searched by meaning (multilingual e5 vectors built in the background) fused with word search;
+  Spanish questions find English documents; acronyms and document names count.
+- Common sense exam judged by the local model; fixes for general advice, the weekly free budget, single account
+  answers and questions that can mean two different people.
+- Less context per question (only document pages that match, capped), WhatsApp voice notes fix, Claude Code run
+  from a fixed folder so its prompt cache can be reused, Tavily usage shown against the real monthly limit.
+
+## 2026-12-29
+
+- Free web reading (Jina Reader) and web search (Tavily), focused research tool, Composio (personal key),
+  notifications sent only when new and useful (no scheduled summaries), load progress estimates.

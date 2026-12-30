@@ -107,4 +107,8 @@ keytool -printcert -jarfile HaloStack-N.apk
 
 - Code, comments and UI texts are in Spanish; documentation in English.
 - Every behavior change comes with a test in `tests/test_cerebro.py`.
+- **Every change updates the documentation in the same commit**: the README and every guide that describes the
+  changed part (installation, moving, architecture, memory, models, configuration, API, security), plus one line
+  in [CHANGELOG.md](CHANGELOG.md). A change is not finished until the manual matches the system.
+- Diagrams are Mermaid and are checked to render before publishing.
 - Never commit secrets (signing keys, tokens, API keys, `config.toml`).
