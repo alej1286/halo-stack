@@ -104,3 +104,61 @@ def test_herramienta_que_cambia_pide_si(monkeypatch):
     assert "TODAVIA NO SE HIZO" in r and not llamadas and h.pendiente["plazo"] == 95
     r = asyncio.run(h._composio_usar("ZOHO_INVENTORY_LIST_PURCHASE_ORDERS", {}))
     assert llamadas == ["ZOHO_INVENTORY_LIST_PURCHASE_ORDERS"]
+
+
+def test_clave_equivocada_dice_cual_hace_falta():
+    for mala, palabra in (("uak_abcdefghijk123", "usuario"),):
+        with pytest.raises(cp.ErrorComposio) as e:
+            cp.Composio(Cfg()).guardar_clave(mala)
+        assert palabra in str(e.value) and "ak_" in str(e.value) and mala not in str(e.value)
+    c = cp.Composio(Cfg())
+    c.guardar_clave('"ak_abcdefghijk123"')  # con comillas pegadas: se limpian
+    assert c.conf["api_key"] == "ak_abcdefghijk123"
+
+
+def test_modo_connect_con_clave_personal(monkeypatch):
+    vistas = []
+    real = httpx.AsyncClient
+
+    def transporte(req):
+        cuerpo = json.loads(req.content or b"{}")
+        vistas.append((cuerpo.get("method"), cuerpo.get("params") or {}, dict(req.headers)))
+        if cuerpo.get("method") == "initialize":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": cuerpo["id"], "result": {}},
+                                  headers={"mcp-session-id": "S1"})
+        if "id" not in cuerpo:
+            return httpx.Response(202)
+        nombre = (cuerpo.get("params") or {}).get("name")
+        if cuerpo["method"] == "tools/list":
+            res = {"tools": [{"name": "COMPOSIO_SEARCH_TOOLS"}]}
+        elif nombre == "COMPOSIO_SEARCH_TOOLS":
+            datos = {"successful": True, "data": {"results": [{"toolkits": ["google_maps"],
+                     "primary_tool_slugs": ["GOOGLE_MAPS_GET_ROUTE", "GMAIL_SEND_EMAIL"]}],
+                     "toolkit_connection_statuses": [{"toolkit": "google_maps", "has_active_connection": True,
+                                                      "instant_account": {"allowed_tool_slugs": []},
+                                                      "description": "Mapas"}],
+                     "tool_schemas": {}, "session": {"id": "busq1"}}}
+            res = {"content": [{"type": "text", "text": json.dumps(datos)}]}
+        elif nombre == "COMPOSIO_MULTI_EXECUTE_TOOL":
+            res = {"content": [{"type": "text", "text": json.dumps({"data": {"ok": 1}})}]}
+        else:
+            res = {"content": [{"type": "text", "text": "{}"}]}
+        texto = "event: message\ndata: " + json.dumps({"jsonrpc": "2.0", "id": cuerpo["id"], "result": res}) + "\n\n"
+        return httpx.Response(200, text=texto, headers={"content-type": "text/event-stream"})
+
+    monkeypatch.setattr(cp.httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(transporte), **k))
+    c = cp.Composio(Cfg())
+    c.guardar_clave("ck_personal_1234567")
+    assert c.modo == "connect"
+    assert asyncio.run(c.probar())["ok"]
+    assert vistas[0][2]["x-consumer-api-key"] == "ck_personal_1234567"
+    assert any(v[2].get("mcp-session-id") == "S1" for v in vistas[1:])
+    d = asyncio.run(c.explorar("mapas"))
+    assert d["apps"][0]["slug"] == "google_maps" and d["apps"][0]["sin_cuenta"]
+    c.agregar("google_maps")
+    txt = asyncio.run(c.buscar_herramientas("ruta al trabajo"))
+    assert "GOOGLE_MAPS_GET_ROUTE" in txt and "GMAIL_SEND_EMAIL" not in txt  # solo tus apps
+    assert json.loads(asyncio.run(c.ejecutar("GOOGLE_MAPS_GET_ROUTE", {}))) == {"ok": 1}
+    assert vistas[-1][1]["arguments"]["session_id"] == "busq1"
+    assert "no agregó" in asyncio.run(c.ejecutar("GMAIL_SEND_EMAIL", {}))
+    assert asyncio.run(c.conectar("google_maps"))["url"] == ""  # no necesita cuenta

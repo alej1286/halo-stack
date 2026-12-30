@@ -48,8 +48,9 @@ class _ComposioTarjetaState extends State<ComposioTarjeta> {
         builder: (c) => AlertDialog(
               title: const Text('API key de Composio'),
               content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('Sácala en composio.dev > Settings > API keys y pégala aquí. Va directo a tu PC y se '
-                    'queda solo allí.', style: TextStyle(fontSize: 13)),
+                const Text('Tu clave personal está en dashboard.composio.dev > Settings > Sessions & API Key '
+                    '(empieza con ck_). Cópiala y pégala aquí: va directo a tu PC y se queda solo allí.',
+                    style: TextStyle(fontSize: 13)),
                 const SizedBox(height: 8),
                 TextField(
                     controller: campo, obscureText: true, autocorrect: false, enableSuggestions: false,
