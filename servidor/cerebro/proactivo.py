@@ -278,6 +278,12 @@ class Proactivo:
         self.e = estado
         self.ruta = estado.cfg.carpeta / "proactivo.json"
         self.datos = self._leer()
+        if self.datos.get("version_filtro") != 2:  # el filtro viejo tomo por repetido lo de tus grupos: otra vez
+            for k in ("avisados_grupos", "grupos_juzgados"):
+                self.datos.pop(k, None)
+            self.datos["avisados"] = {k: t for k, t in (self.datos.get("avisados") or {}).items()
+                                      if not str(k).startswith("grupos:")}
+            self.datos["version_filtro"] = 2
         self.triaje = Triaje(estado.cfg.carpeta)  # que te interrumpe, que va al resumen y que se calla
         self._aprendiendo: asyncio.Task | None = None
 
@@ -295,7 +301,10 @@ class Proactivo:
              "resumen_avisos": "12:30,18:30",
              "resumen_grupos": "07:15",  # resumen diario de lo que no leiste en tus grupos de WhatsApp ("" = apagado)
              # el vigia: cada pocas horas ata cabos entre todo (correo, chats, banco, agenda, memoria) de 8 a 21 h
-             "vigia": True, "vigia_cada_horas": 3,
+             "vigia": True, "vigia_cada_horas": 2,
+             # nada por horario (ni "buenos dias", ni resumenes a hora fija): solo lo que de verdad te sirve, cuando
+             # aparece, juzgado con sentido comun y sin repetir (pedido del 29/12). False = como antes
+             "solo_lo_importante": True,
              # a quien te pregunta algo directo (WhatsApp, Discord): te muestro como podrias responder (no se envia)
              "sugerir_respuestas": True,
              # saldo que no se toca al calcular lo libre por semana
@@ -345,7 +354,8 @@ class Proactivo:
             with contextlib.suppress(Exception):
                 await self.resumen_grupos()
         # domingo por la noche: los pagos y plazos de la semana que empieza (de tu memoria y tu banco), en un aviso
-        if (c.get("resumen_semana", "19:30") and datetime.now().weekday() == 6
+        solo = bool(c.get("solo_lo_importante", True))
+        if (not solo and c.get("resumen_semana", "19:30") and datetime.now().weekday() == 6
                 and self._toca_a_la_hora(str(c.get("resumen_semana", "19:30")), "ultimo_resumen_semana")):
             with contextlib.suppress(Exception):
                 await self.resumen_semana()
@@ -362,14 +372,14 @@ class Proactivo:
         if not self._aprendiendo or self._aprendiendo.done():  # una vez al dia, de fondo y despacio
             self._aprendiendo = asyncio.create_task(self._aprender_correo())
         # plazos de tu memoria: aviso 7 dias antes, 2 dias antes y el mismo dia (una vez cada uno)
-        if c.get("avisar_plazos", True) and self._toca_a_la_hora(str(c.get("resumen_manana") or "07:30"),
+        if not solo and c.get("avisar_plazos", True) and self._toca_a_la_hora(str(c.get("resumen_manana") or "07:30"),
                                                                  "ultimo_plazos"):
             with contextlib.suppress(Exception):
                 await self.revisar_plazos()
-        if c.get("resumen_manana") and self._toca_resumen(c["resumen_manana"]):
+        if not solo and c.get("resumen_manana") and self._toca_resumen(c["resumen_manana"]):
             await self.resumen_del_dia()
         hoy_txt = datetime.now().strftime("%Y-%m-%d")
-        if (c.get("vigia", True) and c.get("resumen_manana") and self.datos.get("ultimo_resumen") == hoy_txt
+        if (not solo and c.get("vigia", True) and c.get("resumen_manana") and self.datos.get("ultimo_resumen") == hoy_txt
                 and self.datos.get("ultimo_lo_de_hoy") != hoy_txt):
             # despues del resumen: la nota que ata lo de hoy con lo que sabes de el (como lo haria un secretario)
             self.datos["ultimo_lo_de_hoy"] = hoy_txt
@@ -381,7 +391,7 @@ class Proactivo:
                     await self._entregar(nota, "🗓️ Lo de hoy")
             except Exception as ex:  # noqa: BLE001
                 log.info("[vigia] lo de hoy: %s", str(ex)[:200])
-        for hora in [x.strip() for x in str(c.get("resumen_avisos") or "").split(",") if x.strip()]:
+        for hora in [x.strip() for x in str(c.get("resumen_avisos") or "").split(",") if x.strip() and not solo]:
             if self._toca_a_la_hora(hora, f"ultimo_resumen_avisos_{hora}"):
                 with contextlib.suppress(Exception):
                     await self.resumen_avisos()
@@ -415,9 +425,58 @@ class Proactivo:
         await self._vigia(forzar)
         await self._liberar_pendientes()
 
+    @staticmethod
+    def _id_msg(chat: str, texto: str) -> str:
+        import hashlib
+        return hashlib.sha1(f"{chat}|{' '.join(str(texto).split())}".encode()).hexdigest()[:12]
+
+    async def avisar_grupos_tuyos(self, tuyos: list[dict] | None = None) -> int:
+        """Lo de tus grupos que toca TUS temas (tu caso, tus tramites...) te llega completo cuando aparece, una vez.
+        Sin tuyos: juzga lo leido de fondo que todavia no se juzgo."""
+        wa = getattr(self.e, "whatsapp", None)
+        if wa is None or not wa.conf.get("activo"):
+            return 0
+        from . import grupos_utiles
+        juzgados = list(self.datos.get("grupos_juzgados", []))
+        ya = set(juzgados)
+        if tuyos is None:
+            nuevos = []
+            for g in wa.dia.pendientes():
+                msgs = [m for m in g.get("mensajes") or [] if self._id_msg(g["chat"], m.get("texto", "")) not in ya]
+                if msgs:
+                    nuevos.append({"chat": g["chat"], "mensajes": msgs})
+            for g in nuevos:
+                juzgados += [self._id_msg(g["chat"], m.get("texto", "")) for m in g["mensajes"]]
+            self.datos["grupos_juzgados"] = juzgados[-3000:]
+            self._guardar()
+            if not nuevos:
+                return 0
+            tuyos = await grupos_utiles.utiles(self.e, nuevos)
+        else:
+            tuyos = [m for m in tuyos if self._id_msg(m["chat"], m["texto"]) not in self.datos.get("avisados_grupos", [])]
+        if not tuyos:
+            return 0
+        texto = grupos_utiles.formatear(tuyos).split("\n", 1)[-1].strip()
+        entregado = await self.avisar(texto, "📌 De tus grupos, sobre tus temas", juzgado=True,
+                                      clave="grupos:" + self._id_msg("", texto))
+        en_cola = any(p.get("texto") == texto for p in self.datos.get("pendientes", []))
+        if entregado or en_cola:  # solo lo que de verdad te llego (o te va a llegar) cuenta como dicho
+            dichos = list(self.datos.get("avisados_grupos", []))
+            self.datos["avisados_grupos"] = (dichos + [self._id_msg(m["chat"], m["texto"]) for m in tuyos])[-1000:]
+            self._guardar()
+        return len(tuyos) if (entregado or en_cola) else 0
+
     async def _vigia(self, forzar: bool = False):
         """Atar cabos entre todo (cada pocas horas, de dia) y lo raro del banco (cada hora)."""
         c, ahora = self.conf, time.time()
+        # lo de tus grupos sobre tus temas: junto, como mucho cada 3 horas y de dia (los grupos no paran)
+        if (c.get("solo_lo_importante", True) and 8 <= datetime.now().hour < 21
+                and ahora - self.datos.get("ultimo_grupos_tuyos", 0) >= 3 * 3600):
+            self.datos["ultimo_grupos_tuyos"] = ahora
+            try:
+                await self.avisar_grupos_tuyos()
+            except Exception as ex:  # noqa: BLE001
+                log.info("[grupos] tus temas: %s", str(ex)[:200])
         if c.get("vigia", True) and (forzar or ahora - self.datos.get("ultimo_seguimiento", 0) >= 600):
             # lo pendiente de tus correos (plazos, citas, esperas): se tiene en mente y se avisa a tiempo (los
             # correos nuevos se leen cada 30 min; el recordatorio de una cita se mira cada 10)
@@ -504,7 +563,7 @@ class Proactivo:
         return len(self.datos["entregas"])
 
     async def avisar(self, texto: str, titulo: str = "🔔 Aviso", urgente: bool = False,
-                     clave: str | None = None, remitente: str = "") -> bool:
+                     clave: str | None = None, remitente: str = "", juzgado: bool = False) -> bool:
         """Entrega un aviso como lo haria una persona atenta: sin repetir, sin pasar de unos pocos por hora
         y sin molestar en las horas tranquilas (lo urgente si pasa). Lo que espera sale junto despues.
         Devuelve True si se entrego ahora."""
@@ -512,6 +571,9 @@ class Proactivo:
         if self._ya_avisado(clave):
             return False
         self.datos["avisados"][clave] = time.time()
+        if not await self._pasa_el_filtro(titulo, texto, urgente or juzgado):
+            self._guardar()
+            return False
         if not urgente and (self.en_horas_tranquilas()
                             or self._recientes() >= int(self.conf.get("max_avisos_hora", 4))):
             self.datos.setdefault("pendientes", []).append({"titulo": titulo, "texto": texto, "t": time.time()})
@@ -520,6 +582,26 @@ class Proactivo:
             return False
         await self._entregar(texto, titulo, remitente=remitente)
         return True
+
+    async def _pasa_el_filtro(self, titulo: str, texto: str, urgente: bool) -> bool:
+        """Lo de Halo sobre si mismo no te interrumpe; lo ya dicho no se repite; lo demas lo juzga el sentido comun."""
+        from . import filtro_avisos as fa
+        if fa.de_sistema(titulo, texto):
+            log.info("[filtro] de Halo, no te interrumpe: %s", titulo[:80])
+            return False
+        dichos = fa.recientes(self.e.mem)
+        igual = fa.repetido(f"{titulo}: {texto}", dichos)
+        if igual:
+            log.info("[filtro] ya te lo dije (%s): %s", igual[:60], f"{titulo}: {texto}"[:100])
+            return False
+        if urgente or not self.conf.get("solo_lo_importante", True):
+            return True  # un recordatorio de hoy o algo marcado urgente: pasa (sin repetirse)
+        ok, por_que = await fa.vale_la_pena(self.e, titulo, texto, dichos)
+        log.info("[filtro] %s (%s): %s", "te aviso" if ok else "no te interrumpe", por_que, f"{titulo}: {texto}"[:100])
+        if not ok:
+            with contextlib.suppress(Exception):  # no se pierde: queda para cuando preguntes que mas llego
+                self.triaje.al_resumen("filtro", _corto(titulo, 80), texto)
+        return ok
 
     async def _entregar(self, texto: str, titulo: str, remitente: str = "", silencioso: bool = False):
         """remitente: la notificacion lleva el boton "No me avises de esto" (aprende de ti).
@@ -1248,7 +1330,12 @@ class Proactivo:
             wa.dia.limpiar_pendientes()
             log.info("[grupos] resumen: %d grupos, %d mensajes, %d tuyos completos", len(grupos),
                      sum(len(g["mensajes"]) for g in grupos), len(tuyos))
-            await self._entregar(texto, "💬 Tus grupos de WhatsApp")
+            if not self.conf.get("solo_lo_importante", True):
+                await self._entregar(texto, "💬 Tus grupos de WhatsApp")
+            elif tuyos:
+                with contextlib.suppress(Exception):
+                    await self.avisar_grupos_tuyos(tuyos)
+            # si no: queda guardado para cuando preguntes; lo que es de tus temas te llega aparte, cuando aparece
         return texto
 
     async def verificar_grupos(self, texto_grupos: str) -> list[dict]:

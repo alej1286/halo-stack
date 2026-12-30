@@ -2427,6 +2427,20 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         d = await asyncio.to_thread(seguimiento.leer, cfg.carpeta)
         return {**rep, "lineas": seguimiento.lineas(d)}
 
+    @app.post("/interno/filtro")
+    async def interno_filtro(datos: dict = Body(...)):
+        """Prueba del filtro de avisos sin mandar nada: que haria con este aviso."""
+        from . import filtro_avisos as fa
+        titulo, texto = str(datos.get("titulo") or ""), str(datos.get("texto") or "")
+        if fa.de_sistema(titulo, texto):
+            return {"avisa": False, "por_que": "es de Halo sobre si mismo"}
+        dichos = fa.recientes(estado.mem)
+        igual = fa.repetido(f"{titulo}: {texto}", dichos)
+        if igual:
+            return {"avisa": False, "por_que": "ya se dijo", "igual_a": igual[:200]}
+        ok, por_que = await fa.vale_la_pena(estado, titulo, texto, dichos)
+        return {"avisa": ok, "por_que": por_que}
+
     @app.post("/interno/grupos/utiles")
     async def interno_grupos_utiles(forzar: bool = False):
         """Prueba del filtro de tus grupos con lo ya leido hoy: tus temas (de la memoria) y los mensajes que te
