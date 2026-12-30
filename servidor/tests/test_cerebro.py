@@ -3085,7 +3085,7 @@ def test_grupos_primera_vez_del_dia_abre(tmp_path):
 
 def test_resumen_de_whatsapp_hablado_sin_quien_ni_telefonos():
     """El usuario quiere ponerse al dia con las ideas, hablado, no un anexo de quien dijo que con telefonos."""
-    from cerebro.proactivo import PROMPT_GRUPOS
+    from cerebro.grupos_utiles import PROMPT_RESUMIR
     from cerebro.whatsapp import RESUMEN_HABLADO, formatear_grupos
 
     g = [{"chat": "VECINOS UNIDOS", "mensajes": [
@@ -3097,7 +3097,7 @@ def test_resumen_de_whatsapp_hablado_sin_quien_ni_telefonos():
     assert "555" not in t and "alguien: La reunion" in t and "Pedro: Hay que llevar" in t
     for palabra in ("sin listas", "sin decir quien dijo", "sin numeros de telefono", "por tema"):
         assert palabra in RESUMEN_HABLADO
-    assert "grupo por" not in PROMPT_GRUPOS and "{estilo}" in PROMPT_GRUPOS
+    assert "Sin nombres de personas ni telefonos" in PROMPT_RESUMIR and "Nunca copies un mensaje" in PROMPT_RESUMIR
 
 
 def test_mis_grupos_sin_decir_whatsapp():

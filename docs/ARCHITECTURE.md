@@ -146,7 +146,13 @@ flowchart TD
 ```
 
 There are no scheduled summaries: Halo checks periodically and sends something only when it is new and useful.
-WhatsApp group messages related to your own topics (learned from your memory) are picked out and sent complete.
+WhatsApp group messages related to your own topics (learned from your memory) are picked out and turned
+into ideas by the local model (`grupos_utiles.resumir`): what can be learned, in other words, keeping times, dates, documents and
+results. A point copied from a message or with a name or number that is not in the messages is asked for again and, if it stays
+wrong, dropped. A month
+must also keep the year its message gave it. Messages are never delivered as they are: if the local model does not answer, it
+tries again later. New messages are turned into ideas every 20 minutes when the PC is free, so "¿qué se habló en mis grupos?"
+is answered with the stored summary and ideas, without another model; a question about something specific still reads the messages.
 
 ## 6. Research tool
 

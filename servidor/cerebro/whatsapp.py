@@ -636,6 +636,7 @@ class GruposDelDia:
         self._ultima_verificacion = -1e9
         self._verificando: set = set()
         self._ultima_lectura = 0.0  # cuando termino la ultima lectura de fondo (monotonic)
+        self.ideas = None  # async fn(esperar) -> str | None: lo nuevo ya resumido por ideas (proactivo)
         self.al_leer = None  # fn(grupos): lo nuevo de tus grupos, para juzgar si algo te toca a ti (proactivo)
 
     def _hoy(self) -> dict:
@@ -732,14 +733,26 @@ class GruposDelDia:
             d["nuevos"].pop(0)
         self._guardar(d)
 
-    def _componer(self, d: dict, pendientes: list[dict]) -> str:
+    async def para_leer(self, transcribir=None, segundos: int = 75) -> str | None:
+        """El resumen listo para mostrar tal cual, sin pasar por otro modelo. None: no hay ideas, que conteste el modelo."""
+        crudo = await self.al_dia(transcribir, segundos=segundos)
+        ideas = await self.ideas(False) if self.ideas is not None and self._con_ideas else None
+        if ideas is None or "sin abrir todavia" in crudo:
+            return None
+        d = self._hoy()
+        partes = [d.get("resumen") or "", f"🕐 {'Después de las ' + d['hora'] if d.get('resumen') else 'Hoy'}:\n{ideas}" if ideas else ""]
+        return "\n\n".join(x for x in partes if x) or "Nada que valga la pena en tus grupos hoy."
+
+    def _componer(self, d: dict, pendientes: list[dict], ideas: str | None = None) -> str:
         partes = []
         if d.get("resumen"):
             partes.append(f"Resumen de esta manana ({d['hora']}), ya hecho:\n{d['resumen']}")
         if d.get("verificados") and "Comprobado en internet" not in d.get("resumen", ""):
             from .proactivo import formatear_verificados
             partes.append(formatear_verificados(d["verificados"]))
-        for n in d.get("nuevos", []):
+        if ideas:
+            partes.append("Ideas de lo que se hablo despues (ya resumido):\n" + ideas)
+        for n in d.get("nuevos", []) if ideas is None else []:
             partes.append(f"Lo que se leyo despues, a las {n['hora']}:\n{n['texto']}")
         if pendientes:
             partes.append("Grupos con mensajes nuevos sin abrir todavia (solo la vista previa del ultimo mensaje; "
@@ -748,7 +761,23 @@ class GruposDelDia:
             partes.append("No hay nada nuevo sin leer en sus grupos desde entonces.")
         return "\n\n".join(partes)
 
-    async def al_dia(self, transcribir=None, rapido: bool = False, segundos: int = 60) -> str:
+    _con_ideas = False
+
+    async def al_dia(self, transcribir=None, rapido: bool = False, segundos: int = 60, crudo: bool = False) -> str:
+        """Lo de tus grupos, resumido por ideas; con crudo (preguntas por algo en concreto), tambien los mensajes."""
+        return await self._al_dia(transcribir, rapido, segundos, crudo)
+
+    async def _ideas(self, rapido: bool, crudo: bool) -> str | None:
+        self._con_ideas = False
+        if crudo or self.ideas is None:
+            return None
+        with contextlib.suppress(Exception):
+            r = await self.ideas(not rapido)
+            self._con_ideas = r is not None
+            return r
+        return None
+
+    async def _al_dia(self, transcribir, rapido: bool, segundos: int, crudo: bool) -> str:
         """El contexto para contestar. rapido (en llamada): no abre grupos; usa lo guardado y la vista previa de
         la lista (~2 s) y abre lo nuevo de fondo para la siguiente pregunta."""
         import time
@@ -771,7 +800,7 @@ class GruposDelDia:
             if lista:
                 self._fondo = asyncio.create_task(self._leer_de_fondo(transcribir, lista))
             hay = d.get("resumen") or d.get("nuevos") or lista
-            return self._componer(d, lista) if hay else ""
+            return self._componer(d, lista, await self._ideas(True, crudo)) if hay else ""
         if lista:
             resta = max(20, segundos - int(time.monotonic() - inicio))
             grupos = await self.wa.grupos_no_leidos(transcribir, max_grupos=8, segundos=resta, lista=lista)
@@ -780,8 +809,8 @@ class GruposDelDia:
             sin_abrir = [c for c in lista if c["nombre"] not in {g["chat"] for g in grupos}]
             if sin_abrir:  # lo que no alcanzo, de fondo: para la siguiente pregunta
                 self._fondo = asyncio.create_task(self._leer_de_fondo(transcribir, sin_abrir))
-            return self._componer(d, sin_abrir)
-        return self._componer(d, [])
+            return self._componer(d, sin_abrir, await self._ideas(False, crudo))
+        return self._componer(d, [], await self._ideas(False, crudo))
 
     async def programar(self, transcribir_de=None):
         """Cada pocos minutos lee de fondo los grupos con mensajes nuevos y los guarda. Asi, cuando preguntas por
@@ -842,7 +871,11 @@ RESUMEN_HABLADO = (
     "Si alguien le pidio algo directamente a el, dilo primero en una frase. "
     "Un dato de hechos (noticia, ley, tramite, fecha oficial, precio) que no este comprobado en internet dilo como "
     "'se comento en un grupo, sin confirmar'; si esta comprobado, di si es cierto o falso y de que fuente. "
-    "Ignora saludos, cadenas, mensajes motivacionales, memes, stickers y publicidad. Si no hubo nada valioso, "
+    "Cada idea tiene que dejarle algo: que paso, que se aprende o que cambia; no enumeres mensajes. Maximo 5 ideas y unas 130 palabras en total, lo que mas le sirve primero. "
+    "No cuentes rumores ni videos compartidos, a quien solo le toca esperar, ni un mensaje directo que no le pide nada. Conserva los tiempos, "
+    "requisitos, fechas y como termino cada cosa. "
+    "Ignora saludos, cadenas, mensajes motivacionales, memes, stickers, publicidad, preguntas que nadie contesto y gente "
+    "que solo dice que tambien espera. Si no hubo nada valioso, "
     "dilo en una frase. Para leer quien dijo que, el entra al chat.")
 
 _TELEFONO = re.compile(r"^\+?[\d\s().-]{7,}$")

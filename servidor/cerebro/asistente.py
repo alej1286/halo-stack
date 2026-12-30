@@ -50,6 +50,18 @@ DISCORD_RESUMEN = re.compile(r"\bdiscord\b.*\b(resumen|resume|nuevo|nuevos|noved
                              r"que se hablo|que paso|al dia|ultimo|sin leer)\b.*\bdiscord\b")
 GRUPOS_WA = re.compile(r"\b(mis grupos|los grupos|en grupos|de grupos|grupos de whats ?app|grupos)\b")
 # "¿que se hablo en mis grupos?" sin decir WhatsApp: sus grupos son los de WhatsApp (salvo que nombre otra app)
+# "¿que se hablo en mis grupos?", "resumen de los grupos de hoy": todo, no algo en concreto
+PALABRAS_RESUMEN = frozenset((
+    "a al anoche app ayer comentan comentaron comento con cual cuentame dame de del dia dicen diciendo dijeron dijo dime el "
+    "en esta estan favor grupo grupos ha habla hablado hablando hablo halo han hay haz hazme he horas hoy hubo importante "
+    "interesante las leer leido lo los manana me mi mis no noche noticias novedades nuevo oye para pasa pasado paso ponme "
+    "por que quiero resume resumeme resumen se sin tarde todos ultimas ultimo un util ver visto wasap whats whatsapp y ").split())
+
+
+def pide_resumen_grupos(pregunta: str) -> bool:
+    return all(w in PALABRAS_RESUMEN for w in re.findall(r"[a-z0-9]+", plano(pregunta).lower()))
+
+
 SUS_GRUPOS = re.compile(r"\b(mis grupos|los grupos)\b")
 OTRA_APP = re.compile(r"\b(discord|telegram|signal|facebook|slack|teams)\b")
 MANDA_WA = re.compile(r"\b(manda|mandale|mandarle|envia|enviale|enviarle|escribe|escribele|escribirle|responde|"
@@ -1465,6 +1477,14 @@ class Asistente:
                            "texto": "[NOTA INTERNA, no la repitas] No se pudo leer WhatsApp ahora. Dile en una "
                                     "frase normal que no le cargo el WhatsApp y que lo revisas en un ratito."}
         dc = getattr(self.herramientas, "discord", None) if self.herramientas is not None else None
+        if adjunto and adjunto.get("directo") and not DISCORD_RESUMEN.search(p_plano):
+            texto = adjunto["directo"]
+            self._doc = {"adjunto": {**adjunto, "directo": None}, "formato": None, "pregunta": pregunta}
+            ms_ = int((time.perf_counter() - t0) * 1000)
+            self.mem.guardar_intercambio(pregunta, texto, origen, "tus grupos", None, ms_)
+            yield {"t": "delta", "texto": texto}
+            yield {"t": "fin", "texto": texto, "proveedor": "tus grupos", "ms": ms_}
+            return
         if (not foto and dc is not None and dc.configurado and DISCORD_RESUMEN.search(p_plano)
                 and (adjunto is None or adjunto.get("origen") == "whatsapp")):
             # "resumen de discord" / "¿que hay nuevo en discord?": todo lo nuevo de tus servidores, leido entero
@@ -1933,7 +1953,12 @@ class Asistente:
             # "¿que se hablo en mis grupos?": el resumen de la manana + solo lo nuevo (en llamada, al instante)
             w = getattr(self.herramientas, "whisper", None)
             transcribir = (lambda pcm: w.transcribir(pcm, idioma=None)) if w is not None else None
-            texto = await wa.dia.al_dia(transcribir, rapido=origen == "llamada", segundos=75)
+            general = pide_resumen_grupos(pregunta)
+            if general and origen in ("telefono", "web"):
+                # se muestra tal cual: ya esta resumido por ideas; otro modelo volvia a contar los mensajes uno por uno
+                if listo := await wa.dia.para_leer(transcribir):
+                    return {"nombre": "WhatsApp: tus grupos", "origen": "whatsapp", "directo": listo, "texto": listo}
+            texto = await wa.dia.al_dia(transcribir, rapido=origen == "llamada", segundos=75, crudo=not general)
             return {"nombre": "WhatsApp: tus grupos", "origen": "whatsapp",
                     "texto": ("En espanol. " + RESUMEN_HABLADO + " Si ya hay un resumen de la manana, no lo repitas "
                               "entero: una frase y el enfasis en lo nuevo. Sin repasar respuestas anteriores.\n\n"

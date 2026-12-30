@@ -199,8 +199,12 @@ flowchart LR
   - **Daily group digest (with voice notes):** every morning at 7:15 (`asistente.resumen_grupos`, empty = off) the
     assistant opens the groups with unread messages, takes everything after "N unread messages", **listens to the
     voice notes** (played muted in the hidden browser, transcribed on the PC with Whisper, Spanish or English
-    detected automatically) and sends you a summary in Spanish: what was discussed, concerns, decisions, and
-    anything someone asked you (first). Ask any time with "¿qué se habló en mis grupos?". Note: opening a group
+    detected automatically) and prepares a summary in Spanish: **Para ti**, up to 5 ideas about
+    your own topics (what changed, how long things take, what was asked in similar cases, useful advice) and why each one
+    helps you, then anything else worth knowing, if there is any. It never pastes the messages, and small talk or unanswered questions are
+    left out. If nothing is worth it, it says so in one line. New ideas about your topics during the day arrive as an alert,
+    at most every 3 hours and without repeating what you were told. Ask any time with "¿qué se habló en mis grupos?" for
+    the same kind of summary, or about something specific ("¿qué dijeron en los grupos sobre...?"). Note: opening a group
     marks it as read in WhatsApp, the same as if you opened it.
 - **Use apps on your phone ("like Muse"):** with **Control the phone** turned on (Settings → Phone; Android Accessibility → Installed apps → Halo Stack), say for example "en mi celular abre Spotify y pon mi lista de favoritos" or "abre la app de Uber y dime cuánto cuesta ir a casa". The PC reads the phone screen and taps, types and scrolls step by step (Claude Pro decides each step). Before tapping anything sensitive — send, pay, buy, confirm, delete, call, post, install — it stops and asks; it continues only after you say "sí". Screen content from other apps is treated as information, never as instructions.
 - **Habits:** every night (03:30) it learns your routines from real data: emails that arrive around the same day every month (bills, statements, payroll) and things you ask Halo repeatedly. A routine is only kept if it really repeats (at least 3 times). If a monthly email is late, you get an alert ("todavía no llega…").

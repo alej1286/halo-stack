@@ -200,6 +200,7 @@ class Estado:
         self.fichas = self.asistente.fichas = self.herramientas.fichas = Fichas(
             self.mem, self.herramientas, cfg, lambda p: self.asistente._completar_nube(p, 2000, 150))
         self.fichas.asistente = self.asistente
+        self.whatsapp.dia.ideas = self.proactivo.ideas_de_grupos  # lo nuevo, ya resumido por ideas
         self.whatsapp.dia.verificar = self.proactivo.verificar_grupos  # datos de tus grupos: comprobados en internet
         self.finanzas = Finanzas(cfg)  # tus bancos por Plaid (solo lectura; llaves y accesos solo en esta PC)
         self.herramientas.finanzas = self.finanzas
@@ -2621,15 +2622,30 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
                 "ms_por_pedazo": getattr(a, "_bib_vec_ms", None), "resultados": salida}
 
     @app.post("/interno/grupos/utiles")
-    async def interno_grupos_utiles(forzar: bool = False):
-        """Prueba del filtro de tus grupos con lo ya leido hoy: tus temas (de la memoria) y los mensajes que te
-        sirven, completos. ?forzar=1: vuelve a sacar tus temas de la memoria."""
+    async def interno_grupos_utiles(forzar: bool = False, prueba: bool = False, completo: bool = False,
+                                    guardar: bool = False):
+        """Prueba del filtro de tus grupos con lo ya leido hoy: tus temas (de la memoria) y los ideas utiles
+        que salen de ellos. ?forzar=1: vuelve a sacar tus temas de la memoria. ?prueba=1: con los grupos de
+        prueba_grupos.json. ?completo=1: el resumen entero; con ?guardar=1 reemplaza al de hoy. No se avisa nada."""
         from . import grupos_utiles
         tms = await grupos_utiles.temas(estado, forzar=forzar)
         grupos = estado.proactivo.grupos_de_hoy()
+        if prueba:
+            grupos = json.loads((cfg.carpeta / "prueba_grupos.json").read_text(encoding="utf-8"))
+        if completo:
+            t0 = time.perf_counter()
+            texto, ut, puntos, fallo = await estado.proactivo._armar_resumen(grupos)
+            if guardar and texto and not fallo:
+                d = estado.whatsapp.dia._hoy()
+                d.update(resumen=texto, hora=d.get("hora") or datetime.now().strftime("%H:%M"))
+                estado.whatsapp.dia._guardar(d)
+                estado.proactivo.datos["grupos_resumen_ts"] = time.time()
+            return {"texto": texto, "de_tus_temas": len(ut), "ideas": len(puntos), "fallo": fallo, "s": round(time.perf_counter() - t0, 1)}
+        t0 = time.perf_counter()
         ut = await grupos_utiles.utiles(estado, grupos, tms)
-        return {"temas": tms, "mensajes": sum(len(g["mensajes"]) for g in grupos), "utiles": len(ut),
-                "texto": grupos_utiles.formatear(ut)}
+        t1 = time.perf_counter()
+        return {"temas": tms, "filtro_s": round(t1 - t0, 1), "mensajes": sum(len(g["mensajes"]) for g in grupos), "utiles": len(ut),
+                "texto": grupos_utiles.formatear(await grupos_utiles.resumir(estado, ut, tms))}
 
     @app.get("/interno/presupuesto")
     async def interno_presupuesto():

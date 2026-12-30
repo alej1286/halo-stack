@@ -5,6 +5,8 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-30
 
+- WhatsApp group summaries tell the ideas that are useful for you instead of pasting whole messages, and say nothing about what
+  adds nothing. Your interests and projects now count as topics too.
 - **Training mode**: Halo collects what the camera sees, Claude (work account, crops only) names what it is sure of, and what
   nobody recognizes is set aside in **Por identificar** so you teach it. A new name works from the next image.
 - **Daily training** of the recognizer on the PC, used only if it does better in its exam. When it ends, the images it used are
