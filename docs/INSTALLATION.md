@@ -23,6 +23,9 @@ flowchart TD
 
 ## 1. System requirements
 
+> **Tested on Windows only:** every test so far ran with the server on Windows 11 (RTX 4060 Laptop, 32 GB RAM).
+> Other operating systems are not supported.
+
 ### PC (the brain)
 
 | Part | Minimum (works, slower) | Recommended (tested) | Why |

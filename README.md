@@ -45,6 +45,33 @@ flowchart LR
 - **Checks itself.** A nightly audit traces each memory to its source, and a common sense exam measures whether
   answers behave like a good human assistant, judged by the local model.
 
+## Minimum hardware
+
+| Part | Minimum | Recommended (tested) |
+|---|---|---|
+| PC (server) | Windows 10 64-bit, 4 CPU cores, 16 GB RAM | Windows 11 64-bit, 8+ cores, 32 GB RAM |
+| GPU | None (everything falls back to the CPU, slower) | NVIDIA RTX with 8 GB VRAM (tested: RTX 4060 Laptop) |
+| Disk | 35 GB free | 60 GB free on an SSD |
+| Power and network | Always on, plugged in, internet | Same, stable broadband |
+| Phone | Android 8 or newer | Samsung Galaxy S23 Ultra |
+| Watch (optional) | Wear OS 3 or newer | Galaxy Watch |
+| Glasses (optional) | Brilliant Labs Halo | Not yet tested (hardware pending) |
+
+Full details in [Installation > System requirements](docs/INSTALLATION.md#1-system-requirements).
+
+> **Tested on Windows only.** Every test so far was run with the server (the brain) on Windows 11. The installer,
+> the scheduled task, the firewall rule and the power settings are written for Windows; other operating systems are
+> not supported or tested.
+
+## Language
+
+Halo Stack was built for **Spanish by default** (Latin American Spanish): the assistant's instructions, the app's
+screens, the voice and the speech recognition hints are set up for Spanish. It can be used in **any other
+language**: the language models and the memory search are multilingual, so you can talk to it and save documents
+in other languages. To make it answer and speak in another language by default, change in `config.toml` the
+assistant's `instrucciones`, the recognition language `[voz] idioma` and the voice `[voz] kokoro_voz` (see
+[Configuration](docs/CONFIGURATION.md)). The app's screens stay in Spanish.
+
 ## Start here
 
 | I want to... | Read |
