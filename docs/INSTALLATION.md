@@ -1,105 +1,251 @@
-# Installation
+# Installation from scratch
 
-This guide sets up the whole stack: the **PC brain**, the **Android app**, remote access with **Tailscale**, and the optional **Google**, **Gemini** and **Claude Pro** connections.
+This guide sets up the whole stack on a new PC: the **brain**, the **phone app**, remote access, the **local
+models** and every optional connection. Each step says how to check that it worked. If you are moving an existing
+installation to new hardware, read [Moving to new hardware](MOVING.md) instead: you install, then restore a backup.
 
-## 1. Requirements
+```mermaid
+flowchart TD
+    A[1. Check the requirements] --> B[2. Run instalar.bat]
+    B --> C{Brain answers at 127.0.0.1:8765/salud?}
+    C -- no --> T[Troubleshooting]
+    C -- yes --> D[3. Tailscale on PC and phone]
+    D --> E[4. Install the app and scan the pairing QR]
+    E --> F[5. Big local model, optional but recommended]
+    F --> G[6. Free cloud models and web search keys]
+    G --> H[7. Google account]
+    H --> I[8. WhatsApp, Discord, bank, Composio, Claude Pro: optional]
+    I --> J[9. Vault password and automatic backups]
+    J --> K[10. Final check]
+```
 
-| Part | Minimum | Recommended (tested) |
+> Screen names are written as they appear in the app (in Spanish): **Ajustes** = Settings, **Memoria** = Memory.
+
+## 1. System requirements
+
+### PC (the brain)
+
+| Part | Minimum (works, slower) | Recommended (tested) | Why |
+|---|---|---|---|
+| Operating system | Windows 10 64-bit | Windows 11 64-bit | The installer, the scheduled task and the firewall rule are for Windows |
+| CPU | 4 cores | 8+ cores | Memory and document search vectors are computed on the CPU |
+| RAM | 16 GB | 32 GB | The big local model keeps its "experts" in RAM; Halo pauses it below 1.5 GB free and brings it back above 8 GB free |
+| GPU | None (all falls back to the CPU) | NVIDIA RTX with 8 GB VRAM (tested: RTX 4060 Laptop) with a current driver | Local model, Whisper speech recognition and the backup voice |
+| Disk | 35 GB free | 60 GB free on an SSD | Gemma 4 26B ~11 GB, Ollama Qwen 3.5 models, voice and embedding models, memory, documents, daily backups |
+| Power | Plugged in, always on | Same | The PC is the server; Windows is set not to sleep while plugged in |
+| Network | Internet during the install | Stable broadband | Model downloads, cloud models, web search, Google |
+
+Software the installer adds by itself: **uv** with Python 3.12, **Ollama**, **Tailscale**, optional **Claude
+Code**. The big local model step adds **llama.cpp** (CUDA build). Nothing else has to be installed by hand.
+
+### Phone, web, watch and glasses
+
+| Device | Requirement |
+|---|---|
+| Phone | Android 8 or newer, with Tailscale. Tested: Samsung Galaxy S23 Ultra |
+| Web app | Any current Chrome, Edge or Firefox; on another device, Tailscale |
+| Smart watch (optional) | Wear OS 3 or newer (for example Galaxy Watch 4 or newer), paired to the same phone, on the same Wi-Fi as the PC to install |
+| Glasses (optional) | Brilliant Labs Halo, Bluetooth LE, paired from the phone app |
+
+### Accounts
+
+| Account | Needed? | Cost |
 |---|---|---|
-| PC | Windows 10/11 64-bit, 16 GB RAM | Windows 11, 32 GB RAM |
-| GPU | Optional (everything falls back to CPU) | NVIDIA RTX with 8 GB VRAM (tested: RTX 4060 Laptop) |
-| Disk | ~20 GB free (models) | SSD |
-| Phone | Android 8+ | Samsung Galaxy S23 Ultra |
-| Network | Internet for the first install | Always-on PC, plugged in |
-| Accounts | A free Tailscale account | GitHub (to build your own APK), Google (for Gemini and Google tools) |
+| Tailscale | Yes (remote access) | Free |
+| Google | For Gmail, Calendar, Drive and Gemini | Free |
+| GitHub | Only to build your own APK | Free |
+| Gemini, Groq, OpenRouter, Z.ai, Cloudflare, Tavily | Optional cloud models and web search | Free tiers |
+| Claude Pro / Max, Composio, Plaid | Optional | Your own plans |
 
-The PC must stay on: it is the server. The installer configures it to **not sleep while plugged in**.
+## 2. Install the brain
 
-## 2. Install the PC brain
+1. Download this repository (`Code > Download ZIP`) and extract it, for example to
+   `Documents\HaloStack-instalador`.
+2. Double-click **`instalar\instalar.bat`** and accept the administrator prompt (needed once, for the firewall and
+   power settings). It runs `instalar.ps1`:
 
-1. Download this repository as a ZIP (`Code > Download ZIP`) and extract it, for example to `Documents\HaloStack-instalador`.
-2. Double-click **`instalar\instalar.bat`**. It runs `instalar.ps1`, which:
-   1. Copies the brain to `%USERPROFILE%\HaloStack\cerebro-app` (data lives in `%USERPROFILE%\HaloStack`).
-   2. Installs **uv** and creates a Python 3.12 environment with all libraries (`uv sync`).
-   3. Installs **Ollama** (via `winget`) and downloads the local models **Qwen 3.5 4B** (fast) and **Qwen 3.5 9B** (smart).
-   4. Downloads the memory embedding model and the speech models (**Whisper large-v3-turbo** on the GPU, **small** as CPU fallback, **Kokoro** voice).
-   5. Installs **Tailscale** (you log in once).
-   6. Opens the Windows firewall for port **8765** on the Tailscale network only.
-   7. Sets the power plan so the PC does not sleep while plugged in.
-   8. Optionally installs **Claude Code** (to use a Claude Pro subscription).
-   9. Registers the scheduled task **"Halo Stack"** so the brain starts automatically at logon and restarts if it stops.
-   10. Waits until the brain answers on `http://127.0.0.1:8765/salud`.
-3. When it finishes, open **http://127.0.0.1:8765/vincular** on the PC. It shows a **QR code** for pairing the phone.
+```mermaid
+flowchart LR
+    s1[Copy the brain to %USERPROFILE%\HaloStack\cerebro-app] --> s2[Install uv and Python 3.12 libraries]
+    s2 --> s3[Install Ollama and the Qwen 3.5 4B and 9B models]
+    s3 --> s4[Download memory embeddings and voice models]
+    s4 --> s5[Install Tailscale]
+    s5 --> s6[Firewall: port 8765 only on Tailscale]
+    s6 --> s7[Power plan: no sleep while plugged in]
+    s7 --> s8[Optional: Claude Code]
+    s8 --> s9[Scheduled task Halo Stack: starts at logon, restarts if it stops]
+    s9 --> s10[Wait for /salud]
+```
+
+3. **Check:** open <http://127.0.0.1:8765/salud> on the PC. It must answer. Logs are in
+   `%USERPROFILE%\HaloStack\logs\cerebro.log`.
+
+Where things live:
+
+| Path | Contents |
+|---|---|
+| `%USERPROFILE%\HaloStack\cerebro-app` | The brain's code (replaced on every update) |
+| `%USERPROFILE%\HaloStack\config.toml` | Settings and keys (never sent to the phone or GitHub) |
+| `%USERPROFILE%\HaloStack\memoria.db` | The memory (SQLite) |
+| `%USERPROFILE%\HaloStack\biblioteca` | Text of your saved documents and their search vectors |
+| `%USERPROFILE%\HaloStack\respaldos` | Automatic daily copies of the memory |
+| `%USERPROFILE%\HaloStack\logs` | Logs |
 
 > The installer is safe to run again. It never deletes your memory.
 
-## 3. Remote access (Tailscale)
+## 3. Remote access with Tailscale
 
-Tailscale creates a private, encrypted network between your devices, so the phone can reach the PC from anywhere without opening ports to the internet.
+Tailscale is a free private network between your devices: the phone reaches the PC from anywhere, without opening
+any port to the internet.
 
-1. On the PC, log in to Tailscale when the installer asks.
-2. On the phone, install **Tailscale** from Google Play and log in with the **same account**.
-3. Keep Tailscale on in the phone (it uses very little battery).
+1. Log in to Tailscale on the PC when the installer asks.
+2. On the phone, install **Tailscale** from Google Play and log in with the **same account**. Keep it on.
+3. **Check:** in the phone browser, open `http://<pc-name>.<your-tailnet>.ts.net:8765/salud`.
 
-The PC is reachable at `http://<pc-name>.<your-tailnet>.ts.net:8765`. The pairing QR already contains this address.
+## 4. Phone app and pairing
 
-## 4. Install the Android app
+1. Get the APK in one of two ways:
+   - From the PC: open `http://<pc-name>.<your-tailnet>.ts.net:8765/app` in the phone browser and tap
+     **Download**.
+   - From GitHub: the latest `HaloStack-N.apk` on the repository's **Releases** page.
+2. Install it (allow your browser to install apps when Android asks). New versions install over the old one.
+3. On the PC, open <http://127.0.0.1:8765/vincular>: it shows a **QR code** with the address and the access token.
+4. In the app: **Ajustes > Tu PC > Escanear codigo** and scan it (**A mano** lets you type them).
+5. **Check:** write "hola" in the chat. The answer comes from your PC.
 
-- **From your PC:** with the phone on the same Tailscale network, open `http://<pc-name>.<your-tailnet>.ts.net:8765/app` in the phone browser and tap **Download**.
-- **From GitHub Releases:** download the latest `HaloStack-N.apk` from the repository's Releases page.
+```mermaid
+sequenceDiagram
+    participant PC as PC /vincular
+    participant App as Phone app
+    PC->>App: QR with address + access token
+    App->>PC: WebSocket /ws with the token
+    PC-->>App: ready, sync of chat and settings
+```
 
-Allow installing from your browser when Android asks. New versions install over the old one (same signing key), keeping your settings.
+The **web app** is the same app in a browser: on the PC open <http://127.0.0.1:8765/web>; on another device use
+**Ajustes > Tu PC > Usar en la web** in the phone app (the link carries your token: don't share it). Calls,
+dictation, the glasses and QR scanning are phone-only.
 
-**Pair the app:** open it, go to **Settings > PC > Scan code**, and scan the QR from `http://127.0.0.1:8765/vincular`. You can also type the address and token by hand (**By hand**).
+## 5. Big local model (recommended)
 
-## 5. Web app (optional)
+The installer leaves **Qwen 3.5 9B** (Ollama) as the local model. A smarter one, **Gemma 4 26B-A4B** (a
+mixture-of-experts model, ~11 GB, run with llama.cpp), answers most questions locally and for free. Halo tests it on
+your PC, finds the best split between the GPU and RAM, and keeps the 9B as fallback. In PowerShell on the PC:
 
-The same app runs in any modern browser, served by your PC:
+```powershell
+$cfg = Get-Content "$env:USERPROFILE\HaloStack\config.toml" -Raw
+$tok = [regex]::Match($cfg, '(?ms)^\[servidor\].*?^token\s*=\s*"([^"]+)"').Groups[1].Value
+$h = @{ Authorization = "Bearer $tok" }
+# 1) download llama.cpp + the model, measure and compare (takes a while; nothing changes yet)
+Invoke-RestMethod -Method Post -Headers $h "http://127.0.0.1:8765/local/moe/probar?variantes=gemma4"
+# 2) watch progress until it says it finished
+Invoke-RestMethod -Headers $h "http://127.0.0.1:8765/local/moe"
+# 3) put it in use (Qwen 9B stays as fallback)
+Invoke-RestMethod -Method Post -Headers $h "http://127.0.0.1:8765/local/moe/activar?modelo=gemma4"
+```
 
-- On the PC itself: open **http://127.0.0.1:8765/web**. It connects automatically.
-- On another computer or tablet with Tailscale: in the phone app, tap **Settings > PC > Use on the web**. A private link is copied to the clipboard; open it in the browser. The link contains your access token: don't share it.
+Halo then manages it alone: it unloads it during voice calls (the GPU goes to your voice and Whisper) and when free
+RAM is low, and brings it back later.
 
-The web app has chat, memory, maps, storage and settings. Voice calls, dictation, the glasses and QR scanning are phone-only.
+## 6. Free cloud models and web search
 
-## 6. Gemini (free cloud model, recommended)
+All optional, all free. Paste each key in the app: **Ajustes > Modelos** (or the section named).
 
-1. On the phone, open **https://aistudio.google.com/apikey** with your Google account and tap **Create API key**.
-2. In the app: **Settings > Models > Google Gemini**, paste the key and save.
+| Service | Where to get the key | What it adds |
+|---|---|---|
+| Google Gemini | aistudio.google.com/apikey | Strong model for mail, Drive, photos and hard questions |
+| Groq | console.groq.com > API Keys | Very fast answers |
+| OpenRouter | openrouter.ai > Keys | Free `:free` models |
+| Z.ai | z.ai > API keys | GLM Flash models ($0) |
+| Cloudflare Workers AI | dash.cloudflare.com > AI (needs the account ID) | Daily free quota |
+| Tavily | app.tavily.com | Web search, 1,000 free searches a month (**Ajustes > Búsqueda web gratis**) |
 
-The key enables **Gemini 4 Hydrogen** and **Gemini 3.8 Flash**, which the automatic mode uses for email/Drive tasks, current events, photos and hard questions. Optionally, also add a free **Groq** key (console.groq.com > API Keys) in Settings > Models > Groq: it answers normal questions very fast. Note: on Google's free tier, the data you send may be used by Google to improve its products. Personal and small-talk questions stay on the local model in automatic mode.
+Pages the brain cannot read directly are read through Jina Reader, which needs no key. On free tiers the provider
+may use what you send to improve its products. In automatic mode, personal and small-talk questions stay on the
+local model.
 
-## 7. Google account tools (Gmail, Calendar, Drive, Tasks, Contacts)
+## 7. Google account (Gmail, Calendar, Drive, Tasks, Contacts)
 
-This needs a Google Cloud project with OAuth clients. You do it once.
+Done once, in **Google Cloud Console**:
 
-1. In **Google Cloud Console**, create a project (e.g. `Halo Stack`).
-2. Enable these APIs: Gmail, Google Calendar, Google Drive, Google Docs, Google Sheets, Google Tasks, People.
-3. **Google Auth Platform > Branding:** app name `Halo Stack`, your email as support and contact. **Audience:** External. Add your own Gmail under **Test users**.
-4. **Clients > Create client > Web application** named `Halo Stack PC`, with the authorized redirect URI `http://127.0.0.1:8765/google/callback`. Click **Download JSON**. The brain imports `client_secret_*.json` from your Downloads folder automatically and moves it into `%USERPROFILE%\HaloStack\google` (only files whose `project_id` starts with `halo-stack`).
-5. **Clients > Create client > Android** named `Halo Stack Android`, with package `com.alejandro.halo_stack` and the **SHA-1 fingerprint** of your APK signing key (see [Development](DEVELOPMENT.md#signing-key-fingerprint)).
-6. In the app: **Settings > Google accounts > Continue with Google**, pick your account, and accept. Google shows "Google hasn't verified this app": tap **Advanced > Go to Halo Stack** (it is your own app).
+1. Create a project whose ID starts with `halo-stack`.
+2. Enable: Gmail, Google Calendar, Google Drive, Google Docs, Google Sheets, Google Tasks, People.
+3. **Google Auth Platform > Branding:** app name, your email as support and contact. **Audience:** External; add
+   your own Gmail under **Test users**.
+4. **Clients > Create client > Web application** with the redirect URI
+   `http://127.0.0.1:8765/google/callback`. **Download JSON**: the brain picks up `client_secret_*.json` from your
+   Downloads folder by itself and moves it to `%USERPROFILE%\HaloStack\google`.
+5. **Clients > Create client > Android** with package `com.alejandro.halo_stack` and the SHA-1 of your APK
+   signing key (see [Development](DEVELOPMENT.md#signing-key-fingerprint)).
+6. In the app: **Ajustes > Cuentas de Google**, connect with Google. When Google warns the app is not verified,
+   tap **Advanced > Go to Halo Stack** (it is your own app).
 
-Alternative without the phone: open `http://127.0.0.1:8765/google` on the PC and use **Connect my Google account**.
+On the PC alone you can use <http://127.0.0.1:8765/google> instead. Google tokens stay on the PC.
 
-While the project is in Google's *Testing* mode, Google may require you to reconnect periodically. Publishing to production requires completing the Branding page.
+## 8. Other optional connections
 
-## 8. Claude Pro (optional)
+| Connection | How | Notes |
+|---|---|---|
+| WhatsApp | The app shows *WhatsApp: el acceso caducó*; tap it and scan the QR with WhatsApp > Linked devices, or use the phone-number code | Halo reads; suggested replies are only shown to you |
+| Discord | Same notice and QR, scanned with the Discord app | Read-only |
+| Bank balances (Plaid) | On the PC open <http://127.0.0.1:8765/plaid> | Read-only: Halo never moves money |
+| Composio | **Ajustes > Más herramientas (Composio)**, paste your personal `ck_` key from Composio > Settings > Sessions & API Key | Actions other than reading ask for your confirmation |
+| Claude Pro / Max | Double-click `conectar-claude-pro.bat` in `%USERPROFILE%\HaloStack`, log in, type `/exit` | Separate config folder: does not touch other Claude Code setups |
 
-If you have a Claude Pro/Max subscription, the brain can use it through **Claude Code** on the PC:
+### Smart watch (optional)
 
-1. Double-click **`instalar\conectar-claude-pro.bat`** (copied to `%USERPROFILE%\HaloStack`). It uses a separate configuration folder, so it does not change any other Claude Code setup on the PC.
-2. Choose *Claude account with subscription*, log in in the browser, then type `/exit`.
+The watch app shows your WhatsApp voice notes already written out as text, so you can read them on your wrist. It
+is installed from the PC over Wi-Fi, with Android's wireless debugging:
 
-"Claude (your Pro subscription)" then appears as a model. It uses your subscription limits, for you only, from your PC.
+```mermaid
+sequenceDiagram
+    participant W as Watch
+    participant App as Phone app
+    participant PC as PC brain
+    W->>W: Developer options > Wireless debugging > Pair new device
+    W-->>App: you copy: pairing IP:port + 6-digit code, and the connect IP:port
+    App->>PC: POST /reloj/instalar (the code goes straight to the PC, not saved)
+    PC->>W: pairs, connects and installs HaloReloj-N.apk
+    PC-->>App: installed
+```
 
-## 9. Updating
+1. On the watch, turn on developer options (on a Galaxy Watch: **Settings > About watch > Software information**,
+   tap **Software version** several times). Then turn on **ADB debugging** and **Wireless debugging** (same Wi-Fi
+   as the PC).
+2. In **Wireless debugging > Pair new device** the watch shows an IP:port and a 6-digit code.
+3. In the phone app: **Ajustes > Reloj (Galaxy Watch)**, fill in the pairing IP:port, the code, and the IP:port shown on the
+   previous wireless debugging screen. Tap **Instalar en el reloj** (1 to 2 minutes).
+4. The watch must be paired to the same phone (Galaxy Wearable / Wear OS app): notes travel from the phone app.
+5. Turn wireless debugging off when done.
 
-- **Brain:** replace the files in your installer folder with the new version and double-click **`instalar\actualizar.bat`**. It stops the brain, copies the new code, updates libraries, checks the voice models (logs in `%USERPROFILE%\HaloStack\voz.log`), copies the new APK and web app, and restarts the brain. Your memory is untouched.
-- **App:** the app notices when the PC has a newer APK and offers to download it. Install it over the old one.
+## 9. Vault and backups
 
-## 10. Uninstalling
+1. **Memoria > Bóveda**: choose a vault password and turn on the fingerprint. The password opens the vault and the
+   backups on another PC or if you lose the phone. Write it down somewhere safe.
+2. **Memoria > Bóveda > Copias de seguridad**: choose Google Drive and/or a folder. A backup is one encrypted `.halo` file
+   with the whole system (see [Moving to new hardware](MOVING.md)).
+3. Run the restore test (**Prueba de restauración**) once to check that the copy opens.
 
-1. In Task Scheduler, delete the task **Halo Stack**.
-2. Delete `%USERPROFILE%\HaloStack` (this deletes your memory: export it first from the app if you want to keep it).
-3. Optionally uninstall Ollama, Tailscale and Claude Code from Windows Settings.
-4. Uninstall the app from the phone.
+## 10. Final check
+
+| Check | Expected |
+|---|---|
+| <http://127.0.0.1:8765/salud> | Answers |
+| Chat "hola" from the phone | Short answer |
+| A question about one of your documents | Answer with its source |
+| A short voice call | You hear the PC voice |
+| `logs\cerebro.log` | `[cerebro] listo`, no tracebacks |
+
+## Updating
+
+- **Brain:** the publishing flow installs new code on the PC by itself (see [Development](DEVELOPMENT.md)). By
+  hand: replace the installer folder files and double-click **`instalar\actualizar.bat`**. It stops the brain,
+  copies the code, updates the libraries, copies the new APK and web app, and restarts. The memory is untouched.
+- **App:** the app sees when the PC has a newer APK and offers it. The web app reloads by itself.
+
+## Uninstalling
+
+1. Make a backup first (**Memoria > Bóveda > Copias de seguridad**) if you may want your memory again.
+2. In Task Scheduler, delete the task **Halo Stack**.
+3. Delete `%USERPROFILE%\HaloStack`. This deletes your memory.
+4. Optionally uninstall Ollama, Tailscale and Claude Code from Windows Settings, and the app from the phone.

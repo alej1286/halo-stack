@@ -4,7 +4,8 @@
 
 | Id | Type | Default model | Cost | Notes |
 |---|---|---|---|---|
-| `local` | Ollama (local GPU) | `qwen3.5:9b` | Free, unlimited | Private; small talk, personal questions, short answers |
+| `local_moe` | llama.cpp (GPU + RAM) | Gemma 4 26B-A4B (~11 GB) | Free, unlimited | The main local model once activated ([Installation step 5](INSTALLATION.md#5-big-local-model-recommended)); unloaded during calls and when RAM is low |
+| `local` | Ollama (local GPU) | `qwen3.5:9b` | Free, unlimited | Private; fallback when `local_moe` is not available |
 | `rapido` | Ollama (local GPU) | `qwen3.5:4b` | Free, unlimited | Only used if `local` is missing (switching models costs 5-8 s) |
 | `gemini` | OpenAI-compatible | `gemini-4-hydrogen` | Free tier | Google's best free model. Uses tools (web, Google). Reasoning `low` |
 | `gemini_rapido` | OpenAI-compatible | `gemini-3.8-flash` | Free tier | Shares the `gemini` key; faster, higher daily limits |
@@ -14,11 +15,24 @@
 | `openai` | OpenAI API | (pick) | Paid API key | |
 | `groq` | OpenAI-compatible | `openai/gpt-oss-120b` | Free tier (about 1,000 requests/day) | Very fast; uses tools. Reasoning `low` |
 | `openrouter` | OpenAI-compatible | (pick) | Varies | |
+| `gemini_gratis` | OpenAI-compatible | `gemini-3.5-flash-lite` | Free (project without billing) | Only used after you confirm the condition in the app |
+| `openrouter_gratis` | OpenAI-compatible | `:free` models | $0 | Rate limited per minute and per day |
+| `zai_gratis` | OpenAI-compatible | `glm-4.7-flash` | $0 | One request at a time |
+| `cloudflare_gratis` | OpenAI-compatible | Workers AI | Daily free quota | Needs the account ID; skipped for very long contexts |
+| `openai_gratis` | OpenAI API | mini model | Daily free tokens | No tools; own daily cap |
 | `lmstudio` | OpenAI-compatible (local) | (pick) | Free | Disabled by default |
 
 A provider is "ready" when it has what it needs (an API key, Ollama running, or Claude Code logged in). Models for each provider can be listed and chosen from the app.
 
 Free-tier note (Gemini): Google states that data sent on the free tier may be used to improve its products. Use the local models for anything you prefer to keep on your PC.
+
+```mermaid
+flowchart LR
+    Q[Question] --> R[selector.py rules, under 1 ms]
+    R --> L1[first ready provider of its list]
+    L1 -- fails before answering --> L2[next one]
+    L2 -- fails --> LL[local model]
+```
 
 ## Automatic mode
 
@@ -116,4 +130,12 @@ Available to Ollama models and to tool-capable cloud models (Gemini). Up to 3 to
 | `tareas_ver`, `tareas_crear`, `tareas_completar` | Google Tasks | |
 | `contactos_buscar` | Look up a contact's phone and email | Read-only |
 
-Google tools are only offered when a Google account is connected. Tool calls run with a 25-second timeout.
+| `investigar` | Research with several sources: plan, search, read pages, extract facts, consolidate (see [Architecture](ARCHITECTURE.md#6-research-tool)) | Extraction runs on background models, never your Claude account |
+| `composio_buscar`, `composio_usar` | Your apps connected in your personal Composio account | Anything other than reading asks for your confirmation |
+| WhatsApp, Discord readers | Read groups and chats through their web versions on the PC | Suggested replies are only shown to you; Halo never sends |
+| Bank (`finanzas_*`) | Balances, movements, recurring payments, weekly free budget (Plaid) | Read-only: never moves money |
+
+Web search uses Tavily first when a key is set (with a monthly cap below the free 1,000), and pages that block
+direct reading are read through Jina Reader. Google tools are only offered when a Google account is connected.
+
+The exact order of each route lives in `RUTAS` in `servidor/cerebro/selector.py`; the table above is a summary.

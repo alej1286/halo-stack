@@ -2,6 +2,41 @@
 
 All memory lives in `%USERPROFILE%\HaloStack\memoria.db` (SQLite, WAL mode) plus `fotos\` (WebP) and `respaldos\` (backups).
 
+## The rules the memory follows
+
+These are the owner's rules, enforced in code:
+
+1. **Nothing is deleted automatically.** Background jobs hide or retire; only you delete, by hand, in the app.
+2. **Every fact keeps its source** (a message, a document page, a mail, a note), and the audit traces it.
+3. **What you said yourself is never rewritten** by a background job.
+4. **Your rejections are kept** (`descartadas`): a fact you discarded is not learned again.
+5. **People you marked as different** are never merged in the knowledge graph.
+6. **Before changing the database schema**, a `.zip` copy goes to `respaldos\`.
+
+## The life of a memory
+
+```mermaid
+stateDiagram-v2
+    [*] --> por_confirmar: learned, needs checking
+    [*] --> confirmado: you said it, or a source backs it
+    por_confirmar --> confirmado: audit finds the source / you confirm
+    [*] --> cuarentena: a new fact the learning rules did not accept (kept apart)
+    cuarentena --> confirmado: rescued when a source appears
+    confirmado --> no_vigente: a newer fact replaces it (kept as history)
+    confirmado --> oculto: repeated, merged or split (content lives in another memory)
+    oculto --> confirmado: restored (mem.mostrar)
+    no_vigente --> [*]: only you delete
+    oculto --> [*]: only you delete
+```
+
+| State | Seen by searches? | Meaning |
+|---|---|---|
+| confirmed / your own | yes | backed by a source or said by you |
+| to confirm | yes, marked | learned but not yet traced to a source |
+| no longer valid (`vigente_hasta` set) | yes, as history | was true before; answers say it as the past |
+| hidden (`clase = 'oculto'`) | no | its content is in another memory; restorable |
+| quarantine (own table) | no | a new fact that was not accepted; rescued if a source appears |
+
 ## What is stored
 
 | Table | Content |
@@ -15,7 +50,7 @@ All memory lives in `%USERPROFILE%\HaloStack\memoria.db` (SQLite, WAL mode) plus
 
 ### Why it stays small
 
-- Vectors are 384 numbers quantized to **int8** (384 bytes per memory instead of 1.5 KB).
+- Vectors come from `intfloat/multilingual-e5-large` (1,024 numbers) quantized to **int8** (1 KB per memory instead of 4 KB).
 - No duplicates: before inserting, the memory checks exact text (ignoring accents and case) and semantic similarity (cosine ≥ 0.90). A duplicate only increases the weight of the existing memory.
 - **No detail is lost:** if a new statement is a subset of an existing memory, the existing one is reinforced; if it adds detail, the existing memory is replaced by the more complete version; if it differs in a detail, both are kept.
 - Old conversations are summarized per day and compressed; photos older than 30 days are reduced to 512 px.
@@ -24,11 +59,11 @@ All memory lives in `%USERPROFILE%\HaloStack\memoria.db` (SQLite, WAL mode) plus
 
 For each question the brain asks memory for the best 6 memories (`recuerdos_por_pregunta`), fusing three rankings with **Reciprocal Rank Fusion** (k = 60):
 
-1. **Meaning:** the question's embedding vs. all memory vectors (matrix product in RAM), similarity ≥ 0.30.
+1. **Meaning:** the question's embedding vs. all memory vectors (matrix product in RAM), on a calibrated scale (minimum 0.12).
 2. **Exact words:** FTS5 match on the distinctive words of the question (filler words such as "del", "los", "que" are ignored) — catches names, numbers and acronyms.
 3. **Graph:** entities named in the question, relation types mentioned ("esposa", "jefe"…), and entities of the top vector hits, expanded 1–2 hops. Also returns readable relations ("Ana — esposa de — Tú") for the prompt.
 
-Typical time: ~1–2 ms plus ~10 ms to embed the question.
+Typical time: ~0.2 s including the question's vector.
 
 **Pinned memories** (your name, family, work…) are always placed in the fixed system message instead of being retrieved per question, so the model always knows them and can reuse its prompt cache (no extra latency).
 
@@ -45,6 +80,36 @@ The memory keeps itself up to date while you talk:
 - **Graph linking:** new memories are linked to entities and relations in the background.
 - **Explicit:** "recuerda que…" saves immediately as said by you; "olvida…" deletes.
 
+## Your documents library
+
+Documents you save (PDFs, scans read with OCR, Word files) are stored as text in `biblioteca\*.txt.gz`. For each
+question Halo picks the pages that really match:
+
+```mermaid
+flowchart LR
+    Q[Question] --> W[Words: rare words weigh more,<br/>Spanish to English equivalents, acronyms,<br/>document name counts]
+    Q --> V[Meaning: e5 vectors of each page piece]
+    W --> F[Rank fusion, meaning x2]
+    V --> F
+    F --> O[At most 6 pieces, 3 per document,<br/>14,000 characters, the part that answers]
+```
+
+Long pages and documents without pages are cut into pieces of about 3,000 characters so a huge text cannot win
+just by size. Page vectors are built once, in the background, only when the PC is idle
+(`biblioteca\vectores.npz`); until then the search uses words only.
+
+## Checks that keep it honest
+
+| Job | What it does | Uses |
+|---|---|---|
+| Source audit (`auditar_memoria.py`) | Traces each memory to messages, notices, Keep notes, documents and mail; unbacked ones go to "to confirm", never deleted | local search, no model |
+| Split (`dividir.py`) | Long mixed memories (600+ letters) become single facts; verified that no name, date or number is lost or added, else untouched | local model |
+| Consolidate (`consolidar.py`) | Merges repeats; refuses merges over 500 letters; originals hidden | local model |
+| Facts exam (`examen.py`) | Asks questions with known answers | local model |
+| Common sense exam (`sentido.py`) | Checks behavior: answers what was asked, no invention, no narration, no unrequested data, clarifies ambiguity | local model as judge |
+
+Your own exam cases live only on the PC (`examen_sentido.json`), never in the repository.
+
 ## Maintenance (every night at 3:00)
 
 1. Summarizes conversations older than 60 days into one note per day and archives the raw text compressed.
@@ -52,7 +117,7 @@ The memory keeps itself up to date while you talk:
 3. Re-embeds memories without a vector (e.g. if the embedding model was unavailable) and **merges duplicates**.
 4. Removes orphan graph entities.
 5. Compacts the database (incremental vacuum, FTS optimize, `PRAGMA optimize`, WAL checkpoint).
-6. Writes a compact backup (`VACUUM INTO`) and keeps the last 3.
+6. Writes a compact backup (`VACUUM INTO`) and a daily `.zip` copy in `respaldos\`.
 
 It can also be run on demand from **Memory > Storage > Optimize now**. At startup the brain also re-embeds missing vectors and merges duplicates.
 

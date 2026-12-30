@@ -1,99 +1,210 @@
 # Architecture
 
-## Components
+This page explains, step by step, how a question becomes an answer, and what each part of the brain does. File
+names refer to `servidor/cerebro/` unless they start with `app/`.
 
+## 1. The big picture
+
+```mermaid
+flowchart TB
+    subgraph Devices
+        H[Halo glasses<br/>Bluetooth LE]
+        A[Android app<br/>Flutter]
+        Web[Web app<br/>same Flutter code]
+        R[Watch app<br/>Wear OS]
+    end
+    H <--> A
+    R <--> A
+    A <-->|WebSocket /ws + HTTP<br/>inside Tailscale| S
+    Web <-->|same| S
+    subgraph Brain["PC brain (FastAPI, port 8765)"]
+        S[servidor.py<br/>API, WebSocket, sync]
+        AS[asistente.py<br/>context, answers, learning]
+        SE[selector.py<br/>picks the model]
+        PR[proveedores.py<br/>talks to every model]
+        HE[herramientas.py<br/>tools: web, Google, WhatsApp, Composio]
+        ME[memoria.py + conocimiento.py<br/>memory + knowledge graph]
+        BI[document library<br/>words + meaning]
+        VO[voz.py / habla.py<br/>speech in and out]
+        PA[proactivo.py + filtro_avisos.py<br/>notices]
+    end
+    S --> AS
+    AS --> SE --> PR
+    AS --> HE
+    AS --> ME
+    AS --> BI
+    S --> VO
+    PA --> S
+    PR --> LM[Local: llama.cpp Gemma 4 26B<br/>Ollama Qwen 3.5 9B fallback]
+    PR --> CL[Cloud: free tiers, Claude Pro]
+    HE --> NET[Internet, Google APIs, WhatsApp Web, Discord, Plaid]
 ```
-┌──────────────────────── Phone (Android, Flutter) ────────────────────────┐
-│ Chat · Voice call · Memory · Settings                                     │
-│ Halo glasses over Bluetooth (Noa protocol: LC3 mic+speaker, HUD, camera)  │
-│ Mic capture with echo cancellation + own voice-activity detector          │
-│ Proximity sensor → earpiece routing in calls                              │
-└───────────────┬───────────────────────────────────────────────────────────┘
-                │ WebSocket + HTTPS-less HTTP inside Tailscale (WireGuard-encrypted)
-┌───────────────▼──────────────────── PC brain (Python, FastAPI, port 8765) ─┐
-│ servidor.py   HTTP API, WebSocket, pairing pages, web app, live sync       │
-│ asistente.py  Builds context, streams answers, learns in the background    │
-│ selector.py   Automatic model routing (rules, < 1 ms)                      │
-│ calculo.py    Exact arithmetic (safe parser, no web search, no guessing)   │
-│ proveedores.py Ollama · Claude Code · Anthropic · OpenAI-compatible (Gemini…)│
-│ herramientas.py Web search, page reader, Google tools                       │
-│ google_cuenta.py OAuth (PKCE loopback + phone server auth code)             │
-│ memoria.py    SQLite memory: vectors (int8) + FTS5 + archive                │
-│ conocimiento.py Knowledge graph (entities, relations, mentions)             │
-│ embeddings.py fastembed multilingual MiniLM on CPU                          │
-│ voz.py        faster-whisper (GPU int8_float16, CPU fallback)              │
-│ habla.py      Microsoft neural voices (online) + Kokoro TTS fallback        │
-│ mantenimiento.py Nightly compaction, archiving, backups                     │
-└───────────────┬───────────────────────────────────────────────────────────┘
-                │
-     Ollama (Qwen 3.5 4B / 9B on the GPU) · Internet (search, Gemini, Google APIs)
+
+The **web app** is the same Flutter code compiled for the browser and served at `/web`. Phone-only parts
+(Bluetooth glasses, calls, the Android foreground service) are replaced by stubs at compile time.
+
+## 2. How a text question is answered
+
+```mermaid
+sequenceDiagram
+    participant U as You (app)
+    participant S as servidor.py
+    participant A as asistente.py
+    participant M as Memory + library
+    participant P as Model
+    participant T as Tools
+    U->>S: {"t":"pregunta", "texto": ...}
+    S->>A: responder()
+    A->>A: pause background work, direct commands ("recuerda", "olvida")
+    A->>A: selector: kind of question and model
+    A->>M: hybrid search: memory (vectors + words + graph) and documents (words + meaning)
+    opt money question
+        A->>A: balances of the account asked about, budget already calculated
+    end
+    opt needs current facts
+        A->>T: web search / research first
+    end
+    A->>P: fixed system message (cacheable) + short recent chat + context + question
+    loop up to a few rounds
+        P->>T: tool call (Gmail, Drive, WhatsApp, web...)
+        T-->>P: result
+    end
+    P-->>A: answer, streamed
+    A->>A: checks: no invented names or figures, no narration, style
+    A-->>U: phrases as they come
+    A->>M: save the exchange, learn lasting facts later in a pause
 ```
 
-The **web app** is the same Flutter code compiled for the browser and served by the brain at `/web`. Phone-only modules (Bluetooth glasses, Android foreground service) are swapped for stubs at compile time with conditional imports.
+Steps in detail:
 
-## Request flow (text question)
+1. **Routing (`selector.py`, under 1 ms, rules only).** The question is classified (chat, personal, Google, current
+   events, photo, complex, short...) and a provider is chosen. Personal and small-talk questions stay local.
+2. **Context (`asistente._contexto`).** Only what this question needs is sent:
+   - the most relevant memories (hybrid search), marked with how sure they are (confirmed, your own words, to
+     confirm, no longer valid);
+   - pages of your saved documents that really match: at most 6 pieces and 14,000 characters, ranked by how rare
+     and how many of the question words they contain, fused with a search by meaning (`multilingual-e5-large`), so
+     a Spanish question finds an English document;
+   - for money questions, only the account asked about, and the weekly free budget already calculated
+     (`presupuesto.py`), so the model never does its own arithmetic.
+3. **Answer.** The model streams the answer. Models with tools may call them for a few rounds. If a cloud model
+   fails before saying anything, the next one in line answers.
+4. **Checks.** A fact the answer names that is not in its sources is flagged; progress narration ("let me
+   check...") is removed; general advice uses general knowledge instead of "I have nothing on record".
+5. **Learning.** The exchange is saved; lasting facts are extracted later, when you are not talking.
 
-1. The client sends `{"t":"pregunta", "id", "texto", "origen", "proveedor"}` over the WebSocket.
-2. `asistente.responder()`:
-   1. Pauses background learning (the question has priority).
-   2. Handles direct commands (`recuerda…`, `olvida…`).
-   3. **Automatic mode:** `selector.elegir()` classifies the question (chat, personal, google, current, photo, complex, heavy, short, normal) and picks a provider.
-   4. If the question needs current facts, it runs a **web search first** and adds the results to the context.
-   5. Builds the prompt: the fixed system message (instructions, truth rules, style, pinned facts — cacheable by the model) + recent conversation (45 min) + the last user message with date, retrieved memories, graph relations and web results.
-   6. Streams the answer. Models with tools (Ollama, Gemini) can call web/Google tools for up to 3 rounds.
-   7. If a cloud model fails before saying anything (e.g. quota exhausted), the local model answers instead.
-3. The exchange is saved in `conversaciones`; other devices get a `sync` notice.
-4. If the question was about you or someone known, it is queued for **background learning**.
+## 3. Which model answers
 
-## Voice call flow
+```mermaid
+flowchart LR
+    Q[Question] --> C{Kind}
+    C -- small talk, personal --> L[Local: Gemma 4 26B<br/>or Qwen 3.5 9B]
+    C -- needs mail, Drive, web, hard --> F[Free cloud tier<br/>Gemini, Groq, OpenRouter, Z.ai, Cloudflare]
+    C -- needs tools and quality --> CP[Claude Pro via Claude Code<br/>Haiku model]
+    F -- fails or out of quota --> N[next provider]
+    CP -- fails --> N
+    N --> L
+```
 
-1. The phone records 16 kHz mono PCM with Android's voice-communication source (hardware echo cancellation and noise suppression) and its own voice-activity detector decides when you finished.
-2. It streams `audio_inicio` + binary PCM chunks + `audio_fin`.
-3. The brain transcribes with **Whisper large-v3-turbo** on the GPU (names from the knowledge graph are given as hints), detects incomplete sentences and waits 0.8 s if needed.
-4. The answer is streamed as text and cut into short phrases; each phrase is synthesized with a **Microsoft neural voice** (free Edge voices, online; Latin American accents) or, as fallback, **Kokoro** (separate process, GPU) and sent as `{"t":"audio", "pcm": base64}` while the next phrase is still being generated.
-5. On hang-up (`POST /llamada/fin`), the brain summarizes the call and extracts lasting facts.
+Background jobs (nightly audit, exams, consolidation, research extraction) never use your personal Claude
+account: they use the local model or free tiers. See [Models & tools](MODELS.md).
 
-## Latency budget (measured on an RTX 4060 Laptop)
+## 4. Voice call
+
+```mermaid
+sequenceDiagram
+    participant Ph as Phone
+    participant B as Brain
+    Ph->>Ph: 16 kHz mic with echo cancellation, own voice detector
+    Ph->>B: audio_inicio, PCM chunks, audio_fin
+    B->>B: Whisper large-v3-turbo on the GPU (names from the graph as hints)
+    B->>B: answer as text, cut into short phrases
+    loop each phrase
+        B->>B: Microsoft neural voice (online), Kokoro as fallback
+        B-->>Ph: {"t":"audio", "pcm": ...}
+    end
+    Ph->>B: hang up (POST /llamada/fin)
+    B->>B: summary and lasting facts of the call
+```
+
+During a call the big local model is unloaded so the GPU stays free for your voice and Whisper; it comes back 10
+minutes after the call.
+
+## 5. Notices: only what matters
+
+```mermaid
+flowchart TD
+    E[Every 2 h: mail, WhatsApp groups, calendar, deadlines] --> S1{System notice?}
+    S1 -- yes --> X[not pushed]
+    S1 -- no --> S2{Said in the last 72 h?}
+    S2 -- yes --> X
+    S2 -- no --> S3{Urgent?}
+    S3 -- yes --> P[push to the phone]
+    S3 -- no --> S4{Local model: worth it for you?}
+    S4 -- yes --> P
+    S4 -- no --> Z[kept for when you ask]
+```
+
+There are no scheduled summaries: Halo checks periodically and sends something only when it is new and useful.
+WhatsApp group messages related to your own topics (learned from your memory) are picked out and sent complete.
+
+## 6. Research tool
+
+`investigacion.py` answers questions that need several sources: plan, search (Tavily first, if configured), read
+pages (direct, then Jina Reader, then the built-in browser; PDFs with pypdf), extract facts with a background
+model, consolidate, and hand the result to the answering model with its sources, so it does not search again.
+
+## 7. Memory upkeep (background, only when the PC is idle)
+
+```mermaid
+flowchart LR
+    N[New facts] --> M[(memoria.db)]
+    M --> AU[Audit: trace each fact to its source]
+    M --> CO[Consolidate: merge repeats, never over 500 letters]
+    M --> DI[Split mixed blocks into single facts, verified]
+    M --> EX[Exams: facts and common sense, local judge]
+    CO -->|originals| H[hidden, restorable]
+    DI -->|originals| H
+```
+
+Background work pauses when free RAM is low or you are on a call. Nothing is deleted automatically; see
+[Memory](MEMORY.md).
+
+## 8. Latency (measured on an RTX 4060 Laptop)
 
 | Step | Time |
 |---|---|
 | Model routing | < 1 ms |
-| Memory retrieval (hybrid) | ~1–2 ms (+ ~10 ms to embed the query on CPU) |
-| Speech-to-text, 11 s of audio | ~0.5–0.6 s |
-| Text-to-speech, 2.5 s of voice | ~0.2–0.4 s |
-| First audio of a call answer (no web search) | ~1.5 s |
-| First audio with a web search | ~3 s ("Déjame buscarlo" plays at ~0.3 s) |
+| Memory search (hybrid) | ~0.2 s including the query vector |
+| Speech to text, 11 s of audio | ~0.5 s |
+| Text to speech, 2.5 s of voice | ~0.2 to 0.4 s |
+| First audio of a call answer, no web search | ~1.5 s |
+| Research with several sources | ~1 to 2 min |
 
-## Design decisions
+## 9. Design decisions
 
-- **One SQLite file** (WAL mode) instead of a separate vector database: zero extra services, crash-safe, trivial backup/export, and fast enough because vectors are kept in RAM as an int8 matrix.
-- **Embeddings on the CPU** so the GPU's 8 GB stay free for the language model, Whisper and Kokoro.
-- **Kokoro in its own process:** inside the server, other CUDA libraries (Whisper's) made it fall back to the CPU; a separate process gets the GPU reliably and does not compete for Python's GIL.
-- **fastembed pinned to CPU** for the same reason (cuDNN version conflict inside the server process).
-- **Rule-based model routing** instead of asking a model which model to use: it costs nothing and never adds latency.
-- **Learning in pauses, cancelled by new input**, so memory updates never slow down a conversation; in calls it waits for a longer silence because Whisper shares the GPU.
-- **Tailscale** instead of exposing a port: free, encrypted, no router configuration, works on mobile data.
-- **The phone never stores secrets other than the access token;** Google refresh tokens and API keys live only in the PC's config.
+- **One SQLite file** (WAL mode) instead of a vector database: no extra service, crash-safe, easy backups; vectors
+  are kept in RAM as an int8 matrix.
+- **Embeddings on the CPU** so the GPU's 8 GB stay for the language model, Whisper and the voice.
+- **Rule-based routing**: it costs nothing and never adds latency.
+- **Learning in pauses**, cancelled by new input, so memory work never slows a conversation.
+- **Tailscale** instead of an open port: free, encrypted, works on mobile data.
+- **Secrets stay on the PC**: the phone keeps only the access token; Google, WhatsApp, Discord, bank and Claude
+  sessions never leave the PC, not even in backups.
+- **Same text for every model**: `config.CARACTER` (tone and common sense rules) goes in the fixed system message,
+  so any model behaves alike, and the fixed part can be cached.
 
-## Halo glasses protocol
+## 10. Halo glasses protocol
 
 The glasses run Brilliant Labs' open-source Noa scripts unchanged (`app/assets/halo/`, Apache-2.0, see
-`NOTICE.txt`). `app/lib/servicios/halo_movil.dart` talks to them the same way the Noa app does:
+`NOTICE.txt`). `app/lib/servicios/halo_movil.dart` talks to them like the Noa app:
 
-- On connect it asks for the version (`0x16`): the reply carries firmware, app and package versions; the
-  scripts are uploaded (in 512-byte chunks, `subir_scripts.dart`) only when they differ, then Lua restarts.
-- Phone → glasses: button subscribe `0x10`, microphone on/off `0x11`/`0x12`, photo `0x14`, speaker start/stop
-  `0x40`/`0x41`, volume `0x80+n`, layout `0x60`, HUD text `0x71`, HUD font `0x75`. All sends go through one
-  queue with retries.
-- Glasses → phone: microphone LC3 `0x05`/`0x06`, photo `0x07`/`0x08`, button `0x0B` (1 tap, 3 long press),
-  battery `0x0C`, wake `0xFE`.
-- Speaker: the PC voice (24 kHz PCM) is resampled to 16 kHz, encoded to LC3 (10 ms, 40-byte frames) and paced
-  to the Audio TX characteristic after 200 ms of silence.
+- On connect it asks for the version (`0x16`); scripts are uploaded in 512-byte chunks (`subir_scripts.dart`)
+  only when they differ, then Lua restarts.
+- Phone to glasses: button subscribe `0x10`, microphone on/off `0x11`/`0x12`, photo `0x14`, speaker start/stop
+  `0x40`/`0x41`, volume `0x80+n`, layout `0x60`, HUD text `0x71`, HUD font `0x75`.
+- Glasses to phone: microphone LC3 `0x05`/`0x06`, photo `0x07`/`0x08`, button `0x0B`, battery `0x0C`,
+  wake `0xFE`.
+- Speaker: the PC voice (24 kHz PCM) is resampled to 16 kHz, encoded to LC3 and paced to the audio
+  characteristic.
 - Firmware updates use mcumgr with the bundled image (`app/assets/firmware/halo/`).
-
-## Personality and proactivity
-
-`config.CARACTER` is added to the system message of every request, so every provider gets the same
-common-sense and tone rules. `proactivo.py` decides what is worth telling you (mail, WhatsApp previews,
-Discord, calendar) and `Proactivo.avisar` applies the restraint rules: no repeats within 24 h, quiet hours,
-a per-hour limit, grouping, and a single "meanwhile" message for what had to wait.

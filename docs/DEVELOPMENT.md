@@ -57,16 +57,34 @@ The suite (57 tests) uses fake model servers and hash embeddings, so it runs in 
 
 ## CI and releases
 
-Code updates are uploaded as a single `codigo.tar.gz` to the `main` branch:
+```mermaid
+flowchart TD
+    C[New code: codigo.tar.gz in the installer folder] --> P[Publish script on the PC]
+    P --> G{Personal names from reemplazos.txt in the diff?}
+    G -- yes --> STOP[Nothing is published]
+    G -- no --> PU[Commit and push to main]
+    PU --> CI[GitHub Actions: apk.yml]
+    CI --> A1[flutter analyze + release APK, signed with the cached key]
+    CI --> A2[Watch app APK]
+    CI --> A3[Web app build]
+    A1 & A2 & A3 --> R[GitHub Release app-N]
+    PU --> Q{Did the app change?}
+    Q -- yes --> D[Wait for app-N, download APK and web app]
+    Q -- no --> I
+    D --> I[actualizar.ps1: install on the PC, restart the brain]
+```
 
-1. **`desempacar.yml`** unpacks it into the repository, commits, and starts the build.
-2. **`apk.yml`** (`Compilar APK`):
-   - creates the Flutter project files, patches Android (`tools/parchar_android.py`), runs `flutter analyze`;
-   - builds the release APK signed with the cached key;
-   - builds the web app (`flutter build web --release --base-href /web/ --no-web-resources-cdn`);
-   - publishes a GitHub Release `app-N` with `HaloStack-N.apk` and `HaloStack-web-N.zip`.
-
-To deploy to the PC, copy the new `servidor/`, `instalar/`, the APK (`app/HaloStack.apk` + `app/version.txt`) and the unzipped web app (`web/`) into the installer folder and run `instalar\actualizar.bat`.
+1. The publish script on the PC (kept next to the installer, not in the repository) checks the diff against the
+   private replacement list: if a personal name, address or similar appears, **nothing is published**.
+2. It commits and pushes to `main`. Commit messages are in English and describe what the change is for.
+3. **`apk.yml`** creates the Flutter project files, patches Android (`tools/parchar_android.py`), runs
+   `flutter analyze`, builds the release APK, the watch app (`gradle -p reloj assembleRelease`) and the web app
+   (`flutter build web --release --base-href /web/ --no-web-resources-cdn`), and publishes a GitHub Release
+   `app-N` with `HaloStack-N.apk`, `HaloReloj-N.apk` and `HaloStack-web-N.zip`.
+4. If the app changed, the script waits for the release and downloads it; then it runs
+   `instalar\actualizar.ps1`, which installs everything on the PC and restarts the brain.
+5. **Going back:** the app's *volver a la version anterior* button runs `volver.ps1` through the same scheduled
+   task.
 
 ## Web build notes
 
