@@ -1117,7 +1117,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     final h = widget.s.halo;
     final conectado = _c.estado == EstadoConexion.conectado;
     final titulo = Theme.of(context).textTheme.titleMedium;
-    return ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 24), children: [
+    return ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 24), children: _porImportancia([
       // buscar un ajuste por lo que hace ("volumen", "cuota", "whisper"...) en vez de abrir seccion por seccion
       TextField(
         controller: _buscar,
@@ -1659,7 +1659,30 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
             },
           ),
         )]),
-    ]);
+    ]));
+  }
+
+  /// Primero lo importante. Lo que no es una seccion (buscador, novedades) queda arriba.
+  List<Widget> _porImportancia(List<Widget> todo) {
+    final orden = _aspecto.keys.toList();
+    String de(Widget w) => w is KeyedSubtree && w.key is ValueKey<String> ? (w.key! as ValueKey<String>).value : '';
+    final secciones = todo.where((w) => de(w).isNotEmpty).toList()
+      ..sort((a, b) => orden.indexOf(de(a)).compareTo(orden.indexOf(de(b))));
+    final salida = todo.where((w) => de(w).isEmpty).toList();
+    var nivel = 0;
+    for (final w in secciones) {
+      final n = _aspectoDe(de(w)).$1;
+      if (n != nivel && _filtro.isEmpty) {
+        salida.add(Padding(
+          padding: const EdgeInsets.fromLTRB(4, 16, 4, 2),
+          child: Text(const ['', 'Lo principal', 'De uso diario', 'Avanzado'][n],
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(color: Theme.of(context).hintColor)),
+        ));
+      }
+      nivel = n;
+      salida.add(w);
+    }
+    return salida;
   }
 
   /// Una seccion plegable: los ajustes ya no son una lista larga y apretada; se abre solo lo que se usa.
@@ -1678,32 +1701,44 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       final donde = _plano('$titulo $resumen $claves');
       if (!_plano(_filtro).split(RegExp(r'\s+')).every(donde.contains)) return const SizedBox.shrink();
     }
-    final color = _colorDe(titulo);
-    return Card(
-        margin: const EdgeInsets.symmetric(vertical: 6),
+    final (nivel, color) = _aspectoDe(titulo);
+    // los lentes son lo mas importante: ademas del color, van alineados a la derecha
+    final derecha = titulo == 'Lentes Halo';
+    final lado = derecha ? TextAlign.end : TextAlign.start;
+    final franja = BorderSide(color: color, width: const [6.0, 10.0, 6.0, 3.0][nivel]);
+    final icono_ = CircleAvatar(
+      radius: const [18.0, 22.0, 18.0, 15.0][nivel],
+      backgroundColor: nivel == 1 ? color : color.withAlpha(nivel == 2 ? 55 : 25),
+      child: Icon(icono, color: nivel == 1 ? Colors.black87 : color, size: nivel == 1 ? 26 : 20),
+    );
+    final texto = Theme.of(context).textTheme;
+    return KeyedSubtree(
+      key: ValueKey<String>(titulo),
+      child: Card(
+        margin: EdgeInsets.symmetric(vertical: nivel == 1 ? 8 : 5),
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: color.withAlpha(110)),
+          borderRadius: BorderRadius.circular(nivel == 1 ? 16 : 12),
+          side: BorderSide(color: color.withAlpha(const [110, 220, 110, 45][nivel]), width: nivel == 1 ? 2 : 1),
         ),
         child: Container(
-          // cada seccion con su color: una franja a la izquierda y un tinte suave, para encontrarla de un vistazo
+          // el color dice que seccion es y la fuerza del color, cuanto importa
           decoration: BoxDecoration(
-            color: color.withAlpha(20),
-            border: Border(left: BorderSide(color: color, width: 6)),
+            color: color.withAlpha(const [20, 70, 22, 0][nivel]),
+            border: Border(left: derecha ? BorderSide.none : franja, right: derecha ? franja : BorderSide.none),
           ),
           child: ExpansionTile(
             // buscando, la seccion encontrada se abre sola
             key: PageStorageKey('ajustes-$titulo${buscando ? '-buscando' : ''}'),
             initiallyExpanded: buscando,
-            leading: CircleAvatar(
-              radius: 18,
-              backgroundColor: color.withAlpha(55),
-              child: Icon(icono, color: color, size: 22),
-            ),
+            controlAffinity: derecha ? ListTileControlAffinity.leading : ListTileControlAffinity.trailing,
+            leading: derecha ? null : icono_,
+            trailing: derecha ? icono_ : null,
             title: Text(titulo,
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(color: color, fontWeight: FontWeight.w600)),
-            subtitle: resumen.isEmpty ? null : Text(resumen, style: Theme.of(context).textTheme.bodySmall),
+                textAlign: lado,
+                style: (nivel == 1 ? texto.titleLarge : texto.titleMedium)
+                    ?.copyWith(color: color, fontWeight: nivel == 3 ? FontWeight.w500 : FontWeight.w700)),
+            subtitle: resumen.isEmpty ? null : Text(resumen, textAlign: lado, style: texto.bodySmall),
             iconColor: color,
             collapsedIconColor: color,
             shape: const Border(),
@@ -1713,7 +1748,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
             children: hijos,
           ),
         ),
-      );
+      ),
+    );
   }
 
   /// Donde se ve el emulador: si esta app habla con el servidor en esta misma PC, la pagina local; si no
@@ -1766,30 +1802,26 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     );
   }
 
-  /// Un color nitido y distinto para cada seccion de Ajustes (las nuevas toman uno de la lista por su nombre).
-  static const _colores = <String, Color>{
-    'Versión de la web': Color(0xFF7986CB),
-    'Versión de la app': Color(0xFF9575CD),
-    'Tu PC': Color(0xFF42A5F5),
-    'Uso de la PC': Color(0xFF26A69A),
-    'Lentes Halo': Color(0xFF26C6DA),
-    'Modelos': Color(0xFFBA68C8),
-    'Navegador de Halo': Color(0xFFFFA726),
-    'Cuentas de Google': Color(0xFFEF5350),
-    'Búsqueda web gratis': Color(0xFFD4E157),
-    'Más herramientas (Composio)': Color(0xFFF06292),
-    'Celular (mensajes, llamadas, Waze)': Color(0xFF66BB6A),
-    'Reloj (Galaxy Watch)': Color(0xFFFFCA28),
-    'Voz': Color(0xFFFF7043),
-    'Mantenimiento': Color(0xFFBCAAA4),
+  /// Orden, importancia (1 lo principal, 2 de uso diario, 3 avanzado) y color de cada seccion. Los colores estan elegidos
+  /// para que las que quedan juntas no se parezcan, tambien cuando falta alguna (la web, o sin conexion con la PC).
+  static const _aspecto = <String, (int, Color)>{
+    'Lentes Halo': (1, Color(0xFF26C6DA)),
+    'Tu PC': (1, Color(0xFFFF9800)),
+    'Modelos': (1, Color(0xFFBA68C8)),
+    'Celular (mensajes, llamadas, Waze)': (1, Color(0xFF66BB6A)),
+    'Voz': (2, Color(0xFFEF5350)),
+    'Cuentas de Google': (2, Color(0xFF42A5F5)),
+    'Reloj (Galaxy Watch)': (2, Color(0xFFFFD54F)),
+    'Uso de la PC': (2, Color(0xFFF06292)),
+    'Más herramientas (Composio)': (3, Color(0xFF80CBC4)),
+    'Búsqueda web gratis': (3, Color(0xFFD7A48F)),
+    'Navegador de Halo': (3, Color(0xFF9FA8DA)),
+    'Versión de la web': (3, Color(0xFFC5E1A5)),
+    'Versión de la app': (3, Color(0xFFC5E1A5)),
+    'Mantenimiento': (3, Color(0xFFB39DDB)),
   };
 
-  static Color _colorDe(String titulo) {
-    final c = _colores[titulo];
-    if (c != null) return c;
-    final lista = _colores.values.toList();
-    return lista[titulo.codeUnits.fold<int>(0, (a, b) => a + b) % lista.length];
-  }
+  static (int, Color) _aspectoDe(String titulo) => _aspecto[titulo] ?? (3, const Color(0xFFB0BEC5));
 }
 
 class _Escaner extends StatefulWidget {

@@ -5,8 +5,15 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-30
 
+- **Tour of the house**: say "empieza el recorrido", name each part ("esto es la cocina") and show it. Halo then knows which part
+  it is looking at, where your things are and what is in each part. It keeps numbers, not pictures.
+- **Correct a wrong name** by touching the thing in the image or saying "esto es el termostato". Claude also checks once the
+  names the detector gave by itself, which had called a lock a mirror and a thermostat a clock.
+- It no longer says a thing is next to another one seen elsewhere: neighbors must be close, in the same image and seen twice.
+- Each recognized thing has its own color and a number, and the labels no longer cover each other.
+- Settings are ordered by importance, with stronger color for the main sections and clearly different colors between neighbors.
 - **Halo reads the papers you show it**: invoices, receipts, letters and forms seen by the camera are read, not only recognized as
-  an object, and it answers about them ("the total of the invoice I showed you"). What it cannot read, it says.
+  an object, and it answers about them ("the total of the invoice I showed you"). What it cannot read, it says. **Foto del papel** on the emulator page also works from a phone browser.
 - WhatsApp group summaries tell the ideas that are useful for you instead of pasting whole messages, and say nothing about what
   adds nothing. Your interests and projects now count as topics too.
 - **Training mode**: Halo collects what the camera sees, Claude (work account, crops only) names what it is sure of, and what

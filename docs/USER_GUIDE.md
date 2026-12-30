@@ -55,9 +55,14 @@ The memory also learns *during* the call, in long silences, so nothing is lost i
 
 ## Settings
 
-Each section of **Ajustes** is an accordion with its **own color** (a stripe on the left, the icon and the title),
-so you can find it at a glance: for example blue *Tu PC*, cyan *Lentes Halo*, purple *Modelos*, red *Cuentas de
-Google*, green *Celular*, yellow *Reloj*, orange-red *Voz*. The search box at the top opens the matching section.
+The sections of **Ajustes** are accordions ordered by importance, the same on the phone and on the web:
+
+- **Lo principal**, large and with strong color: *Lentes Halo* (cyan, aligned to the right so it stands out), *Tu PC*
+  (orange), *Modelos* (purple) and *Celular* (green, phone only).
+- **De uso diario**, soft color: *Voz* (red), *Cuentas de Google* (blue), *Reloj* (yellow) and *Uso de la PC* (pink).
+- **Avanzado**, muted: *Más herramientas*, *Búsqueda web gratis*, *Navegador de Halo*, *Versión* and *Mantenimiento*.
+
+Two sections next to each other never have similar colors. The search box at the top opens the matching section.
 
 - **PC:** connection status, pairing (scan QR or by hand) and **Use on the web** (copies a private link to open this app in a browser).
 - **Google accounts:** connect Gmail, Calendar, Drive, Tasks and Contacts with the Google account on your phone (**Continue with Google**). If new permissions are needed, a **Grant new permissions** button appears.
@@ -122,18 +127,40 @@ while this was on. Small things it is not sure about (a charger, medicine, a
 lighter) are not named until training mode confirms them. You do not need the exact word: "¿y la cosa esa de cargar el teléfono?" or "¿qué había en la mesa?"
 also use what it saw.
 
+Each name has its own color, and its number in the image is the same as in the list below. A solid line is a thing it
+remembers and a dashed line is furniture (**Mostrar muebles** hides it). When names do not fit without covering each other,
+only the number is drawn. It says that one thing is next to another only when they are really close and both appear in two
+images in a row.
+
+**When it gets a name wrong:** touch the thing in the image (the image freezes), write what it is and press **Enseñar**. Or
+point the camera at it, in the center, and say "esto es el termostato". Your word wins over the recognizer. Do it two or
+three times from different sides. **Congelar imagen** stops the image so you can look at it calmly.
+
+**Tour of the house** (**Recorrido por la casa**), so that it knows which part of the house it is looking at:
+
+1. Turn on the virtual glasses on the phone and say "empieza el recorrido de la casa".
+2. In each part say where you are, "esto es la cocina", and show it slowly for about 30 seconds from several sides: walls,
+   doors and furniture. The page counts the views (40 is good) and says when to move on. Then go to the next part and say its name.
+3. Say "termina el recorrido". The list shows how often it recognizes each part; repeat the ones below 80%.
+
+It needs at least two parts. You can also write the name and press **Estoy aquí: aprender**. Repeating a part adds to what it
+knows; if you change the furniture, show it again. After that the place of your things comes from the tour ("en el cuarto") and
+you can ask "¿qué hay en la cocina?". When it is not sure where it is, it does not say a room. Two rooms that look alike can be
+confused: show what makes them different. No pictures of the house are kept, only numbers.
+
 **Papers you show it** (**Papeles que le muestras**): hold an invoice, receipt, letter or form in front of the camera, close,
 straight and still for a couple of seconds. Halo takes one large photo, reads it and says what it understood ("Leí: factura
 de ..., total ..."). Then ask "¿cuál es el total de la factura que te mostré?". An amount that the two readers did not read the
 same is said as *por confirmar*. If it cannot read the paper it says so, so you can bring it closer; it never makes up what it said.
+**Foto del papel** takes the photo with the phone's own camera when you open this page on the phone (on the PC, it picks a file).
 **Leer lo que se ve** or "lee este papel" reads at once. **Ver lo leído** lists them, with **Borrar**. The photo is not kept, only
 what it says, which also goes to your memory and document library. Reading small print needs the latest app version on
 the phone; older ones only send the small video image.
 
 **Training mode** (**Modo entrenamiento** on the page): with recognition on, turn it on and walk the camera around the house.
 Halo collects the things it sees. What it already knows is not collected again, what the detector is sure of is saved by
-itself, and the rest goes to Claude in sheets of 9 crops (**Que Claude identifique**; your work account, 15 sheets a day at
-most). **Por identificar** has what is waiting, first what Claude did not know either: write what it is and press **Es
+itself, and the rest goes to Claude in sheets of 9 crops (**Que Claude identifique**; your work account, 30 sheets a day at
+most). Claude also checks once what the detector was sure of, because it can be wrong with confidence (a lock named as a mirror). **Por identificar** has what is waiting, first what Claude did not know either: write what it is and press **Es
 esto**, or **No importa** to stop seeing it. **Ya identificadas** shows everything it learned and who named it, with
 **Corregir** and **Borrar**. A name works from then on, also to ask where the thing is. Once a
 day, at night or when the PC is free, it trains with everything learned and deletes the images it used, so they do not pile up; **Entrenar ahora**

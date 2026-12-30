@@ -283,3 +283,20 @@ def test_pasa_a_la_tarjeta_cuando_hay_sitio(tmp_path):
     assert not asyncio.run(o._cabe_ahora())  # reviso hace nada
     o._reviso -= 200
     assert asyncio.run(o._cabe_ahora())
+
+
+def test_al_lado_es_al_lado(tmp_path):
+    llave, tijera = _v("key", [.1, .5, .05, .04]), _v("scissors", [.7, .5, .08, .08])
+    assert ob.ubicar(llave, [llave, tijera])[2] == []  # en la otra punta de la mesa
+    assert ob.ubicar(llave, [llave, _v("scissors", [.16, .5, .08, .08])])[2] == ["unas tijeras"]
+    assert ob.ubicar(llave, [llave, _v("scissors", [.16, .5, .08, .08], .45)])[2] == []  # dudosa
+    o = ob.Objetos(tmp_path, detector=Falso([]))
+    cerca = _v("scissors", [.16, .5, .08, .08], .9)
+    o._anotar([llave, tijera], _jpeg())
+    o._anotar([llave, {**cerca, "nueva": False}], _jpeg())  # una caja vieja, de antes de mover la camara
+    assert "tijeras" not in o.responder("¿dónde están mis llaves?")
+
+
+def test_dos_nombres_en_la_misma_caja_queda_uno():
+    a, b, c = _v("desk", [.1, .1, .5, .5], .6), _v("cabinet/shelf", [.11, .1, .5, .5], .8), _v("cup", [.2, .2, .1, .1], .7)
+    assert [v["n"] for v in ob._un_nombre_por_cosa([a, b, c])] == ["cabinet/shelf", "cup"]

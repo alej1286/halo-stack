@@ -21,7 +21,7 @@ key; it opens with your **vault password** or with your **phone fingerprint**.
 | Travels in the `.halo` | Never travels (stays on the old PC; you reconnect it) |
 |---|---|
 | The whole database: memory, knowledge graph, conversations, vault | Google sign-ins |
-| Attachments, documents, document library, photos, audits, glasses apps, things seen, papers shown to the camera, photos to teach it and what training mode learned | WhatsApp and Discord sessions |
+| Attachments, documents, document library, photos, audits, glasses apps, things seen, papers shown to the camera, photos to teach it, what training mode learned and the parts of the house | WhatsApp and Discord sessions |
 | Settings and what Halo learned (habits, notices, triage) | Bank access (Plaid) |
 | | Claude sign-ins (Claude Pro) |
 | | Downloaded models (they are downloaded again) |

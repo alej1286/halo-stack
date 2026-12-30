@@ -225,7 +225,7 @@ one name. The words added to OWLv2 are not stated below 0.6 (it called colorful 
 them to be confirmed. Recognition stops for 10 s after each question, so the answer has the GPU. Compare
 models with `objetos_medir.py`. `ensenar_objetos.py` keeps the user's own photos and marks in `HaloStack/vision/mias`
 until the daily training uses them. A thing is noted when it appears in two consecutive images; the place comes from fixed rules (the
-furniture under it, the room its surroundings suggest), never from a language model. Sightings go to `objetos.db` and a
+furniture under it, what is close to it in the same image, the room learned in the tour or, without a tour, the one its surroundings suggest), never from a language model. When the camera moves, the boxes OWLv2 found before are discarded and it searches again. Sightings go to `objetos.db` and a
 cropped picture to `HaloStack/vistas`, apart from the memory. It pauses during calls (and frees the
 GPU) or with little free RAM.
 
@@ -240,7 +240,16 @@ amount is looked up in the OCR text; if it is not there it is marked as to confi
 text, not the photo, goes to `papeles.db` and to the archivist (`adjuntos/`), which files the facts in the memory and the
 library. `Papeles.contexto` puts the shown paper in the question, or says that a sheet was seen but could not be read.
 
-`aprender.py` is the training mode. It crops what the detectors propose (never people, nor what covers a face or torso) and
+`casa.py` knows the parts of the house. During the tour it stores up to 90 different DINOv2 fingerprints of the whole image per
+part (numbers, no pictures) in `vision/casa/casa.db`. Afterwards each image votes for the part whose three closest views are
+the most similar, with a minimum similarity and a margin over the second one, and the votes of the last 6 seconds must agree.
+Its exam compares each view with the others, without those taken in the same 4 seconds. With 12 scenes from public photos, views
+of the other side of the same scene were placed right 99% of the time and none was placed wrong; the exam of each house is the one that counts. It also counts
+the furniture and appliances seen in each part, for questions such as "what is in the kitchen". Spoken orders go through
+`Estado._orden_camara`, before any model.
+
+`aprender.py` is the training mode. A name from the detector is only shared by crops that look alike, and Claude checks each of
+those groups once; until then the training does not use them nor delete their pictures. What the user points at (`ensenar_caja`) wins: similar views filed under another name are removed from it. It crops what the detectors propose (never people, nor what covers a face or torso) and
 compares each crop with what it already knows using DINOv2 small (Apache 2.0). On 106 crops of 24 public photos, the same thing
 moved, turned, darker and blurred was recognized 9 times in 10, and crops of different photos matched only for the same cup and for
 keys with other keys; CLIP could not tell them apart. `/interno/aprender/huellas` repeats the measurement:

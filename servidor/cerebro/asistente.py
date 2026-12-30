@@ -1393,6 +1393,18 @@ class Asistente:
                     yield {"t": "fin", "texto": visto, "proveedor": "objetos vistos",
                            "ms": int((time.perf_counter() - t0) * 1000)}
                     return
+            # con la camara encendida: "esto es la cocina", "esto es el termostato", "empieza el recorrido"
+            if (oc := getattr(self, "orden_camara", None)) is not None:
+                hecho_ = None
+                try:
+                    hecho_ = await oc(pregunta)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("[camara] %s", str(e)[:200])
+                if hecho_:
+                    self.mem.guardar_intercambio(pregunta, hecho_, origen, "camara", None, 0)
+                    yield {"t": "delta", "texto": hecho_}
+                    yield {"t": "fin", "texto": hecho_, "proveedor": "camara", "ms": int((time.perf_counter() - t0) * 1000)}
+                    return
             # "lee esto", "¿que dice este papel?" con los lentes encendidos: una foto grande ahora mismo
             if (pap := getattr(self, "papeles", None)) is not None and pap.emulador is not None and pap.emulador.celular["conectado"] \
                     and papeles_mod.LEE_ESTO.match(papeles_mod.plano(pregunta)):

@@ -34,7 +34,7 @@
   #actividad .tool { color:var(--acento); } #actividad .fin { color:var(--ok); } #actividad .err { color:#ff6b6b; }
   .vista { display:flex; gap:10px; align-items:stretch; }
   .cuadro { position:relative; flex:1; min-width:0; }
-  #cajas { position:absolute; inset:0; width:100%; height:100%; border-radius:8px; background:none; box-shadow:none; pointer-events:none; }
+  #cajas { position:absolute; inset:0; width:100%; height:100%; border-radius:8px; background:none; box-shadow:none; cursor:crosshair; }
   /* medidor del microfono: sube y baja con la voz; la raya blanca es el pico y baja despacio */
   .medidor { width:46px; display:flex; flex-direction:column; align-items:center; gap:6px; }
   #vu { width:26px; flex:1; min-height:190px; border-radius:6px; background:#0f1218; border:1px solid var(--borde); box-shadow:none; max-width:none; height:auto; }
@@ -42,7 +42,13 @@
   #voz.habla { color:var(--ok); font-weight:600; }
   .lista { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
   .lista span { background:#0f1218; border:1px solid var(--borde); border-radius:99px; padding:3px 9px; font-size:12px; }
-  .lista span.cosa { border-color:var(--acento); color:var(--acento); }
+  .lista span.obj { cursor:pointer; border-width:2px; font-weight:600; } .lista span.mueble { border-style:dashed; border-width:1px; font-weight:400; opacity:.8; }
+  .lista span b { color:#001018; border-radius:99px; padding:0 6px; margin-right:5px; }
+  #queEs { display:none; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px; padding:10px; border:2px solid #e0b020; border-radius:8px; }
+  #queEs input { background:#0f1218; color:var(--texto); border:1px solid #333a4a; border-radius:8px; padding:8px 12px; font-size:14px; flex:1; min-width:150px; }
+  #donde { font-size:14px; color:var(--ok); font-weight:600; min-height:18px; margin-top:6px; }
+  #casaZonas .fila1 { display:flex; gap:10px; align-items:center; padding:8px 0; border-bottom:1px dashed #222733; font-size:13px; } #casaZonas .fila1 div { flex:1; min-width:0; }
+  #casaZonas button { padding:5px 9px; font-size:12px; } #casaAhora { font-size:15px; margin:8px 0; min-height:20px; color:#ffcf6b; }
   #vistos .fila1 { display:flex; gap:8px; align-items:center; padding:6px 0; border-bottom:1px dashed #222733; font-size:13px; }
   #vistos .fila1 div { flex:1; min-width:0; } #vistos button { padding:4px 8px; font-size:12px; }
   #vistos img { max-width:100%; border-radius:8px; margin:6px 0; display:block; }
@@ -90,7 +96,12 @@
     <div class="fila">
       <label><input type="checkbox" id="objActiva"> Reconocer objetos</label>
       <label><input type="checkbox" id="objRecordar"> Recordar dónde quedan mis cosas</label>
+      <label><input type="checkbox" id="objMuebles" checked> Mostrar muebles</label>
+      <button id="congelar">Congelar imagen</button>
     </div>
+    <div id="queEs"><b id="queEsT"></b><input type="text" id="queEsN" maxlength="40" list="aprNombres" placeholder="Cómo se llama"><button id="queEsOk" class="primario">Enseñar</button><button id="queEsNo">Cancelar</button></div>
+    <div id="donde"></div>
+    <small>¿Se equivocó? Toca la cosa en la imagen y escribe qué es. Hablando: apúntale al centro y di "esto es el termostato".</small><br>
     <small id="objAviso"></small>
     <div id="objetos" class="lista"></div>
     <details id="vistos" style="margin:8px 0"><summary style="cursor:pointer;font-size:13px">Cosas que he visto</summary><div id="listaVistos"></div></details>
@@ -129,11 +140,24 @@
     <div id="actividad" class="caja"></div>
   </section>
   <section class="ancha">
+    <h2>Recorrido por la casa</h2>
+    <small>Para que sepa en qué parte de la casa estás. Con los lentes virtuales encendidos di "empieza el recorrido"; en cada parte di "esto es la cocina" y muéstrala despacio unos 30 segundos, desde varios lados. Al final, "termina el recorrido". Repite una parte cuando quieras: suma. No se guardan fotos de la casa, solo números.</small>
+    <div class="fila">
+      <input type="text" id="casaNombre" maxlength="40" list="casaSug" placeholder="Parte de la casa (por ejemplo: la cocina)">
+      <datalist id="casaSug"><option>la cocina<option>la sala<option>el comedor<option>mi cuarto<option>el baño<option>el pasillo<option>la entrada<option>el balcón<option>la oficina<option>el clóset<option>la lavandería</datalist>
+      <button id="casaEntrar" class="primario">Estoy aquí: aprender</button>
+      <button id="casaFin" disabled>Terminar recorrido</button>
+    </div>
+    <div id="casaAhora"></div>
+    <div id="casaZonas"></div>
+  </section>
+  <section class="ancha">
     <h2>Papeles que le muestras</h2>
     <small>Muéstrale una factura, un recibo o una carta: derecho, cerca y quieto un par de segundos. Halo toma una foto, la lee y recuerda lo que dice; la foto no se guarda.</small>
     <div class="fila">
       <label><input type="checkbox" id="papActiva"> Leer solo cuando vea una hoja</label>
-      <button id="papLeer" class="primario">Leer lo que se ve</button> <button id="papVer">Ver lo leído</button>
+      <button id="papFoto" class="primario">Foto del papel</button><input type="file" id="papArchivo" accept="image/*" capture="environment" hidden>
+      <button id="papLeer">Leer lo que se ve</button> <button id="papVer">Ver lo leído</button>
     </div>
     <small id="papAviso"></small>
     <div id="papLista"></div>
@@ -268,39 +292,102 @@ function pintarMedidor() {
 }
 
 // ---------- objetos que reconoce ----------
-let cajas = [], cajasHasta = 0;
-function limpiarCajas() { const c = $("cajas"); c.getContext("2d").clearRect(0, 0, c.width, c.height); }
-function pintarCajas() {
-  const c = $("cajas"), im = $("cam"), W = c.clientWidth, H = c.clientHeight, r = window.devicePixelRatio || 1;
-  if (!W || !im.naturalWidth) return;
-  if (c.width !== W * r) { c.width = W * r; } if (c.height !== H * r) { c.height = H * r; }
-  const g = c.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, W, H);
-  if (Date.now() > cajasHasta) return;
-  // la imagen se recorta para llenar el cuadro (object-fit: cover): las cajas llevan el mismo recorte
-  const e = Math.max(W / im.naturalWidth, H / im.naturalHeight), w = im.naturalWidth * e, h = im.naturalHeight * e;
-  const x0 = (W - w) / 2, y0 = (H - h) / 2;
-  g.font = "600 12px system-ui"; g.textBaseline = "top";
-  for (const o of cajas) {
-    const [x, y, a, b] = o.caja, X = x0 + x * w, Y = y0 + y * h, color = o.cosa ? "#00b4dc" : "#9aa3b5";
-    g.strokeStyle = color; g.lineWidth = 2; g.strokeRect(X, Y, a * w, b * h);
-    const t = o.nombre + " " + Math.round(o.p * 100) + "%", an = g.measureText(t).width + 8;
-    const tx = Math.max(0, Math.min(W - an, X)), ty = Math.max(0, Y - 17);
-    g.fillStyle = color; g.fillRect(tx, ty, an, 17); g.fillStyle = "#001018"; g.fillText(t, tx + 4, ty + 2);
+let cajas = [], cajasHasta = 0, congelada = false, senalado = null;
+// colores muy distintos entre si; cada nombre conserva el suyo, y los que salen juntos no lo repiten mientras alcancen
+const COLORES = ["#ffd400", "#00d0ff", "#ff5a5f", "#4cd964", "#c77dff", "#ff9500", "#5ac8a8", "#ff7ac6", "#7aa2ff", "#c6f24e", "#e0a070", "#f4f4f4"];
+const colorDe = new Map();
+function repartirColores() {
+  const nombres = [...new Set(cajas.map((o) => o.nombre))], usados = new Set();
+  for (const n of nombres) {
+    let c = colorDe.get(n);
+    if (c === undefined || usados.has(c)) { c = COLORES.findIndex((_, i) => !usados.has(i) && ![...colorDe.entries()].some(([m, k]) => k === i && nombres.includes(m))); if (c < 0) c = nombres.indexOf(n) % COLORES.length; }
+    colorDe.set(n, c); usados.add(c);
   }
 }
+function limpiarCajas() { const c = $("cajas"); c.getContext("2d").clearRect(0, 0, c.width, c.height); }
+function marco() { // la imagen se recorta para llenar el cuadro (object-fit: cover): las cajas llevan el mismo recorte
+  const c = $("cajas"), im = $("cam"), W = c.clientWidth, H = c.clientHeight, e = Math.max(W / im.naturalWidth, H / im.naturalHeight);
+  const w = im.naturalWidth * e, h = im.naturalHeight * e; return { W, H, w, h, x0: (W - w) / 2, y0: (H - h) / 2 };
+}
+const visibles = () => cajas.filter((o) => o.cosa || $("objMuebles").checked);
+const chocan = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+function pintarCajas() {
+  const c = $("cajas"), im = $("cam"), r = window.devicePixelRatio || 1;
+  if (!c.clientWidth || !im.naturalWidth) return;
+  const { W, H, w, h, x0, y0 } = marco();
+  if (c.width !== W * r) { c.width = W * r; } if (c.height !== H * r) { c.height = H * r; }
+  const g = c.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, W, H);
+  if (!congelada && Date.now() > cajasHasta) return;
+  const lista = visibles().map((o) => ({ o, color: COLORES[colorDe.get(o.nombre)] || "#fff", q: [x0 + o.caja[0] * w, y0 + o.caja[1] * h, o.caja[2] * w, o.caja[3] * h] }));
+  lista.sort((a, b) => b.q[2] * b.q[3] - a.q[2] * a.q[3]); // las grandes debajo
+  for (const { o, color, q } of lista) {
+    g.setLineDash(o.cosa ? [] : [6, 5]); g.lineWidth = o.cosa ? 5 : 3; g.strokeStyle = "rgba(0,0,0,.55)"; g.strokeRect(...q);
+    g.lineWidth = o.cosa ? 3 : 1.5; g.strokeStyle = color; g.strokeRect(...q);
+  }
+  g.setLineDash([]); g.font = "600 12px system-ui"; g.textBaseline = "top";
+  const puestas = [];
+  for (const { o, color, q: [X, Y, a, b] } of lista.reverse()) { // las chicas eligen sitio primero
+    // el nombre entero si cabe sin tapar a otro; si no, solo su numero (el mismo de la lista de abajo)
+    let sitio = null, t = "";
+    for (t of [o.num + " " + o.nombre, String(o.num)]) {
+      const an = g.measureText(t).width + 10, al = 18;
+      for (const [x, y] of [[X, Y - al], [X + a - an, Y - al], [X, Y + b], [X + a - an, Y + b], [X, Y], [X + a - an, Y], [X, Y + b - al], [X + a / 2 - an / 2, Y + b / 2 - al / 2]]) {
+        const p = [Math.max(0, Math.min(W - an, x)), Math.max(0, Math.min(H - al, y)), an, al];
+        if (!puestas.some((z) => chocan(z, p))) { sitio = p; break; }
+      }
+      if (sitio) break;
+    }
+    if (!sitio) continue;
+    puestas.push(sitio);
+    g.fillStyle = color; g.fillRect(...sitio); g.fillStyle = "#001018"; g.fillText(t, sitio[0] + 5, sitio[1] + 3);
+  }
+  if (senalado?.caja) { const [x, y, a, b] = senalado.caja; g.strokeStyle = "#fff"; g.lineWidth = 5; g.strokeRect(x0 + x * w, y0 + y * h, a * w, b * h); }
+}
 function pintarObjetos(d) {
-  cajas = d.objetos; cajasHasta = Date.now() + 5000; pintarCajas();
-  const cuenta = new Map();
-  for (const o of cajas) { const v = cuenta.get(o.nombre) || { n: 0, cosa: o.cosa }; v.n++; cuenta.set(o.nombre, v); }
-  $("objetos").replaceChildren(...[...cuenta].map(([n, v]) => { const s = document.createElement("span");
-    s.textContent = v.n > 1 ? n + " × " + v.n : n; if (v.cosa) s.className = "cosa"; return s; }));
-  $("objAviso").textContent = cajas.length ? "En celeste, las cosas que recuerda. Tardó " + d.ms + " ms." : "No reconoce nada en esta imagen (" + d.ms + " ms).";
+  if (congelada) return;
+  cajas = d.objetos; cajasHasta = Date.now() + 5000;
+  repartirColores();
+  cajas.sort((a, b) => (b.cosa - a.cosa) || (a.nombre < b.nombre ? -1 : 1)).forEach((o, i) => { o.num = i + 1; });
+  pintarCajas(); pintarChips();
+  $("donde").textContent = d.donde ? "Estás " + d.donde : "";
+  $("objAviso").textContent = cajas.length ? "Línea continua: cosas que recuerda. Punteada: muebles. Tardó " + d.ms + " ms." : "No reconoce nada en esta imagen (" + d.ms + " ms).";
+}
+function pintarChips() {
+  $("objetos").replaceChildren(...visibles().map((o) => { const s = document.createElement("span"), b = document.createElement("b"), color = COLORES[colorDe.get(o.nombre)];
+    b.textContent = o.num; b.style.background = color; s.append(b, o.nombre + " " + Math.round(o.p * 100) + "%"); s.style.borderColor = color;
+    s.className = o.cosa ? "obj" : "obj mueble"; s.onclick = () => senalar(o); return s; }));
+}
+function congelar(si) { congelada = si; $("congelar").textContent = si ? "Seguir en vivo" : "Congelar imagen"; $("congelar").className = si ? "primario" : ""; if (!si) { senalado = null; $("queEs").style.display = "none"; cajasHasta = Date.now() + 2000; } pintarCajas(); }
+function senalar(o, punto) {
+  if (!$("cam").naturalWidth || !$("cam").src.startsWith("data:")) return;
+  senalado = { caja: o?.caja, punto }; congelar(true);
+  $("queEsT").textContent = o ? "Dice " + o.nombre + ". ¿Qué es?" : "¿Qué es lo que tocaste?"; $("queEsN").value = ""; $("queEs").style.display = "flex"; $("queEsN").focus();
+}
+function ensenarSenalado() {
+  const n = $("queEsN").value.trim(); if (!n || !senalado) return $("queEsN").focus();
+  mandar({ t: "obj_ensenar", nombre: n, caja: senalado.caja, punto: senalado.punto, jpeg: $("cam").src.split(",")[1] });
+  congelar(false); $("objAviso").textContent = "Aprendiendo…";
+}
+// ---------- recorrido por la casa ----------
+function estadoCasa(d) {
+  const r = d.recorrido, pc = (x) => Math.round(x * 100) + "%";
+  $("casaFin").disabled = !r; $("casaEntrar").textContent = r ? "Pasé a esta parte" : "Estoy aquí: aprender";
+  $("casaAhora").textContent = r ? (r.nombre ? "Aprendiendo " + r.nombre + ": " + r.van + " de " + r.meta + " vistas. " : "") + r.aviso : d.actual ? "Ahora ve: " + d.actual : "";
+  if (!d.zonas.length) { $("casaZonas").textContent = "Todavía no conoce ninguna parte. Con dos o más ya puede distinguirlas."; return; }
+  $("casaZonas").replaceChildren(...d.zonas.map((z) => {
+    const f = document.createElement("div"), t = document.createElement("div"), b = document.createElement("b"), q = document.createElement("button");
+    f.className = "fila1"; b.textContent = z.nombre;
+    const nota = z.vistas < 12 ? "le faltan vistas" : z.acierto == null ? "falta otra parte para examinarla" : "la reconoce el " + pc(z.acierto) + " de las veces" + (z.acierto < .8 ? ": repítela" : "");
+    t.append(b, " · " + z.vistas + " vistas · " + nota + (z.cosas.length ? " · tiene: " + z.cosas.slice(0, 10).join(", ") : ""));
+    q.textContent = "Borrar"; q.onclick = () => { if (q.dataset.si) mandar({ t: "casa_borrar", id: z.id }); else { q.dataset.si = 1; q.textContent = "¿Borrar? Sí"; } };
+    f.append(t, q); return f;
+  }));
 }
 function estadoObjetos(d) {
   $("objActiva").checked = d.activa; $("objRecordar").checked = d.recordar; $("objRecordar").disabled = !d.activa;
   if (d.error) $("objAviso").textContent = "No funciona ahora: " + d.error;
   else if (d.aviso) $("objAviso").textContent = d.aviso + "…";
-  else if (!d.activa) { $("objAviso").textContent = "Apagado. Todo se mira en esta PC: ninguna imagen sale a internet."; cajas = []; limpiarCajas(); $("objetos").replaceChildren(); }
+  else if (!d.activa) { $("objAviso").textContent = "Apagado. Todo se mira en esta PC: ninguna imagen sale a internet."; cajas = []; limpiarCajas(); $("objetos").replaceChildren(); $("donde").textContent = ""; }
   else if (!cajas.length) $("objAviso").textContent = "Encendido: esperando imagen de la cámara.";
 }
 function pintarVistos(cosas) {
@@ -480,9 +567,11 @@ function conectar() {
         if (d.hud || textoHud === SIN_CELULAR) { textoHud = d.hud || ""; pintarHud(); }
         break;
       case "emu_cuadro":
-        $("cam").src = "data:image/jpeg;base64," + d.jpeg; ultimaImagen = Date.now(); llego(); break;
+        if (!congelada) $("cam").src = "data:image/jpeg;base64," + d.jpeg; ultimaImagen = Date.now(); llego(); break;
       case "obj_estado": estadoObjetos(d); break;
       case "obj_vistos": pintarObjetos(d); break;
+      case "obj_aprendido": $("objAviso").textContent = "Aprendido: " + d.nombre + ". Enséñaselo también desde otro lado para que no falle."; break;
+      case "casa_estado": estadoCasa(d); break;
       case "obj_lista": pintarVistos(d.cosas); break;
       case "obj_foto": {
         const f = [...document.querySelectorAll("#listaVistos .fila1")].find((x) => x.dataset.id === String(d.id));
@@ -544,6 +633,18 @@ $("largo").onclick = () => tocar(3);
 $("detener").onclick = () => { mandar({ t: "emu_detener" }); actividad("Emulador detenido desde la PC"); };
 $("papActiva").onchange = () => mandar({ t: "pap_poner", activa: $("papActiva").checked });
 $("papLeer").onclick = () => { $("papLeer").disabled = true; mandar({ t: "pap_leer" }); };
+// en el celular abre su camara (foto grande); en la PC, elegir un archivo
+$("papFoto").onclick = () => $("papArchivo").click();
+$("papArchivo").onchange = async () => {
+  const f = $("papArchivo").files[0]; $("papArchivo").value = "";
+  if (!f) return;
+  try {
+    $("papAviso").textContent = "Mandando la foto…";
+    const b = await createImageBitmap(f, { imageOrientation: "from-image" }), e = Math.min(1, 2600 / Math.max(b.width, b.height)), c = document.createElement("canvas");
+    c.width = b.width * e; c.height = b.height * e; c.getContext("2d").drawImage(b, 0, 0, c.width, c.height);
+    mandar({ t: "pap_leer", jpeg: c.toDataURL("image/jpeg", .9).split(",")[1] });
+  } catch (_) { $("papAviso").textContent = "No pude abrir esa foto"; }
+};
 $("papVer").onclick = () => mandar({ t: "pap_lista" });
 $("aprActiva").onchange = () => mandar({ t: "apr_poner", activa: $("aprActiva").checked });
 $("aprClaude").onchange = () => mandar({ t: "apr_poner", claude: $("aprClaude").checked });
@@ -568,6 +669,20 @@ $("app").onchange = () => mandar($("app").value ? { t: "app_correr", id: $("app"
 $("app").onfocus = pedirApps;
 $("doble").onclick = () => mandar({ t: "app_evento", tipo: "doble" });
 $("golpe").onclick = () => mandar({ t: "app_evento", tipo: "golpe" });
+$("cajas").onclick = (e) => {
+  if (!$("cam").naturalWidth) return;
+  const { w, h, x0, y0 } = marco(), x = (e.offsetX - x0) / w, y = (e.offsetY - y0) / h;
+  const en = visibles().filter((o) => x >= o.caja[0] && y >= o.caja[1] && x <= o.caja[0] + o.caja[2] && y <= o.caja[1] + o.caja[3] && (congelada || Date.now() < cajasHasta));
+  en.sort((a, b) => a.caja[2] * a.caja[3] - b.caja[2] * b.caja[3]);
+  senalar(en[0] && en[0].caja[2] * en[0].caja[3] < .3 ? en[0] : null, [x, y]);
+};
+$("congelar").onclick = () => congelar(!congelada);
+$("queEsOk").onclick = ensenarSenalado; $("queEsNo").onclick = () => congelar(false);
+$("queEsN").onkeydown = (e) => { if (e.key === "Enter") ensenarSenalado(); };
+$("objMuebles").onchange = () => { pintarCajas(); pintarChips(); };
+const entrarCasa = () => { if ($("casaNombre").value.trim()) { mandar({ t: "casa_empezar", nombre: $("casaNombre").value }); $("casaNombre").value = ""; } else $("casaNombre").focus(); };
+$("casaEntrar").onclick = entrarCasa; $("casaNombre").onkeydown = (e) => { if (e.key === "Enter") entrarCasa(); };
+$("casaFin").onclick = () => mandar({ t: "casa_terminar" });
 $("objActiva").onchange = () => mandar({ t: "obj_poner", activa: $("objActiva").checked });
 $("objRecordar").onchange = () => mandar({ t: "obj_poner", recordar: $("objRecordar").checked });
 $("vistos").ontoggle = () => { if ($("vistos").open) mandar({ t: "obj_lista" }); };

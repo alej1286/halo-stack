@@ -150,6 +150,8 @@ class Estado:
         from .aprender import Aprender
         self.aprender = self.objetos.aprender = Aprender(cfg.carpeta, self.emulador)  # modo entrenamiento
         self.aprender.preguntar_claude = self._claude_mira
+        from .casa import Casa
+        self.casa = self.objetos.casa = Casa(cfg.carpeta, self.emulador)  # las partes de su casa
         from .papeles import Papeles
         self.papeles = self.objetos.papeles = Papeles(cfg.carpeta, self.emulador)  # facturas, cartas: lo que muestra a la camara
         self.papeles.preguntar_claude = lambda t, j: self._claude_mira(t, j, 3500)
@@ -175,6 +177,7 @@ class Estado:
         self.proactivo = Proactivo(self)
         self.asistente.objetos = self.objetos
         self.asistente.papeles = self.papeles
+        self.asistente.orden_camara = self._orden_camara
         self.asistente.avisar = self.proactivo.avisar  # "termine de leer tu documento grande" llega como aviso
         self.herramientas.triaje = self.proactivo.triaje  # "no me avises de esto" tambien se dice en el chat
         self.whatsapp.dia.al_leer = self.proactivo.grupos_leidos  # lo nuevo de tus grupos: ¿algo te toca a ti?
@@ -227,6 +230,43 @@ class Estado:
         self.telefono.al_nota_voz = self._nota_de_voz
         self.inicio = time.time()
         self.clientes: set = set()  # telefono, web... (funcion para mandarle mensajes a cada uno)
+
+    async def _orden_camara(self, pregunta: str) -> str | None:
+        """Lo que se dice mientras la camara mira: "empieza el recorrido", "esto es la cocina", "esto es el termostato"."""
+        from . import casa as c
+        q = c.plano(pregunta)
+        conectada = self.emulador.celular["conectado"] and self.emulador.ultimo_cuadro
+        if c.TERMINA.search(q) and self.casa.recorrido:
+            e = await asyncio.to_thread(self.casa.terminar)
+            await self.casa.decir()
+            flojas = [z["nombre"] for z in e["zonas"] if (z["acierto"] is not None and z["acierto"] < .8) or z["vistas"] < 12]
+            return f"Listo, terminé el recorrido: conozco {len(e['zonas'])} partes de tu casa." + (
+                f" Me falta ver mejor {', '.join(flojas[:4])}." if flojas else "")
+        if len(q.split()) <= 14 and c.EMPIEZA.search(q):
+            if not conectada:
+                return "Para el recorrido enciende primero los lentes virtuales en el celular."
+            self.casa.empezar()
+            if not self.objetos.activa:
+                await self.objetos.poner(activa=True)
+            await self.casa.decir()
+            return "Empezamos el recorrido. En cada parte dime dónde estás, por ejemplo: esto es la cocina, y muéstramela despacio unos segundos."
+        m = c.ESTO_ES.match(q)
+        if not m or not conectada or len(q.split()) > 12:
+            return None
+        dicho = re.search(r"\b" + m.group(1).split()[0] + r"\b.*$", " ".join(pregunta.split()), re.I)
+        dicho = (dicho.group(0) if dicho else m.group(1)).strip(" .!¡?¿")
+        if c.es_parte(m.group(1)):
+            if not self.casa.recorrido and not re.search(r"\b(?:esto|esta|aqui) es\b", q):
+                return None  # "estoy en la oficina" fuera del recorrido es conversacion
+            n = await asyncio.to_thread(self.casa.entrar, dicho)
+            if not self.objetos.activa:
+                await self.objetos.poner(activa=True)
+            await self.casa.decir()
+            return f"Bien, {n}. Muéstramela despacio: paredes, puertas y muebles, desde varios lados."
+        if re.search(r"\b(?:estoy|estamos|voy|paso|pasamos|entro|entramos)\b", q) or not re.match(r"(?:el|la|los|las|un|una|unos|unas|mi|mis) ", m.group(1)):
+            return None
+        n = await self.objetos.ensenar_aqui(dicho, base64.b64decode(self.emulador.ultimo_cuadro))
+        return f"Anotado: eso es {n}. Muéstramelo desde otro lado y repítelo si quieres que lo aprenda mejor."
 
     async def _al_celular(self, orden: dict):
         """Una orden a los lentes virtuales (tomar una foto grande, mostrar un aviso)."""
@@ -3959,11 +3999,42 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
             if t == "pap_poner":
                 await asyncio.to_thread(p.poner, bool(d.get("activa")))
             elif t == "pap_leer":
-                await p.leer_ahora()
+                foto = str(d.get("jpeg") or "")  # tomada o subida desde la pagina; sin ella, lo que ve la camara
+                if len(foto) > 12_000_000:
+                    raise ErrorApp("La foto es muy grande")
+                await p.leer_ahora(foto=base64.b64decode(foto) if foto else None)
             elif t == "pap_borrar":
                 await asyncio.to_thread(p.borrar, int(d.get("id") or 0))
             await enviar({"t": "pap_lista", "papeles": await asyncio.to_thread(p.lista)})
             await p._decir()
+        elif str(t).startswith("casa_"):
+            c = estado.casa
+            try:
+                if t == "casa_empezar":
+                    if d.get("nombre"):
+                        await asyncio.to_thread(c.entrar, str(d["nombre"]))
+                    else:
+                        c.empezar()
+                    if not estado.objetos.activa:
+                        await estado.objetos.poner(activa=True)
+                elif t == "casa_terminar":
+                    await asyncio.to_thread(c.terminar)
+                elif t == "casa_borrar":
+                    await asyncio.to_thread(c.borrar, int(d.get("id") or 0))
+            except ValueError as e:
+                raise ErrorApp(str(e)) from None
+            await c.decir()
+        elif t == "obj_ensenar":  # tocaste una cosa en la imagen y dijiste que es
+            j = str(d.get("jpeg") or estado.emulador.ultimo_cuadro or "")
+            caja = [min(1., max(0., float(x))) for x in d.get("caja") or []]
+            punto = [min(1., max(0., float(x))) for x in d.get("punto") or []] or None
+            if not j or len(j) > 2_000_000 or len(caja) not in (0, 4) or (punto and len(punto) != 2):
+                raise ErrorApp("No hay imagen de la cámara")
+            try:
+                n = await estado.objetos.ensenar_aqui(str(d.get("nombre") or ""), base64.b64decode(j), punto=punto, caja=caja or None)
+            except ValueError as e:
+                raise ErrorApp(str(e)) from None
+            await enviar({"t": "obj_aprendido", "nombre": n})
         elif str(t).startswith("apr_"):
             a = estado.aprender
             try:
@@ -4347,6 +4418,7 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
             await enviar({"t": "obj_estado", **estado.objetos.estado()})
             await enviar({"t": "app_estado", **estado.apps.estado()})
             await enviar({"t": "ens_estado", **await asyncio.to_thread(estado.ensenar.estado)})
+            await enviar({"t": "casa_estado", **await asyncio.to_thread(estado.casa.estado)})
             await enviar({"t": "pap_estado", **await asyncio.to_thread(estado.papeles.estado)})
             await enviar({"t": "apr_estado", **await asyncio.to_thread(estado.aprender.estado)})
             if estado.apps.ultimo_png:

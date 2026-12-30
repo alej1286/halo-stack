@@ -65,7 +65,7 @@ def test_claude_identifica_y_lo_que_no_sabe_lo_ensena_el_usuario(apr):
     apr.preguntar_claude = claude
     apr.mirar(_foto(), VISTOS, ob.nombre_es)
     assert asyncio.run(apr.identificar())["hechas"] == 0 and not preguntas  # espera a tener una hoja completa
-    assert asyncio.run(apr.identificar(todas=True))["hechas"] == 2
+    assert asyncio.run(apr.identificar(todas=True))["hechas"] == 3  # las dos nuevas y el plato que dio por seguro el reconocedor
     assert "SOLO un JSON" in preguntas[0][0] and apr.hojas_hoy() == 1
     assert {g["nombre"] for g in apr.lista("identificada")} == {"plato", "cargador de celular"}
     (tuya,) = apr.lista("pendientes")

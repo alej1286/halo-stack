@@ -176,3 +176,27 @@ def test_la_factura_mostrada_gana_a_los_documentos_guardados(entorno, monkeypatc
     except Exception:  # noqa: BLE001 - sin modelo en las pruebas
         pass
     assert vistos and "128.99" in str(vistos) and a._doc["adjunto"] is None
+
+
+def test_foto_del_papel_desde_la_pagina(entorno):
+    _, est, c, _ = entorno
+    vistas = []
+
+    class L(LectorFijo):
+        def leer(self, j):
+            vistas.append(j)
+            return super().leer(j)
+    est.papeles.lector = L("\n".join(RENGLONES))
+
+    async def claude(t, j):
+        return json.dumps(CLAUDE)
+    est.papeles.preguntar_claude = claude
+    with c.websocket_connect("/emulador/ws") as ws:
+        while json.loads(ws.receive_text())["t"] != "apr_estado":
+            pass
+        ws.send_text(json.dumps({"t": "pap_leer", "jpeg": base64.b64encode(b"foto grande").decode()}))
+        for _ in range(20):
+            d = json.loads(ws.receive_text())
+            if d["t"] == "pap_lista":
+                break
+    assert vistas == [b"foto grande"] and "$128.99" in d["papeles"][0]["titulo"]

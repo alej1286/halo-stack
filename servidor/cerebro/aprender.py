@@ -43,7 +43,8 @@ TOPE_GRUPOS = 300
 CADUCA = 30 * 86400    # lo que nadie identifico en un mes se borra
 MIN_EJEMPLOS, MIN_COSAS = 40, 3  # con menos no hay con que ajustar ni examinar
 POR_HOJA = 9
-HOJAS_AL_DIA = 15
+HOJAS_AL_DIA = 30
+SIN_REVISAR = "(quien='reconocedor' and visto_claude=0)"  # el nombre lo dio el reconocedor y Claude aun no lo vio
 ESTADOS = ("nueva", "tuya", "identificada", "descartada")  # tuya = Claude no supo: la ensena el usuario
 
 PREGUNTA = """La foto es una hoja con {n} recortes numerados (el numero esta arriba a la izquierda de cada uno), tomados
@@ -154,8 +155,34 @@ class Aprender:
                             "create table if not exists vistas (id integer primary key, grupo integer, archivo text,"
                             " caja text, huella blob, ts real, solo integer default 0); create table if not exists entrenos (id integer primary key, ts real,"
                             " ejemplos integer, cosas integer, acierto real, falsos real, ajuste integer, borradas integer); create index if not exists v_grupo on vistas (grupo);")
+            if "visto_claude" not in {c[1] for c in b.execute("pragma table_info(grupos)")}:
+                b.execute("alter table grupos add column visto_claude integer default 0")
+                b.execute("update grupos set visto_claude=1 where quien!='reconocedor'")
+                self._separar_mezcladas(b)
+                b.commit()
+            # lo que solo dijo el reconocedor y ya no tiene foto para revisarlo no se usa (tampoco se borra)
+            b.execute(f"update grupos set estado='apartada' where estado='identificada' and {SIN_REVISAR} "
+                      "and not exists (select 1 from vistas v where v.grupo=grupos.id and v.archivo!='')")
+            b.commit()
             self._bd = b
         return self._bd
+
+    @staticmethod
+    def _separar_mezcladas(b):
+        """Antes, todo lo que el reconocedor llamaba "espejo" iba junto, fuera un espejo o un cerrojo. Lo que no se parece a la
+        foto del grupo sale a un grupo aparte, para que Claude lo revise. No se borra nada."""
+        import numpy as np
+        for g in b.execute("select * from grupos where quien='reconocedor'").fetchall():
+            quedan, actual = b.execute("select id, huella from vistas where grupo=? order by archivo='', id", (g["id"],)).fetchall(), g["id"]
+            while len(quedan) > 1:
+                m = np.array([np.frombuffer(x["huella"], np.float32) for x in quedan], np.float32)
+                otras = [x for x, s in zip(quedan, m @ m[0]) if s < MISMO_GRUPO]
+                if not otras:
+                    break
+                actual = b.execute("insert into grupos (estado, nombre, idea, quien, veces, primera, ultima) values ('identificada',?,'','reconocedor',?,?,?)",
+                                   (g["nombre"], len(otras), g["primera"], g["ultima"])).lastrowid
+                b.executemany("update vistas set grupo=? where id=?", [(actual, x["id"]) for x in otras])
+                quedan = otras
 
     def _guardar_ajustes(self):
         self.raiz.mkdir(parents=True, exist_ok=True)
@@ -281,9 +308,13 @@ class Aprender:
                     solo, con_foto = 1, 0
                 elif c["p"] >= SEGURO and conocido(c["n"]):
                     nombre = nombre_es(c["n"])
-                    f = bd.execute("select id from grupos where estado='identificada' and quien='reconocedor' and nombre=?", (nombre,)).fetchone()
-                    if f:
-                        g = f["id"]
+                    # con las que se llaman igual Y se le parecen: dos cosas distintas con el mismo nombre van aparte, para que
+                    # Claude vea cada una (a un cerrojo le decia espejo)
+                    f = bd.execute("select v.grupo, v.huella from vistas v join grupos g on g.id=v.grupo where g.estado='identificada' "
+                                   "and g.quien='reconocedor' and g.nombre=?", (nombre,)).fetchall()
+                    s = np.array([np.frombuffer(x["huella"], np.float32) for x in f], np.float32) @ h if f else np.zeros(0)
+                    if len(s) and s.max() >= MISMO_GRUPO:
+                        g = f[int(s.argmax())]["grupo"]
                     else:
                         g = bd.execute("insert into grupos (estado, nombre, idea, quien, veces, primera, ultima) values "
                                        "('identificada',?,?,'reconocedor',0,?,?)", (nombre, "", ahora, ahora)).lastrowid
@@ -373,8 +404,10 @@ class Aprender:
         try:
             usadas = self._fotos_del_usuario(ensenar) if ensenar is not None else []
             with self._candado:
+                if not (self.claude and self.preguntar_claude):  # nadie lo va a revisar: vale lo que dijo el reconocedor
+                    self._base().execute("update grupos set visto_claude=1")
                 f = self._base().execute("select g.nombre, v.huella, v.solo from vistas v join grupos g on g.id=v.grupo "
-                                         "where g.estado='identificada'").fetchall()
+                                         f"where g.estado='identificada' and not {SIN_REVISAR}").fetchall()
             nombres = [" ".join(x["nombre"].lower().split()) for x in f]
             h = np.array([np.frombuffer(x["huella"], np.float32) for x in f], np.float32)
             confirmada = np.array([not x["solo"] for x in f], bool)
@@ -436,7 +469,7 @@ class Aprender:
             bd.execute("delete from vistas where grupo=?", (g,))
             bd.execute("delete from grupos where id=?", (g,))
         for v in bd.execute("select v.id, v.archivo from vistas v join grupos g on g.id=v.grupo where v.archivo!='' and "
-                            "g.estado in ('identificada','descartada')").fetchall():
+                            f"g.estado in ('identificada','descartada') and not {SIN_REVISAR}").fetchall():
             n += self._borrar_recorte(v["archivo"])
             bd.execute("update vistas set archivo='' where id=?", (v["id"],))
         quedan = {v["archivo"] for v in bd.execute("select archivo from vistas where archivo!=''")}
@@ -479,7 +512,12 @@ class Aprender:
                     break
                 with self._candado:
                     # la mejor vista de cada grupo es la mas grande: se distingue mas
-                    grupos = self._base().execute("select id from grupos where estado='nueva' order by veces desc limit ?", (POR_HOJA,)).fetchall()
+                    # primero lo que nadie conoce y se repite; despues, lo que el reconocedor dio por seguro y nadie reviso
+                    grupos = self._base().execute(
+                        "select id, estado from grupos where (estado='nueva' or (estado='identificada' and quien='reconocedor' and visto_claude=0)) "
+                        "and exists (select 1 from vistas v where v.grupo=grupos.id and v.archivo!='') "
+                        "order by (estado='nueva' and veces>1) desc, (estado='identificada' and veces>1) desc, estado='nueva' desc, veces desc limit ?", (POR_HOJA,)).fetchall()
+                    de_antes = {g["id"] for g in grupos if g["estado"] == "identificada"}
                     filas = []
                     for g in grupos:
                         vs = [dict(v) for v in self._base().execute("select id, grupo, archivo, caja from vistas where grupo=? and archivo!=''", (g["id"],))]
@@ -502,12 +540,15 @@ class Aprender:
                     bd = self._base()
                     for i, f in enumerate(filas):
                         x = d.get(str(i + 1))
+                        bd.execute("update grupos set visto_claude=1 where id=?", (f["grupo"],))
                         nombre = limpio(x.get("nombre")) if isinstance(x, dict) else ""
                         if nombre.lower() == "nada" and x.get("seguro") is True:
                             bd.execute("update grupos set estado='descartada', quien='claude' where id=?", (f["grupo"],))
                         elif nombre and nombre.lower() != "nada" and x.get("seguro") is True:
                             bd.execute("update grupos set estado='identificada', nombre=?, quien='claude' where id=?", (nombre, f["grupo"]))
                             self._apartar_distintas(bd, f["grupo"], f["id"])
+                        elif f["grupo"] in de_antes:
+                            pass  # Claude duda: queda el nombre del reconocedor
                         else:
                             bd.execute("update grupos set estado='tuya', idea=? where id=?",
                                        (nombre if nombre.lower() != "nada" else "", f["grupo"]))
@@ -549,6 +590,49 @@ class Aprender:
             self._memo = None
         return self.estado()
 
+    def ensenar_caja(self, jpeg: bytes, caja, nombre: str) -> int:
+        """El usuario senala algo en la imagen y dice que es. Manda sobre todo lo demas: lo que se le parecia con otro nombre
+        deja de llamarse asi, y lo pendiente que es igual queda identificado."""
+        import numpy as np
+        from PIL import Image, ImageEnhance
+        nombre = limpio(nombre)
+        if not nombre:
+            raise ValueError("escribe qué es")
+        im = Image.open(io.BytesIO(jpeg)).convert("RGB")
+        x, y, w, h = caja
+
+        def corte(e):
+            return self._recortar(im, [max(0., x - w * (e - 1) / 2), max(0., y - h * (e - 1) / 2), min(1., w * e), min(1., h * e)])
+        base = corte(1.)
+        recortes = [base, corte(.85), corte(1.25), ImageEnhance.Brightness(base).enhance(.7), ImageEnhance.Brightness(base).enhance(1.25)]
+        hu, ahora = self.huellas.calcular(recortes), time.time()
+        with self._candado:
+            bd = self._base()
+            g = bd.execute("select id from grupos where estado='identificada' and quien='tu' and lower(nombre)=lower(?)", (nombre,)).fetchone()
+            g = g["id"] if g else bd.execute("insert into grupos (estado, nombre, idea, quien, veces, primera, ultima, visto_claude) values "
+                                             "('identificada',?,'','tu',1,?,?,1)", (nombre, ahora, ahora)).lastrowid
+            f = bd.execute("select v.id, v.grupo, v.archivo, v.huella, g.estado, g.nombre from vistas v join grupos g on g.id=v.grupo "
+                           "where g.id!=? and lower(g.nombre)!=lower(?)", (g, nombre)).fetchall()
+            if f:
+                s = (np.array([np.frombuffer(q["huella"], np.float32) for q in f], np.float32) @ hu[:3].T).max(1)
+                for q, p in zip(f, s):
+                    if q["estado"] == "identificada" and p >= .8:
+                        self._borrar_recorte(q["archivo"])
+                        bd.execute("delete from vistas where id=?", (q["id"],))
+                    elif q["estado"] in ("nueva", "tuya") and p >= IGUAL:
+                        bd.execute("update grupos set estado='identificada', nombre=?, quien='tu', visto_claude=1 where id=?", (nombre, q["grupo"]))
+            for i, v in enumerate(hu):
+                id_ = bd.execute("insert into vistas (grupo, archivo, caja, huella, ts, solo) values (?,'',?,?,?,0)",
+                                 (g, json.dumps([float(c) for c in caja]), v.astype(np.float32).tobytes(), ahora)).lastrowid
+                if i == 0:
+                    r = base.copy()
+                    r.thumbnail((320, 320))
+                    r.save(self.raiz / "recortes" / f"{id_}.jpg", "JPEG", quality=85)
+                    bd.execute("update vistas set archivo=? where id=?", (f"{id_}.jpg", id_))
+            bd.commit()
+            self._memo = None
+        return g
+
     def descartar(self, id_: int) -> dict:
         with self._candado:
             self._base().execute("update grupos set estado='descartada', quien='tu' where id=?", (id_,))
@@ -575,7 +659,7 @@ class Aprender:
         cuales = ("nueva", "tuya") if estado == "pendientes" else (estado,)
         with self._candado:
             bd = self._base()
-            gs = bd.execute(f"select * from grupos where estado in ({','.join('?' * len(cuales))}) order by estado desc, veces desc, "
+            gs = bd.execute(f"select * from grupos where estado in ({','.join('?' * len(cuales))}) order by estado desc, quien='tu' desc, veces desc, "
                             "ultima desc limit ?", (*cuales, limite)).fetchall()
             return [{"id": g["id"], "nombre": g["nombre"], "idea": g["idea"], "quien": g["quien"], "veces": g["veces"], "tuya": g["estado"] == "tuya",
                      "archivos": [v["archivo"] for v in bd.execute("select archivo from vistas where grupo=? and archivo!='' order by id desc limit 3",

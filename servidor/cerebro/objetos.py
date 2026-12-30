@@ -38,7 +38,9 @@ QUIETA_MAX = 3.0      # ...hasta pasados estos segundos
 RESPONDIENDO = 10.0   # mientras contesta una pregunta, la tarjeta es para la respuesta
 MOSTRAR = 0.35        # confianza para dibujarlo
 # confianza para anotarlo; las llaves, medidas: con 0.38 sigue sin inventar en las fotos que no tienen
-RECORDAR = {"": 0.45, "key": 0.38}
+# (en la prueba por su casa, de 0.45 a 0.6 salian tijeras que no habia y un termostato como reloj)
+RECORDAR = {"": 0.6, "key": 0.38, "wallet/purse": 0.45, "glasses": 0.45, "remote": 0.45, "earphone": 0.45, "watch": 0.45}
+CERCA = 1.0             # al lado: a menos de un tamano de la cosa mas grande de las dos, y nunca al otro lado de la imagen
 RAM_MINIMA_GB = 1.5   # con menos libre no se mira (la voz y el modelo van primero)
 MISMA_VEZ = 20 * 60   # si sigue en el mismo sitio, es la misma vez: solo se actualiza la hora
 GUARDAR_POR_COSA = 15
@@ -236,6 +238,12 @@ PERSONALES = {"key", "sunglasses", "phone charger", "pill bottle", "inhaler", "w
 DE_PAPELES = {"notepaper", "folder", "book", "receipt", "envelope", "credit card", "banknotes", "notebook"}
 MOVIBLES = {"plate", "bowl/basin", "knife", "fork", "spoon", "towel", "wine glass", "pot", "canned", "toy", "storage box", "basket",
             "keyboard", "kettle", "telephone", "tissue", "toilet paper", "vase", "pillow", "fan", "clock"}
+# lo que casi no se mueve: dice como es cada parte de la casa
+FIJAS = {"monitor/tv", "refrigerator", "gas stove", "oven", "microwave", "sink", "faucet", "toilet", "bathtub", "bed", "couch", "desk",
+         "dining table", "dinning table", "coffee table", "side table", "nightstand", "cabinet/shelf", "mirror", "picture/frame", "lamp",
+         "potted plant", "carpet", "curtain", "air conditioner", "washing machine/drying machine", "dishwasher", "coffee machine",
+         "toaster", "blender", "piano", "printer", "clock", "fan", "extractor", "induction cooker", "rice cooker", "chair", "trash bin can",
+         "speaker", "router/modem", "computer box"}
 # preguntas sueltas en que sirve lo que vio la camara: "¿y la cosa esa de cargar el telefono?", "¿que habia en la mesa?"
 SUENA_A_COSA = re.compile(
     r"\b(?:dond\w*|vist[eoa]s?|vio|viste|deje|dejad\w|dejaste|puse|puest\w|guard\w+|qued\w+|perd\w+|encuentr\w+|encontr\w+|busc(?:o|ando)|"
@@ -316,7 +324,16 @@ def cosas_de(texto: str) -> set[str]:
             and (not mas or k in PERSONALES)}
 
 
-def ubicar(cosa: dict, todos: list[dict]) -> tuple[str, str, list[str]]:
+def separacion(a, b, forma: float = .75) -> float:
+    """Distancia entre los bordes de dos cajas, en tamanos de la mas grande (0: se tocan). forma: ancho/alto de la imagen."""
+    dx = max(0., max(a[0], b[0]) - min(a[0] + a[2], b[0] + b[2])) * forma
+    dy = max(0., max(a[1], b[1]) - min(a[1] + a[3], b[1] + b[3]))
+    tam = max(max(a[2] * forma, a[3]), max(b[2] * forma, b[3]))
+    d = (dx * dx + dy * dy) ** .5
+    return d / max(tam, 1e-6) if d <= .15 else 99.
+
+
+def ubicar(cosa: dict, todos: list[dict], forma: float = .75) -> tuple[str, str, list[str]]:
     """(sobre que esta, en que cuarto parece ser, que hay al lado). Con reglas simples, sin inventar: si no se ve
     el mueble, no se dice."""
     x, y, w, h = cosa["caja"]
@@ -337,7 +354,8 @@ def ubicar(cosa: dict, todos: list[dict]) -> tuple[str, str, list[str]]:
     cerca = []
     for o in sorted(todos, key=lambda o: abs(o["caja"][0] + o["caja"][2] / 2 - pie[0]) + abs(o["caja"][1] + o["caja"][3] / 2 - pie[1])):
         n = con_articulo(o["n"])
-        if o is cosa or o["n"] == "person" or o["n"] in SITIOS or o["n"] == cosa["n"] or n in cerca or o["p"] < .4:
+        if o is cosa or o["n"] == "person" or o["n"] in SITIOS or o["n"] == cosa["n"] or n in cerca or o["p"] < .6 \
+                or o.get("sola") or separacion(cosa["caja"], o["caja"], forma) > CERCA:
             continue
         if not es_cosa(o["n"]) and o["n"] not in OTROS:
             continue  # sin nombre en espanol: no se dice
@@ -546,6 +564,15 @@ class Buscador:
         return salida
 
 
+def _un_nombre_por_cosa(vistos: list[dict]) -> list[dict]:
+    """Dos cajas casi iguales son la misma cosa con dos nombres ("mesa" y "mueble"): queda el mas seguro."""
+    salida: list[dict] = []
+    for v in sorted(vistos, key=lambda v: -v["p"]):
+        if v["n"] == "person" or not any(o["n"] != "person" and _encima(o["caja"], v["caja"]) > .7 for o in salida):
+            salida.append(v)
+    return salida
+
+
 def _dentro(a, b) -> float:
     """Cuanto de la caja mas chica cae dentro de la otra."""
     x = max(0., min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
@@ -568,6 +595,8 @@ class Objetos:
         self.detector = detector or Detector(self.carpeta)
         self.buscador = buscador or (Buscador(self.carpeta) if detector is None else None)
         self.aprender = None  # modo entrenamiento (aprender.Aprender)
+        self.casa = None      # las partes de su casa (casa.Casa)
+        self._gris_busco = None
         self.papeles = None   # leer lo que muestra a la camara (papeles.Papeles)
         self.vram_libre = None  # funcion async: MB libres en la tarjeta de video
         self._busco = 0.0
@@ -586,6 +615,7 @@ class Objetos:
         self._ocupado = False
         self._ultima = 0.0
         self._antes: dict[str, float] = {}   # vistos en la imagen anterior
+        self._vecinos: dict[str, float] = {}
         self.error = ""
         self.hablando = lambda: False
         self._fallo_en = 0.0
@@ -670,8 +700,14 @@ class Objetos:
             return vistos
         cada = 0.9 if self.buscador.en_gpu else 9.0
         nuevo = time.monotonic() - self._busco >= cada
+        if not nuevo and self._gris is not None:
+            import numpy as np
+            if self._gris_busco is None or float(np.abs(self._gris - self._gris_busco).mean()) > 6:
+                # la camara se movio: lo que encontro antes ya no esta en ese sitio de la imagen. Ponerlo ahi hacia que
+                # las llaves salieran "al lado" de cosas que estaban en otra parte
+                nuevo, self._halladas = self.buscador.en_gpu, []
         if nuevo:
-            self._busco = time.monotonic()
+            self._busco, self._gris_busco = time.monotonic(), self._gris
             self._halladas = self.buscador.mirar(jpeg, *((0.2,) if piso < MOSTRAR else ()))
         busca = set(self.buscador.BUSCA)
         # lo que busca este modelo no se toma del otro: ahi se equivocaba (o no lo veia)
@@ -684,7 +720,7 @@ class Objetos:
                     continue
                 otros.remove(igual)
             salida.append({**h, "nueva": nuevo, "palabra": True})
-        return salida + otros
+        return _un_nombre_por_cosa(salida + otros)
 
     async def _avisar(self):
         if self.emulador is not None:
@@ -745,6 +781,8 @@ class Objetos:
             vistos = await asyncio.to_thread(self.reconocer, jpeg, *((0.12,) if apr else ()))
             if apr:
                 vistos = await asyncio.to_thread(self._con_lo_aprendido, apr, jpeg, vistos)
+            if self.casa is not None:
+                await asyncio.to_thread(self._en_la_casa, jpeg, vistos)
             ms = int((time.perf_counter() - t0) * 1000)
             if not self.activa:
                 return
@@ -753,7 +791,7 @@ class Objetos:
             if self.recordar:
                 await asyncio.to_thread(self._anotar, vistos, jpeg, una_sola)
             if self.emulador is not None:
-                await self.emulador.difundir({"t": "obj_vistos", "ms": ms, "objetos": [
+                await self.emulador.difundir({"t": "obj_vistos", "ms": ms, "donde": self.casa.actual() if self.casa is not None else "", "objetos": [
                     {"nombre": nombre_es(v["n"]), "p": v["p"], "caja": v["caja"], "cosa": es_cosa(v["n"])} for v in vistos]})
             if apr and apr.activa:
                 await apr._decir()
@@ -768,6 +806,43 @@ class Objetos:
             self._ocupado = False
             if not self.activa:
                 self._soltar()
+
+    def _en_la_casa(self, jpeg: bytes, vistos: list[dict]):
+        """En que parte de la casa esta, por la imagen entera, y lo fijo que hay en ella."""
+        c = self.casa
+        if self.aprender is None or not (c.recorrido or c.lista_para_usar()):
+            return
+        from PIL import Image
+
+        from .aprender import _nitidez
+        im = Image.open(io.BytesIO(jpeg)).convert("RGB")
+        c.mirar(self.aprender.huellas.calcular([im])[0], _nitidez(im) >= 12)
+        c.anotar_cosas({nombre_es(v["n"]) for v in vistos if v["p"] >= .7 and (v["n"].startswith(MIA) or v["n"] in FIJAS)})
+
+    async def ensenar_aqui(self, nombre: str, jpeg: bytes, punto=None, caja=None) -> str:
+        """ "Esto es el termostato": lo que esta en el centro de la imagen (o donde tocaron) se llama asi desde ahora."""
+        if self.detector.sesion is None:
+            await self.preparar()
+        nombre = re.sub(r"^(?:el|la|los|las|un|una|unos|unas) ", "", " ".join(nombre.split()), flags=re.I)
+
+        def hacer():
+            c = caja or self._caja_en(jpeg, punto or (.5, .5))
+            return self.aprender.ensenar_caja(jpeg, c, nombre)
+        await asyncio.to_thread(hacer)
+        await self.aprender._decir()
+        return nombre
+
+    def _caja_en(self, jpeg: bytes, punto) -> list[float]:
+        """La cosa mas chica que contiene ese punto; si el reconocedor no ve ninguna, un cuadro alrededor."""
+        x, y = punto
+        vs = self.detector.mirar(jpeg, .1)
+        if self.buscador is not None and self.buscador.sesion is not None:
+            vs = vs + self.buscador.mirar(jpeg, .1)
+        dentro = [v["caja"] for v in vs if v["n"] != "person" and v["caja"][0] <= x <= v["caja"][0] + v["caja"][2]
+                  and v["caja"][1] <= y <= v["caja"][1] + v["caja"][3] and .004 < v["caja"][2] * v["caja"][3] < .4]
+        if dentro:
+            return min(dentro, key=lambda c: c[2] * c[3])
+        return [max(0., x - .2), max(0., y - .15), .4, .3]
 
     @staticmethod
     def _con_lo_aprendido(apr, jpeg: bytes, vistos: list[dict]) -> list[dict]:
@@ -808,6 +883,12 @@ class Objetos:
 
     def _anotar(self, vistos: list[dict], jpeg: bytes, una_sola: bool = False):
         ahora = time.time()
+        # solo lo de ESTA imagen, y los vecinos solo si tambien salieron en la anterior: un parpadeo no es un vecino
+        vistos = [{**v, "sola": not una_sola and ahora - self._vecinos.get(v["n"], 0) > 4} for v in vistos if v.get("nueva", True)]
+        self._vecinos = {v["n"]: ahora for v in vistos}
+        forma = self._forma(jpeg)
+        parte = self.casa.actual() if self.casa is not None else ""
+        conoce_casa = self.casa is not None and self.casa.lista_para_usar()
         mejores: dict[str, dict] = {}
         for v in vistos:
             if es_cosa(v["n"]) and v["p"] >= RECORDAR.get(v["n"], RECORDAR[""]) and v.get("nueva", True) and v["p"] > mejores.get(v["n"], {"p": 0})["p"]:
@@ -815,7 +896,9 @@ class Objetos:
         seguros = {n: v for n, v in mejores.items() if una_sola or ahora - self._antes.get(n, 0) < 25}
         self._antes = {**{n: t for n, t in self._antes.items() if ahora - t < 25}, **{n: ahora for n in mejores}}
         for n, v in seguros.items():
-            sitio, cuarto, cerca = ubicar(v, vistos)
+            sitio, cuarto, cerca = ubicar(v, vistos, forma)
+            if parte or conoce_casa:
+                cuarto = parte  # ya conoce la casa: lo que aprendio, y si no esta claro no adivina por los muebles
             with self._candado:
                 bd = self._base()
                 ult = bd.execute("select * from vistos where cosa=? order by ultima desc limit 1", (n,)).fetchone()
@@ -825,8 +908,7 @@ class Objetos:
                 if ult and ahora - ult["ultima"] < MISMA_VEZ and (ult["sitio"] == sitio or (not sitio and seguido)) \
                         and (ult["cuarto"] == cuarto or seguido and not (cuarto and ult["cuarto"])):
                     bd.execute("update vistos set ultima=?, cuarto=?, cerca=? where id=?",
-                               (ahora, cuarto or ult["cuarto"], json.dumps(cerca or json.loads(ult["cerca"] or "[]"),
-                                                                         ensure_ascii=False), ult["id"]))
+                               (ahora, cuarto or ult["cuarto"], json.dumps(cerca or (json.loads(ult["cerca"] or "[]") if ahora - ult["ultima"] < 10 else []), ensure_ascii=False), ult["id"]))
                     bd.commit()
                     continue
                 foto = self._recorte(jpeg, v["caja"], n, ahora)
@@ -838,6 +920,15 @@ class Objetos:
                 self._borrar_filas(bd, sobran)
                 bd.commit()
             log.info("[objetos] %s: %s %s", nombre_es(n), sitio or "(sin mueble a la vista)", cuarto)
+
+    @staticmethod
+    def _forma(jpeg: bytes) -> float:
+        try:
+            from PIL import Image
+            w, h = Image.open(io.BytesIO(jpeg)).size
+            return w / h
+        except Exception:  # noqa: BLE001
+            return .75
 
     def _recorte(self, jpeg: bytes, caja, n: str, ts: float) -> str:
         """Un recorte alrededor de la cosa (no la imagen entera), con la cosa marcada."""
@@ -923,15 +1014,16 @@ class Objetos:
         """Para una pregunta suelta ("¿y la cosa esa de cargar el telefono?"): lo que vio la camara, para que el modelo
         lo una con lo que quiere decir. (texto, si pregunta claramente por algo visto). Vacio si no suena a cosas."""
         p = plano(pregunta)
-        if not (self.carpeta / "objetos.db").exists() or not SUENA_A_COSA.search(p):
-            return "", False
+        casa, por_parte = self.casa.contexto(pregunta) if self.casa is not None else ("", False)
+        if not (self.carpeta / "objetos.db").exists() or not (SUENA_A_COSA.search(p) or por_parte):
+            return (casa, por_parte) if por_parte else ("", False)
         with self._candado:
             filas = self._base().execute("select * from vistos order by ultima desc limit 400").fetchall()
         porcosa: dict[str, list] = {}
         for f in filas:
             porcosa.setdefault(f["cosa"], []).append(f)
         if not porcosa:
-            return "", False
+            return casa, por_parte
         pal = {_raiz(w) for w in p.split() if len(w) > 3 and w not in VACIAS}
 
         def toca(c: str) -> int:
@@ -949,7 +1041,7 @@ class Objetos:
         return ("\nCosas que vio la camara de sus lentes, con la ultima vez y el sitio. Usalo solo si pregunta por un objeto fisico, "
                 "aunque no lo nombre bien ('la cosa de cargar el telefono' es el cargador): di cuando y donde fue la ultima vez que lo "
                 "viste, sin asegurar que siga ahi. Si ese objeto no esta aqui ni en sus recuerdos, di que no lo has visto:\n"
-                + "\n".join(lineas)), clara
+                + "\n".join(lineas) + casa), clara or por_parte
 
     def responder(self, pregunta: str) -> str | None:
         """"¿Donde estan mis llaves?": al instante, con lo que vio. None si no es eso o nunca las vio."""
