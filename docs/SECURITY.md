@@ -36,6 +36,7 @@ ask an outside assistant to look at them and mark them. Apps for the glasses mad
 | Groq | When Groq answers (automatic mode: normal questions, fallback) | Same as above |
 | Anthropic (Claude Pro / API) | When Claude answers (automatic mode: complex and heavy questions) | Same as above |
 | Anthropic (Claude, work account only) | Training mode with **Que Claude identifique** on | Sheets of up to 9 crops of unnamed things |
+| Anthropic (Claude, work account only) | A paper is shown to the camera, with **Leer solo cuando vea una hoja** and **Que Claude identifique** on | A photo of that paper, cropped, and its text |
 | Discord | When you ask about Discord | Server and channel names and the messages the assistant reads; your Discord session stays in the PC's hidden browser |
 | Microsoft (Edge neural voices) | In calls, when a Microsoft voice is selected (the default) | The text the assistant speaks. Choose a Kokoro voice to keep it on the PC |
 | Search engine (DuckDuckGo / Brave) | Web searches | The search query |

@@ -199,9 +199,28 @@ class LentesVirtuales extends ChangeNotifier {
       unawaited(detener()); // el boton Detener de la pagina de la PC
     } else if (d['t'] == 'emu_oir') {
       ponerOir(d['activo'] != false);
+    } else if (d['t'] == 'emu_foto') {
+      unawaited(_mandarFoto('${d['id'] ?? ''}')); // la PC vio un papel y quiere leerlo
+    } else if (d['t'] == 'emu_aviso') {
+      if (!_ocupado) _mostrar('${d['texto'] ?? ''}'); // mientras contesta una pregunta no se tapa la respuesta
     } else if (d['t'] == 'emu_boton') {
       ((d['tipo'] as num?)?.toInt() ?? 1) == 3 ? toqueLargo() : toque();
     }
+  }
+
+  /// Una foto grande de la camara, para leer letra chica (el video va a 640x480). null si no se pudo.
+  Future<Uint8List?> _fotoGrande() async {
+    if (!encendido.value) return null;
+    try {
+      return await _canal.invokeMethod<Uint8List>('foto').timeout(const Duration(seconds: 5));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _mandarFoto(String id) async {
+    final f = await _fotoGrande();
+    if (encendido.value) _c.enviarEmulador({'t': 'emu_foto', 'id': id, 'jpeg': f == null ? '' : base64Encode(f)});
   }
 
   void ponerOir(bool v) {
@@ -246,7 +265,7 @@ class LentesVirtuales extends ChangeNotifier {
     }
     _ocupado = true;
     try {
-      final foto = conFoto ? ultimoCuadro : null;
+      final foto = conFoto ? (await _fotoGrande() ?? ultimoCuadro) : null;
       if (conFoto && foto == null) {
         _mostrar('No hay imagen de la camara');
         return;

@@ -122,6 +122,14 @@ while this was on. Small things it is not sure about (a charger, medicine, a
 lighter) are not named until training mode confirms them. You do not need the exact word: "¿y la cosa esa de cargar el teléfono?" or "¿qué había en la mesa?"
 also use what it saw.
 
+**Papers you show it** (**Papeles que le muestras**): hold an invoice, receipt, letter or form in front of the camera, close,
+straight and still for a couple of seconds. Halo takes one large photo, reads it and says what it understood ("Leí: factura
+de ..., total ..."). Then ask "¿cuál es el total de la factura que te mostré?". An amount that the two readers did not read the
+same is said as *por confirmar*. If it cannot read the paper it says so, so you can bring it closer; it never makes up what it said.
+**Leer lo que se ve** or "lee este papel" reads at once. **Ver lo leído** lists them, with **Borrar**. The photo is not kept, only
+what it says, which also goes to your memory and document library. Reading small print needs the latest app version on
+the phone; older ones only send the small video image.
+
 **Training mode** (**Modo entrenamiento** on the page): with recognition on, turn it on and walk the camera around the house.
 Halo collects the things it sees. What it already knows is not collected again, what the detector is sure of is saved by
 itself, and the rest goes to Claude in sheets of 9 crops (**Que Claude identifique**; your work account, 15 sheets a day at

@@ -24,6 +24,7 @@ def test_celular_y_pagina_se_ven(entorno):
     tok = cfg["servidor"]["token"]
     with c.websocket_connect("/emulador/ws") as pag, c.websocket_connect(f"/ws?token={tok}") as cel:
         assert _hasta(pag, "emu_estado")["conectado"] is False
+        _hasta(pag, "apr_estado")  # lo ultimo al abrir: el cliente de pruebas usa un bucle por conexion y no se deben cruzar
         cel.receive_text()  # hola
         cel.send_text(json.dumps({"t": "emu_estado", "modo": "siempre", "estado": "Te escucho..."}))
         d = _hasta(pag, "emu_estado")

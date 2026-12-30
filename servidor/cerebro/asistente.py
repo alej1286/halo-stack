@@ -23,6 +23,7 @@ from . import boveda as boveda_mod
 from . import agente as agente_mod
 from . import conocimiento as conocimiento_mod
 from . import calculo, catalogo, documentos, proveedores, selector
+from . import papeles as papeles_mod
 from .config import CARACTER, entrena_con_datos
 from .cuota import Cuota
 from .celular_agente import PIDE_CELULAR
@@ -1392,6 +1393,16 @@ class Asistente:
                     yield {"t": "fin", "texto": visto, "proveedor": "objetos vistos",
                            "ms": int((time.perf_counter() - t0) * 1000)}
                     return
+            # "lee esto", "¿que dice este papel?" con los lentes encendidos: una foto grande ahora mismo
+            if (pap := getattr(self, "papeles", None)) is not None and pap.emulador is not None and pap.emulador.celular["conectado"] \
+                    and papeles_mod.LEE_ESTO.match(papeles_mod.plano(pregunta)):
+                yield {"t": "herramienta", "nombre": "camara"}
+                leido_ = await pap.leer_ahora()
+                texto = (f"Listo, ya la leí: {pap.frase(leido_)}. {leido_['resumen']}".strip() if leido_ else (pap.aviso or "No pude leer ese papel") + ".")
+                self.mem.guardar_intercambio(pregunta, texto, origen, "camara", None, 0)
+                yield {"t": "delta", "texto": texto}
+                yield {"t": "fin", "texto": texto, "proveedor": "camara", "ms": int((time.perf_counter() - t0) * 1000)}
+                return
             # datos fijos (como se llama tu hijo, tu esposa, tu): al instante, de tu memoria, sin modelo
             rapido = self.dato_fijo(p_plano)
             if rapido:
@@ -1451,7 +1462,13 @@ class Asistente:
                         yield {"t": "fin", "texto": texto, "proveedor": "memoria (al instante)", "auto": "personal",
                                "ms": ms_hit, "etapas": {"cache": ms_hit}}
                         return
-        if adjunto is None and not foto and origen != "investigacion" and ENSENA.search(p_plano):
+        self._papel = None  # "¿cuanto fue el total de la factura que te mostre?": lo que leyo la camara
+        if (pap := getattr(self, "papeles", None)) is not None and not foto and not adjunto:
+            with contextlib.suppress(Exception):
+                hoja = await asyncio.to_thread(self.objetos.ultima_hoja) if getattr(self, "objetos", None) is not None else 0.0
+                self._papel = (pregunta, *await asyncio.to_thread(pap.contexto, pregunta, hoja))
+        papel_claro = bool(self._papel and self._papel[2])  # va con el papel, no con otro documento guardado
+        if adjunto is None and not foto and not papel_claro and origen != "investigacion" and ENSENA.search(p_plano):
             # "correccion: mi hijo se llama X sin acentos": se cambia en su memoria YA (con el mejor modelo) y la
             # respuesta dice exactamente que cambio. Antes quedaba para "aprender luego" con el modelo local, que
             # no veia diferencia entre "Pérez" y "Perez" y no cambiaba nada.
@@ -1533,11 +1550,11 @@ class Asistente:
         activo = getattr(self, "_doc_activo", None)
         if adjunto is not None and adjunto.get("origen") not in ("whatsapp", "correo", "biblioteca"):
             self._doc_activo = {"adjunto": adjunto, "t": time.time()}
-        elif (adjunto is None and not foto and activo and time.time() - activo["t"] < 1800
+        elif (adjunto is None and not foto and not papel_claro and activo and time.time() - activo["t"] < 1800
               and (time.time() - activo["t"] < 300 or SOBRE_EL_DOCUMENTO.search(p_plano))):
             adjunto = dict(activo["adjunto"], seguimiento=True)
             activo["t"] = time.time()
-        if adjunto is None and not foto and SOBRE_SUS_DOCUMENTOS.search(p_plano):
+        if adjunto is None and not foto and not papel_claro and SOBRE_SUS_DOCUMENTOS.search(p_plano):
             # "¿que dice el FOIA de mi audiencia?": las paginas que importan de TODOS sus documentos guardados
             vec = await self.vector_de_pregunta(pregunta)
             seleccion = await asyncio.to_thread(self.buscar_en_biblioteca, pregunta, vector=vec)
@@ -1620,7 +1637,9 @@ class Asistente:
             with contextlib.suppress(Exception):
                 self._camara = (pregunta, *await asyncio.to_thread(obj.contexto, pregunta))
         por_camara = bool(self._camara and self._camara[2] and not NECESITA_GOOGLE.search(pregunta)
-                          and not NECESITA_FINANZAS.search(pregunta))
+                          and not NECESITA_FINANZAS.search(pregunta)) or bool(
+                              self._papel and self._papel[2] and not PIDE_WA.search(p_plano)
+                              and not re.search(r"\b(correo|email|mail|gmail|banco)\b", p_plano.lower()))
         if por_camara:
             habla_de_ti = sobre_ti = True
         # lo tuyo que ya esta escrito en un recuerdo (palabra por palabra) se contesta con la memoria: sin planear ni
@@ -3594,6 +3613,8 @@ class Asistente:
                 with contextlib.suppress(Exception):
                     visto = (pregunta, *await asyncio.to_thread(obj.contexto, pregunta))
             contexto += visto[1]
+        if (pap := getattr(self, "_papel", None)) and pap[0] == pregunta and not general:
+            contexto += self.mem.boveda.tapar(pap[1]) if getattr(self.mem, "boveda", None) is not None else pap[1]
         if (b := getattr(self, "boveda", None)) is not None and not general:
             try:
                 contexto += b.para_el_modelo(pregunta)

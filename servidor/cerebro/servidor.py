@@ -150,6 +150,13 @@ class Estado:
         from .aprender import Aprender
         self.aprender = self.objetos.aprender = Aprender(cfg.carpeta, self.emulador)  # modo entrenamiento
         self.aprender.preguntar_claude = self._claude_mira
+        from .papeles import Papeles
+        self.papeles = self.objetos.papeles = Papeles(cfg.carpeta, self.emulador)  # facturas, cartas: lo que muestra a la camara
+        self.papeles.preguntar_claude = lambda t, j: self._claude_mira(t, j, 3500)
+        self.papeles.con_claude = lambda: self.aprender.claude
+        self.papeles.mandar = self._al_celular
+        self.papeles.al_leer = lambda p: self.objetos.era_papel(p["tipo"], p["ts"] - 90)
+        self.emulador.al_foto = self.papeles.llego_foto
         self.emulador.al_cuadro, self.emulador.al_mic = self._cuadro_de_lentes, self._sonido_de_lentes
         self._cam_app = 0.0
         self._ens = None
@@ -167,6 +174,7 @@ class Estado:
         self.herramientas.escribir = self.asistente.escribir_bien
         self.proactivo = Proactivo(self)
         self.asistente.objetos = self.objetos
+        self.asistente.papeles = self.papeles
         self.asistente.avisar = self.proactivo.avisar  # "termine de leer tu documento grande" llega como aviso
         self.herramientas.triaje = self.proactivo.triaje  # "no me avises de esto" tambien se dice en el chat
         self.whatsapp.dia.al_leer = self.proactivo.grupos_leidos  # lo nuevo de tus grupos: ¿algo te toca a ti?
@@ -220,7 +228,15 @@ class Estado:
         self.inicio = time.time()
         self.clientes: set = set()  # telefono, web... (funcion para mandarle mensajes a cada uno)
 
-    async def _claude_mira(self, texto: str, jpeg: bytes) -> str:
+    async def _al_celular(self, orden: dict):
+        """Una orden a los lentes virtuales (tomar una foto grande, mostrar un aviso)."""
+        if not self.emulador.celular["conectado"]:
+            raise RuntimeError("los lentes virtuales estan apagados")
+        for mandar in list(self.clientes):
+            with contextlib.suppress(Exception):
+                await mandar(orden)
+
+    async def _claude_mira(self, texto: str, jpeg: bytes, maximo: int = 1500) -> str:
         """Una hoja de recortes a la cuenta de Claude de TRABAJO. La personal nunca se usa para esto."""
         activos = self.asistente._activos_sin_pausa()
         cuentas_t = [n for n, p in activos.items() if p.get("tipo") == "claude_code" and p.get("rol") == "trabajo"]
@@ -228,7 +244,7 @@ class Estado:
             raise RuntimeError("no hay una cuenta de Claude de trabajo disponible (la personal no se usa para esto)")
         _, p = self.asistente.proveedor(cuentas_t[0])
         p = {**p, "modelo": self.asistente.cuota.modelo("complejo", "sonnet", critico=True)}
-        partes = [t async for t in proveedores.responder(p, [{"role": "user", "content": texto}], jpeg, 1500, 0.1)
+        partes = [t async for t in proveedores.responder(p, [{"role": "user", "content": texto}], jpeg, maximo, 0.1)
                   if isinstance(t, str)]
         return "".join(partes)
 
@@ -3938,6 +3954,16 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
             f = await asyncio.to_thread(estado.objetos.foto, int(d.get("id") or 0))
             await enviar({"t": "obj_foto", "id": d.get("id"),
                           "jpeg": base64.b64encode(f.read_bytes()).decode() if f else ""})
+        elif str(t).startswith("pap_"):
+            p = estado.papeles
+            if t == "pap_poner":
+                await asyncio.to_thread(p.poner, bool(d.get("activa")))
+            elif t == "pap_leer":
+                await p.leer_ahora()
+            elif t == "pap_borrar":
+                await asyncio.to_thread(p.borrar, int(d.get("id") or 0))
+            await enviar({"t": "pap_lista", "papeles": await asyncio.to_thread(p.lista)})
+            await p._decir()
         elif str(t).startswith("apr_"):
             a = estado.aprender
             try:
@@ -4145,6 +4171,36 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
             o.cerrar()
         return salida
 
+    @app.post("/interno/papeles/leer")
+    async def interno_papeles_leer(request: Request, d: dict):
+        """Lee una foto de vision/medir como si la mostraran a la camara, en una carpeta temporal. claude: con la cuenta de trabajo."""
+        _solo_esta_pc(request)
+        import tempfile
+
+        from .papeles import Papeles
+        p = Papeles(Path(tempfile.mkdtemp()))
+        if d.get("claude"):
+            p.preguntar_claude = estado.papeles.preguntar_claude
+        foto = await asyncio.to_thread((cfg.carpeta / "vision" / "medir" / Path(str(d.get("foto"))).name).read_bytes)
+        t0 = time.perf_counter()
+        r = await asyncio.to_thread(p.lector.leer, foto)
+        t1 = time.perf_counter()
+        papel = await p.leer_ahora(foto=foto)
+        t2 = time.perf_counter()
+        antes, estado.asistente.papeles = estado.asistente.papeles, p
+        salida = []
+        try:
+            for q in (d.get("preguntas") or [])[:6]:
+                t3, fin = time.perf_counter(), {}
+                async for ev in estado.asistente.responder(str(q), origen="prueba"):
+                    fin = ev if ev["t"] == "fin" else fin
+                salida.append([q, fin.get("texto"), fin.get("proveedor"), round(time.perf_counter() - t3, 1)])
+        finally:
+            estado.asistente.papeles = antes
+            p.cerrar()
+        return {"ocr": r["texto"][:3000], "letras": r["letras"], "confianza": round(r["confianza"], 2), "ocr_s": round(t1 - t0, 1),
+                "leer_s": round(t2 - t1, 1), "aviso": p.aviso, "papel": papel, "respuestas": salida}
+
     @app.post("/interno/aprender/huellas")
     async def interno_aprender_huellas(request: Request, d: dict):
         """Cuanto se parecen los recortes de las fotos publicas entre si, con cada modelo de huellas: la misma cosa (movida,
@@ -4291,6 +4347,7 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
             await enviar({"t": "obj_estado", **estado.objetos.estado()})
             await enviar({"t": "app_estado", **estado.apps.estado()})
             await enviar({"t": "ens_estado", **await asyncio.to_thread(estado.ensenar.estado)})
+            await enviar({"t": "pap_estado", **await asyncio.to_thread(estado.papeles.estado)})
             await enviar({"t": "apr_estado", **await asyncio.to_thread(estado.aprender.estado)})
             if estado.apps.ultimo_png:
                 await enviar({"t": "app_cuadro", "png": estado.apps.ultimo_png})

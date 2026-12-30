@@ -233,6 +233,13 @@ A direct question ("¿dónde están mis llaves?") is answered at once from `obje
 one, `Objetos.contexto` gives the model up to 25 of the latest sightings, the closest to the words of the question first.
 When the question clearly points at something seen, the web search and the agent are skipped, and the answer is not cached.
 
+`papeles.py` reads what the user shows. When a sheet covers at least 5% of two images in a row, it asks the phone for one photo
+of about 5 megapixels (`emu_foto`; the video is 640x480), reads it on the PC with RapidOCR in the orientation that reads best, and
+sends the cropped paper with that text to Claude (work account, 40 a day) for the kind, issuer, date, total and details. Every
+amount is looked up in the OCR text; if it is not there it is marked as to confirm. Without Claude, the OCR result stays. The
+text, not the photo, goes to `papeles.db` and to the archivist (`adjuntos/`), which files the facts in the memory and the
+library. `Papeles.contexto` puts the shown paper in the question, or says that a sheet was seen but could not be read.
+
 `aprender.py` is the training mode. It crops what the detectors propose (never people, nor what covers a face or torso) and
 compares each crop with what it already knows using DINOv2 small (Apache 2.0). On 106 crops of 24 public photos, the same thing
 moved, turned, darker and blurred was recognized 9 times in 10, and crops of different photos matched only for the same cup and for

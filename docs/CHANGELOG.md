@@ -5,6 +5,8 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-30
 
+- **Halo reads the papers you show it**: invoices, receipts, letters and forms seen by the camera are read, not only recognized as
+  an object, and it answers about them ("the total of the invoice I showed you"). What it cannot read, it says.
 - WhatsApp group summaries tell the ideas that are useful for you instead of pasting whole messages, and say nothing about what
   adds nothing. Your interests and projects now count as topics too.
 - **Training mode**: Halo collects what the camera sees, Claude (work account, crops only) names what it is sure of, and what

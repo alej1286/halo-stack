@@ -1592,9 +1592,12 @@ class CamaraVirtual(private val ctx: Context, private val canal: MethodChannel) 
     private var camara: CameraDevice? = null
     private var sesion: CameraCaptureSession? = null
     private var lector: ImageReader? = null
+    private var lectorFoto: ImageReader? = null
+    private var pideFoto: MethodChannel.Result? = null
     private var ultimo = 0L
     private var ultimaImagen = 0L
     private var abriendoDesde = 0L
+    private var sinFoto = false
     private var sensor = 90
     @Volatile private var giro = 0  // como esta sostenido el celular: 0, 90, 180, 270
     private var orientacion: OrientationEventListener? = null
@@ -1603,7 +1606,55 @@ class CamaraVirtual(private val ctx: Context, private val canal: MethodChannel) 
         when (c.method) {
             "abrir" -> { abrir(); r.success(true) }
             "cerrar" -> { cerrar(); r.success(true) }
+            "foto" -> foto(r)
             else -> r.notImplemented()
+        }
+    }
+
+    /** Una foto grande (para leer un papel) sin parar el video. Contesta el JPEG, o null si no se pudo en 4 s. */
+    private fun foto(r: MethodChannel.Result) {
+        val hh = h
+        if (!activa || hh == null) { r.success(null); return }
+        hh.post {
+            val c = camara
+            val s = sesion
+            val l = lectorFoto
+            if (c == null || s == null || l == null || pideFoto != null) {
+                ui.post { r.success(null) }
+                return@post
+            }
+            pideFoto = r
+            try {
+                val p = c.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                p.addTarget(l.surface)
+                p.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                p.set(CaptureRequest.JPEG_ORIENTATION, (sensor + giro) % 360)
+                p.set(CaptureRequest.JPEG_QUALITY, 88.toByte())
+                s.capture(p.build(), null, hh)
+                hh.postDelayed({ if (pideFoto === r) entregarFoto(null) }, 4000)
+            } catch (_: Exception) {
+                entregarFoto(null)
+            }
+        }
+    }
+
+    private fun entregarFoto(b: ByteArray?) {
+        val r = pideFoto ?: return
+        pideFoto = null
+        ui.post { r.success(b) }
+    }
+
+    private fun alLlegarFoto(l: ImageReader) {
+        val im = try { l.acquireLatestImage() } catch (_: Exception) { null } ?: return
+        try {
+            val buf = im.planes[0].buffer
+            val b = ByteArray(buf.remaining())
+            buf.get(b)
+            entregarFoto(b)
+        } catch (_: Exception) {
+            entregarFoto(null)
+        } finally {
+            im.close()
         }
     }
 
@@ -1655,6 +1706,9 @@ class CamaraVirtual(private val ctx: Context, private val canal: MethodChannel) 
         try { sesion?.close() } catch (_: Exception) {}
         try { camara?.close() } catch (_: Exception) {}
         try { lector?.close() } catch (_: Exception) {}
+        try { lectorFoto?.close() } catch (_: Exception) {}
+        lectorFoto = null
+        entregarFoto(null)
         sesion = null
         camara = null
         lector = null
@@ -1683,6 +1737,15 @@ class CamaraVirtual(private val ctx: Context, private val canal: MethodChannel) 
             val l = ImageReader.newInstance(medida.width, medida.height, ImageFormat.YUV_420_888, 3)
             l.setOnImageAvailableListener({ alLlegar(it) }, hh)
             lector = l
+            // para leer papeles: una foto de unos 5 megapixeles. Si este celular no puede con las dos, sigue solo el video
+            val grande = if (sinFoto) null else info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputSizes(ImageFormat.JPEG)
+                ?.minByOrNull { Math.abs(it.width - 2560) + Math.abs(it.height - 1920) }
+            lectorFoto = grande?.let {
+                ImageReader.newInstance(it.width, it.height, ImageFormat.JPEG, 2).also { f ->
+                    f.setOnImageAvailableListener({ x -> alLlegarFoto(x) }, hh)
+                }
+            }
             abriendoDesde = SystemClock.elapsedRealtime()
             m.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(c: CameraDevice) {
@@ -1708,7 +1771,7 @@ class CamaraVirtual(private val ctx: Context, private val canal: MethodChannel) 
     @Suppress("DEPRECATION")
     private fun empezar(c: CameraDevice, l: ImageReader, hh: Handler) {
         try {
-            c.createCaptureSession(listOf(l.surface), object : CameraCaptureSession.StateCallback() {
+            c.createCaptureSession(listOfNotNull(l.surface, lectorFoto?.surface), object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
                     if (!activa || camara !== c) { s.close(); return }
                     try {
@@ -1725,10 +1788,11 @@ class CamaraVirtual(private val ctx: Context, private val canal: MethodChannel) 
                     }
                 }
                 override fun onConfigureFailed(s: CameraCaptureSession) {
-                    if (camara === c) { soltar(); falla("no se pudo configurar") }
+                    if (camara === c) { sinFoto = true; soltar(); falla("no se pudo configurar") }
                 }
             }, hh)
         } catch (e: Exception) {
+            if (lectorFoto != null) sinFoto = true  // quiza no puede con las dos salidas: solo el video
             soltar()
             falla(e.message ?: e.toString())
         }

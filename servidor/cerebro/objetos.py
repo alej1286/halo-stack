@@ -568,6 +568,7 @@ class Objetos:
         self.detector = detector or Detector(self.carpeta)
         self.buscador = buscador or (Buscador(self.carpeta) if detector is None else None)
         self.aprender = None  # modo entrenamiento (aprender.Aprender)
+        self.papeles = None   # leer lo que muestra a la camara (papeles.Papeles)
         self.vram_libre = None  # funcion async: MB libres en la tarjeta de video
         self._busco = 0.0
         self._reviso = 0.0
@@ -747,6 +748,8 @@ class Objetos:
             ms = int((time.perf_counter() - t0) * 1000)
             if not self.activa:
                 return
+            if self.papeles is not None:
+                self.papeles.llego(vistos, jpeg)
             if self.recordar:
                 await asyncio.to_thread(self._anotar, vistos, jpeg, una_sola)
             if self.emulador is not None:
@@ -861,6 +864,23 @@ class Objetos:
             bd.execute("delete from vistos where id=?", (f["id"],))
             if f["foto"]:
                 (self.fotos / Path(f["foto"]).name).unlink(missing_ok=True)
+
+    def ultima_hoja(self) -> float:
+        """Cuando se vio la ultima hoja (el reconocedor la llama libro, papel...); 0 si ninguna."""
+        from .papeles import HOJAS
+        if not (self.carpeta / "objetos.db").exists():
+            return 0.0
+        with self._candado:
+            f = self._base().execute(f"select max(ultima) from vistos where cosa in ({','.join('?' * len(HOJAS))})", tuple(HOJAS)).fetchone()
+        return float(f[0] or 0)
+
+    def era_papel(self, tipo: str, desde: float):
+        """Se leyo lo que habia: ya no es "un libro", es una factura (o lo que sea)."""
+        from .papeles import HOJAS
+        with self._candado:
+            bd = self._base()
+            bd.execute(f"update vistos set cosa=? where ultima>? and cosa in ({','.join('?' * len(HOJAS))})", (MIA + tipo, desde, *HOJAS))
+            bd.commit()
 
     def lista(self, limite: int = 60) -> list[dict]:
         """La ultima vez que se vio cada cosa."""

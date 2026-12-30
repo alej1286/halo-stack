@@ -129,6 +129,16 @@
     <div id="actividad" class="caja"></div>
   </section>
   <section class="ancha">
+    <h2>Papeles que le muestras</h2>
+    <small>Muéstrale una factura, un recibo o una carta: derecho, cerca y quieto un par de segundos. Halo toma una foto, la lee y recuerda lo que dice; la foto no se guarda.</small>
+    <div class="fila">
+      <label><input type="checkbox" id="papActiva"> Leer solo cuando vea una hoja</label>
+      <button id="papLeer" class="primario">Leer lo que se ve</button> <button id="papVer">Ver lo leído</button>
+    </div>
+    <small id="papAviso"></small>
+    <div id="papLista"></div>
+  </section>
+  <section class="ancha">
     <h2>Modo entrenamiento</h2>
     <small>Encendido, recoge cada cosa que ve la cámara. Lo que conoce no molesta, Claude identifica lo que puede y lo que nadie sepa queda abajo para que tú digas qué es. Una vez al día entrena con lo aprendido y borra las imágenes que ya usó.</small>
     <div class="fila">
@@ -344,6 +354,20 @@ function pintarApr(d) {
   }));
 }
 
+// ---------- papeles ----------
+function estadoPap(d) {
+  $("papActiva").checked = d.activa; $("papLeer").disabled = false; $("papAviso").textContent = d.aviso;
+  $("papVer").textContent = "Ver lo leído (" + d.hay + ")"; $("papVer").disabled = !d.hay;
+}
+function pintarPap(d) {
+  $("papLista").replaceChildren(...d.papeles.map((p) => {
+    const x = document.createElement("details"), s = document.createElement("summary"), t = document.createElement("div"), b = document.createElement("button");
+    s.textContent = p.titulo + " · " + p.cuando; t.textContent = p.texto; t.style.whiteSpace = "pre-wrap"; t.style.margin = "8px 0";
+    b.textContent = "Borrar"; b.onclick = () => mandar({ t: "pap_borrar", id: p.id });
+    x.append(s, t, b); return x;
+  }));
+}
+
 // ---------- ensenarle mis cosas ----------
 let ensRev = "", ensGraba = false;
 function estadoEns(d) {
@@ -465,6 +489,8 @@ function conectar() {
         if (f && d.jpeg) { document.querySelector("#listaVistos img")?.remove(); const i = new Image(); i.src = "data:image/jpeg;base64," + d.jpeg; f.after(i); }
         break;
       }
+      case "pap_estado": estadoPap(d); break;
+      case "pap_lista": pintarPap(d); break;
       case "apr_estado": estadoApr(d); break;
       case "apr_lista": pintarApr(d); break;
       case "ens_estado": estadoEns(d); break;
@@ -516,6 +542,9 @@ function tocar(tipo) {
 $("toque").onclick = () => tocar(1);
 $("largo").onclick = () => tocar(3);
 $("detener").onclick = () => { mandar({ t: "emu_detener" }); actividad("Emulador detenido desde la PC"); };
+$("papActiva").onchange = () => mandar({ t: "pap_poner", activa: $("papActiva").checked });
+$("papLeer").onclick = () => { $("papLeer").disabled = true; mandar({ t: "pap_leer" }); };
+$("papVer").onclick = () => mandar({ t: "pap_lista" });
 $("aprActiva").onchange = () => mandar({ t: "apr_poner", activa: $("aprActiva").checked });
 $("aprClaude").onchange = () => mandar({ t: "apr_poner", claude: $("aprClaude").checked });
 $("aprPregunta").onclick = () => { $("aprPregunta").disabled = true; mandar({ t: "apr_preguntar", lista: aprLista || "pendientes" }); };

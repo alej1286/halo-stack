@@ -37,6 +37,7 @@ class Emulador:
         self.hud = ""
         self.pide_detener = False  # pulsaste Detener en la PC: se repite hasta que el celular lo confirme
         self._registro = _AlRegistro(self)
+        self.al_foto = None  # la foto grande que se pidio para leer un papel
         self.al_cuadro = self.al_mic = None  # reconocer objetos y las apps de los lentes tambien reciben esto
 
     @property
@@ -81,6 +82,9 @@ class Emulador:
                 if self.al_cuadro:
                     self.al_cuadro(jpeg)
                 await self.difundir({"t": "emu_cuadro", "jpeg": jpeg})
+        elif t == "emu_foto":
+            if self.al_foto and len(str(d.get("jpeg") or "")) < 12_000_000:
+                self.al_foto(d)
         elif t == "emu_mic":
             pcm = str(d.get("pcm") or "")
             if pcm and len(pcm) < 200_000:
