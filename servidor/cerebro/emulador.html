@@ -46,6 +46,15 @@
   #vistos .fila1 { display:flex; gap:8px; align-items:center; padding:6px 0; border-bottom:1px dashed #222733; font-size:13px; }
   #vistos .fila1 div { flex:1; min-width:0; } #vistos button { padding:4px 8px; font-size:12px; }
   #vistos img { max-width:100%; border-radius:8px; margin:6px 0; display:block; }
+  .ancha { grid-column:1 / -1; }
+  .ancha input[type=text] { background:#0f1218; color:var(--texto); border:1px solid #333a4a; border-radius:8px; padding:8px 12px; font-size:14px; min-width:220px; }
+  #ensBarra { height:8px; background:#0f1218; border-radius:6px; overflow:hidden; margin:10px 0 4px; } #ensBarra div { height:100%; width:0; background:var(--acento); transition:width .3s; }
+  #ensRevisa { display:none; margin-top:10px; } #ensRevisa canvas { width:auto; height:auto; max-width:min(100%,560px); border-radius:8px; box-shadow:none; display:block; margin-bottom:8px; }
+  .tarjetas { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:12px; margin-top:12px; }
+  .tarjeta { background:#0f1218; border:1px solid var(--borde); border-radius:10px; padding:8px; display:flex; flex-direction:column; gap:6px; font-size:13px; }
+  .tarjeta .par { display:flex; gap:6px; height:130px; } .tarjeta img { flex:1; min-width:0; height:130px; object-fit:contain; background:#000; border-radius:6px; }
+  .tarjeta input { background:#171a21; color:var(--texto); border:1px solid #333a4a; border-radius:6px; padding:7px; font-size:13px; width:100%; }
+  .tarjeta button { padding:6px 9px; font-size:12px; } .tarjeta.tuya { border-color:#e0b020; }
   #avisoApp { min-height:18px; font-size:12px; color:#ffcf6b; margin-top:6px; }
   small { color:var(--suave); }
 </style>
@@ -118,6 +127,36 @@
     <div id="respuesta" class="caja"></div>
     <h2 style="margin-top:12px">Lo que hace Halo</h2>
     <div id="actividad" class="caja"></div>
+  </section>
+  <section class="ancha">
+    <h2>Modo entrenamiento</h2>
+    <small>Encendido, recoge cada cosa que ve la cámara. Lo que conoce no molesta, Claude identifica lo que puede y lo que nadie sepa queda abajo para que tú digas qué es. Una vez al día entrena con lo aprendido y borra las imágenes que ya usó.</small>
+    <div class="fila">
+      <label><input type="checkbox" id="aprActiva"> Modo entrenamiento</label>
+      <label><input type="checkbox" id="aprClaude"> Que Claude identifique (le llegan solo los recortes, por tu cuenta de trabajo)</label>
+      <button id="aprPregunta">Preguntarle ahora</button> <button id="aprEntrena">Entrenar ahora</button>
+    </div>
+    <div class="fila"><button id="aprPend" class="primario">Por identificar</button><button id="aprIden">Ya identificadas</button></div>
+    <small id="aprAviso"></small>
+    <small id="aprEntreno"></small>
+    <datalist id="aprNombres"></datalist>
+    <div id="aprCosas" class="tarjetas"></div>
+  </section>
+  <section class="ancha">
+    <h2>Enseñarle mis cosas</h2>
+    <small>Dile qué es y muéstralo: de cerca, de lejos, girado, en la mesa, en el sofá, con más y con menos luz. Las fotos se guardan en esta PC y solo salen de ella si le pides a un asistente externo que las marque. Las que apruebes se usan en el siguiente entrenamiento y después se borran.</small>
+    <div class="fila">
+      <input type="text" id="ensNombre" maxlength="40" placeholder="Qué es (por ejemplo: mis llaves)">
+      <button id="ensEmpezar" class="primario">Grabar tanda (24 fotos)</button>
+      <button id="ensFoto">Una foto ahora</button>
+      <button id="ensSubir">Subir fotos</button><input type="file" id="ensArchivos" accept="image/*" multiple hidden>
+    </div>
+    <div id="ensBarra"><div></div></div>
+    <small id="ensAviso"></small>
+    <div id="ensCosas" class="lista"></div>
+    <div class="fila"><button id="ensVer" disabled>Revisar lo marcado</button></div>
+    <div id="ensRevisa"><canvas id="ensLienzo"></canvas>
+      <button id="ensBien" class="primario">Está bien</button> <button id="ensMal">Está mal</button> <button id="ensBorra">Borrar foto</button></div>
   </section>
 </main>
 <script>
@@ -266,6 +305,82 @@ function pintarVistos(cosas) {
   }));
 }
 
+// ---------- modo entrenamiento ----------
+let aprLista = "", aprFirma = "";
+function estadoApr(d) {
+  $("aprActiva").checked = d.activa; $("aprClaude").checked = d.claude; $("aprClaude").disabled = !d.hay_claude;
+  $("aprPend").textContent = "Por identificar (" + (d.nuevas + d.tuyas) + ")"; $("aprIden").textContent = "Ya identificadas (" + d.identificadas + ")";
+  $("aprPregunta").disabled = !d.claude || !d.hay_claude || !d.nuevas;
+  $("aprAviso").textContent = d.aviso || (d.activa ? "Recogiendo. " : "Apagado. ") + (d.tuyas ? d.tuyas + " no las supo ni Claude: enséñamelas tú. " : "") +
+    (d.nuevas ? d.nuevas + " esperan a Claude. " : "") + "Hoy: " + d.hojas_hoy + " de " + d.hojas_tope + " consultas a Claude.";
+  const e = d.entreno, pc = (x) => Math.round(x * 100) + "%";
+  $("aprEntrena").disabled = d.entrenando || !d.identificadas; $("aprEntrena").textContent = d.entrenando ? "Entrenando…" : "Entrenar ahora";
+  $("aprEntreno").textContent = !e ? "" : "Último entrenamiento: " + new Date(e.ts * 1000).toLocaleString("es", { dateStyle: "medium", timeStyle: "short" }) + ", con " + e.ejemplos +
+    " ejemplos de " + e.cosas + " cosas. " + (e.acierto == null ? "Aún son pocos para examinarlo. " : "En el examen reconoció el " + pc(e.acierto) + " y confundió el " + pc(e.falsos) + ". ") + "Imágenes borradas: " + e.borradas + ".";
+  const f = [d.nuevas, d.tuyas, d.identificadas, e?.ts].join();
+  // no se redibuja mientras escribes un nombre
+  if (aprLista && f !== aprFirma && document.activeElement?.closest?.("#aprCosas") == null) mandar({ t: "apr_lista", lista: aprLista });
+  aprFirma = f;
+}
+function pintarApr(d) {
+  aprLista = d.lista;
+  $("aprPend").className = d.lista === "pendientes" ? "primario" : ""; $("aprIden").className = d.lista === "identificada" ? "primario" : "";
+  $("aprNombres").replaceChildren(...d.nombres.map((n) => { const o = document.createElement("option"); o.value = n; return o; }));
+  if (!d.cosas.length) { $("aprCosas").textContent = d.lista === "pendientes" ? "Nada pendiente. Enciende el modo entrenamiento y pasea la cámara por la casa." : "Todavía nada identificado."; return; }
+  $("aprCosas").replaceChildren(...d.cosas.map((c) => {
+    const t = document.createElement("div"), par = document.createElement("div"), s = document.createElement("small"), i = document.createElement("input"), b = document.createElement("div");
+    t.className = "tarjeta" + (c.tuya ? " tuya" : ""); par.className = "par"; b.className = "botones";
+    for (const f of c.fotos) { const im = new Image(); im.src = "data:image/jpeg;base64," + f; par.append(im); }
+    const quien = { claude: "Lo dijo Claude", tu: "Me lo enseñaste tú", reconocedor: "Lo reconoció solo" }[c.quien] || "";
+    s.textContent = d.lista === "identificada" ? quien + " · visto " + c.veces + " veces" + (c.fotos.length ? "" : " · ya entrenada, imagen borrada") : (c.tuya ? "¿Qué es esto?" + (c.idea ? " Quizás: " + c.idea : "") : "Espera a Claude" + (c.idea ? ". Quizás: " + c.idea : ""));
+    i.maxLength = 40; i.setAttribute("list", "aprNombres"); i.value = c.nombre || c.idea || ""; i.placeholder = "Qué es";
+    const boton = (txt, f, cl) => { const x = document.createElement("button"); x.textContent = txt; if (cl) x.className = cl; x.onclick = f; b.append(x); };
+    const guardar = () => { if (i.value.trim()) { i.blur(); mandar({ t: "apr_ensenar", id: c.id, nombre: i.value, lista: d.lista }); } else i.focus(); };
+    i.onkeydown = (e) => { if (e.key === "Enter") guardar(); };
+    boton(d.lista === "identificada" ? "Corregir" : "Es esto", guardar, "primario");
+    if (d.lista !== "identificada") boton("No importa", () => mandar({ t: "apr_descartar", id: c.id, lista: d.lista }));
+    boton("Borrar", () => mandar({ t: "apr_borrar", id: c.id, lista: d.lista }));
+    t.append(par, s, i, b); return t;
+  }));
+}
+
+// ---------- ensenarle mis cosas ----------
+let ensRev = "", ensGraba = false;
+function estadoEns(d) {
+  ensGraba = !!d.tanda;
+  $("ensEmpezar").textContent = ensGraba ? "Parar" : "Grabar tanda (24 fotos)"; $("ensEmpezar").className = ensGraba ? "mudo" : "primario";
+  $("ensBarra").firstElementChild.style.width = ensGraba ? (100 * d.tanda.van / d.tanda.meta) + "%" : "0%";
+  $("ensAviso").textContent = ensGraba ? "Van " + d.tanda.van + " de " + d.tanda.meta + ". " + (d.tanda.aviso || "Muévelo y cámbialo de sitio.") :
+    d.fotos ? d.fotos + " fotos: " + d.nuevas + " por marcar, " + d.por_revisar + " por revisar, " + d.buenas + " listas para entrenar." : "Todavía no hay fotos.";
+  $("ensCosas").replaceChildren(...d.cosas.map((c) => { const s = document.createElement("span"); s.textContent = c.nombre + " · " + c.buenas; if (c.buenas) s.className = "cosa"; return s; }));
+  $("ensVer").disabled = !d.por_revisar; $("ensVer").textContent = "Revisar lo marcado" + (d.por_revisar ? " (" + d.por_revisar + ")" : "");
+}
+function pintarRevision(d) {
+  ensRev = d.id; $("ensRevisa").style.display = d.id ? "block" : "none";
+  if (!d.id) return;
+  const im = new Image();
+  im.onload = () => {
+    const c = $("ensLienzo"), g = c.getContext("2d"); c.width = im.naturalWidth; c.height = im.naturalHeight; g.drawImage(im, 0, 0);
+    const k = Math.max(1, c.width / 560); g.lineWidth = 3 * k; g.font = "600 " + 15 * k + "px system-ui"; g.textBaseline = "top";
+    for (const o of d.cajas) { const [x, y, a, b] = o.caja, X = x * c.width, Y = y * c.height, w = g.measureText(o.nombre).width + 8 * k;
+      g.strokeStyle = "#00b4dc"; g.strokeRect(X, Y, a * c.width, b * c.height); const ty = Math.max(0, Y - 20 * k);
+      g.fillStyle = "#00b4dc"; g.fillRect(X, ty, w, 20 * k); g.fillStyle = "#001018"; g.fillText(o.nombre, X + 4 * k, ty + 2 * k); }
+    if (!d.cajas.length) { g.fillStyle = "#00b4dc"; g.fillText("Sin cosas tuyas en esta foto", 8 * k, 8 * k); }
+  };
+  im.src = "data:image/jpeg;base64," + d.jpeg;
+}
+async function subirFotos(archivos) {
+  const nombre = $("ensNombre").value.trim(); let n = 0;
+  for (const f of archivos) {
+    try {
+      const b = await createImageBitmap(f, { imageOrientation: "from-image" }), e = Math.min(1, 1280 / Math.max(b.width, b.height)), c = document.createElement("canvas");
+      c.width = b.width * e; c.height = b.height * e; c.getContext("2d").drawImage(b, 0, 0, c.width, c.height);
+      mandar({ t: "ens_subir", nombre, jpeg: c.toDataURL("image/jpeg", .9).split(",")[1] }); n++;
+    } catch (_) { actividad("No pude leer " + f.name, "err"); }
+  }
+  actividad("Subí " + n + " fotos para enseñarle" + (nombre ? ": " + nombre : ""), "fin");
+}
+
 // ---------- apps de los lentes ----------
 let appCorre = "", imgApp = null;
 function estadoApp(d) {
@@ -350,6 +465,10 @@ function conectar() {
         if (f && d.jpeg) { document.querySelector("#listaVistos img")?.remove(); const i = new Image(); i.src = "data:image/jpeg;base64," + d.jpeg; f.after(i); }
         break;
       }
+      case "apr_estado": estadoApr(d); break;
+      case "apr_lista": pintarApr(d); break;
+      case "ens_estado": estadoEns(d); break;
+      case "ens_revisar": pintarRevision(d); break;
       case "apps_lista": pintarApps(d.apps); break;
       case "app_estado": estadoApp(d); break;
       case "app_cuadro": { const i = new Image(); i.onload = () => { if (appCorre) { imgApp = i; pintarHud(); } }; i.src = "data:image/png;base64," + d.png; break; }
@@ -397,6 +516,25 @@ function tocar(tipo) {
 $("toque").onclick = () => tocar(1);
 $("largo").onclick = () => tocar(3);
 $("detener").onclick = () => { mandar({ t: "emu_detener" }); actividad("Emulador detenido desde la PC"); };
+$("aprActiva").onchange = () => mandar({ t: "apr_poner", activa: $("aprActiva").checked });
+$("aprClaude").onchange = () => mandar({ t: "apr_poner", claude: $("aprClaude").checked });
+$("aprPregunta").onclick = () => { $("aprPregunta").disabled = true; mandar({ t: "apr_preguntar", lista: aprLista || "pendientes" }); };
+$("aprEntrena").onclick = () => { $("aprEntrena").disabled = true; mandar({ t: "apr_entrenar", lista: aprLista || "pendientes" }); };
+$("aprPend").onclick = () => mandar({ t: "apr_lista", lista: "pendientes" });
+$("aprIden").onclick = () => mandar({ t: "apr_lista", lista: "identificada" });
+$("ensEmpezar").onclick = () => {
+  if (ensGraba) return mandar({ t: "ens_parar" });
+  if (!$("ensNombre").value.trim()) { $("ensAviso").textContent = "Escribe primero qué es."; $("ensNombre").focus(); return; }
+  if (!celular) { $("ensAviso").textContent = "Enciende Lentes virtuales en el celular, o usa Subir fotos."; return; }
+  mandar({ t: "ens_empezar", nombre: $("ensNombre").value });
+};
+$("ensFoto").onclick = () => mandar({ t: "ens_foto", nombre: $("ensNombre").value });
+$("ensSubir").onclick = () => $("ensArchivos").click();
+$("ensArchivos").onchange = async (e) => { await subirFotos([...e.target.files]); e.target.value = ""; };
+$("ensVer").onclick = () => mandar({ t: "ens_siguiente" });
+$("ensBien").onclick = () => mandar({ t: "ens_revisar", id: ensRev, estado: "buena" });
+$("ensMal").onclick = () => mandar({ t: "ens_revisar", id: ensRev, estado: "mala" });
+$("ensBorra").onclick = () => mandar({ t: "ens_borrar", id: ensRev });
 $("app").onchange = () => mandar($("app").value ? { t: "app_correr", id: $("app").value } : { t: "app_parar" });
 $("app").onfocus = pedirApps;
 $("doble").onclick = () => mandar({ t: "app_evento", tipo: "doble" });
@@ -411,7 +549,7 @@ $("modo").onchange = () => mandar({ t: "emu_modo", modo: $("modo").value });
 $("silencio").onclick = () => ponerSilencio(!oirMic, true);
 pintarSilencio();
 document.addEventListener("keydown", (e) => {
-  if (e.target.tagName === "SELECT" || e.repeat) return;
+  if (["SELECT", "INPUT"].includes(e.target.tagName) || e.repeat) return;
   if (e.code === "Space") { e.preventDefault(); $("toque").click(); }
   if (e.code === "KeyF") $("largo").click();
   if (e.code === "KeyM") $("silencio").click();

@@ -106,7 +106,11 @@ JSON text messages, plus binary frames for microphone audio.
 | `GET /objetos/{id}/foto`, `DELETE /objetos/{id}`, `DELETE /objetos` | Picture of a sighting, forget one thing, forget all |
 
 The emulator WebSocket also carries `apps_lista`, `app_correr`, `app_parar`, `app_evento` (`toque`, `doble`, `largo`,
-`golpe`), `app_estado`, `app_cuadro`, `app_texto`, `obj_poner`, `obj_estado`, `obj_vistos`, `obj_lista`, `obj_foto` and `obj_olvidar`.
+`golpe`), `app_estado`, `app_cuadro`, `app_texto`, `ens_*` (teaching: `ens_empezar`, `ens_parar`, `ens_foto`, `ens_subir`, `ens_siguiente`, `ens_revisar`, `ens_borrar`,
+`ens_estado`), `apr_*` (training mode: `apr_poner`, `apr_estado`, `apr_lista`, `apr_ensenar`, `apr_descartar`, `apr_borrar`, `apr_preguntar`, `apr_entrenar`), `obj_poner`, `obj_estado`, `obj_vistos`, `obj_lista`, `obj_foto` and `obj_olvidar`.
+
+From the PC itself, `POST /interno/objetos/examen`, `POST /interno/objetos/pregunta` (loose questions over made-up sightings, nothing is saved), `POST /interno/aprender/huellas` and `POST /interno/aprender/examen`
+measure recognition with the photos in `vision/medir`; the last one asks Claude only with `{"claude": true}`.
 
 ## Emulator page
 

@@ -210,10 +210,53 @@ same PC (opens `http://127.0.0.1:8765/emulador`) or from a distance (opens the s
 `apps_lentes.py` manages the apps in `HaloStack/apps` and `apps_corredor.py` runs one of them in the official emulator, in
 its own process (JSON lines over stdin and stdout). See [APPS.md](APPS.md).
 
-`objetos.py` looks at one camera image every 1.5 s with D-FINE trained on Objects365 (ONNX, CPU, Apache 2.0, downloaded once
-to `HaloStack/vision`). A thing is noted when it appears in two consecutive images; the place comes from fixed rules (the
+`objetos.py` looks at the camera with D-FINE trained on Objects365 (ONNX, Apache 2.0, downloaded once to
+`HaloStack/vision`): the extra-large model on the GPU at most every 0.4 s when 2.9 GB are free, otherwise the medium one on
+the CPU every 1.5 s (if it had to load on the CPU, it moves to the GPU when there is room). An image that barely changed is not looked at again for 3 s. OWLv2 (also Apache 2.0) searches by words
+for about 60 everyday things; it runs on the GPU every 0.9 s when at least 2 GB are free, otherwise on the CPU every 9 s. Its
+result replaces D-FINE's for keys, wallet, glasses, remote, earbuds and watch; for the rest, two boxes on the same spot keep
+one name. The words added to OWLv2 are not stated below 0.6 (it called colorful key rings lighters); training mode collects
+them to be confirmed. Recognition stops for 10 s after each question, so the answer has the GPU. Compare
+models with `objetos_medir.py`. `ensenar_objetos.py` keeps the user's own photos and marks in `HaloStack/vision/mias`
+until the daily training uses them. A thing is noted when it appears in two consecutive images; the place comes from fixed rules (the
 furniture under it, the room its surroundings suggest), never from a language model. Sightings go to `objetos.db` and a
-cropped picture to `HaloStack/vistas`, apart from the memory. It pauses during calls or with little free RAM.
+cropped picture to `HaloStack/vistas`, apart from the memory. It pauses during calls (and frees the
+GPU) or with little free RAM.
+
+A direct question ("¿dónde están mis llaves?") is answered at once from `objetos.db`, without a model. For a loosely worded
+one, `Objetos.contexto` gives the model up to 25 of the latest sightings, the closest to the words of the question first.
+When the question clearly points at something seen, the web search and the agent are skipped, and the answer is not cached.
+
+`aprender.py` is the training mode. It crops what the detectors propose (never people, nor what covers a face or torso) and
+compares each crop with what it already knows using DINOv2 small (Apache 2.0). On 106 crops of 24 public photos, the same thing
+moved, turned, darker and blurred was recognized 9 times in 10, and crops of different photos matched only for the same cup and for
+keys with other keys; CLIP could not tell them apart. `/interno/aprender/huellas` repeats the measurement:
+
+```mermaid
+flowchart LR
+    I[Camera image] --> D[D-FINE + OWLv2<br/>low threshold]
+    D --> C[Crops, no people]
+    C --> S{Similar to<br/>something known?}
+    S -- yes --> K[Uses that name]
+    S -- no, detector sure --> A[Identified by the detector]
+    S -- no --> G[Grouped with similar crops]
+    G --> Q[Sheet of 9 crops<br/>to Claude, work account]
+    Q -- sure --> A
+    Q -- not sure --> U[Set aside:<br/>the user teaches it]
+    U --> A
+    A --> K
+```
+
+A new name works from the next image, because recognition is by similarity. What is kept for good from each example is its
+fingerprint (768 numbers, 3 KB), never the camera image. New views of a known thing add only a fingerprint, up to 40 per thing;
+after that, a new view replaces the most repeated one that Halo added by itself.
+
+Once a day (`entrenar`: between 2 and 6 a.m., or when the PC is free if it was off) it trains on the PC, without any cloud
+model: it adjusts how fingerprints are compared so that light, angle and background weigh less, and takes a five-part exam
+with confirmed examples only. The adjustment is used only if it scores better than comparing without it. When everything was
+saved, the crops of identified and dismissed things and the approved photos are deleted; an error deletes nothing. Crops that nobody identified in 30 days
+are deleted too. Since the fingerprints stay, each training starts again from everything learned. This trains the comparison, not the detectors: a
+thing that neither D-FINE nor OWLv2 outlines cannot be learned this way.
 
 ## 11. Halo glasses protocol
 

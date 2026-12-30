@@ -1594,10 +1594,19 @@ class Asistente:
                 from . import automejora
                 # esta clase de pregunta se busco en internet sin hacer falta (lo vio la reflexion nocturna)
                 sobre_ti = automejora.evitar_web(self.mem, pregunta)
+        # "¿y la cosa esa de cargar el telefono, donde quedo?": se contesta con lo que vio la camara, sin internet ni agente
+        self._camara = None
+        if (obj := getattr(self, "objetos", None)) is not None and not foto and not adjunto:
+            with contextlib.suppress(Exception):
+                self._camara = (pregunta, *await asyncio.to_thread(obj.contexto, pregunta))
+        por_camara = bool(self._camara and self._camara[2] and not NECESITA_GOOGLE.search(pregunta)
+                          and not NECESITA_FINANZAS.search(pregunta))
+        if por_camara:
+            habla_de_ti = sobre_ti = True
         # lo tuyo que ya esta escrito en un recuerdo (palabra por palabra) se contesta con la memoria: sin planear ni
         # buscar en internet ("¿donde queda la oficina de mi trabajo?" tardaba 30-80 s con similitud 0.30)
         self._memoria_basta = False
-        if (habla_de_ti and not agente_mod.es_fresco(pregunta) and not NECESITA_GOOGLE.search(pregunta)
+        if (habla_de_ti and not por_camara and not agente_mod.es_fresco(pregunta) and not NECESITA_GOOGLE.search(pregunta)
                 and not NECESITA_FINANZAS.search(pregunta) and not foto and not adjunto and not formato):
             with contextlib.suppress(Exception):
                 if conocimiento_mod.memoria_contesta(pregunta, [r["texto"] for r in self._previos[1][:8]]):
@@ -1605,7 +1614,7 @@ class Asistente:
                     # ya esta en su memoria: se contesta con ella, sin buscar antes ni dejar que el modelo busque
                     # (el modelo buscaba la direccion por su cuenta: 18 s esperando a Brave/DuckDuckGo)
                     sobre_ti = self._memoria_basta = True
-        if (adjunto is None and not foto and not formato and self.herramientas is not None
+        if (adjunto is None and not foto and not formato and not por_camara and self.herramientas is not None
                 and origen != "investigacion" and self.cfg["modelo"].get("agente", True)
                 and agente_mod.vale_investigar(pregunta, mejor) and not calculo.resolver(pregunta)
                 and not ((pide_saldo(p_plano) or PIDE_LIBRE.search(p_plano.lower())) and self._finanzas() is not None)):
@@ -3553,6 +3562,13 @@ class Asistente:
                 + (f" [YA NO VIGENTE desde el {datetime.fromtimestamp(r['vigente_hasta']):%d/%m/%Y}: dilo como "
                    "historia, no como lo actual]" if r.get("vigente_hasta") else "")
                 for r in recuerdos))
+        if (obj := getattr(self, "objetos", None)) is not None and not general:
+            visto = getattr(self, "_camara", None)  # ya se leyo al empezar la pregunta
+            if not visto or visto[0] != pregunta:
+                visto = (pregunta, "", False)
+                with contextlib.suppress(Exception):
+                    visto = (pregunta, *await asyncio.to_thread(obj.contexto, pregunta))
+            contexto += visto[1]
         if (b := getattr(self, "boveda", None)) is not None and not general:
             try:
                 contexto += b.para_el_modelo(pregunta)

@@ -118,7 +118,26 @@ recognizes, with boxes and percentages. The first time it downloads the recogniz
 cosas** it notes where it last saw keys, wallet, glasses, remote, phone and other things; then ask "¿dónde están mis
 llaves?". It tells what it saw, not whose it is, and it can miss small, covered or badly lit things. Everything stays on
 the PC, people are never recorded, and **Olvidar** deletes a thing. It only knows what passed in front of the camera
-while this was on.
+while this was on. Small things it is not sure about (a charger, medicine, a
+lighter) are not named until training mode confirms them. You do not need the exact word: "¿y la cosa esa de cargar el teléfono?" or "¿qué había en la mesa?"
+also use what it saw.
+
+**Training mode** (**Modo entrenamiento** on the page): with recognition on, turn it on and walk the camera around the house.
+Halo collects the things it sees. What it already knows is not collected again, what the detector is sure of is saved by
+itself, and the rest goes to Claude in sheets of 9 crops (**Que Claude identifique**; your work account, 15 sheets a day at
+most). **Por identificar** has what is waiting, first what Claude did not know either: write what it is and press **Es
+esto**, or **No importa** to stop seeing it. **Ya identificadas** shows everything it learned and who named it, with
+**Corregir** and **Borrar**. A name works from then on, also to ask where the thing is. Once a
+day, at night or when the PC is free, it trains with everything learned and deletes the images it used, so they do not pile up; **Entrenar ahora**
+does it at once. Below you see the date, the exam result and how many images were deleted. After that a thing has no picture,
+but it can still be corrected or deleted by name, so review what Claude named the same day. A crop can show a paper or a label;
+turn off **Que Claude identifique** if you do not want them to leave the PC.
+
+**Teach it my things** (bottom of the page): write what it is ("mis llaves"), press **Grabar tanda** and show it to the
+phone camera from near and far, turned, on different furniture and with different light; blurred and repeated images are
+skipped. **Subir fotos** takes pictures you already have. When the photos are marked, **Revisar lo marcado** shows each
+one with its boxes: **Está bien**, **Está mal** or **Borrar foto**. Only approved photos are used to train, and they are
+deleted afterwards together with the ones marked as wrong.
 
 **Apps:** choose in **En los lentes** which installed app runs on the simulated display. See [APPS.md](APPS.md).
 

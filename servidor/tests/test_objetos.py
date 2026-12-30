@@ -142,3 +142,144 @@ def test_en_el_chat_y_la_api(entorno):
     assert not r["activa"] and len(r["cosas"]) == 2 and c.get("/objetos").status_code == 401
     assert c.get(f"/objetos/{r['cosas'][0]['id']}/foto", headers=h).headers["content-type"] == "image/jpeg"
     assert c.request("DELETE", "/objetos", headers=h).json()["olvidadas"] == 2
+
+
+class BuscaFalso:
+    sesion, en_gpu, BUSCA = object(), True, ob.Buscador.BUSCA
+
+    def __init__(self, vistos):
+        self.vistos, self.veces = vistos, 0
+
+    def mirar(self, _):
+        self.veces += 1
+        return self.vistos
+
+    def soltar(self):
+        pass
+
+
+def test_dos_modelos_juntos(tmp_path):
+    """El buscador manda en las llaves; el otro pone los muebles. Un hallazgo repetido no cuenta como dos vistas."""
+    b = BuscaFalso([_v("key", [.5, .5, .05, .05], .5)])
+    o = ob.Objetos(tmp_path, detector=Falso([_v("key", [.1, .1, .1, .1], .9), *COCINA[1:]]), buscador=b)
+    r = o.reconocer(_jpeg())
+    assert [x["caja"] for x in r if x["n"] == "key"] == [[.5, .5, .05, .05]] and any(x["n"] == "dining table" for x in r)
+    o._anotar(r, _jpeg())
+    o._anotar(o.reconocer(_jpeg()), _jpeg())  # enseguida: el buscador no volvio a mirar
+    assert b.veces == 1 and "llaves" not in {c["nombre"] for c in o.lista()}
+    o._busco = 0
+    o._anotar(o.reconocer(_jpeg()), _jpeg())
+    assert "llaves" in {c["nombre"] for c in o.lista()}
+
+
+def test_no_arrastra_el_cuarto_de_otra_mesa(tmp_path):
+    o = ob.Objetos(tmp_path, detector=Falso(COCINA))
+    o._anotar(COCINA, _jpeg(), True)
+    o._bd.execute("update vistos set ultima=ultima-300")
+    o._anotar([_v("key", [.5, .5, .05, .05]), _v("dining table", [.2, .4, .7, .5])], _jpeg(), True)
+    r = o.responder("donde estan mis llaves")
+    assert r.startswith("Vi unas llaves hace un momento, sobre la mesa.") and "cocina" in r.split("Antes")[1]
+
+
+def test_buscador_lee_la_salida(tmp_path):
+    import numpy as np
+    b = ob.Buscador(tmp_path)
+
+    class S:
+        def get_inputs(self):
+            return [type("I", (), {"name": n, "type": "tensor(float)"}) for n in ("input_ids", "pixel_values", "attention_mask")]
+
+        def get_outputs(self):
+            return [type("O", (), {"name": n}) for n in ("logits", "pred_boxes")]
+
+        def run(self, _, e):
+            assert e["pixel_values"].shape == (1, 3, 960, 960)
+            notas = np.full((1, 3, len(b.palabras)), -9, np.float32)
+            notas[0, 0, 0], notas[0, 1, 1] = 1, .5  # el llavero entero y una llave dentro
+            # la imagen es de 640x480: el modelo la ve rellena hasta 640x640, asi que y=0.375 es la mitad de la foto
+            return [notas, np.array([[[.5, .375, .2, .2], [.5, .375, .05, .05], [0, 0, 0, 0]]], np.float32)]
+    b.sesion = S()
+    r = b.mirar(_jpeg())
+    assert len(r) == 1 and r[0]["n"] == "key" and r[0]["caja"] == [.4, .3667, .2, .2667]
+
+
+def _llena(o, *cosas):
+    for n in cosas:
+        o._anotar([_v(n, [.4, .5, .1, .1], .9), _v("desk", [.1, .4, .8, .5], .9)], b"", True)
+
+
+def test_pregunta_suelta_encuentra_la_cosa(tmp_path):
+    o = ob.Objetos(tmp_path, detector=Falso([]))
+    assert o.contexto("donde deje el cargador") == ("", False)
+    _llena(o, "bottle", "phone charger", "towel", "notepaper")
+    texto, clara = o.contexto("oye y la cosa esa de cargar el teléfono, ¿dónde quedó?")
+    assert clara and texto.split("\n")[2].startswith("- un cargador: hace un momento, sobre la mesa") and "una toalla" in texto
+    assert o.contexto("¿qué había en la mesa?")[1] and o.contexto("no veo la toalla, ¿dónde anda?")[1]
+    assert not o.contexto("¿dónde guardé los papeles de la casa?")[1]  # sus papeles: tambien su memoria y sus cuentas
+    assert o.contexto("¿cuál es la capital de Francia?") == ("", False)
+
+
+def test_imagen_quieta_no_se_vuelve_a_mirar(tmp_path):
+    import io
+
+    from PIL import Image
+
+    def j(c):
+        b = io.BytesIO()
+        Image.new("RGB", (320, 240), c).save(b, "JPEG")
+        return b.getvalue()
+    o = ob.Objetos(tmp_path, detector=Falso([]))
+    assert o._cambio(j((90, 90, 90)), 100.0)
+    o._ultima = 100.0
+    assert not o._cambio(j((91, 90, 90)), 101.0) and o._cambio(j((160, 90, 90)), 101.0)
+    assert o._cambio(j((160, 90, 90)), 100.0 + ob.QUIETA_MAX)
+
+
+def test_mientras_contesta_no_usa_la_tarjeta(tmp_path):
+    import time
+    o = ob.Objetos(tmp_path, detector=Falso([]))
+    o.activa, o.ultima_pregunta = True, time.monotonic
+    assert o.llego(b"x") is None
+
+
+def test_dos_modelos_un_solo_nombre(tmp_path):
+    class B(Falso):
+        BUSCA, en_gpu = {"key": ("keys",)}, True
+    c = [.4, .4, .2, .2]
+    o = ob.Objetos(tmp_path, detector=Falso([_v("bottle", c, .8)]), buscador=B([_v("pill bottle", c, .5)]))
+    assert [v["n"] for v in o.reconocer(b"")] == ["bottle"]
+    o = ob.Objetos(tmp_path, detector=Falso([_v("bottle", c, .4)]), buscador=B([_v("pill bottle", c, .8)]))
+    assert [v["n"] for v in o.reconocer(b"")] == ["pill bottle"]
+
+
+def test_lo_dudoso_no_se_afirma(tmp_path):
+    class B(Falso):
+        BUSCA, en_gpu = {"key": ("keys",)}, True
+    o = ob.Objetos(tmp_path, detector=Falso([_v("gun", [.1, .1, .2, .2], .82)]),
+                   buscador=B([_v("lighter", [.5, .5, .2, .2], .52), _v("key", [.7, .1, .1, .1], .4)]))
+    assert [v["n"] for v in o.reconocer(b"")] == ["key"]
+    assert not ob.afirmable("gun") and not ob.afirmable("lighter") and ob.afirmable("cup")
+
+
+def test_mis_llaves_incluye_la_llave_de_auto(tmp_path):
+    o = ob.Objetos(tmp_path, detector=Falso([]))
+    _llena(o, "mia:llave de auto")
+    assert "llave de auto" in o.responder("¿dónde están mis llaves?")
+
+
+def test_pasa_a_la_tarjeta_cuando_hay_sitio(tmp_path):
+    import time
+
+    class B(Falso):
+        BUSCA, en_gpu = {}, False
+    o = ob.Objetos(tmp_path, detector=Falso([]), buscador=B([]))
+    libre = [500]
+
+    async def vram():
+        return libre[0]
+    o.vram_libre = vram
+    assert not asyncio.run(o._cabe_ahora())
+    libre[0], o._reviso = 4000, time.monotonic()
+    assert not asyncio.run(o._cabe_ahora())  # reviso hace nada
+    o._reviso -= 200
+    assert asyncio.run(o._cabe_ahora())

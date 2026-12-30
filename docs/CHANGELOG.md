@@ -5,6 +5,20 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-30
 
+- **Training mode**: Halo collects what the camera sees, Claude (work account, crops only) names what it is sure of, and what
+  nobody recognizes is set aside in **Por identificar** so you teach it. A new name works from the next image.
+- **Daily training** of the recognizer on the PC, used only if it does better in its exam. When it ends, the images it used are
+  deleted; only fingerprints (3 KB each) stay, so it improves every day without piling up pictures.
+- Object recognition looks for about 60 more everyday things (charger, medicine, cards, tools, baby items...) and leaves the
+  doubtful ones for training mode, notes every
+  movable thing it recognizes, uses a larger model when the GPU has room, skips images that did not change and gives way
+  while Halo answers.
+- Loosely worded questions about things ("la cosa esa de cargar el teléfono") are answered with what the camera saw.
+- Object recognition finds keys: a second model that searches by words (OWLv2) looks for keys, wallet, glasses, remote,
+  earbuds and watch. On 23 public photos it found the keys in 16 of 18 (1 before) and none in the 5 without keys. It also
+  stops carrying over the room from a different table.
+- **Teach it my things**: record or upload photos of each thing on the emulator page, mark what is in them and approve the
+  marks. They stay on the PC and are deleted once the daily training has used them.
 - **Apps for the glasses** ([guide](APPS.md)): install from GitHub, a file, a folder dropped on the PC or written in the app;
   see permissions before activating, run in the emulator, edit, remove, recover and export as `.haloapp`. They are plain
   Lua for the official SDK, compatible both ways, and run isolated in a separate process.

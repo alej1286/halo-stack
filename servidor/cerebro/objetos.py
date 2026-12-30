@@ -1,7 +1,10 @@
 """Reconocer objetos en lo que ve la camara y recordar donde quedaron ("¿donde estan mis llaves?").
 
-Todo pasa en esta PC: el detector (D-FINE entrenado con Objects365, 365 tipos de objetos, licencia Apache 2.0) corre en
-la CPU y ninguna imagen sale a internet. Viene apagado; se enciende en la pagina del emulador o en Ajustes.
+Todo pasa en esta PC y ninguna imagen sale a internet. Viene apagado; se enciende en la pagina del emulador o en
+Ajustes. Son dos modelos, los dos con licencia Apache 2.0:
+- D-FINE (Objects365, 365 tipos de objetos): rapido, en la CPU. Ve los muebles y lo que rodea a las cosas.
+- OWLv2: busca por palabras las cosas que se pierden (llaves, billetera, lentes...). En la prueba con 23 fotos encontro
+  las llaves en 16 de 18; D-FINE solo, en 1. Va en la tarjeta de video si hay sitio; si no, en la CPU y mas espaciado.
 
 - Reconocer: mira una imagen cada segundo y medio y dibuja lo que encuentra.
 - Recordar: de las cosas que se pierden (llaves, billetera, lentes, control...) guarda donde las vio por ultima vez:
@@ -26,10 +29,16 @@ from pathlib import Path
 
 log = logging.getLogger("cerebro")
 
+GRANDE = "onnx-community/dfine_x_obj365-ONNX"  # en la tarjeta de video: ve mejor y es igual de rapido
 REPOS = ("onnx-community/dfine_m_obj365-ONNX", "onnx-community/dfine_s_obj365-ONNX")  # el segundo, si falta el primero
-CADA = 1.5            # segundos entre imagenes
+CADA = 1.5            # segundos entre imagenes (en la CPU)
+CADA_GPU = 0.4
+QUIETA = 2.2          # si la imagen casi no cambio, no se vuelve a mirar...
+QUIETA_MAX = 3.0      # ...hasta pasados estos segundos
+RESPONDIENDO = 10.0   # mientras contesta una pregunta, la tarjeta es para la respuesta
 MOSTRAR = 0.35        # confianza para dibujarlo
-RECORDAR = 0.45       # confianza para anotarlo
+# confianza para anotarlo; las llaves, medidas: con 0.38 sigue sin inventar en las fotos que no tienen
+RECORDAR = {"": 0.45, "key": 0.38}
 RAM_MINIMA_GB = 1.5   # con menos libre no se mira (la voz y el modelo van primero)
 MISMA_VEZ = 20 * 60   # si sigue en el mismo sitio, es la misma vez: solo se actualiza la hora
 GUARDAR_POR_COSA = 15
@@ -91,6 +100,31 @@ COSAS = {
     "basketball": ("una pelota de básquet", "pelota basket"),
 }
 COSAS = {k: v for k, v in COSAS.items() if v}
+# lo demas del dia a dia: no lo conoce D-FINE; lo busca OWLv2 con estas mismas palabras en ingles
+MAS_COSAS = {
+    "phone charger": ("un cargador", "cargador"), "charging cable": ("un cable", "cable"),
+    "power bank": ("una batería portátil", "powerbank"), "battery": ("unas pilas", "pilas pila bateria"),
+    "usb flash drive": ("una memoria USB", "usb pendrive"), "game controller": ("un control de juego", "mando"),
+    "pill bottle": ("un frasco de medicina", "medicina medicinas pastillas frasco medicamento"), "blister pack of pills": ("unas pastillas", "pastillas pastilla"),
+    "inhaler": ("un inhalador", "inhalador"), "thermometer": ("un termómetro", "termometro"),
+    "credit card": ("una tarjeta", "tarjeta tarjetas"), "passport": ("un pasaporte", "pasaporte"),
+    "coins": ("unas monedas", "monedas moneda"), "banknotes": ("unos billetes", "billetes dinero efectivo"),
+    "envelope": ("un sobre", "sobre carta"), "receipt": ("un recibo", "recibo factura"), "notebook": ("una libreta", "libreta cuaderno"),
+    "sunglasses": ("unos lentes de sol", "gafas"), "cap": ("una gorra", "gorra"), "jacket": ("una chaqueta", "chaqueta abrigo sueter"),
+    "socks": ("unas medias", "medias calcetines"), "earrings": ("unos aretes", "aretes"),
+    "lighter": ("un encendedor", "encendedor fosforera mechero"), "flashlight": ("una linterna", "linterna"),
+    "tape measure": ("una cinta métrica", "metro"), "padlock": ("un candado", "candado"), "utility knife": ("una cuchilla", "cuchilla cutter"),
+    "drill": ("un taladro", "taladro"), "toolbox": ("una caja de herramientas", "herramientas"), "work gloves": ("unos guantes de trabajo", "guantes"),
+    "hairbrush": ("un cepillo de pelo", "cepillo"), "comb": ("un peine", "peine"), "nail clipper": ("un cortaúñas", "cortaunas"),
+    "razor": ("una rasuradora", "rasuradora afeitadora"), "perfume bottle": ("un perfume", "perfume colonia"), "deodorant": ("un desodorante", "desodorante"),
+    "lotion bottle": ("una crema", "crema locion"), "toothpaste tube": ("una pasta de dientes", "pasta"),
+    "baby bottle": ("un biberón", "biberon pomo tetero"), "pacifier": ("un chupete", "chupete bobo tete"), "diaper": ("unos pañales", "panales panal"),
+    "toy car": ("un carrito de juguete", "carrito"), "lunch box": ("una lonchera", "lonchera"), "water bottle": ("una botella de agua", "termo"),
+    "wall charger adapter": ("un adaptador", "adaptador"), "id badge": ("un gafete", "gafete credencial"), "barcode scanner": ("un escáner", "escaner lector"),
+    "clipboard": ("una tabla con papeles", "tabla"), "cardboard box": ("una caja de cartón", "caja paquete"),
+    "bag": ("una bolsa", "bolsa"), "candle": ("una vela", "vela"),
+}
+COSAS |= MAS_COSAS
 # donde se apoyan las cosas -> como se dice
 SITIOS = {
     "desk": "sobre la mesa", "dining table": "sobre la mesa", "table": "sobre la mesa", "coffee table": "sobre la mesita",
@@ -127,10 +161,85 @@ OTROS = {"person": "persona", "lamp": "lámpara", "monitor/tv": "pantalla", "key
          "van": "furgoneta", "traffic light": "semáforo", "street lights": "farola", "toy": "juguete",
          "telephone": "teléfono fijo", "printer": "impresora", "computer box": "torre de computadora", "kettle": "tetera"}
 
+# el resto de lo que nombra D-FINE, para que en la pagina nada salga en ingles
+RESTO = {
+    "other shoes": "zapatos", "helmet": "casco", "boat": "bote", "flag": "bandera", "boots": "botas",
+    "microphone": "micrófono", "barrel/bucket": "cubeta", "sandals": "sandalias", "drum": "tambor", "wild bird": "pájaro",
+    "guitar": "guitarra", "traffic cone": "cono", "cymbal": "platillo", "lifesaver": "salvavidas", "candle": "vela",
+    "sailboat": "velero", "awning": "toldo", "tent": "carpa", "horse": "caballo", "power outlet": "tomacorriente",
+    "hockey stick": "palo de hockey", "paddle": "remo", "pickup truck": "camioneta", "traffic sign": "señal de tránsito",
+    "balloon": "globo", "tripod": "trípode", "cow": "vaca", "cake": "pastel", "dinning table": "mesa", "sheep": "oveja",
+    "hanger": "percha", "blackboard/whiteboard": "pizarra", "napkin": "servilleta", "other fish": "pescado",
+    "orange/tangerine": "naranja", "toiletry": "artículo de aseo", "tomato": "tomate", "lantern": "farol",
+    "machinery vehicle": "maquinaria", "green vegetables": "verduras", "baseball glove": "guante de béisbol",
+    "airplane": "avión", "train": "tren", "pumpkin": "calabaza", "skiboard": "esquí", "tea pot": "tetera",
+    "sports car": "carro deportivo", "stop sign": "señal de pare", "dessert": "postre", "scooter": "patineta eléctrica",
+    "stroller": "coche de bebé", "crane": "grúa", "lemon": "limón", "duck": "pato", "baseball bat": "bate",
+    "surveillance camera": "cámara de seguridad", "jug": "jarra", "broccoli": "brócoli", "piano": "piano", "pizza": "pizza",
+    "elephant": "elefante", "skateboard": "patineta", "surfboard": "tabla de surf", "skating and skiing shoes": "patines",
+    "gas stove": "estufa", "donut": "dona", "bow tie": "corbatín", "carrot": "zanahoria", "kite": "cometa",
+    "strawberry": "fresa", "other balls": "pelota", "shovel": "pala", "pepper": "pimiento",
+    "cleaning products": "producto de limpieza", "chopsticks": "palillos", "pigeon": "paloma",
+    "baseball": "pelota de béisbol", "cutting/chopping board": "tabla de cortar", "pie": "pay", "ladder": "escalera",
+    "snowboard": "tabla de nieve", "cookies": "galletas", "radiator": "radiador", "fire hydrant": "hidrante",
+    "zebra": "cebra", "grape": "uvas", "giraffe": "jirafa", "potato": "papa", "sausage": "salchicha",
+    "tricycle": "triciclo", "violin": "violín", "egg": "huevo", "fire extinguisher": "extintor", "candy": "dulce",
+    "fire truck": "camión de bomberos", "billiards": "billar", "converter": "adaptador", "bathtub": "bañera",
+    "wheelchair": "silla de ruedas", "golf club": "palo de golf", "cucumber": "pepino", "cigar/cigarette": "cigarro",
+    "paint brush": "brocha", "pear": "pera", "heavy truck": "camión", "hamburger": "hamburguesa", "extractor": "campana",
+    "tong": "pinzas", "tennis racket": "raqueta", "american football": "balón de fútbol americano",
+    "tennis": "pelota de tenis", "ship": "barco", "swing": "columpio", "coffee machine": "cafetera", "slide": "tobogán",
+    "carriage": "carruaje", "onion": "cebolla", "green beans": "habichuelas", "projector": "proyector",
+    "frisbee": "disco volador", "washing machine/drying machine": "lavadora", "chicken": "pollo", "watermelon": "sandía",
+    "saxophone": "saxofón", "ice cream": "helado", "hot-air balloon": "globo aerostático", "cello": "violonchelo",
+    "french fries": "papas fritas", "scale": "báscula", "trophy": "trofeo", "cabbage": "repollo",
+    "hot dog": "perro caliente", "blender": "licuadora", "peach": "durazno", "rice": "arroz",
+    "volleyball": "pelota de voleibol", "deer": "venado", "goose": "ganso", "cosmetics": "cosmético", "trumpet": "trompeta",
+    "pineapple": "piña", "golf ball": "pelota de golf", "ambulance": "ambulancia", "parking meter": "parquímetro",
+    "mango": "mango", "hurdle": "valla", "fishing rod": "caña de pescar", "medal": "medalla", "flute": "flauta",
+    "brush": "cepillo", "penguin": "pingüino", "megaphone": "megáfono", "corn": "maíz", "lettuce": "lechuga",
+    "garlic": "ajo", "swan": "cisne", "helicopter": "helicóptero", "green onion": "cebollín", "sandwich": "sándwich",
+    "nuts": "nueces", "speed limit sign": "señal de velocidad", "induction cooker": "cocina de inducción",
+    "broom": "escoba", "trombone": "trombón", "plum": "ciruela", "rickshaw": "bicitaxi", "goldfish": "pez",
+    "kiwi fruit": "kiwi", "router/modem": "router", "poker card": "naipes", "toaster": "tostadora", "shrimp": "camarón",
+    "sushi": "sushi", "cheese": "queso", "cherry": "cereza", "cd": "disco", "pasta": "pasta", "cue": "taco de billar",
+    "avocado": "aguacate", "hamimelon": "melón", "flask": "frasco", "mushroom": "hongo", "soap": "jabón",
+    "recorder": "grabadora", "bear": "oso", "eggplant": "berenjena", "board eraser": "borrador de pizarra",
+    "coconut": "coco", "tape measure/ruler": "cinta métrica o regla", "pig": "cerdo", "showerhead": "ducha",
+    "globe": "globo terráqueo", "chips": "papitas", "steak": "bistec", "crosswalk sign": "señal de cruce",
+    "camel": "camello", "formula 1": "carro de carreras", "pomegranate": "granada", "dishwasher": "lavaplatos",
+    "crab": "cangrejo", "hoverboard": "patineta eléctrica", "meat ball": "albóndiga", "rice cooker": "arrocera",
+    "tuba": "tuba", "papaya": "papaya", "antelope": "antílope", "parrot": "loro", "seal": "foca", "butterfly": "mariposa",
+    "dumbbell": "mancuerna", "donkey": "burro", "lion": "león", "urinal": "urinario", "dolphin": "delfín",
+    "electric drill": "taladro", "hair dryer": "secador de pelo", "egg tart": "tartaleta", "jellyfish": "medusa",
+    "treadmill": "caminadora", "grapefruit": "toronja", "mop": "trapeador", "radish": "rábano", "baozi": "pan al vapor",
+    "target": "diana", "french": "pan francés", "spring rolls": "rollitos", "monkey": "mono", "rabbit": "conejo",
+    "pencil case": "estuche", "yak": "yak", "red cabbage": "repollo morado", "binoculars": "binoculares",
+    "asparagus": "espárragos", "barbell": "barra de pesas", "scallop": "vieira", "noddles": "fideos",
+    "dumpling": "empanadilla", "oyster": "ostra", "table tennis paddle": "raqueta de ping-pong",
+    "cosmetics brush/eyeliner pencil": "brocha de maquillaje", "chainsaw": "motosierra", "eraser": "borrador",
+    "lobster": "langosta", "durian": "durián", "okra": "quimbombó", "lipstick": "lápiz labial",
+    "cosmetics mirror": "espejo de maquillaje", "curling": "curling", "table tennis": "pelota de ping-pong",
+    "tray": "bandeja",
+}
+# lo que ve donde no esta (un llavero le parecio un arma, con 0.82): nunca se afirma, solo sirve de "aqui hay algo"
+NO_SE_AFIRMA = {"gun"}
+# las palabras agregadas a OWLv2 fallan mas que las medidas (llaveros de colores salian "encendedor" con 0.52): por debajo
+# de esto no se afirman; el modo entrenamiento las recoge para que las confirme Claude o el usuario
+MAS_SEGURA = 0.6
+
 # de estas se entiende aunque digas mas ("las llaves del carro"); de las demas, "la carpeta de inmigracion" o "el libro
 # de Ana" preguntan por UNA en concreto que la camara no puede distinguir: eso lo contesta tu memoria
-PERSONALES = {"key", "wallet/purse", "glasses", "cell phone", "remote", "watch", "earphone", "head phone", "headphone",
+PERSONALES = {"key", "sunglasses", "phone charger", "pill bottle", "inhaler", "wallet/purse", "glasses", "cell phone", "remote", "watch", "earphone", "head phone", "headphone",
               "laptop", "tablet", "backpack", "umbrella", "luggage", "wrench"}
+# de estas suele preguntar por el papel o la cuenta, no por el objeto: no se da por hecho que hable de lo que se vio
+DE_PAPELES = {"notepaper", "folder", "book", "receipt", "envelope", "credit card", "banknotes", "notebook"}
+MOVIBLES = {"plate", "bowl/basin", "knife", "fork", "spoon", "towel", "wine glass", "pot", "canned", "toy", "storage box", "basket",
+            "keyboard", "kettle", "telephone", "tissue", "toilet paper", "vase", "pillow", "fan", "clock"}
+# preguntas sueltas en que sirve lo que vio la camara: "¿y la cosa esa de cargar el telefono?", "¿que habia en la mesa?"
+SUENA_A_COSA = re.compile(
+    r"\b(?:dond\w*|vist[eoa]s?|vio|viste|deje|dejad\w|dejaste|puse|puest\w|guard\w+|qued\w+|perd\w+|encuentr\w+|encontr\w+|busc(?:o|ando)|"
+    r"anda(?:n|ba)?|agarr\w+|tenia|estaba[ns]?|cosas?|que (?:hay|habia) (?:en|sobre|encima)|sobre la mes\w+|en el (?:sofa|carro|cuarto|bano))\b")
 PREGUNTA = re.compile(
     r"^(?:oye |halo |hey |y |por favor )*(?:me puedes decir |puedes decirme |quiero saber |(?:me )?(?:dime |sabes |recuerdas |te acuerdas ))?"
     r"(?:(?:en )?donde (?:estan?|quedo|quedaron|deje|puse|vi|viste|habre dejado|habre puesto|me deje|andan?)|"
@@ -143,13 +252,52 @@ def plano(t: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9 ]", " ", t).split())
 
 
+def _raiz(w: str) -> str:
+    """"pastillas" y "pastilla", "cargar" y "cargador": el mismo comienzo."""
+    return re.sub(r"(?:es|e|s)$", "", w)[:5]
+
+
+MIA = "mia:"  # una cosa que el usuario (o Claude) nombro en el modo entrenamiento: "mia:cargador de celular"
+VACIAS = {"de", "del", "la", "el", "los", "las", "mi", "mis", "un", "una", "para", "con"}
+
+
+def es_cosa(n: str) -> bool:
+    return n in COSAS or n in MOVIBLES or n.startswith(MIA)
+
+
+def afirmable(n: str) -> bool:
+    """Lo que el reconocedor puede dar por identificado solo: lo del dia a dia. Lo raro (un arma, una jirafa) lo confirma alguien."""
+    return n in OTROS or (n in COSAS and n not in MAS_COSAS)
+
+
+def cosa_de_nombre(nombre: str) -> str:
+    """"llaves" es la cosa que ya existe; "llaves del carro" o "inhalador" son cosas propias."""
+    pal = [w for w in plano(nombre).split() if w not in VACIAS]
+    ya = cosas_de(pal[0]) if len(pal) == 1 else set()
+    return next(iter(ya)) if len(ya) == 1 else MIA + nombre
+
+
+def frase(n: str) -> str:
+    """"unas llaves", o el nombre que le puso el usuario: "mis llaves" -> "tus llaves"."""
+    if n in COSAS:
+        return COSAS[n][0]
+    if n in MOVIBLES:
+        t = nombre_es(n)
+        p = t.split()[0]
+        return f"{'unos' if p.endswith('s') and p != 'tos' else 'una' if p.endswith('a') else 'un'} {t}"
+    t = n[len(MIA):]
+    return re.sub(r"^mi(s?)\b", r"tu\1", t, flags=re.I) if re.match(r"mis?\b", t, re.I) else f"«{t}»"
+
+
 def nombre_es(n: str) -> str:
-    return re.sub(r"^(una?s?|unos)\s+", "", COSAS[n][0]) if n in COSAS else OTROS.get(n, n)
+    if n.startswith(MIA):
+        return n[len(MIA):]
+    return re.sub(r"^(una?s?|unos)\s+", "", COSAS[n][0]) if n in COSAS else OTROS.get(n) or RESTO.get(n, n)
 
 
 def con_articulo(n: str) -> str:
-    if n in COSAS:
-        return COSAS[n][0]
+    if es_cosa(n):
+        return frase(n)
     t = nombre_es(n)
     p = t.split()[0]
     return f"{'unos' if p.endswith('s') else 'una' if p.endswith('a') or p in ('flor', 'torre', 'moto') else 'un'} {t}"
@@ -191,7 +339,7 @@ def ubicar(cosa: dict, todos: list[dict]) -> tuple[str, str, list[str]]:
         n = con_articulo(o["n"])
         if o is cosa or o["n"] == "person" or o["n"] in SITIOS or o["n"] == cosa["n"] or n in cerca or o["p"] < .4:
             continue
-        if o["n"] not in COSAS and o["n"] not in OTROS:
+        if not es_cosa(o["n"]) and o["n"] not in OTROS:
             continue  # sin nombre en espanol: no se dice
         cerca.append(n)
         if len(cerca) == 2:
@@ -220,6 +368,7 @@ class Detector:
         self.sesion = None
         self.nombres: dict[int, str] = {}
         self.aviso = ""
+        self.en_gpu = False
 
     async def _bajar(self, c, url: str, destino: Path, que: str):
         parcial = destino.with_suffix(".parcial")
@@ -236,16 +385,17 @@ class Detector:
             raise OSError("la descarga quedó a medias")
         os.replace(parcial, destino)
 
-    async def preparar(self):
+    async def preparar(self, gpu: bool = False):
         if self.sesion is not None:
             return
         self.carpeta.mkdir(parents=True, exist_ok=True)
-        modelo, config = self.carpeta / "objetos.onnx", self.carpeta / "objetos.json"
+        x = "-x" if gpu else ""
+        modelo, config = self.carpeta / f"objetos{x}.onnx", self.carpeta / f"objetos{x}.json"
         if not (modelo.is_file() and config.is_file()):
             import httpx
             error = None
             async with httpx.AsyncClient(timeout=httpx.Timeout(60), headers={"User-Agent": "halo-stack"}) as c:
-                for repo in REPOS:
+                for repo in ((GRANDE,) if gpu else REPOS):
                     base = f"https://huggingface.co/{repo}/resolve/main"
                     try:
                         await self._bajar(c, f"{base}/config.json", config, "la lista de objetos")
@@ -259,10 +409,10 @@ class Detector:
                 config.unlink(missing_ok=True)
                 raise RuntimeError(f"no pude bajar el reconocedor: {error}")
         self.aviso = "Cargando el reconocedor"
-        await asyncio.to_thread(self._cargar, modelo, config)
+        await asyncio.to_thread(self._cargar, modelo, config, gpu)
         self.aviso = ""
 
-    def _cargar(self, modelo: Path, config: Path):
+    def _cargar(self, modelo: Path, config: Path, gpu: bool = False):
         import onnxruntime as ort
         o = ort.SessionOptions()
         o.intra_op_num_threads = max(2, min(4, (os.cpu_count() or 4) // 3))  # deja procesador para la voz
@@ -270,12 +420,19 @@ class Detector:
                         (json.loads(config.read_text(encoding="utf-8")).get("id2label") or {}).items()}
         if len(self.nombres) < 80:
             raise RuntimeError("la lista de objetos del modelo no sirve")
-        self.sesion = ort.InferenceSession(str(modelo), sess_options=o, providers=["CPUExecutionProvider"])
+        prov = ["CPUExecutionProvider"]
+        if gpu and "CUDAExecutionProvider" in ort.get_available_providers():
+            prov = [("CUDAExecutionProvider", {"arena_extend_strategy": "kSameAsRequested", "gpu_mem_limit": 1100 * 2**20}), *prov]
+        s = ort.InferenceSession(str(modelo), sess_options=o, providers=prov)
+        self.en_gpu = "CUDAExecutionProvider" in s.get_providers()
+        if gpu and not self.en_gpu:
+            raise RuntimeError("la tarjeta de video no está disponible")  # el grande en la CPU seria muy lento
+        self.sesion = s
 
     def soltar(self):
         self.sesion = None
 
-    def mirar(self, jpeg: bytes) -> list[dict]:
+    def mirar(self, jpeg: bytes, piso: float = MOSTRAR) -> list[dict]:
         """[{n: nombre en ingles, p: confianza, caja: [x, y, ancho, alto] de 0 a 1}]"""
         import numpy as np
         from PIL import Image
@@ -288,7 +445,7 @@ class Detector:
         cual, conf = p.argmax(1), p.max(1)
         salida = []
         for i in np.argsort(-conf)[:60]:
-            if conf[i] < MOSTRAR:
+            if conf[i] < piso:
                 break
             n = self.nombres.get(int(cual[i]), "")
             if not n or n == "none":
@@ -301,6 +458,101 @@ class Detector:
         return salida
 
 
+class Buscador:
+    """OWLv2: encuentra en la imagen lo que se le dice con palabras."""
+    REPO = "https://huggingface.co/Xenova/owlv2-base-patch16-ensemble/resolve/main"
+    # en estas manda sobre D-FINE (medido con las llaves); las demas las agrega
+    BUSCA = {"key": ("keys", "car key"), "wallet/purse": ("wallet",), "glasses": ("eyeglasses",),
+             "remote": ("remote control",), "earphone": ("earbuds",), "watch": ("wristwatch",)}
+    TAMBIEN = tuple(MAS_COSAS)
+    LADO = 960
+    MEDIA, DESVIO = (0.48145466, 0.4578275, 0.40821073), (0.26862954, 0.26130258, 0.27577711)
+
+    def __init__(self, carpeta: Path):
+        self.carpeta = Path(carpeta) / "vision"
+        self.sesion = None
+        self.en_gpu = False
+        self.palabras: list[tuple[str, str]] = [(c, f"a photo of {p}") for c, ps in self.BUSCA.items() for p in ps] \
+            + [(c, f"a photo of {c}") for c in self.TAMBIEN]
+        self._texto: dict = {}
+
+    async def preparar(self, bajar, libre_mb: int):
+        if self.sesion is not None:
+            return
+        import httpx
+        gpu = libre_mb >= 2000
+        nombre = "model_fp16.onnx" if gpu else "model_quantized.onnx"
+        modelo, tok = self.carpeta / f"buscador-{'gpu' if gpu else 'cpu'}.onnx", self.carpeta / "buscador-palabras.json"
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60), headers={"User-Agent": "halo-stack"}) as c:
+            if not tok.is_file():
+                await bajar(c, f"{self.REPO}/tokenizer.json", tok, "las palabras")
+            if not modelo.is_file():
+                await bajar(c, f"{self.REPO}/onnx/{nombre}", modelo, "el buscador de tus cosas (una sola vez)")
+        await asyncio.to_thread(self._cargar, modelo, tok, gpu)
+
+    def _cargar(self, modelo: Path, tok: Path, gpu: bool):
+        import numpy as np
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+        t = Tokenizer.from_file(str(tok))
+        ids, mascara = np.zeros((len(self.palabras), 16), np.int64), np.zeros((len(self.palabras), 16), np.int64)
+        for i, (_, frase) in enumerate(self.palabras):
+            v = [x for x in t.encode(frase.lower()).ids][:16]
+            ids[i, :len(v)], mascara[i, :len(v)] = v, 1
+        self._texto = {"input_ids": ids, "attention_mask": mascara}
+        o = ort.SessionOptions()
+        o.intra_op_num_threads = max(2, min(4, (os.cpu_count() or 4) // 3))
+        prov = ["CPUExecutionProvider"]
+        if gpu and "CUDAExecutionProvider" in ort.get_available_providers():
+            prov = [("CUDAExecutionProvider", {"arena_extend_strategy": "kSameAsRequested",
+                                               "gpu_mem_limit": 1900 * 2**20}), "CPUExecutionProvider"]
+        self.sesion = ort.InferenceSession(str(modelo), sess_options=o, providers=prov)
+        self.en_gpu = "CUDAExecutionProvider" in self.sesion.get_providers()
+
+    def soltar(self):
+        self.sesion = None
+
+    def mirar(self, jpeg: bytes, piso: float = MOSTRAR) -> list[dict]:
+        import numpy as np
+        from PIL import Image
+        im = Image.open(io.BytesIO(jpeg)).convert("RGB")
+        W, H = im.size
+        e = self.LADO / max(W, H)
+        cuadro = Image.new("RGB", (self.LADO, self.LADO), (128, 128, 128))  # se rellena hasta hacerla cuadrada
+        cuadro.paste(im.resize((max(1, round(W * e)), max(1, round(H * e))), Image.BICUBIC), (0, 0))
+        x = (np.asarray(cuadro, np.float32) / 255 - np.array(self.MEDIA, np.float32)) / np.array(self.DESVIO, np.float32)
+        x = x.transpose(2, 0, 1)[None]
+        entradas = {i.name: i.type for i in self.sesion.get_inputs()}
+        d = {**self._texto, "pixel_values": x.astype(np.float16) if "float16" in entradas["pixel_values"] else x}
+        nombres = [o.name for o in self.sesion.get_outputs()]
+        s = dict(zip(nombres, self.sesion.run(None, {k: v for k, v in d.items() if k in entradas})))
+        notas, cajas = s["logits"][0].astype(np.float32), s["pred_boxes"][0].astype(np.float32)
+        p = 1 / (1 + np.exp(-np.clip(notas, -50, 50)))
+        cual, conf = p.argmax(1), p.max(1)
+        salida, m = [], max(W, H)
+        for i in np.argsort(-conf)[:80]:
+            if conf[i] < piso:
+                break
+            n = self.palabras[int(cual[i])][0]
+            cx, cy, w, h = (float(v) * m for v in cajas[i])
+            x0, y0, x1, y1 = max(0., (cx - w / 2) / W), max(0., (cy - h / 2) / H), min(1., (cx + w / 2) / W), min(1., (cy + h / 2) / H)
+            if x1 - x0 < .005 or y1 - y0 < .005:
+                continue
+            c = [x0, y0, x1 - x0, y1 - y0]
+            # un llavero sale como el conjunto y como cada llave: se queda la mas segura de las que se pisan
+            if any(o["n"] == n and (_encima(o["caja"], c) > .3 or _dentro(o["caja"], c) > .7) for o in salida):
+                continue
+            salida.append({"n": n, "p": round(float(conf[i]), 2), "caja": [round(v, 4) for v in c]})
+        return salida
+
+
+def _dentro(a, b) -> float:
+    """Cuanto de la caja mas chica cae dentro de la otra."""
+    x = max(0., min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+    y = max(0., min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    return x * y / max(1e-9, min(a[2] * a[3], b[2] * b[3]))
+
+
 def _encima(a, b) -> float:
     x = max(0., min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
     y = max(0., min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
@@ -309,11 +561,19 @@ def _encima(a, b) -> float:
 
 
 class Objetos:
-    def __init__(self, carpeta: Path, emulador=None, detector=None):
+    def __init__(self, carpeta: Path, emulador=None, detector=None, buscador=None):
         self.carpeta = Path(carpeta)
         self.fotos = self.carpeta / "vistas"
         self.emulador = emulador
         self.detector = detector or Detector(self.carpeta)
+        self.buscador = buscador or (Buscador(self.carpeta) if detector is None else None)
+        self.aprender = None  # modo entrenamiento (aprender.Aprender)
+        self.vram_libre = None  # funcion async: MB libres en la tarjeta de video
+        self._busco = 0.0
+        self._reviso = 0.0
+        self._gris = None
+        self.ultima_pregunta = lambda: 0.0  # cuando le preguntaron algo a Halo (time.monotonic)
+        self._halladas: list[dict] = []
         self._ajustes = self.carpeta / "objetos.json"
         try:
             a = json.loads(self._ajustes.read_text(encoding="utf-8"))
@@ -343,9 +603,87 @@ class Objetos:
         if not self.activa:
             self._antes = {}
             if not self._ocupado:
-                self.detector.soltar()
+                self._soltar()
         await self._avisar()
         return self.estado()
+
+    def _soltar(self):
+        self.detector.soltar()
+        self._halladas = []
+        if self.buscador is not None:
+            self.buscador.soltar()
+        if self.aprender is not None and hasattr(self.aprender.huellas, "soltar"):
+            self.aprender.huellas.soltar()
+
+    async def _cabe_ahora(self) -> bool:
+        """Si cargo en el procesador porque la tarjeta estaba llena (al arrancar, mientras carga el modelo local), cada dos
+        minutos mira si ya hay sitio: en la tarjeta es unas 20 veces mas rapido."""
+        b = self.buscador
+        if b is None or b.sesion is None or b.en_gpu or self.vram_libre is None or time.monotonic() - self._reviso < 120:
+            return False
+        self._reviso = time.monotonic()
+        try:
+            return int(await self.vram_libre()) >= 2900
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def preparar(self):
+        self._reviso = time.monotonic()
+
+        async def libres() -> int:
+            try:
+                return int(await self.vram_libre()) if self.vram_libre is not None else 0
+            except Exception:  # noqa: BLE001
+                return 0
+        if self.detector.sesion is None:
+            libre = await libres()
+            try:
+                # el grande solo si despues queda sitio para el buscador, que es el que encuentra tus cosas
+                await self.detector.preparar(**({"gpu": True} if libre >= 2900 else {}))
+            except Exception as e:  # noqa: BLE001
+                if libre < 2900:
+                    raise
+                log.warning("[objetos] el grande no cargo en la tarjeta (%s): sigo con el mediano", str(e)[:120])
+                await self.detector.preparar()
+        if self.buscador is not None and self.buscador.sesion is None:
+            libre = await libres()
+            if self.aprender is not None and hasattr(self.aprender.huellas, "gpu"):
+                self.aprender.huellas.gpu = libre >= 2600  # cabe junto al buscador
+            self.detector.aviso = "Cargando el buscador de tus cosas"
+            try:
+                await self.buscador.preparar(self.detector._bajar, libre)
+            finally:
+                self.detector.aviso = ""
+
+    def reconocer(self, jpeg: bytes, piso: float = MOSTRAR) -> list[dict]:
+        """Los dos modelos juntos: lo que busca OWLv2 manda sobre lo mismo visto por D-FINE."""
+        vistos = self._juntar(jpeg, piso)
+        for v in vistos:
+            if v["n"] in NO_SE_AFIRMA or (v.get("palabra") and v["n"] in MAS_COSAS and v["p"] < MAS_SEGURA):
+                v["p"] = min(v["p"], MOSTRAR - .01)
+        return [v for v in vistos if v["p"] >= piso]
+
+    def _juntar(self, jpeg: bytes, piso: float) -> list[dict]:
+        vistos = self.detector.mirar(jpeg) if piso == MOSTRAR else self.detector.mirar(jpeg, piso)
+        if self.buscador is None or self.buscador.sesion is None:
+            return vistos
+        cada = 0.9 if self.buscador.en_gpu else 9.0
+        nuevo = time.monotonic() - self._busco >= cada
+        if nuevo:
+            self._busco = time.monotonic()
+            self._halladas = self.buscador.mirar(jpeg, *((0.2,) if piso < MOSTRAR else ()))
+        busca = set(self.buscador.BUSCA)
+        # lo que busca este modelo no se toma del otro: ahi se equivocaba (o no lo veia)
+        otros = [v for v in vistos if v["n"] not in busca]
+        salida = []
+        for h in self._halladas:
+            igual = next((v for v in otros if _encima(v["caja"], h["caja"]) > .6), None)
+            if igual is not None:  # los dos ven algo ahi: se queda un solo nombre
+                if h["n"] not in busca and (igual["p"] >= MOSTRAR or h["p"] < MAS_SEGURA) and h["p"] < igual["p"] + .3:
+                    continue
+                otros.remove(igual)
+            salida.append({**h, "nueva": nuevo, "palabra": True})
+        return salida + otros
 
     async def _avisar(self):
         if self.emulador is not None:
@@ -355,27 +693,57 @@ class Objetos:
     def llego(self, jpeg: bytes, forzar: bool = False):
         """Llega una imagen de la camara: se mira si toca. No espera ni frena el video."""
         ahora = time.monotonic()
-        if not self.activa or self._ocupado or (not forzar and ahora - self._ultima < CADA) or ahora < self._fallo_en:
+        cada = CADA_GPU if getattr(self.detector, "en_gpu", False) else CADA
+        if not self.activa or self._ocupado or (not forzar and ahora - self._ultima < cada) or ahora < self._fallo_en:
+            return None
+        if not forzar and ahora - self.ultima_pregunta() < RESPONDIENDO:
+            return None  # esta contestando: la tarjeta y el procesador son para eso
+        if not forzar and not self._cambio(jpeg, ahora):
             return None
         self._ocupado, self._ultima = True, ahora
         t = asyncio.get_running_loop().create_task(self._mirar(jpeg, forzar))
         self._tarea = t
         return t
 
+    def _cambio(self, jpeg: bytes, ahora: float) -> bool:
+        """False si la imagen es casi la misma que la ultima mirada: volver a mirarla no dice nada nuevo."""
+        try:
+            import numpy as np
+            from PIL import Image
+            im = Image.open(io.BytesIO(jpeg))
+            im.draft("L", (80, 60))  # se abre ya reducida: uno o dos milisegundos
+            g = np.asarray(im.convert("L").resize((40, 30)), dtype=np.float32)
+        except Exception:  # noqa: BLE001
+            return True
+        if self._gris is not None and ahora - self._ultima < QUIETA_MAX and float(np.abs(g - self._gris).mean()) < QUIETA:
+            return False
+        self._gris = g
+        return True
+
     async def _mirar(self, jpeg: bytes, una_sola: bool = False):
         try:
-            if self.detector.sesion is None:
+            if self.hablando():
+                self._soltar()  # en una llamada la tarjeta de video es para tu voz
+                return
+            if await self._cabe_ahora():
+                self._soltar()  # se vuelve a cargar aqui abajo, ya en la tarjeta
+            if self.detector.sesion is None or (self.buscador is not None and self.buscador.sesion is None):
                 avisa = asyncio.create_task(self._avisar_mientras())
                 try:
-                    await self.detector.preparar()
+                    await self.preparar()
                 finally:
                     avisa.cancel()
                 self.error = ""
                 await self._avisar()
-            if self.hablando() or _ram_libre_gb() < RAM_MINIMA_GB:
-                return  # estas en una llamada o la PC va justa: la voz primero
+            if _ram_libre_gb() < RAM_MINIMA_GB:
+                return  # la PC va justa: la voz primero
             t0 = time.perf_counter()
-            vistos = await asyncio.to_thread(self.detector.mirar, jpeg)
+            if una_sola:
+                self._busco = 0.0  # una foto suelta: se busca en ella, no en la anterior
+            apr = self.aprender if self.aprender is not None and self.aprender.hay_aprendidas() else None
+            vistos = await asyncio.to_thread(self.reconocer, jpeg, *((0.12,) if apr else ()))
+            if apr:
+                vistos = await asyncio.to_thread(self._con_lo_aprendido, apr, jpeg, vistos)
             ms = int((time.perf_counter() - t0) * 1000)
             if not self.activa:
                 return
@@ -383,7 +751,10 @@ class Objetos:
                 await asyncio.to_thread(self._anotar, vistos, jpeg, una_sola)
             if self.emulador is not None:
                 await self.emulador.difundir({"t": "obj_vistos", "ms": ms, "objetos": [
-                    {"nombre": nombre_es(v["n"]), "p": v["p"], "caja": v["caja"], "cosa": v["n"] in COSAS} for v in vistos]})
+                    {"nombre": nombre_es(v["n"]), "p": v["p"], "caja": v["caja"], "cosa": es_cosa(v["n"])} for v in vistos]})
+            if apr and apr.activa:
+                await apr._decir()
+                self._pregunta = asyncio.get_running_loop().create_task(apr.identificar())
         except Exception as e:  # noqa: BLE001
             self.error = str(e)[:200] or e.__class__.__name__
             self.detector.aviso = ""
@@ -393,7 +764,21 @@ class Objetos:
         finally:
             self._ocupado = False
             if not self.activa:
-                self.detector.soltar()
+                self._soltar()
+
+    @staticmethod
+    def _con_lo_aprendido(apr, jpeg: bytes, vistos: list[dict]) -> list[dict]:
+        """Cambia el nombre generico por el aprendido, y en modo entrenamiento recoge lo que no se conoce."""
+        mias = apr.mirar(jpeg, vistos, nombre_es, afirmable)["mias"] if apr.activa else apr.nombrar(jpeg, vistos)
+        nuevas = {id(m["caja"]): m for m in mias if m["mia"] and m["quien"] != "reconocedor"}
+        salida = []
+        for v in vistos:
+            m = nuevas.get(id(v["caja"]))
+            if m:
+                salida.append({"n": cosa_de_nombre(m["mia"]), "p": round(min(.99, m["parecido"]), 2), "caja": v["caja"]})
+            elif v["p"] >= MOSTRAR:
+                salida.append(v)
+        return salida
 
     async def _avisar_mientras(self):
         while True:
@@ -422,17 +807,20 @@ class Objetos:
         ahora = time.time()
         mejores: dict[str, dict] = {}
         for v in vistos:
-            if v["n"] in COSAS and v["p"] >= RECORDAR and v["p"] > mejores.get(v["n"], {"p": 0})["p"]:
+            if es_cosa(v["n"]) and v["p"] >= RECORDAR.get(v["n"], RECORDAR[""]) and v.get("nueva", True) and v["p"] > mejores.get(v["n"], {"p": 0})["p"]:
                 mejores[v["n"]] = v
-        seguros = {n: v for n, v in mejores.items() if una_sola or ahora - self._antes.get(n, 0) < 10}
-        self._antes = {**{n: t for n, t in self._antes.items() if ahora - t < 10}, **{n: ahora for n in mejores}}
+        seguros = {n: v for n, v in mejores.items() if una_sola or ahora - self._antes.get(n, 0) < 25}
+        self._antes = {**{n: t for n, t in self._antes.items() if ahora - t < 25}, **{n: ahora for n in mejores}}
         for n, v in seguros.items():
             sitio, cuarto, cerca = ubicar(v, vistos)
             with self._candado:
                 bd = self._base()
                 ult = bd.execute("select * from vistos where cosa=? order by ultima desc limit 1", (n,)).fetchone()
-                if ult and ahora - ult["ultima"] < MISMA_VEZ and (ult["sitio"] == sitio or not sitio) \
-                        and (ult["cuarto"] == cuarto or not cuarto or not ult["cuarto"]):
+                # el cuarto que se vio antes solo se conserva si es el mismo rato (45 s) y el mismo mueble: si no, podia
+                # decir "en la sala" de una mesa que ya era otra
+                seguido = bool(ult) and ahora - ult["ultima"] < 45
+                if ult and ahora - ult["ultima"] < MISMA_VEZ and (ult["sitio"] == sitio or (not sitio and seguido)) \
+                        and (ult["cuarto"] == cuarto or seguido and not (cuarto and ult["cuarto"])):
                     bd.execute("update vistos set ultima=?, cuarto=?, cerca=? where id=?",
                                (ahora, cuarto or ult["cuarto"], json.dumps(cerca or json.loads(ult["cerca"] or "[]"),
                                                                          ensure_ascii=False), ult["id"]))
@@ -511,6 +899,38 @@ class Objetos:
             bd.commit()
         return len(filas)
 
+    def contexto(self, pregunta: str, tope: int = 25) -> tuple[str, bool]:
+        """Para una pregunta suelta ("¿y la cosa esa de cargar el telefono?"): lo que vio la camara, para que el modelo
+        lo una con lo que quiere decir. (texto, si pregunta claramente por algo visto). Vacio si no suena a cosas."""
+        p = plano(pregunta)
+        if not (self.carpeta / "objetos.db").exists() or not SUENA_A_COSA.search(p):
+            return "", False
+        with self._candado:
+            filas = self._base().execute("select * from vistos order by ultima desc limit 400").fetchall()
+        porcosa: dict[str, list] = {}
+        for f in filas:
+            porcosa.setdefault(f["cosa"], []).append(f)
+        if not porcosa:
+            return "", False
+        pal = {_raiz(w) for w in p.split() if len(w) > 3 and w not in VACIAS}
+
+        def toca(c: str) -> int:
+            return len(pal & {_raiz(w) for w in f"{plano(nombre_es(c))} {COSAS[c][1] if c in COSAS else ''}".split() if len(w) > 3})
+        orden = sorted(porcosa, key=lambda c: (-toca(c), -porcosa[c][0]["ultima"]))
+        clara = (orden[0] not in DE_PAPELES and toca(orden[0]) > 0) or bool(re.search(
+            r"\b(?:has|habia[sn]?|lo|la|los|las) vist\w+|\bviste\b|\bcosas? es[ao]s?\b|\bes[ao]s? cosas?\b|que (?:hay|habia) (?:en|sobre|encima)", p))
+        lineas = []
+        for c in orden[:tope]:
+            f, *antes = porcosa[c]
+            t = f"- {frase(c)}: {cuando(f['ultima'])}, {self._donde(f)}"
+            if antes and self._donde(antes[0]) != self._donde(f):
+                t += f" (antes, {cuando(antes[0]['ultima'])}: {self._donde(antes[0])})"
+            lineas.append(t)
+        return ("\nCosas que vio la camara de sus lentes, con la ultima vez y el sitio. Usalo solo si pregunta por un objeto fisico, "
+                "aunque no lo nombre bien ('la cosa de cargar el telefono' es el cargador): di cuando y donde fue la ultima vez que lo "
+                "viste, sin asegurar que siga ahi. Si ese objeto no esta aqui ni en sus recuerdos, di que no lo has visto:\n"
+                + "\n".join(lineas)), clara
+
     def responder(self, pregunta: str) -> str | None:
         """"¿Donde estan mis llaves?": al instante, con lo que vio. None si no es eso o nunca las vio."""
         p = re.sub(r"\b(?:por favor|halo|por ultima vez)\b", " ", plano(pregunta))
@@ -518,6 +938,13 @@ class Objetos:
         if not m or len(p) > 90 or not (self.carpeta / "objetos.db").exists():
             return None
         cosas = cosas_de(m.group(2))
+        pide = {_raiz(w) for w in m.group(2).split() if w not in VACIAS}
+        with self._candado:
+            # las que se nombraron en el entrenamiento: "el cargador" encuentra "cargador de celular", no al reves
+            propias = {f["cosa"] for f in self._base().execute("select distinct cosa from vistos where cosa like 'mia:%'")
+                       if pide and pide <= {_raiz(w) for w in plano(f["cosa"][len(MIA):]).split() if w not in VACIAS}}
+        # "mis llaves": tambien la "llave de auto" que nombro Claude; "las llaves del carro": solo esas, si las conoce
+        cosas = propias if propias and len(pide) > 1 else propias | cosas
         if not cosas:
             return None
         with self._candado:
@@ -527,10 +954,10 @@ class Objetos:
         if not filas:
             return None
         f = filas[0]
-        texto = f"Vi {COSAS[f['cosa']][0]} {cuando(f['ultima'])}"
+        texto = f"Vi {frase(f['cosa'])} {cuando(f['ultima'])}"
         donde = self._donde(f)
         texto += f", {donde}." if donde != "sin un mueble a la vista" else ", pero no se veía sobre qué estaban." \
-            if COSAS[f["cosa"]][0].startswith(("unas", "unos")) else ", pero no se veía sobre qué estaba."
+            if frase(f["cosa"]).startswith(("unas", "unos", "tus")) else ", pero no se veía sobre qué estaba."
         if len(filas) > 1 and self._donde(filas[1]) not in (donde, "sin un mueble a la vista"):
             texto += f" Antes, {cuando(filas[1]['ultima'])}: {self._donde(filas[1])}."
         return texto

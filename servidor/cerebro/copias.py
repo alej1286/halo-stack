@@ -39,7 +39,7 @@ EXT = ".halo"
 CARPETA_DRIVE = "Halo Stack - Copias"
 
 # lo que viaja (relativo a la carpeta de Halo); carpetas completas o archivos sueltos
-INCLUIR_CARPETAS = ("adjuntos", "biblioteca", "documentos", "fotos", "auditorias", "apps", "vistas")
+INCLUIR_CARPETAS = ("adjuntos", "biblioteca", "documentos", "fotos", "auditorias", "apps", "vistas", "vision/mias", "vision/aprender")
 INCLUIR_ARCHIVOS = ("adjuntos_archivados.json", "habitos.json", "proactivo.json", "triaje.json", "grupos_hoy.json",
                     "catalogo_modelos.json", "uso_modelos.json", "cuota_claude.json", "discord_visto.json", "objetos.json", "objetos.db")
 # nunca viajan: sesiones y accesos (google/, whatsapp/, plaid.json, claude-pro*, mcp-halo.json)
@@ -199,6 +199,8 @@ async def restaurar_paquete(estado, zip_ruta: Path) -> dict:
         finally:
             con.close()
         rep = await mem.importar(t / "memoria.db", "reemplazar")
+        if getattr(estado, "aprender", None) is not None:
+            estado.aprender.cerrar()  # su base se reemplaza
         docs = getattr(estado.asistente, "carpeta_documentos", None)
         for carpeta in INCLUIR_CARPETAS:
             src = t / carpeta

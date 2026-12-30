@@ -21,7 +21,12 @@
 - Speech-to-text and text-to-speech run locally.
 
 Camera images used to recognize objects are processed and kept on the PC (`objetos.db`, `vistas/`); the option is off by
-default. Apps for the glasses made by others run isolated: see [APPS.md](APPS.md#isolation).
+default. The names, places and times of what was seen (never the picture) join the context of a question about where things
+are, like your memories do, so the model that answers receives them. Training mode is off by default too; while it is on,
+crops of things nobody has named (never the whole image, nor crops of detected people) go to Claude through an account marked as work,
+at most 15 sheets of 9 crops a day. A crop can show private things such as a label or a paper: turn off **Que Claude
+identifique** and nothing leaves the PC. The daily training runs on the PC and deletes the images it used; a backup made before that may still contain them. Photos taken to teach it your things (`vision/mias`) are saved without location data and stay on the PC, unless you
+ask an outside assistant to look at them and mark them. Apps for the glasses made by others run isolated: see [APPS.md](APPS.md#isolation).
 
 ## What may leave the PC
 
@@ -30,6 +35,7 @@ default. Apps for the glasses made by others run isolated: see [APPS.md](APPS.md
 | Google Gemini | When Gemini answers (automatic mode: email/Drive tasks, current events, hard questions, photos) | The question, the relevant memories and recent conversation, tool results. **On the free tier Google may use this data to improve its products** |
 | Groq | When Groq answers (automatic mode: normal questions, fallback) | Same as above |
 | Anthropic (Claude Pro / API) | When Claude answers (automatic mode: complex and heavy questions) | Same as above |
+| Anthropic (Claude, work account only) | Training mode with **Que Claude identifique** on | Sheets of up to 9 crops of unnamed things |
 | Discord | When you ask about Discord | Server and channel names and the messages the assistant reads; your Discord session stays in the PC's hidden browser |
 | Microsoft (Edge neural voices) | In calls, when a Microsoft voice is selected (the default) | The text the assistant speaks. Choose a Kokoro voice to keep it on the PC |
 | Search engine (DuckDuckGo / Brave) | Web searches | The search query |
