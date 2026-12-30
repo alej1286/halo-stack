@@ -569,6 +569,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(Guardian(cfg).programar()),  # si Ollama se cae, lo levanta
                       asyncio.create_task(estado.asistente.programar_archivero()),
                       asyncio.create_task(estado.asistente.programar_optimizacion()),
+                      asyncio.create_task(estado.asistente.programar_vectores_biblioteca()),
                       asyncio.create_task(_vigilar_trabas()),
                       asyncio.create_task(_ev().programar(estado)),
                       # la voz local se suelta a los 10 min sin hablar, salvo en llamada o con "dejar todo cargado"
@@ -2468,6 +2469,46 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             return {"avisa": False, "por_que": "ya se dijo", "igual_a": igual[:200]}
         ok, por_que = await fa.vale_la_pena(estado, titulo, texto, dichos)
         return {"avisa": ok, "por_que": por_que}
+
+    @app.post("/interno/sentido/tomar")
+    async def interno_sentido_tomar(datos: dict = Body(default={})):
+        """Examen de sentido comun (de fondo, sin tu cuenta de Claude): {"solo": ["id", ...]} para algunos casos."""
+        from . import sentido
+        if sentido.ESTADO.get("corriendo"):
+            return {"ya_corriendo": True, **sentido.ESTADO}
+        asyncio.create_task(sentido.tomar(estado.asistente, cfg.carpeta, solo=datos.get("solo")))
+        return {"empezado": True, "casos": len(sentido.cargar(cfg.carpeta))}
+
+    @app.get("/interno/sentido")
+    async def interno_sentido():
+        from . import sentido
+        hist = sentido.historial(cfg.carpeta)
+        return {"estado": sentido.ESTADO, "ultimo": hist[-1] if hist else None}
+
+    @app.post("/interno/biblioteca/probar")
+    async def interno_biblioteca_probar(datos: dict = Body(...)):
+        """Compara, sin contestar nada, que paginas de sus documentos irian con cada pregunta: solo por palabras y
+        con palabras + sentido. ?vectorizar=N hace N tandas de vectores antes (solo para probar)."""
+        a = estado.asistente
+        for _ in range(int(datos.get("vectorizar") or 0)):
+            if not await a.vectorizar_biblioteca(8):
+                break
+        paginas = (getattr(a, "_biblioteca_cache", None) or (None, []))[1]
+        def cabezas(t):
+            return re.findall(r"(?m)^\[([^\]]{1,80})\]\s*…?(--- Pagina \d+)?", t)
+        salida = []
+        for q in datos.get("preguntas") or []:
+            q = str(q)
+            v = await a.vector_de_pregunta(q)
+            kw = await asyncio.to_thread(a.buscar_en_biblioteca, q)
+            fu = await asyncio.to_thread(a.buscar_en_biblioteca, q, vector=v) if v is not None else ""
+            fila = {"pregunta": q, "palabras": cabezas(kw), "sentido": cabezas(fu), "car_palabras": len(kw),
+                    "car_sentido": len(fu)}
+            for patron in datos.get("buscar_texto") or []:
+                fila.setdefault("contiene", {})[patron] = [bool(re.search(patron, kw)), bool(re.search(patron, fu))]
+            salida.append(fila)
+        return {"pedazos": len(paginas), "con_vector": len(a._vectores_biblioteca()),
+                "ms_por_pedazo": getattr(a, "_bib_vec_ms", None), "resultados": salida}
 
     @app.post("/interno/grupos/utiles")
     async def interno_grupos_utiles(forzar: bool = False):

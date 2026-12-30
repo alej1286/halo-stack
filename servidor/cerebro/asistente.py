@@ -7,6 +7,7 @@ import contextlib
 import logging
 import json
 import math
+import os
 import re
 import time
 import unicodedata
@@ -15,6 +16,8 @@ from pathlib import Path
 from .conocimiento import normalizar as g_normal
 from datetime import datetime, timedelta
 from typing import AsyncIterator
+
+import numpy as np
 
 from . import boveda as boveda_mod
 from . import agente as agente_mod
@@ -161,6 +164,28 @@ ESTILO = {
 # mandar al agente a planear (3 rondas con el modelo local: ~40 s)
 SALDO_PREG = re.compile(r"\b(debo|saldo|saldos|cuanto tengo|tengo en|me alcanza|alcanza|me falta|me queda|cuanto hay|"
                         r"cuanto me queda|cuanto falta)\b")
+
+# "¿cuanto me sobra?", "¿cuanto puedo gastar?", "¿cuanto tengo libre?": el presupuesto ya calculado
+PIDE_LIBRE = re.compile(r"\b(me sobra|sobra|puedo gastar|tengo libre|libre para gastar|presupuesto)\b")
+# una cuenta o tarjeta en particular ("¿cuanto debo en la Amex?"): no se sueltan los saldos de las demas
+UNA_CUENTA = re.compile(r"\b(en la|en el|de la|del) (amex|american express|visa|mastercard|discover|chase|capital one|"
+                        r"citi|sofi|wells|bank of america|boa|tarjeta \w+|cuenta \w+)\b")
+
+def solo_la_cuenta(saldos: str, p: str) -> str:
+    """"¿Cuanto debo en la Amex?": solo las lineas de esa cuenta (y si pregunta lo que debe, solo las de credito).
+    El modelo nombraba tambien la cuenta de ahorros del mismo banco: lo que no ve, no lo suelta."""
+    m = UNA_CUENTA.search(p)
+    if not m:
+        return saldos
+    nombre = m.group(2)
+    claves = {"amex": ("amex", "american express"), "american express": ("amex", "american express")}.get(
+        nombre, (nombre.replace("tarjeta ", "").replace("cuenta ", ""),))
+    cab, _, cuerpo = saldos.partition("\n")
+    lineas = [x for x in cuerpo.splitlines() if any(k in plano(x).lower() for k in claves)]
+    if re.search(r"\b(debo|deuda|debe|pagar)\b", p):
+        lineas = [x for x in lineas if "credit" in x.lower()] or lineas
+    return (cab + "\n" + "\n".join(lineas)) if lineas else saldos
+
 
 BANCO = re.compile(r"\b(banco|bancos|cuenta|cuentas|tarjeta|tarjetas|dinero|plata|saldo|saldos|ahorro|ahorros|"
                    r"debo|deuda|deudas|chequera|checking|savings)\b")
@@ -908,12 +933,22 @@ FIN_DE_FRASE = re.compile(r"(?<!\b[A-ZÁÉÍÓÚÑ])(?<!\b[A-Z][a-z])(?<!\b[A-Z]
                           r"[.!?]+[\"')]*\s+(?=[A-ZÁÉÍÓÚÑ¿¡\"(\d])")
 ORIGENES_CACHE = ("telefono", "voz", "llamada", "halo", "reloj", "web")
 NO_LO_TENGO = "Eso no lo tengo anotado."  # corto y verdadero: antes prometia revisarlo y nunca volvia
+# pide un consejo, una idea o una explicacion general (no un dato de su vida): el modelo puede usar lo que sabe
+PIDE_CONSEJO = re.compile(r"(?i)\b(recomiend|recomendaci|aconsej|consejo|sugier|sugerenc|ideas? (para|de)|"
+                          r"qu[eé] (puedo|podr[ií]a|deber[ií]a) hacer|c[oó]mo (puedo|hago|hacer|se hace|mejorar)|"
+                          r"expl[ií]ca|qu[eé] (es|significa) (un|una|el|la)\b)")
+REGLA_CONSEJO = ("REGLA PARA ESTA RESPUESTA: pide un consejo o una explicacion general. Contesta con tu conocimiento "
+                 "general, con sentido comun: 2 o 3 cosas practicas y concretas, en frases cortas. No inventes datos de "
+                 "su vida (nombres, fechas, cifras suyas). Si es de salud: consejos generales, sin medicamentos ni dosis; "
+                 "si suena serio, que lo vea su medico. Hablale de tu, sin saludar.")
 REGLA_LOCAL = ("REGLA ESTRICTA PARA ESTA RESPUESTA: responde SOLO con datos que aparezcan escritos arriba "
                "(su memoria, sus documentos, sus correos o los resultados de internet). No supongas ni completes "
                "nombres, fechas, lugares ni cifras. Si el dato no esta escrito arriba, di exactamente: \""
                + NO_LO_TENGO + "\" Maximo 3 frases, directo a lo que pregunto. Hablale de tu, sin saludarlo "
                "por un nombre. Empieza por el dato concreto que pidio, sin rodeos ni respuestas vagas; no agregues fechas, "
-               "direcciones ni otros datos que no pidio. Sin listas, vinetas, negritas ni titulos: frases normales.")
+               "direcciones ni otros datos que no pidio. Si lo que tienes puede ser de otra parte de su vida (un gerente de "
+               "donde vive y no de su trabajo, otra tarjeta), di de donde es en pocas palabras. Sin listas, vinetas, "
+               "negritas ni titulos: frases normales.")
 
 
 # lo que se revisa para no decir ni guardar nada inventado (nombres, fechas y cifras sin respaldo): ver verdad.py
@@ -1473,7 +1508,8 @@ class Asistente:
             activo["t"] = time.time()
         if adjunto is None and not foto and SOBRE_SUS_DOCUMENTOS.search(p_plano):
             # "¿que dice el FOIA de mi audiencia?": las paginas que importan de TODOS sus documentos guardados
-            seleccion = await asyncio.to_thread(self.buscar_en_biblioteca, pregunta)
+            vec = await self.vector_de_pregunta(pregunta)
+            seleccion = await asyncio.to_thread(self.buscar_en_biblioteca, pregunta, vector=vec)
             if seleccion:
                 adjunto = {"nombre": "tus documentos guardados", "origen": "biblioteca", "texto": seleccion}
         self._doc = {"adjunto": adjunto, "formato": formato, "pregunta": pregunta}
@@ -1561,7 +1597,7 @@ class Asistente:
         if (adjunto is None and not foto and not formato and self.herramientas is not None
                 and origen != "investigacion" and self.cfg["modelo"].get("agente", True)
                 and agente_mod.vale_investigar(pregunta, mejor) and not calculo.resolver(pregunta)
-                and not (pide_saldo(p_plano) and self._finanzas() is not None)):
+                and not ((pide_saldo(p_plano) or PIDE_LIBRE.search(p_plano.lower())) and self._finanzas() is not None)):
             # pregunta de tu vida que pide averiguar: planea, busca a la vez, revisa y repite hasta saberlo
             memoria = "\n".join(f"- {r['texto']}" for r in self._previos[1][:8])
             if self._previos[2]:
@@ -1740,6 +1776,8 @@ class Asistente:
         # cultura general (sin nada suyo): no se revisa contra su memoria, alli nunca esta "Canberra"
         con_datos = tipo != "general" and (tipo in ("personal", "resumen", "google", "actual") or bool(adjunto)
                                            or bool(leido))
+        if PIDE_CONSEJO.search(pregunta) and not adjunto and not leido:
+            con_datos = False  # un consejo general nombra cosas que no estan en su memoria: no es un dato inventado
         raros: list[str] = []
         if con_datos and getattr(self, "_ultimo_contexto", "") and respuesta.strip() != NO_LO_TENGO:
             raros = sin_respaldo(respuesta, f"{self._ultimo_contexto} {pregunta} {leido}")
@@ -2086,7 +2124,8 @@ class Asistente:
         self._biblioteca_cache = None
         return n
 
-    def buscar_en_biblioteca(self, pregunta: str, maximo: int = 14_000, paginas_max: int = 6) -> str:
+    def buscar_en_biblioteca(self, pregunta: str, maximo: int = 14_000, paginas_max: int = 6,
+                             vector=None) -> str:
         """Las paginas de sus documentos guardados que mas tienen que ver con la pregunta (de cualquier documento)."""
         import gzip
         carpeta = self.cfg.carpeta / "biblioteca"
@@ -2147,6 +2186,9 @@ class Asistente:
                     + sum(peso[k] * 2 for k in en_nombre)
                     + min(len(documentos._PALABRAS_CLAVE.findall(p)), 10) * 0.1, len(presentes | en_nombre))
         puntuadas = sorted(((*puntaje(n, p), n, p) for n, p in paginas), key=lambda x: -x[0])
+        sentido = self._biblioteca_por_sentido(vector, paginas) if vector is not None else {}
+        if sentido:
+            return self._elegir_fusionado(puntuadas, sentido, claves, maximo, paginas_max)
         if not puntuadas:
             return ""
         mejor = puntuadas[0][0]
@@ -2164,6 +2206,132 @@ class Asistente:
             salida.append(f"[{n}] {trozo}")
             total += len(trozo)
         return "\n".join(salida)
+
+    # --- busqueda por SENTIDO en la biblioteca (el mismo modelo de la memoria, e5, en el CPU) ---
+    # Las palabras fallan cuando la pregunta es en espanol y el documento en ingles, o con otras palabras ("cuando
+    # vence mi contrato" vs "the term of this lease ends"). Cada pedazo se vectoriza una vez, de fondo y solo con la
+    # PC libre; mientras no este, se busca por palabras como siempre.
+    SENTIDO_MINIMO = 0.12  # el mismo umbral de "tiene que ver" de la memoria (ya en la escala de siempre)
+
+    @staticmethod
+    def _clave_pedazo(n: str, p: str) -> str:
+        import hashlib
+        return hashlib.sha1((n + "\n" + p).encode("utf-8", "replace")).hexdigest()[:20]
+
+    def _vectores_biblioteca(self) -> dict:
+        """{clave del pedazo: vector int8} guardado junto a la biblioteca (solo en la PC)."""
+        cache = getattr(self, "_bib_vec", None)
+        if cache is None:
+            cache = {}
+            ruta = self.cfg.carpeta / "biblioteca" / "vectores.npz"
+            with contextlib.suppress(Exception):
+                if ruta.is_file():
+                    z = np.load(ruta, allow_pickle=False)
+                    if str(z["modelo"]) == self.mem.emb.nombre:
+                        cache = {str(k): v for k, v in zip(z["claves"], z["vec"])}
+            self._bib_vec = cache
+        return cache
+
+    def _guardar_vectores_biblioteca(self):
+        cache = getattr(self, "_bib_vec", None) or {}
+        if not cache:
+            return
+        ruta = self.cfg.carpeta / "biblioteca" / "vectores.npz"
+        tmp = ruta.with_name("vectores.tmp.npz")
+        np.savez_compressed(tmp, modelo=np.array(self.mem.emb.nombre), claves=np.array(list(cache.keys())),
+                            vec=np.stack(list(cache.values())))
+        os.replace(tmp, ruta)
+
+    def _biblioteca_por_sentido(self, vector, paginas) -> dict:
+        """{indice del pedazo: parecido (escala de siempre)} de los pedazos que ya tienen vector."""
+        cache = self._vectores_biblioteca()
+        if not cache:
+            return {}
+        idx, filas = [], []
+        for i, (n, p) in enumerate(paginas):
+            v = cache.get(self._clave_pedazo(n, p))
+            if v is not None:
+                idx.append(i)
+                filas.append(v)
+        if not filas:
+            return {}
+        m = np.stack(filas).astype(np.float32) / 127.0
+        sims = m @ np.asarray(vector, dtype=np.float32)
+        if hasattr(self.mem.emb, "escala"):
+            sims = self.mem.emb.escala(sims)
+        return {i: float(x) for i, x in zip(idx, sims) if x >= self.SENTIDO_MINIMO}
+
+    def _elegir_fusionado(self, puntuadas, sentido: dict, claves, maximo: int, paginas_max: int) -> str:
+        """Une el orden por palabras y el orden por sentido (fusion por posiciones, sentido x2 como en la memoria:
+        las palabras siguen salvando codigos, recibos y numeros)."""
+        mejor_kw = puntuadas[0][0] if puntuadas else 0
+        orden_kw = {}
+        for pos, (s, _d, n, p) in enumerate(puntuadas):
+            if s < 2 or s < mejor_kw * 0.3:
+                break
+            orden_kw[(n, p)] = pos
+        paginas = self._biblioteca_cache[1]
+        orden_sen = {paginas[i]: pos for pos, i in enumerate(sorted(sentido, key=lambda i: -sentido[i]))}
+        candidatos = set(orden_kw) | set(orden_sen)
+        def fusion(c):
+            return (1 / (60 + orden_kw[c]) if c in orden_kw else 0) + (2 / (60 + orden_sen[c]) if c in orden_sen else 0)
+        salida, total, por_doc = [], 0, {}
+        for n, p in sorted(candidatos, key=fusion, reverse=True):
+            if len(salida) >= paginas_max or total >= maximo:
+                break
+            if por_doc.get(n, 0) >= 3:  # que un solo documento no ocupe todo
+                continue
+            por_doc[n] = por_doc.get(n, 0) + 1
+            trozo = _tramo_con_claves(p, claves, min(3000, maximo - total))
+            salida.append(f"[{n}] {trozo}")
+            total += len(trozo)
+        return "\n".join(salida)
+
+    async def vector_de_pregunta(self, pregunta: str):
+        with contextlib.suppress(Exception):
+            if self._vectores_biblioteca():
+                m = await self.mem.emb.vectores([pregunta], consulta=True)
+                if m is not None:
+                    return m[0]
+        return None
+
+    async def vectorizar_biblioteca(self, tanda: int = 2) -> int:
+        """Vectoriza los pedazos que faltan (una tanda). Devuelve cuantos hizo."""
+        if not getattr(self.mem.emb, "activo", False):
+            return 0
+        self.buscar_en_biblioteca("")  # carga los pedazos
+        paginas = (getattr(self, "_biblioteca_cache", None) or (None, []))[1]
+        cache = self._vectores_biblioteca()
+        faltan = [(self._clave_pedazo(n, p), n, p) for n, p in paginas]
+        faltan = [x for x in faltan if x[0] not in cache][:tanda]
+        if not faltan:
+            return 0
+        # en el CPU cada token cuesta: el nombre del documento + el comienzo del pedazo (~250 tokens, lo que mejor lo
+        # describe). Tandas chicas: el modelo atiende una cosa a la vez y una pregunta tuya no debe esperar
+        t0 = time.perf_counter()
+        m = await self.mem.emb.vectores([f"{n}\n{p[:1000]}" for _, n, p in faltan])
+        self._bib_vec_ms = int((time.perf_counter() - t0) * 1000 / max(1, len(faltan)))
+        if m is None:
+            return 0
+        for (k, _n, _p), v in zip(faltan, m):
+            cache[k] = np.clip(np.round(v * 127), -127, 127).astype(np.int8)
+        vivas = {self._clave_pedazo(n, p) for n, p in paginas}
+        for k in [k for k in cache if k not in vivas]:  # pedazos de documentos que ya no estan
+            del cache[k]
+        await asyncio.to_thread(self._guardar_vectores_biblioteca)
+        return len(faltan)
+
+    async def programar_vectores_biblioteca(self, cada: float = 60):
+        """De fondo: solo con la PC libre (sin llamada, RAM suficiente, sin preguntas en el ultimo par de minutos)."""
+        await asyncio.sleep(240)
+        while True:
+            hechos = 0
+            try:
+                if time.monotonic() - self._ultima > 120 and self._hay_ram_para_fondo():
+                    hechos = await self.vectorizar_biblioteca()
+            except Exception as e:  # noqa: BLE001
+                log.warning("[biblioteca] vectores: %s", e)
+            await asyncio.sleep(2 if hechos else cada)
 
     async def _aplicar_cambios(self, d: dict, por_id: dict, fuente: str = "") -> int:
         """Aplica 'corrige' y 'borrar' del modelo, solo sobre recuerdos que se le mostraron y nunca sobre lo que el
@@ -3194,16 +3362,22 @@ class Asistente:
                     self.mem, getattr(self, "_vec_pregunta", None), (getattr(self, "_previos", None) or [""])[0]))
             if self._nota_oro:
                 msgs = con_nota(msgs, self._nota_oro)
+        ultima = str((mensajes[-1] or {}).get("content") or "")
+        pregunta = ultima.rsplit("[/contexto]", 1)[-1]
+        consejo = bool(PIDE_CONSEJO.search(pregunta)) and not SOBRE_SUS_DOCUMENTOS.search(pregunta)
+        regla = REGLA_CONSEJO if consejo else REGLA_LOCAL
         if prov.get("motor") == "llamacpp" and isinstance(msgs[-1].get("content"), str):
             # en el modelo grande la regla va al final de la pregunta: la plantilla junta los mensajes de sistema al
             # principio (antes de las herramientas) y con o sin la regla el comienzo cambiaba y releia todo (7 s)
-            msgs = con_nota(msgs, REGLA_LOCAL)
+            msgs = con_nota(msgs, regla)
         else:
-            msgs.insert(len(msgs) - 1, {"role": "system", "content": REGLA_LOCAL})
+            msgs.insert(len(msgs) - 1, {"role": "system", "content": regla})
         contexto = " ".join(str(x.get("content") or "") for x in mensajes)
         buf, dicho = "", []
 
         def revisar(frase: str) -> bool:
+            if consejo:  # un consejo general nombra cosas que no estan en su memoria ("melatonina", "Calm"): es normal
+                return True
             raros = nombres_sin_respaldo(frase, contexto)
             if raros:
                 log.warning("[asistente] local nombro algo que no esta en su contexto (%s): no se dice",
@@ -3373,7 +3547,8 @@ class Asistente:
                 contexto += b.para_el_modelo(pregunta)
             except Exception as e:
                 log.warning("[boveda] contexto: %s", e.__class__.__name__)
-        if DE_DINERO.search(plano(pregunta).lower()) or pide_saldo(plano(pregunta)):
+        if DE_DINERO.search(plano(pregunta).lower()) or pide_saldo(plano(pregunta)) \
+                or PIDE_LIBRE.search(plano(pregunta).lower()):
             # una pregunta de dinero ("¿me alcanza?", "¿cuanto pago de seguro?") se contesta con TODOS sus pagos
             # fijos a la vista, no solo con los que la busqueda trajo (si no, decia "no encuentro el seguro")
             with contextlib.suppress(Exception):
@@ -3383,12 +3558,22 @@ class Asistente:
                          and re.search(r"\bdia \d{1,2}\b", _pl._plano(r["texto"]))]
                 prox = _pl.proximos(_pl.leer_recuerdos(self.mem), ahora.date(), 31)
                 fin = self._finanzas()
-                if fin is not None and pide_saldo(plano(pregunta)):
+                if fin is not None and (pide_saldo(plano(pregunta)) or PIDE_LIBRE.search(plano(pregunta).lower())):
                     if "bancos" in externas:
                         # hasta 3 s por saldos nuevos; si no llegan, los ultimos guardados (la actualizacion sigue
                         # sola y queda para la proxima)
                         await asyncio.wait({externas["bancos"]}, timeout=3)
-                    contexto += "\n" + fin.texto_saldos()
+                    contexto += "\n" + solo_la_cuenta(fin.texto_saldos(), plano(pregunta).lower())
+                if fin is not None and PIDE_LIBRE.search(plano(pregunta).lower()):
+                    # "¿cuanto me sobra?", "¿cuanto puedo gastar?": la cuenta la hace Halo, no el modelo (el modelo
+                    # sumaba y restaba por su lado, daba otra cifra y luego dudaba de ella)
+                    from . import presupuesto as _pres
+                    colchon = float((self.cfg.datos.get("asistente", {}) or {}).get("colchon", 0) or 0)
+                    r = _pres.calcular(fin._cuentas(), fin._movs(), colchon=colchon)
+                    contexto += ("\nPresupuesto YA CALCULADO por Halo con sus movimientos del banco (usa estas cifras "
+                                 "tal cual, no hagas otras cuentas ni dudes de ellas): " + _pres.texto(r)
+                                 + " Si pregunta cuanto le sobra o cuanto puede gastar, es ese monto por semana: ya "
+                                   "descuenta lo que gasto, porque sale de su saldo de hoy. No le restes gastos.")
                 if fijos:
                     contexto += ("\nSus pagos de cada mes (de sus movimientos del banco o de lo que dijo):\n"
                                  + "\n".join(f"- {t}" for t in fijos[:15]))
@@ -3535,7 +3720,12 @@ class Asistente:
                          "markdown (empieza con '# Titulo', usa ## secciones, listas con '-', tablas con |, **negrita**). "
                          "Solo el documento, sin comentarios antes ni despues. El sistema lo convierte en "
                          f"{nombre_f} y lo adjunta en el chat: no digas que no puedes crear archivos.")
-        mensajes.append({"role": "user", "content": f"[contexto]\n{contexto}\n[/contexto]\n\n{pregunta}"})
+        nota_final = ""
+        if UNA_CUENTA.search(plano(pregunta).lower()):
+            # al final, junto a la pregunta: alli los modelos lo cumplen (en el contexto lo ignoraban)
+            nota_final = "\n\n(Contesta solo sobre la cuenta o tarjeta que nombro; no menciones saldos de otras.)"
+        mensajes.append({"role": "user",
+                         "content": f"[contexto]\n{contexto}\n[/contexto]\n\n{pregunta}{nota_final}"})
         self._ultimo_contexto = " ".join(str(m.get("content") or "") for m in mensajes)  # para revisar la respuesta
         return mensajes
 

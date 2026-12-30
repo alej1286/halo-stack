@@ -63,3 +63,34 @@ def test_la_pagina_con_varias_palabras_gana_a_la_que_repite_una(tmp_path):
     a = _asistente(tmp_path, otros)
     r = a.buscar_en_biblioteca("¿Cuál es la fecha de emisión y vencimiento de mi licencia temporal de conducir?")
     assert "EXP 12/11/2028" in r
+
+
+def test_por_sentido_encuentra_lo_que_las_palabras_no(tmp_path):
+    import asyncio
+    import numpy as np
+
+    class EmbFalso:  # "sentido" de mentira: dos temas, contrato y licencia, en espanol o ingles
+        nombre, activo = "falso", True
+        TEMAS = (("lease", "contrato", "rent", "arrendamiento", "tenant"), ("license", "licencia", "driver"))
+
+        async def vectores(self, textos, consulta=False):
+            m = np.array([[sum(t.lower().count(w) for w in tema) + 0.01 for tema in self.TEMAS] for t in textos],
+                         dtype=np.float32)
+            return m / np.linalg.norm(m, axis=1, keepdims=True)
+
+        def escala(self, s):
+            return s
+
+    a = _asistente(tmp_path, {
+        "Arrendamiento": ["The tenant shall pay rent monthly. The lease runs until 06/30/2027."],
+        "Otro": ["Vencimiento del seguro: la fecha de vencimiento es importante. " * 3],
+        "Licencia": ["Driver license EXP 12/11/2028."]})
+    a.mem = SimpleNamespace(emb=EmbFalso())
+    q = "¿Hasta cuándo puedo vivir en el apartamento?"  # ninguna palabra en comun con el documento del arrendamiento
+    assert "06/30/2027" not in a.buscar_en_biblioteca(q)
+    assert asyncio.run(a.vectorizar_biblioteca(8)) == 3
+    assert (tmp_path / "biblioteca" / "vectores.npz").is_file()
+    a._bib_vec = None  # se vuelve a leer de disco
+    v = asyncio.run(a.vector_de_pregunta(q + " contrato"))
+    r = a.buscar_en_biblioteca(q, vector=v)
+    assert "06/30/2027" in r.split("\n[")[0]  # primero el contrato
