@@ -652,7 +652,10 @@ def test_memoria_no_guarda_lo_mismo_con_otras_palabras_y_limpieza(tmp_path):
     assert any(x["accion"] == "borrar" and "duradero" in x["motivo"] for x in r["acciones"])
     hecho = limpieza.aplicar(mem, r["acciones"])
     assert hecho["borrados"] >= 1
-    assert not mem.db.execute("SELECT 1 FROM recuerdos WHERE texto LIKE '%tiroteo%'").fetchone()
+    # no se borra (regla del usuario): queda guardado pero fuera de las busquedas
+    assert not mem.db.execute("SELECT 1 FROM recuerdos WHERE texto LIKE '%tiroteo%' AND coalesce(clase,'')!='oculto'"
+                              ).fetchone()
+    assert mem.db.execute("SELECT 1 FROM recuerdos WHERE texto LIKE '%tiroteo%' AND clase='oculto'").fetchone()
 
 
 def test_fechas_de_formularios_de_eeuu_y_otras_ia():

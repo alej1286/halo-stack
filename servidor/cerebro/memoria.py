@@ -235,7 +235,7 @@ class Memoria:
     def _cargar_indice(self):
         with self._lock:
             filas = self.db.execute(
-                "SELECT id, vec FROM recuerdos WHERE vec IS NOT NULL AND modelo_vec = ?", (self.emb.nombre,)
+                "SELECT id, vec FROM recuerdos WHERE vec IS NOT NULL AND modelo_vec = ? AND coalesce(clase,'')!='oculto'", (self.emb.nombre,)
             ).fetchall()
             if filas:
                 self._ids = np.array([f["id"] for f in filas], dtype=np.int64)
@@ -311,11 +311,12 @@ class Memoria:
         ahora = time.time()
         m = await self.emb.vectores([texto])
         with self._lock:
-            igual = self.db.execute("SELECT id FROM recuerdos WHERE lower(texto)=lower(?)", (texto,)).fetchone()
+            igual = self.db.execute("SELECT id FROM recuerdos WHERE lower(texto)=lower(?) AND coalesce(clase,'')!='oculto'",
+                                    (texto,)).fetchone()
             if not igual:  # igual salvo acentos o mayusculas ("José" = "Jose")
                 plano = _plano(texto)
                 igual = next((f for f in self.db.execute(
-                    "SELECT id, texto FROM recuerdos WHERE length(texto)=?", (len(texto),))
+                    "SELECT id, texto FROM recuerdos WHERE length(texto)=? AND coalesce(clase,'')!='oculto'", (len(texto),))
                     if _plano(f["texto"]) == plano), None)
                 if igual and origen == "usuario" and igual["texto"] != texto:
                     # el usuario lo escribe distinto (acentos, mayusculas): manda como lo escribe el
@@ -466,7 +467,8 @@ class Memoria:
             mejores = sorted(puntos, key=lambda i: -puntos[i])[:k]
             marcas = ",".join("?" * len(mejores))
             filas = {f["id"]: f for f in db.execute(
-                f"SELECT id, texto, tipo, origen, fijo, creado, clase, vigente_hasta FROM recuerdos WHERE id IN ({marcas})",
+                f"SELECT id, texto, tipo, origen, fijo, creado, clase, vigente_hasta FROM recuerdos WHERE id IN ({marcas}) "
+                "AND coalesce(clase,'')!='oculto'",
                 mejores)}
         if pesos is None:  # una prueba de pesos no cuenta como uso; anotar el uso es escribir: va aparte, sin esperar
             ahora_ = time.time()
@@ -606,6 +608,31 @@ class Memoria:
                 self.db.execute("INSERT INTO bitacora (ts, accion, recuerdo, origen, motivo) VALUES (?,?,?,?,?)",
                                 (time.time(), "retirado", id_, "limpieza", (motivo or "ya no vigente")[:200]))
             return n > 0
+
+    def ocultar(self, id_: int, motivo: str = "") -> bool:
+        """Para lo que ya esta entero en otro recuerdo (un repetido, una union, una division) o lo que una limpieza
+        automatica quita: NO se borra (tu regla: nunca se borran originales). Queda guardado, se puede volver atras
+        (mostrar), pero sale de las busquedas para no repetir datos. Borrar de verdad solo lo haces tu a mano."""
+        with self._lock:
+            return self._ocultar_sin_lock(id_, motivo)
+
+    def _ocultar_sin_lock(self, id_: int, motivo: str = "") -> bool:
+        n = self.db.execute("UPDATE recuerdos SET clase='oculto', vigente_hasta=coalesce(vigente_hasta, ?) "
+                            "WHERE id=? AND coalesce(clase,'')!='oculto'", (time.time(), id_)).rowcount
+        if n:
+            self._indice_quitar(id_)
+            self.db.execute("INSERT INTO bitacora (ts, accion, recuerdo, origen, motivo) VALUES (?,?,?,?,?)",
+                            (time.time(), "oculto", id_, "limpieza", (motivo or "repetido")[:200]))
+        return n > 0
+
+    def mostrar(self, id_: int) -> bool:
+        """Deshace ocultar: vuelve a las busquedas como estaba."""
+        with self._lock:
+            n = self.db.execute("UPDATE recuerdos SET clase=NULL, vigente_hasta=NULL WHERE id=? AND clase='oculto'",
+                                (id_,)).rowcount
+        if n:
+            self._cargar_indice()
+        return n > 0
 
     def restaurar_desde_respaldo(self, zip_ruta: Path, ids: list[int], motivo: str, como_estaban: bool = False) -> dict:
         """Vuelve a poner recuerdos que se borraron (por id), copiados tal cual del respaldo .zip. Por defecto quedan
@@ -877,14 +904,14 @@ class Memoria:
         """Tus datos fijados (nombre, familia, trabajo): van siempre en el mensaje fijo del modelo."""
         with self._lock:
             return [f[0] for f in self.db.execute(
-                "SELECT texto FROM recuerdos WHERE fijo=1 ORDER BY creado LIMIT ?", (maximo,))]
+                "SELECT texto FROM recuerdos WHERE fijo=1 AND coalesce(clase,'')!='oculto' ORDER BY creado LIMIT ?", (maximo,))]
 
     def listar(self, limite: int = 200, desde: int = 0, tipo: str | None = None) -> list[dict]:
         sql = ("SELECT id, creado, usado, texto, tipo, origen, peso, fijo, confianza, ref, cita, clase, vigente_hasta "
-               "FROM recuerdos")
+               "FROM recuerdos WHERE coalesce(clase,'')!='oculto'")
         args: list = []
         if tipo:
-            sql += " WHERE tipo=?"
+            sql += " AND tipo=?"
             args.append(tipo)
         sql += " ORDER BY fijo DESC, usado DESC LIMIT ? OFFSET ?"
         with self._lock:
@@ -946,8 +973,7 @@ class Memoria:
                     continue  # cada uno tiene un detalle distinto: se guardan los dos
                 self.db.execute("UPDATE recuerdos SET peso=peso+?, fijo=max(fijo, ?) WHERE id=?",
                                 (filas[va]["peso"] or 1, filas[va]["fijo"], queda))
-                self.db.execute("DELETE FROM recuerdos WHERE id=?", (va,))
-                self._indice_quitar(va)
+                self._ocultar_sin_lock(va, f"repetido: todo esta en el recuerdo {queda}")
                 borrados.add(va)
             return len(borrados)
 

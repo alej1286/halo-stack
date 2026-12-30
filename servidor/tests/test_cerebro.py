@@ -1198,7 +1198,7 @@ def test_memoria_sin_duplicados_por_acentos_y_union(entorno):
     antes = m.estadisticas()["recuerdos"]
     asyncio.run(m.preparar())  # pone vectores y une repetidos
     textos = [r["texto"] for r in m.listar(50, 0, None)]
-    assert m.estadisticas()["recuerdos"] == antes - 2
+    assert len(textos) == antes - 2 and m.estadisticas()["recuerdos"] == antes  # ocultos, no borrados
     assert sum(t.startswith("Ana es estilista") for t in textos) == 1 and "Ana vive en Miami." in textos
     assert sum("Gomez" in t or "Gómez" in t for t in textos) == 1
     assert any(r["id"] == a and r["fijo"] for r in m.listar(50, 0, None))

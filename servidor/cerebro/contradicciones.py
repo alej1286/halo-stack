@@ -184,7 +184,7 @@ def decidir(mem, id_: int, eleccion: str) -> dict:
     borrado = None
     if eleccion in ("a", "b"):
         quitar, queda = (f["b"], f["a"]) if eleccion == "a" else (f["a"], f["b"])
-        if mem.borrar(quitar, f"elegiste el otro dato (chocaba con el recuerdo {queda})"):
+        if mem.retirar(quitar, f"elegiste el otro dato (chocaba con el recuerdo {queda})"):
             borrado = quitar
     with mem._lock:
         mem.db.execute("UPDATE contradicciones SET estado=? WHERE id=?",

@@ -20,6 +20,7 @@ log = logging.getLogger("cerebro")
 
 UMBRAL = 0.84
 MAX_GRUPO = 6
+TOPE_UNION = 500  # caracteres: mas largo ya mezcla temas
 
 PROMPT = """Estos recuerdos de la memoria de un asistente personal parecen repetidos o partes de una misma cosa.
 
@@ -65,13 +66,18 @@ def union_valida(originales: list[str], unido: str) -> tuple[bool, str]:
         return False, "agrega nombres: " + ", ".join(sorted(nuevos)[:4])
     if len(unido) > sum(len(t) for t in originales) + 40:
         return False, "mas largo que todos juntos"
+    if len(unido) > TOPE_UNION:
+        # un bloque que mezcla temas confunde la busqueda (salia el examen medico con la cita del urologo y el
+        # asilo con el FBI): mejor datos sueltos
+        return False, "quedaria muy largo: mejor separados"
     return True, ""
 
 
 def grupos(mem, umbral: float = UMBRAL) -> list[list[dict]]:
     with mem._lock:
         filas = [dict(f) for f in mem.db.execute(
-            "SELECT id, texto, origen, fijo, peso, confianza, vec FROM recuerdos WHERE vec IS NOT NULL")]
+            "SELECT id, texto, origen, fijo, peso, confianza, vec FROM recuerdos WHERE vec IS NOT NULL "
+            "AND vigente_hasta IS NULL AND coalesce(clase,'')!='oculto'")]
     if len(filas) < 2:
         return []
     largo = max({len(f["vec"]) for f in filas}, key=[len(f["vec"]) for f in filas].count)
@@ -118,7 +124,7 @@ def contenidos(mem, g: list[dict]) -> int:
                      and _datos_duros(f["texto"]) <= _datos_duros(o["texto"])), None)
         if otro and not (f["fijo"] and not otro["fijo"]):
             _mover_menciones(mem, f["id"], otro["id"])
-            if mem.borrar(f["id"], f"repetido: todo esta en el recuerdo {otro['id']}"):
+            if mem.ocultar(f["id"], f"repetido: todo esta en el recuerdo {otro['id']}"):
                 vivos.remove(f)
                 n += 1
     g[:] = vivos
@@ -168,7 +174,7 @@ async def consolidar(asist, maximo: int = 25) -> dict:
         for f in libres:
             if f is not queda:
                 _mover_menciones(mem, f["id"], queda["id"])
-                mem.borrar(f["id"], f"unido en el recuerdo {queda['id']}")
+                mem.ocultar(f["id"], f"unido en el recuerdo {queda['id']}")
         rep["unidos"] += 1
     mem.meta("consolidar_vistos", json.dumps(sorted(vistos)[-2000:]))
     if rep["repetidos"] or rep["unidos"]:

@@ -390,7 +390,7 @@ async def aprender_pagos_fijos(mem, fin: "Finanzas") -> list[str]:
         viejo = hechos.get(clave, {}).get("id")
         if viejo:
             with contextlib.suppress(Exception):
-                mem.borrar(int(viejo), motivo="pago fijo actualizado con los movimientos del banco")
+                mem.retirar(int(viejo), motivo="pago fijo actualizado con los movimientos del banco")
         # el texto se arma solo con los movimientos (no lo escribe un modelo): la fuente son esos mismos datos
         fuente = texto + "\n" + "\n".join(f"{f} {nombre_humano(p['nombre'])} {p['monto']}" for f in p["fechas"])
         rid = await mem.agregar(texto, "fuente", fijo=False, fuente=fuente, ref="movimientos del banco (Plaid)")

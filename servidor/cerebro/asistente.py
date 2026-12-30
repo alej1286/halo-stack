@@ -3988,7 +3988,7 @@ class Asistente:
                 log.info("[memoria] corregido %s: %s -> %s", rid, por_id[rid][:70], nuevo[:70])
         for rid in (datos.get("borrar") or [])[:max(3, limite)]:
             with contextlib.suppress(TypeError, ValueError):
-                if int(rid) in por_id and self.mem.borrar(int(rid), motivo=motivo):
+                if int(rid) in por_id and self.mem.retirar(int(rid), motivo=motivo):
                     hecho.append(f"borrado: {por_id[int(rid)]}")
         for n in [x for x in (datos.get("nuevos") or []) if isinstance(x, str) and x.strip()][:4]:
             if await self.mem.agregar(n.strip(), origen="usuario", fuente=respaldo,

@@ -2040,6 +2040,26 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         texto = await estado.navegador.probar_receta(r["url"], js)
         return {"texto": _boveda().tapar(texto)}
 
+    @app.post("/interno/memoria/dividir")
+    async def interno_memoria_dividir(request: Request, datos: dict = Body(default={})):
+        """Separa los recuerdos-bloque en datos sueltos (modelo local, comprobado sin modelo). aplicar=false solo
+        propone. Antes de aplicar guarda una copia .zip de la memoria en respaldos/. Solo desde esta PC."""
+        _solo_esta_pc(request)
+        from datetime import datetime as _dt
+
+        from . import dividir
+        copia = None
+        if datos.get("aplicar"):
+            r = cfg.carpeta / "respaldos"
+            r.mkdir(exist_ok=True)
+            copia = str(await asyncio.to_thread(estado.mem.exportar,
+                                                r / f"antes-de-dividir-{_dt.now():%Y%m%d-%H%M%S}.zip", fotos=False))
+        rep = await dividir.dividir(estado.asistente, aplicar=bool(datos.get("aplicar")),
+                                    maximo=int(datos.get("maximo") or 25), solo=datos.get("solo"))
+        rep["copia"] = copia
+        estado.asistente.despertar()
+        return rep
+
     @app.post("/interno/memoria/consolidar")
     async def interno_memoria_consolidar(request: Request):
         """Une ya los recuerdos repetidos o partidos en pedazos (sin perder datos). Solo desde esta PC."""
@@ -2353,6 +2373,11 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         rep = await asyncio.to_thread(estado.mem.restaurar_desde_respaldo, ruta, ids,
                                       str(datos.get("motivo") or "restaurado: lo habia borrado una limpieza automatica"),
                                       bool(datos.get("como_estaban")))
+        if datos.get("ocultar"):
+            # lo que una union borro: su contenido sigue en el recuerdo unido; vuelve guardado pero fuera de las
+            # busquedas (como cualquier repetido), no como "historia"
+            rep["ocultos"] = sum(estado.mem.ocultar(i, "restaurado: su contenido esta en un recuerdo unido")
+                                 for i in ids)
         return {**rep, "copia": copia}
 
     @app.post("/interno/grafo/restaurar")

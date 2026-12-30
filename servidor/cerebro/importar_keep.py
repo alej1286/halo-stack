@@ -211,7 +211,7 @@ async def reprocesar(estado) -> dict:
     rep = await importar(estado, forzar=True, sacados=sacados)
     quitar = ya_no_salen(viejos, sacados)
     for rid in quitar:
-        mem.borrar(rid, motivo="ya no sale de ninguna nota de Keep con las reglas de ahora")
+        mem.ocultar(rid, motivo="ya no sale de ninguna nota de Keep con las reglas de ahora")
     with mem._lock:  # fichas de notas que ya no estan en Keep
         mem.db.execute("DELETE FROM keep_notas WHERE creado < ?", (inicio,))
     rep["quitados_por_reglas_nuevas"] = len(quitar)

@@ -32,6 +32,8 @@ def test_consolidar_borra_lo_contenido_y_une_con_la_nube(entorno, monkeypatch):
                confianza=None)]]
     monkeypatch.setattr(consolidar, "grupos", lambda mem, umbral=0.84: [list(x) for x in g])
     rep = asyncio.run(consolidar.consolidar(a))
-    textos = [f[0] for f in m.db.execute("SELECT texto FROM recuerdos")]
+    textos = [f[0] for f in m.db.execute("SELECT texto FROM recuerdos WHERE coalesce(clase,'')!='oculto'")]
+    ocultos = [f[0] for f in m.db.execute("SELECT texto FROM recuerdos WHERE clase='oculto'")]
+    assert ocultos  # el original unido no se borra: queda guardado fuera de las busquedas
     assert rep["unidos"] == 1 and "El usuario estudia los metodos String y Number de ECMAScript 6." in textos
     assert sum("ECMAScript" in t for t in textos) == 1 and "Mi esposa nacio en Camaguey." in textos

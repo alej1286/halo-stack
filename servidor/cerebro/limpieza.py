@@ -148,7 +148,7 @@ def aplicar(mem, acciones: list[dict], boveda=None) -> dict:
             hechos["corregidos"] = hechos.get("corregidos", 0) + 1
             continue
         if a["accion"] == "borrar":
-            hechos["borrados"] += int(mem.borrar(a["id"], f"limpieza: {a['motivo']}"))
+            hechos["borrados"] += int(mem.ocultar(a["id"], f"limpieza: {a['motivo']}"))
         elif a["accion"] == "por_confirmar":
             with mem._lock:
                 cur = mem.db.execute("UPDATE recuerdos SET confianza=?, revisado=NULL WHERE id=?",
