@@ -79,6 +79,7 @@ assistant's `instrucciones`, the recognition language `[voz] idioma` and the voi
 | Install everything on a new PC, step by step | [Installation](docs/INSTALLATION.md) |
 | Move to another PC, phone, pair of glasses or watch | [Moving to new hardware](docs/MOVING.md) |
 | Learn how to use the app | [User guide](docs/USER_GUIDE.md) |
+| Install, write and share apps for the glasses | [Apps](docs/APPS.md) |
 | Understand how it works inside | [Architecture](docs/ARCHITECTURE.md) |
 | Understand the memory and its rules | [Memory](docs/MEMORY.md) |
 | See the models, routing and tools | [Models & tools](docs/MODELS.md) |

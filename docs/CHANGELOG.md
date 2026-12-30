@@ -5,10 +5,19 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-30
 
+- **Apps for the glasses** ([guide](APPS.md)): install from GitHub, a file, a folder dropped on the PC or written in the app;
+  see permissions before activating, run in the emulator, edit, remove, recover and export as `.haloapp`. They are plain
+  Lua for the official SDK, compatible both ways, and run isolated in a separate process.
+- Emulator page: vertical microphone meter with peak mark that tells voice from background sound; the video is shown
+  whole; app selector, double tap and head tap buttons.
+- **Object recognition** (off by default): boxes and names over the camera image, on the PC only. It remembers where your
+  things were last seen, so "¿dónde están mis llaves?" is answered with place, room, what was next to it and when.
 - Virtual glasses keep running with the phone screen off, on another screen or in another app (native camera plus an
   Android foreground service), recover by themselves after an interruption, and stop only with **Detener emulador**, on
   the phone or on the PC page.
-- Emulator page: it never shows a frozen image; if the phone sends nothing it says so, lists the steps to start, and the
+- Phone connection: an attempt that times out while the PC is starting is now closed, instead of piling up several idle
+  connections from the same phone.
+- Emulator page: it says so when sound arrives from the phone but the camera image does not. It never shows a frozen image; if the phone sends nothing it says so, lists the steps to start, and the
   buttons explain why nothing happens.
 - Settings: every accordion section has its own clear color (left stripe, icon and title) to find it faster.
 - Virtual glasses: the screen asks for the camera and microphone permissions and shows a **Permisos** card with a

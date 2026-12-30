@@ -17,6 +17,8 @@ import 'celular_tarjeta.dart';
 import 'entrenar_voz_pantalla.dart';
 import 'reloj_tarjeta.dart';
 import 'lentes_virtuales.dart';
+import 'apps_lentes_pantalla.dart';
+import 'objetos_tarjeta.dart';
 import 'vincular_sesion.dart';
 import 'recursos_tarjeta.dart';
 import 'examen_tarjeta.dart';
@@ -43,7 +45,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     'Versión de la app': ('Instalar la nueva o volver a la anterior', 'actualizar instalar version apk volver anterior'),
     'Tu PC': ('Conexión con tu computadora', 'vincular conectar qr codigo web enlace servidor tailscale'),
     'Uso de la PC': ('RAM y tarjeta de video: cuánto usa Halo y cuánto queda', 'ram memoria gpu tarjeta video vram grafica uso recursos'),
-    'Lentes Halo': ('Conectar, volumen, texto, firmware y lentes virtuales', 'lentes gafas bluetooth microfono volumen firmware brilliant emulador virtuales'),
+    'Lentes Halo': ('Conectar, apps instaladas, lentes virtuales y lo que ve la cámara', 'lentes gafas bluetooth microfono volumen firmware brilliant emulador virtuales apps aplicaciones importar exportar github objetos llaves camara reconocer'),
     'Modelos': ('Qué inteligencia contesta y su uso', 'modelo ia claude openai gemini local gemma cuota limite cuenta clave api'),
     'Navegador de Halo': ('Cuándo Halo navega solo y qué acepta por ti', 'navegador web cookies avisos legales pantalla'),
     'Cuentas de Google': ('Correo, calendario, Drive y Keep', 'google gmail correo calendario drive keep contactos'),
@@ -1218,7 +1220,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       const SizedBox(height: 12),
       ]),
       // en la web no hay camara de lentes: solo el enlace a la pagina del emulador
-      if (kIsWeb) _seccion(Icons.visibility_outlined, 'Lentes Halo', [_tarjetaEmulador()]),
+      if (kIsWeb) _seccion(Icons.visibility_outlined, 'Lentes Halo', [_tarjetaEmulador(), ..._appsYObjetos()]),
       if (!kIsWeb) ...[
       if (conectado)
         _seccion(Icons.memory, 'Uso de la PC', [RecursosTarjeta(widget.s)]),
@@ -1244,6 +1246,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         ),
       ),
       if ((a.ultimoHalo ?? '').isEmpty && !h.conectado) _tarjetaEmulador(),
+      ..._appsYObjetos(),
       Card(
         child: Column(children: [
           ListTile(
@@ -1727,6 +1730,22 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       mostrar: pagina,
     );
   }
+
+  /// Igual en la web y en el celular: las apps de los lentes y lo que reconoce su camara (viven en la PC).
+  List<Widget> _appsYObjetos() => [
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.apps),
+            title: const Text('Apps de los lentes'),
+            subtitle: const Text('Ver, agregar, probar, compartir y quitar las apps instaladas para los Halo'),
+            trailing: const Icon(Icons.chevron_right),
+            enabled: _c.estado == EstadoConexion.conectado,
+            onTap: () => Navigator.of(context)
+                .push(MaterialPageRoute(builder: (_) => AppsLentesPantalla(_c, enlaceEmulador: _enlaceEmulador().url))),
+          ),
+        ),
+        if (_c.estado == EstadoConexion.conectado) ObjetosTarjeta(_c),
+      ];
 
   Widget _tarjetaEmulador() {
     final e = _enlaceEmulador();

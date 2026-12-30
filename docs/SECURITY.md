@@ -20,6 +20,9 @@
 - API keys and the Google OAuth client and refresh token (`%USERPROFILE%\HaloStack\google`). The phone only sends Google a one-time authorization code that the PC exchanges.
 - Speech-to-text and text-to-speech run locally.
 
+Camera images used to recognize objects are processed and kept on the PC (`objetos.db`, `vistas/`); the option is off by
+default. Apps for the glasses made by others run isolated: see [APPS.md](APPS.md#isolation).
+
 ## What may leave the PC
 
 | Destination | When | What |

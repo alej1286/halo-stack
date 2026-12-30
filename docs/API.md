@@ -89,6 +89,25 @@ JSON text messages, plus binary frames for microphone audio.
 | `{"t":"emu_boton","tipo"}`, `{"t":"emu_modo","modo"}`, `{"t":"emu_oir","activo"}` | From the emulator page: tap (`1`) or long press (`3`), mode `boton` or `siempre`, stop (`false`) or resume sending the microphone |
 | `{"t":"emu_detener"}` | From the emulator page: turn the virtual glasses off. Repeated until the phone answers `emu_salir` |
 
+## Apps for the glasses and objects
+
+| Route | Use |
+|---|---|
+| `GET /lentes/apps` | Installed apps, removed ones, warnings and the folder on the PC |
+| `POST /lentes/apps/importar?nombre=&ruta=` | Install from the raw body (`.haloapp`, `.zip`, `.lua`). Several apps inside: `{"elegir":[{ruta,nombre}]}`, repeat with `ruta` |
+| `POST /lentes/apps/github` `{url, ruta}` | Install from GitHub (same answer) |
+| `POST /lentes/apps/nueva` `{nombre}` | New app from the example |
+| `POST /lentes/apps/{id}` | `activa` (accepts its current permissions), `nombre`, `version`, `autor`, `licencia`, `descripcion` |
+| `GET` / `POST /lentes/apps/{id}/codigo` | Read or save a Lua file (`archivo`, `texto`) |
+| `POST /lentes/apps/{id}/correr`, `POST /lentes/apps/parar` | Run in the emulator, stop |
+| `GET /lentes/apps/{id}/exportar` | Download the `.haloapp` |
+| `DELETE /lentes/apps/{id}`, `POST /lentes/apps/recuperar` `{id}` | Remove (recoverable), recover |
+| `GET` / `POST /objetos` | State and things seen; `activa`, `recordar` |
+| `GET /objetos/{id}/foto`, `DELETE /objetos/{id}`, `DELETE /objetos` | Picture of a sighting, forget one thing, forget all |
+
+The emulator WebSocket also carries `apps_lista`, `app_correr`, `app_parar`, `app_evento` (`toque`, `doble`, `largo`,
+`golpe`), `app_estado`, `app_cuadro`, `app_texto`, `obj_poner`, `obj_estado`, `obj_vistos`, `obj_lista`, `obj_foto` and `obj_olvidar`.
+
 ## Emulator page
 
 `GET /emulador` serves the page and `WebSocket /emulador/ws` feeds it. From the server PC itself (127.0.0.1) they

@@ -205,6 +205,16 @@ copied to the page, plus the brain's own activity log lines. The page's buttons 
 same PC (opens `http://127.0.0.1:8765/emulador`) or from a distance (opens the server's address with the token). See the
 [User guide](USER_GUIDE.md#virtual-glasses-emulator-no-hardware-needed).
 
+### Apps and objects
+
+`apps_lentes.py` manages the apps in `HaloStack/apps` and `apps_corredor.py` runs one of them in the official emulator, in
+its own process (JSON lines over stdin and stdout). See [APPS.md](APPS.md).
+
+`objetos.py` looks at one camera image every 1.5 s with D-FINE trained on Objects365 (ONNX, CPU, Apache 2.0, downloaded once
+to `HaloStack/vision`). A thing is noted when it appears in two consecutive images; the place comes from fixed rules (the
+furniture under it, the room its surroundings suggest), never from a language model. Sightings go to `objetos.db` and a
+cropped picture to `HaloStack/vistas`, apart from the memory. It pauses during calls or with little free RAM.
+
 ## 11. Halo glasses protocol
 
 The glasses run Brilliant Labs' open-source Noa scripts unchanged (`app/assets/halo/`, Apache-2.0, see

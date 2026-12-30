@@ -1369,6 +1369,17 @@ class Asistente:
                 yield {"t": "fin", "texto": respuesta, "proveedor": "reglas",
                        "ms": int((time.perf_counter() - t0) * 1000)}
                 return
+            # "¿donde estan mis llaves?": lo ultimo que vio la camara de los lentes (si reconocer objetos esta encendido)
+            if (obj := getattr(self, "objetos", None)) is not None:
+                visto = None
+                with contextlib.suppress(Exception):
+                    visto = await asyncio.to_thread(obj.responder, pregunta)
+                if visto:
+                    self.mem.guardar_intercambio(pregunta, visto, origen, "objetos vistos", None, 0)
+                    yield {"t": "delta", "texto": visto}
+                    yield {"t": "fin", "texto": visto, "proveedor": "objetos vistos",
+                           "ms": int((time.perf_counter() - t0) * 1000)}
+                    return
             # datos fijos (como se llama tu hijo, tu esposa, tu): al instante, de tu memoria, sin modelo
             rapido = self.dato_fijo(p_plano)
             if rapido:

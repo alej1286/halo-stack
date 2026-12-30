@@ -110,6 +110,18 @@ sonido**, then **Toque: preguntar** (Space) and speak.
 - Camera and microphone stay on all that time, so it uses battery: keep the phone charging in long sessions. The app
   does not update itself while the emulator is on.
 
+**Microphone meter:** the vertical bar next to the video goes up and down with what the phone hears; the white line marks
+the peak. Below it says *voz* (someone is speaking), *oyendo* (background only) or *sin sonido* (nothing arrives).
+
+**Recognize objects:** turn on **Reconocer objetos** (on the page or in **Ajustes > Lentes Halo**) to see what the model
+recognizes, with boxes and percentages. The first time it downloads the recognizer. With **Recordar dónde quedan mis
+cosas** it notes where it last saw keys, wallet, glasses, remote, phone and other things; then ask "¿dónde están mis
+llaves?". It tells what it saw, not whose it is, and it can miss small, covered or badly lit things. Everything stays on
+the PC, people are never recorded, and **Olvidar** deletes a thing. It only knows what passed in front of the camera
+while this was on.
+
+**Apps:** choose in **En los lentes** which installed app runs on the simulated display. See [APPS.md](APPS.md).
+
 The web version only shows the page; the camera and microphone always come from the phone (**Lentes virtuales**).
 
 **Permissions:** the first time, the screen asks for **Camera** and **Microphone**. If one is missing, a

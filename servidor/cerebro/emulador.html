@@ -32,8 +32,21 @@
   #actividad div { padding:3px 0; border-bottom:1px dashed #222733; }
   #actividad .h { color:#6c7486; margin-right:6px; }
   #actividad .tool { color:var(--acento); } #actividad .fin { color:var(--ok); } #actividad .err { color:#ff6b6b; }
-  .nivel { height:6px; background:#0f1218; border-radius:4px; overflow:hidden; margin-top:8px; }
-  .nivel > div { height:100%; width:0; background:var(--ok); transition:width .1s; }
+  .vista { display:flex; gap:10px; align-items:stretch; }
+  .cuadro { position:relative; flex:1; min-width:0; }
+  #cajas { position:absolute; inset:0; width:100%; height:100%; border-radius:8px; background:none; box-shadow:none; pointer-events:none; }
+  /* medidor del microfono: sube y baja con la voz; la raya blanca es el pico y baja despacio */
+  .medidor { width:46px; display:flex; flex-direction:column; align-items:center; gap:6px; }
+  #vu { width:26px; flex:1; min-height:190px; border-radius:6px; background:#0f1218; border:1px solid var(--borde); box-shadow:none; max-width:none; height:auto; }
+  #voz { font-size:11px; text-align:center; color:var(--suave); line-height:1.2; min-height:28px; }
+  #voz.habla { color:var(--ok); font-weight:600; }
+  .lista { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .lista span { background:#0f1218; border:1px solid var(--borde); border-radius:99px; padding:3px 9px; font-size:12px; }
+  .lista span.cosa { border-color:var(--acento); color:var(--acento); }
+  #vistos .fila1 { display:flex; gap:8px; align-items:center; padding:6px 0; border-bottom:1px dashed #222733; font-size:13px; }
+  #vistos .fila1 div { flex:1; min-width:0; } #vistos button { padding:4px 8px; font-size:12px; }
+  #vistos img { max-width:100%; border-radius:8px; margin:6px 0; display:block; }
+  #avisoApp { min-height:18px; font-size:12px; color:#ffcf6b; margin-top:6px; }
   small { color:var(--suave); }
 </style>
 </head>
@@ -52,7 +65,8 @@
 <main>
   <section>
     <h2>Cámara del celular (en vivo)</h2>
-    <img id="cam" alt="">
+    <div class="vista">
+    <div class="cuadro"><img id="cam" alt=""><canvas id="cajas"></canvas>
     <div id="sincam">
       <b id="sincamTitulo">El celular no está mandando nada</b>
       <ol style="text-align:left;margin:8px 0 0;padding-left:20px">
@@ -61,7 +75,16 @@
         <li>Cuando arriba diga "Celular: conectado", pulsa <b>Activar sonido</b> y luego <b>Toque: preguntar</b>, y habla.</li>
       </ol>
     </div>
-    <div class="nivel"><div id="nivel"></div></div>
+    </div>
+    <div class="medidor" title="Lo que oye el micrófono del celular"><canvas id="vu" width="52" height="380"></canvas><div id="voz">sin sonido</div></div>
+    </div>
+    <div class="fila">
+      <label><input type="checkbox" id="objActiva"> Reconocer objetos</label>
+      <label><input type="checkbox" id="objRecordar"> Recordar dónde quedan mis cosas</label>
+    </div>
+    <small id="objAviso"></small>
+    <div id="objetos" class="lista"></div>
+    <details id="vistos" style="margin:8px 0"><summary style="cursor:pointer;font-size:13px">Cosas que he visto</summary><div id="listaVistos"></div></details>
     <small id="estadoMic">Micrófono: se oye en la PC.</small><br>
     <small>Usa audífonos en la PC: si el celular está cerca de los parlantes, oye su propio eco.</small>
   </section>
@@ -79,6 +102,14 @@
       <label><input type="checkbox" id="oirVoz" checked> Oír la voz de Halo</label>
     </div>
     <small>Atajos: espacio = toque, F = toque largo, M = silenciar el micrófono.</small>
+    <div class="fila">
+      <label>En los lentes
+        <select id="app"><option value="">Halo (asistente)</option></select>
+      </label>
+      <button id="doble" disabled>Doble toque</button>
+      <button id="golpe" disabled>Golpecito</button>
+    </div>
+    <div id="avisoApp"></div>
   </section>
   <section>
     <h2>Lo que entendió</h2>
@@ -102,16 +133,16 @@ const TOKEN = (() => {
   } catch (e) { return t || ""; }
 })();
 // el celular: conectado (pantalla de lentes abierta) y cuando llego lo ultimo, para no dejar una imagen congelada
-let celular = false, ultimo = 0;
+let celular = false, ultimo = 0, ultimaImagen = 0;
 function pintarCelular() {
-  const vivo = celular && Date.now() - ultimo < 8000;
+  const vivo = celular && Date.now() - ultimo < 8000, ve = vivo && Date.now() - ultimaImagen < 8000;
   chip("chipCel", vivo ? "Celular: conectado" : celular ? "Celular: en pausa" : "Celular: sin conectar", vivo ? "ok" : "mal");
-  $("cam").style.display = vivo && $("cam").getAttribute("src") ? "" : "none";
-  $("sincam").style.display = vivo ? "none" : "";
-  $("sincamTitulo").textContent = celular ? "El celular dejó de mandar imagen: se reintenta solo. Si no vuelve en un minuto, abre Halo Stack en el celular" :
+  $("cam").style.display = ve ? "" : "none";
+  $("sincam").style.display = ve ? "none" : "";
+  $("sincamTitulo").textContent = vivo ? "Llega el sonido del celular, pero no la imagen: si no aparece en unos segundos, abre Lentes virtuales en el celular y mira qué dice la cámara" : celular ? "El celular dejó de mandar imagen: se reintenta solo. Si no vuelve en un minuto, abre Halo Stack en el celular" :
     "El celular no está mandando nada";
   $("detener").disabled = !celular;
-  if (!vivo) $("nivel").style.width = "0%";
+  if (!ve) limpiarCajas();
 }
 function llego() { celular = true; ultimo = Date.now(); pintarCelular(); }
 setInterval(pintarCelular, 2000);
@@ -123,7 +154,6 @@ function pintarSilencio() {
   $("silencio").className = oirMic ? "" : "mudo";
   $("estadoMic").textContent = oirMic ? "Micrófono: se oye en la PC." :
     "Micrófono silenciado: la PC no recibe lo que oye el celular (tus preguntas sí llegan).";
-  if (!oirMic) $("nivel").style.width = "0%";
 }
 function ponerSilencio(oir, avisar) {
   oirMic = oir;
@@ -154,15 +184,109 @@ function reproducir(b64, tasa) {
   if (siguiente < ahora || siguiente > ahora + 3) siguiente = ahora + 0.05; // sin acumular retraso
   src.start(siguiente); siguiente += buf.duration;
 }
-function nivelDe(b64) {
-  const bin = atob(b64), n = bin.length >> 1; let s = 0;
-  for (let i = 0; i < n; i += 4) { let v = bin.charCodeAt(2*i) | (bin.charCodeAt(2*i+1) << 8); if (v >= 32768) v -= 65536; s += v*v; }
-  const rms = Math.sqrt(s / Math.max(1, n / 4)) / 32768;
-  return Math.min(1, rms * 6);
+// ---------- medidor vertical del microfono: de -60 a 0 dB (como oye el oido: un susurro ya se nota) ----------
+let nivel = 0, objetivo = 0, pico = 0, picoHasta = 0, ultimoSonido = 0, ruido = -50, vozHasta = 0;
+function medir(b64) {
+  const bin = atob(b64), n = bin.length >> 1; let s = 0, c = 0;
+  for (let i = 0; i < n; i += 2) { let v = bin.charCodeAt(2*i) | (bin.charCodeAt(2*i+1) << 8); if (v >= 32768) v -= 65536; s += v*v; c++; }
+  const db = 20 * Math.log10(Math.max(1e-5, Math.sqrt(s / Math.max(1, c)) / 32768));
+  ultimoSonido = Date.now();
+  objetivo = Math.max(0, Math.min(1, (db + 60) / 60));
+  // el piso de ruido del lugar se aprende solo: hablar es pasarlo por 12 dB
+  ruido = db < ruido ? db * .5 + ruido * .5 : Math.min(-25, ruido + .06);
+  if (db > ruido + 12 && db > -50) vozHasta = Date.now() + 500;
+}
+function pintarMedidor() {
+  const c = $("vu"), g = c.getContext("2d"), W = c.width, H = c.height, ahora = Date.now(), llega = ahora - ultimoSonido < 1200;
+  if (!llega) objetivo = 0;
+  nivel += (objetivo - nivel) * (objetivo > nivel ? .55 : .14);   // sube rapido, baja suave
+  if (nivel >= pico) { pico = nivel; picoHasta = ahora + 900; } else if (ahora > picoHasta) pico = Math.max(nivel, pico - .012);
+  g.clearRect(0, 0, W, H);
+  const T = 28, alto = H / T;
+  for (let i = 0; i < T; i++) {
+    const v = (i + 1) / T;
+    const color = v > .88 ? "#dc1e1e" : v > .72 ? "#e0b020" : "#3cc81e";
+    g.globalAlpha = v <= nivel + .5 / T && nivel > .01 ? 1 : .13;
+    g.fillStyle = color; g.fillRect(4, H - (i + 1) * alto + 2, W - 8, alto - 4);
+  }
+  g.globalAlpha = 1;
+  if (pico > .02) { g.fillStyle = "#fff"; g.fillRect(2, Math.max(0, H - pico * H - 2), W - 4, 4); }
+  const v = $("voz"), habla = llega && ahora < vozHasta;
+  const t = !oirMic ? "silen- ciado" : !llega ? "sin sonido" : habla ? "voz" : "oyendo";
+  if (v.textContent !== t) v.textContent = t;
+  v.className = habla && oirMic ? "habla" : "";
+  requestAnimationFrame(pintarMedidor);
+}
+
+// ---------- objetos que reconoce ----------
+let cajas = [], cajasHasta = 0;
+function limpiarCajas() { const c = $("cajas"); c.getContext("2d").clearRect(0, 0, c.width, c.height); }
+function pintarCajas() {
+  const c = $("cajas"), im = $("cam"), W = c.clientWidth, H = c.clientHeight, r = window.devicePixelRatio || 1;
+  if (!W || !im.naturalWidth) return;
+  if (c.width !== W * r) { c.width = W * r; } if (c.height !== H * r) { c.height = H * r; }
+  const g = c.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, W, H);
+  if (Date.now() > cajasHasta) return;
+  // la imagen se recorta para llenar el cuadro (object-fit: cover): las cajas llevan el mismo recorte
+  const e = Math.max(W / im.naturalWidth, H / im.naturalHeight), w = im.naturalWidth * e, h = im.naturalHeight * e;
+  const x0 = (W - w) / 2, y0 = (H - h) / 2;
+  g.font = "600 12px system-ui"; g.textBaseline = "top";
+  for (const o of cajas) {
+    const [x, y, a, b] = o.caja, X = x0 + x * w, Y = y0 + y * h, color = o.cosa ? "#00b4dc" : "#9aa3b5";
+    g.strokeStyle = color; g.lineWidth = 2; g.strokeRect(X, Y, a * w, b * h);
+    const t = o.nombre + " " + Math.round(o.p * 100) + "%", an = g.measureText(t).width + 8;
+    const tx = Math.max(0, Math.min(W - an, X)), ty = Math.max(0, Y - 17);
+    g.fillStyle = color; g.fillRect(tx, ty, an, 17); g.fillStyle = "#001018"; g.fillText(t, tx + 4, ty + 2);
+  }
+}
+function pintarObjetos(d) {
+  cajas = d.objetos; cajasHasta = Date.now() + 5000; pintarCajas();
+  const cuenta = new Map();
+  for (const o of cajas) { const v = cuenta.get(o.nombre) || { n: 0, cosa: o.cosa }; v.n++; cuenta.set(o.nombre, v); }
+  $("objetos").replaceChildren(...[...cuenta].map(([n, v]) => { const s = document.createElement("span");
+    s.textContent = v.n > 1 ? n + " × " + v.n : n; if (v.cosa) s.className = "cosa"; return s; }));
+  $("objAviso").textContent = cajas.length ? "En celeste, las cosas que recuerda. Tardó " + d.ms + " ms." : "No reconoce nada en esta imagen (" + d.ms + " ms).";
+}
+function estadoObjetos(d) {
+  $("objActiva").checked = d.activa; $("objRecordar").checked = d.recordar; $("objRecordar").disabled = !d.activa;
+  if (d.error) $("objAviso").textContent = "No funciona ahora: " + d.error;
+  else if (d.aviso) $("objAviso").textContent = d.aviso + "…";
+  else if (!d.activa) { $("objAviso").textContent = "Apagado. Todo se mira en esta PC: ninguna imagen sale a internet."; cajas = []; limpiarCajas(); $("objetos").replaceChildren(); }
+  else if (!cajas.length) $("objAviso").textContent = "Encendido: esperando imagen de la cámara.";
+}
+function pintarVistos(cosas) {
+  const caja = $("listaVistos");
+  if (!cosas.length) { caja.textContent = "Todavía nada. Enciende las dos opciones y pasa la cámara por la casa."; return; }
+  caja.replaceChildren(...cosas.map((c) => {
+    const f = document.createElement("div"), t = document.createElement("div"), b = document.createElement("b");
+    f.className = "fila1"; b.textContent = c.nombre; t.append(b, " · " + c.donde + " · " + c.cuando); f.append(t);
+    if (c.foto) { const v = document.createElement("button"); v.textContent = "Ver"; v.onclick = () => mandar({ t: "obj_foto", id: c.id }); f.append(v); }
+    const o = document.createElement("button"); o.textContent = "Olvidar"; o.onclick = () => mandar({ t: "obj_olvidar", id: c.id }); f.append(o);
+    f.dataset.id = c.id; return f;
+  }));
+}
+
+// ---------- apps de los lentes ----------
+let appCorre = "", imgApp = null;
+function estadoApp(d) {
+  appCorre = d.corriendo || "";
+  if (!appCorre) { imgApp = null; pintarHud(); }
+  if ([...$("app").options].some((o) => o.value === appCorre)) $("app").value = appCorre; else pedirApps();
+  $("doble").disabled = $("golpe").disabled = !appCorre;
+  $("toque").textContent = appCorre ? "Toque" : "Toque: preguntar"; $("largo").textContent = appCorre ? "Toque largo" : "Toque largo: foto y preguntar";
+  $("avisoApp").textContent = d.aviso || (appCorre ? "Corre «" + d.nombre + "». Los botones van a la app, no al asistente." : "");
+}
+function pedirApps() { mandar({ t: "apps_lista" }); }
+function pintarApps(apps) {
+  const s = $("app"), primera = s.options[0];
+  s.replaceChildren(primera, ...apps.map((a) => { const o = document.createElement("option"); o.value = a.id;
+    o.textContent = a.nombre + (a.activa ? "" : " (apagada)"); o.disabled = !a.activa; return o; }));
+  s.value = appCorre;
 }
 
 // ---------- pantalla de los Halo: 256 x 256, caja de texto (37,67,182,120) como sus scripts ----------
 const hud = $("hud").getContext("2d"), E = 2;
+const SIN_CELULAR = "Enciende Lentes virtuales en el celular";
 let textoHud = "", cabecera = "";
 function envolver(texto, ancho) {
   const palabras = texto.split(/\s+/), lineas = []; let l = "";
@@ -175,6 +299,7 @@ function envolver(texto, ancho) {
 }
 function pintarHud() {
   hud.setTransform(1, 0, 0, 1, 0, 0);
+  if (appCorre && imgApp) { hud.imageSmoothingEnabled = false; hud.drawImage(imgApp, 0, 0, 512, 512); return; }
   hud.fillStyle = "#000"; hud.fillRect(0, 0, 512, 512);
   hud.setTransform(E, 0, 0, E, 0, 0);
   hud.fillStyle = "#00B4DC"; hud.font = "600 11px system-ui"; hud.textAlign = "center";
@@ -200,7 +325,7 @@ function chip(id, texto, clase) { const c = $(id); c.textContent = texto; c.clas
 function conectar() {
   ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/emulador/ws" +
     (TOKEN ? "?token=" + encodeURIComponent(TOKEN) : ""));
-  ws.onopen = () => chip("chipPc", "PC: conectada", "ok");
+  ws.onopen = () => { chip("chipPc", "PC: conectada", "ok"); pedirApps(); if ($("vistos").open) mandar({ t: "obj_lista" }); };
   ws.onclose = () => { chip("chipPc", "PC: sin conexión, reintento…", "mal"); setTimeout(conectar, 2000); };
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
@@ -208,18 +333,31 @@ function conectar() {
       case "emu_estado":
         celular = !!d.conectado; if (celular) ultimo = Date.now();
         pintarCelular();
-        if (!celular) { chip("chipEstado", "—"); cabecera = "Sin celular"; textoHud = "Enciende Lentes virtuales en el celular"; pintarHud(); break; }
+        if (!celular) { chip("chipEstado", "—"); cabecera = "Sin celular"; textoHud = SIN_CELULAR; pintarHud(); break; }
         chip("chipModo", "Modo: " + (d.modo === "siempre" ? "siempre escuchando" : "botón"));
         if (d.modo) $("modo").value = d.modo;
         if (d.conectado && d.oir !== oirMic) mandar({ t: "emu_oir", activo: oirMic }); // lo que elegiste en esta PC manda
         if (d.estado) { chip("chipEstado", d.estado); cabecera = d.estado; pintarHud(); }
-        if (d.hud) { textoHud = d.hud; pintarHud(); }
+        if (d.hud || textoHud === SIN_CELULAR) { textoHud = d.hud || ""; pintarHud(); }
         break;
       case "emu_cuadro":
-        $("cam").src = "data:image/jpeg;base64," + d.jpeg; llego(); break;
+        $("cam").src = "data:image/jpeg;base64," + d.jpeg; ultimaImagen = Date.now(); llego(); break;
+      case "obj_estado": estadoObjetos(d); break;
+      case "obj_vistos": pintarObjetos(d); break;
+      case "obj_lista": pintarVistos(d.cosas); break;
+      case "obj_foto": {
+        const f = [...document.querySelectorAll("#listaVistos .fila1")].find((x) => x.dataset.id === String(d.id));
+        if (f && d.jpeg) { document.querySelector("#listaVistos img")?.remove(); const i = new Image(); i.src = "data:image/jpeg;base64," + d.jpeg; f.after(i); }
+        break;
+      }
+      case "apps_lista": pintarApps(d.apps); break;
+      case "app_estado": estadoApp(d); break;
+      case "app_cuadro": { const i = new Image(); i.onload = () => { if (appCorre) { imgApp = i; pintarHud(); } }; i.src = "data:image/png;base64," + d.png; break; }
+      case "app_texto": actividad("App: " + d.texto, "tool"); break;
+      case "aviso": actividad(d.texto, "err"); $("avisoApp").textContent = d.texto; $("app").value = appCorre; break;
       case "emu_mic":
         llego();
-        if (oirMic) $("nivel").style.width = Math.round(nivelDe(d.pcm) * 100) + "%";
+        medir(d.pcm);
         if (oirMic) reproducir(d.pcm, d.tasa || 16000);
         break;
       case "emu_hud": textoHud = d.texto || ""; pintarHud(); break;
@@ -252,12 +390,23 @@ conectar();
 function mandar(d) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(d)); }
 function tocar(tipo) {
   activarSonido();
+  if (appCorre) { mandar({ t: "app_evento", tipo: tipo === 3 ? "largo" : "toque" }); return; }
   if (!celular) { actividad("El celular no está conectado: enciende Lentes virtuales en el celular", "err"); return; }
   mandar({ t: "emu_boton", tipo });
 }
 $("toque").onclick = () => tocar(1);
 $("largo").onclick = () => tocar(3);
 $("detener").onclick = () => { mandar({ t: "emu_detener" }); actividad("Emulador detenido desde la PC"); };
+$("app").onchange = () => mandar($("app").value ? { t: "app_correr", id: $("app").value } : { t: "app_parar" });
+$("app").onfocus = pedirApps;
+$("doble").onclick = () => mandar({ t: "app_evento", tipo: "doble" });
+$("golpe").onclick = () => mandar({ t: "app_evento", tipo: "golpe" });
+$("objActiva").onchange = () => mandar({ t: "obj_poner", activa: $("objActiva").checked });
+$("objRecordar").onchange = () => mandar({ t: "obj_poner", recordar: $("objRecordar").checked });
+$("vistos").ontoggle = () => { if ($("vistos").open) mandar({ t: "obj_lista" }); };
+setInterval(() => { if ($("vistos").open && !document.querySelector("#listaVistos img")) mandar({ t: "obj_lista" }); }, 10000);
+$("cam").onload = () => { const c = $("cam"), f = c.naturalWidth + " / " + c.naturalHeight; if (c.style.aspectRatio !== f) c.style.aspectRatio = f; pintarCajas(); }; window.addEventListener("resize", pintarCajas);
+requestAnimationFrame(pintarMedidor);
 $("modo").onchange = () => mandar({ t: "emu_modo", modo: $("modo").value });
 $("silencio").onclick = () => ponerSilencio(!oirMic, true);
 pintarSilencio();

@@ -39,9 +39,9 @@ EXT = ".halo"
 CARPETA_DRIVE = "Halo Stack - Copias"
 
 # lo que viaja (relativo a la carpeta de Halo); carpetas completas o archivos sueltos
-INCLUIR_CARPETAS = ("adjuntos", "biblioteca", "documentos", "fotos", "auditorias")
+INCLUIR_CARPETAS = ("adjuntos", "biblioteca", "documentos", "fotos", "auditorias", "apps", "vistas")
 INCLUIR_ARCHIVOS = ("adjuntos_archivados.json", "habitos.json", "proactivo.json", "triaje.json", "grupos_hoy.json",
-                    "catalogo_modelos.json", "uso_modelos.json", "cuota_claude.json", "discord_visto.json")
+                    "catalogo_modelos.json", "uso_modelos.json", "cuota_claude.json", "discord_visto.json", "objetos.json", "objetos.db")
 # nunca viajan: sesiones y accesos (google/, whatsapp/, plaid.json, claude-pro*, mcp-halo.json)
 NO_CONFIG = (("discord", "token"), ("composio", "api_key"))
 
@@ -210,6 +210,8 @@ async def restaurar_paquete(estado, zip_ruta: Path) -> dict:
                     destino = dst / f.relative_to(src)
                     destino.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(f, destino)
+        if getattr(estado, "objetos", None) is not None:
+            estado.objetos.cerrar()
         for nombre in INCLUIR_ARCHIVOS:
             if (t / nombre).is_file():
                 shutil.copyfile(t / nombre, raiz / nombre)

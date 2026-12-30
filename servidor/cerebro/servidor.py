@@ -140,6 +140,14 @@ class Estado:
         self.telefono = Telefono()
         from .emulador import Emulador
         self.emulador = Emulador()  # lentes virtuales: el celular hace de Halo y la PC lo muestra en /emulador
+        from .apps_lentes import AppsLentes
+        from .objetos import Objetos
+        self.apps = AppsLentes(cfg.carpeta, self.emulador)  # apps Lua para los lentes: instalar, probar, compartir
+        self.objetos = Objetos(cfg.carpeta, self.emulador)  # que ve la camara y donde quedaron tus cosas
+        self.emulador.al_cuadro, self.emulador.al_mic = self._cuadro_de_lentes, self._sonido_de_lentes
+        self._cam_app = 0.0
+        from .preparar_llamada import LLAMADA
+        self.objetos.hablando = lambda: LLAMADA["activa"]  # en una llamada con Halo, la voz primero
         self.whatsapp = WhatsApp(cfg)
         self.discord = DiscordWeb(cfg, self.whatsapp)  # tu Discord, en otra pestana del mismo navegador oculto
         self.herramientas = Herramientas(cfg, self.google, self.telefono, self.discord)
@@ -147,6 +155,7 @@ class Estado:
         self.herramientas.mem = self.mem  # para escribir correos con el contexto de lo que venian hablando
         self.herramientas.escribir = self.asistente.escribir_bien
         self.proactivo = Proactivo(self)
+        self.asistente.objetos = self.objetos
         self.asistente.avisar = self.proactivo.avisar  # "termine de leer tu documento grande" llega como aviso
         self.herramientas.triaje = self.proactivo.triaje  # "no me avises de esto" tambien se dice en el chat
         self.whatsapp.dia.al_leer = self.proactivo.grupos_leidos  # lo nuevo de tus grupos: ¿algo te toca a ti?
@@ -198,6 +207,24 @@ class Estado:
         self.telefono.al_nota_voz = self._nota_de_voz
         self.inicio = time.time()
         self.clientes: set = set()  # telefono, web... (funcion para mandarle mensajes a cada uno)
+
+    def _cuadro_de_lentes(self, jpeg_b64: str):
+        """Cada imagen de la camara: a reconocer objetos (si esta encendido) y a la app que corre (1 por segundo)."""
+        if self.objetos.activa:
+            with contextlib.suppress(Exception):
+                self.objetos.llego(base64.b64decode(jpeg_b64))
+        if self.apps.corriendo and time.monotonic() - self._cam_app > 1:
+            self._cam_app = time.monotonic()
+            self._a_la_app({"t": "cam", "jpeg": jpeg_b64})
+
+    def _sonido_de_lentes(self, pcm_b64: str):
+        if self.apps.corriendo:
+            self._a_la_app({"t": "mic", "pcm": pcm_b64})
+
+    def _a_la_app(self, d: dict):
+        t = asyncio.get_running_loop().create_task(self.apps.evento(d))
+        _TAREAS_LLAMADA.add(t)
+        t.add_done_callback(_TAREAS_LLAMADA.discard)
 
     def _importar_keep(self, todo: bool = False) -> str:
         """Lo pide el usuario en el chat ("revisa mis notas de Keep"): corre en segundo plano. todo=True vuelve a
@@ -3815,6 +3842,128 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
         Desde esta PC se abre sin mas; desde otro equipo (la web a distancia) pasa por el token como todo lo demas."""
         return HTMLResponse((Path(__file__).parent / "emulador.html").read_text(encoding="utf-8"))
 
+    from .apps_lentes import ErrorApp
+
+    async def _pagina_pide(d: dict, enviar):
+        """Lo que se maneja desde la pagina del emulador: las apps de los lentes y los objetos reconocidos."""
+        t = d.get("t")
+        if t == "apps_lista":
+            r = await asyncio.to_thread(estado.apps.lista)
+            await enviar({"t": "apps_lista", "apps": [{k: a[k] for k in ("id", "nombre", "activa", "error", "espera_programa")}
+                                                      for a in r["apps"]]})
+        elif t == "app_correr":
+            await estado.apps.correr(str(d.get("id") or ""))
+        elif t == "app_parar":
+            await estado.apps.parar()
+        elif t == "app_evento":
+            if d.get("tipo") in ("toque", "doble", "largo", "golpe"):
+                await estado.apps.evento({"t": "tocar", "tipo": d["tipo"]})
+        elif t == "obj_poner":
+            await estado.objetos.poner(d.get("activa"), d.get("recordar"))
+        elif t == "obj_lista":
+            await enviar({"t": "obj_lista", "cosas": await asyncio.to_thread(estado.objetos.lista)})
+        elif t == "obj_foto":
+            f = await asyncio.to_thread(estado.objetos.foto, int(d.get("id") or 0))
+            await enviar({"t": "obj_foto", "id": d.get("id"),
+                          "jpeg": base64.b64encode(f.read_bytes()).decode() if f else ""})
+        elif t == "obj_olvidar":
+            await asyncio.to_thread(estado.objetos.olvidar, int(d["id"]))
+            await enviar({"t": "obj_lista", "cosas": await asyncio.to_thread(estado.objetos.lista)})
+
+    # ------------------------------------------------------------------ apps para los lentes
+    async def _app(f, *a):
+        try:
+            r = f(*a)
+            return await r if asyncio.iscoroutine(r) else r
+        except ErrorApp as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.get("/lentes/apps")
+    async def apps_lista():
+        return await asyncio.to_thread(estado.apps.lista)
+
+    @app.post("/lentes/apps/importar")
+    async def apps_importar(request: Request, nombre: str = "app.haloapp", ruta: str = ""):
+        datos = bytearray()
+        async for trozo in request.stream():
+            datos += trozo
+            if len(datos) > 60_000_000:
+                raise HTTPException(413, "El archivo pasa de 60 MB.")
+        return await _app(lambda: asyncio.to_thread(estado.apps.importar, Path(nombre).name[:120], bytes(datos),
+                                                    "archivo", ruta[:300]))
+
+    @app.post("/lentes/apps/github")
+    async def apps_github(d: dict):
+        return await _app(estado.apps.importar_github, str(d.get("url") or "")[:500], str(d.get("ruta") or "")[:300])
+
+    @app.post("/lentes/apps/nueva")
+    async def apps_nueva(d: dict):
+        return await _app(lambda: asyncio.to_thread(estado.apps.crear, str(d.get("nombre") or "")))
+
+    @app.post("/lentes/apps/recuperar")
+    async def apps_recuperar(d: dict):
+        return await _app(lambda: asyncio.to_thread(estado.apps.recuperar, str(d.get("id") or "")))
+
+    @app.post("/lentes/apps/parar")
+    async def apps_parar():
+        await estado.apps.parar()
+        return estado.apps.estado()
+
+    @app.get("/lentes/apps/{id_}/codigo")
+    async def apps_codigo(id_: str, archivo: str = "main.lua"):
+        return {"archivo": archivo, "texto": await _app(lambda: asyncio.to_thread(estado.apps.codigo, id_, archivo))}
+
+    @app.post("/lentes/apps/{id_}/codigo")
+    async def apps_guardar(id_: str, d: dict):
+        return await _app(lambda: asyncio.to_thread(estado.apps.guardar_codigo, id_, str(d.get("archivo") or "main.lua"),
+                                                    str(d.get("texto") or "")))
+
+    @app.get("/lentes/apps/{id_}/exportar")
+    async def apps_exportar(id_: str):
+        nombre, datos = await _app(lambda: asyncio.to_thread(estado.apps.exportar, id_))
+        return Response(datos, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+
+    @app.post("/lentes/apps/{id_}/correr")
+    async def apps_correr(id_: str):
+        return await _app(estado.apps.correr, id_)
+
+    @app.post("/lentes/apps/{id_}")
+    async def apps_cambiar(id_: str, d: dict):
+        if d.get("activa") is False and estado.apps.corriendo == id_:
+            await estado.apps.parar()
+        return await _app(lambda: asyncio.to_thread(estado.apps.cambiar, id_, d))
+
+    @app.delete("/lentes/apps/{id_}")
+    async def apps_quitar(id_: str):
+        if estado.apps.corriendo == id_:
+            await estado.apps.parar()
+        return {"quitada": await _app(lambda: asyncio.to_thread(estado.apps.quitar, id_))}
+
+    # ------------------------------------------------------------------ objetos que ve la camara
+    @app.get("/objetos")
+    async def objetos_ver():
+        return {**estado.objetos.estado(), "cosas": await asyncio.to_thread(estado.objetos.lista)}
+
+    @app.post("/objetos")
+    async def objetos_poner(d: dict):
+        return await estado.objetos.poner(d.get("activa"), d.get("recordar"))
+
+    @app.get("/objetos/{id_}/foto")
+    async def objetos_foto(id_: int):
+        f = await asyncio.to_thread(estado.objetos.foto, id_)
+        if f is None:
+            raise HTTPException(404, "no existe")
+        return FileResponse(f, media_type="image/jpeg")
+
+    @app.delete("/objetos/{id_}")
+    async def objetos_olvidar(id_: int):
+        return {"olvidadas": await asyncio.to_thread(estado.objetos.olvidar, id_)}
+
+    @app.delete("/objetos")
+    async def objetos_olvidar_todo():
+        return {"olvidadas": await asyncio.to_thread(estado.objetos.olvidar)}
+
     @app.websocket("/emulador/ws")
     async def ws_emulador(sock: WebSocket):
         ip = sock.client.host if sock.client else ""
@@ -3837,6 +3986,10 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
                 await enviar({"t": "emu_cuadro", "jpeg": emu.ultimo_cuadro})
             if emu.hud:
                 await enviar({"t": "emu_hud", "texto": emu.hud})
+            await enviar({"t": "obj_estado", **estado.objetos.estado()})
+            await enviar({"t": "app_estado", **estado.apps.estado()})
+            if estado.apps.ultimo_png:
+                await enviar({"t": "app_cuadro", "png": estado.apps.ultimo_png})
             while True:
                 d = json.loads(await sock.receive_text() or "{}")
                 if d.get("t") in ("emu_boton", "emu_modo", "emu_oir", "emu_detener"):  # boton, modo, silenciar, apagar
@@ -3847,6 +4000,15 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
                     for cliente in list(estado.clientes):
                         with contextlib.suppress(Exception):
                             await cliente(orden)
+                    continue
+                try:
+                    await _pagina_pide(d, enviar)
+                except ErrorApp as e:
+                    await enviar({"t": "aviso", "texto": str(e)})
+                except (WebSocketDisconnect, RuntimeError):
+                    raise
+                except Exception as e:  # noqa: BLE001 - un pedido malo no cierra la pagina
+                    await enviar({"t": "aviso", "texto": f"No se pudo: {str(e)[:150]}"})
         except (WebSocketDisconnect, RuntimeError, ValueError):
             pass
         finally:
@@ -3950,6 +4112,8 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                     await env({"t": "audio_fin", "id": id_, "n": n})
                 locutor = asyncio.create_task(hablar())
             frases = Frases()
+            if foto and origen == "halo" and estado.objetos.activa:
+                estado.objetos.llego(foto, forzar=True)  # las fotos de los lentes tambien cuentan
             try:
                 adjunto = None
                 if archivos or subidos:  # PDF, Word, Excel, texto, fotos (uno o varios): se guardan y se leen

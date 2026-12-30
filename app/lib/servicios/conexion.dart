@@ -95,8 +95,11 @@ class Conexion extends ChangeNotifier {
 
   String _motivo = '';
 
+  int _turno = 0; // cada intento de conexion tiene su numero: uno viejo que contesta tarde se cierra
+
   Future<void> _conectar() async {
     _reintento?.cancel();
+    final turno = ++_turno;
     estado = EstadoConexion.conectando;
     notifyListeners();
     final base = Uri.parse(ajustes.servidor);
@@ -106,9 +109,14 @@ class Conexion extends ChangeNotifier {
         // por que se reconecto (la PC lo anota): para encontrar cortes de conexion
         queryParameters: {'token': ajustes.token, if (_motivo.isNotEmpty) 'motivo': _motivo});
     _motivo = '';
+    WebSocketChannel? intento;
     try {
-      final canal = WebSocketChannel.connect(uri);
+      final canal = intento = WebSocketChannel.connect(uri);
       await canal.ready.timeout(const Duration(seconds: 8));
+      if (turno != _turno) {
+        unawaited(canal.sink.close());
+        return;
+      }
       _canal = canal;
       _sub = canal.stream.listen(_recibir, onDone: () {
         _motivo = 'cerrada${canal.closeCode != null ? ' ${canal.closeCode}' : ''}';
@@ -145,6 +153,13 @@ class Conexion extends ChangeNotifier {
         _enviar({'t': 'ping', 'id': 'latido'});
       });
     } catch (e) {
+      // la PC tardo (al arrancar puede trabarse unos segundos): sin cerrarla, esa conexion quedaba abierta y
+      // sin uso, y se juntaban varias del mismo celular
+      final viejo = intento;
+      if (viejo != null) {
+        unawaited(viejo.ready.then((_) => viejo.sink.close()).then<void>((_) {}, onError: (_) {}));
+      }
+      if (turno != _turno) return;
       error = 'No llego a la PC: ${e.toString().split('\n').first}';
       _caido();
     }
@@ -220,6 +235,7 @@ class Conexion extends ChangeNotifier {
   }
 
   Future<void> _cerrar() async {
+    _turno++;
     _reintento?.cancel();
     _latido?.cancel();
     await _sub?.cancel();
@@ -396,6 +412,19 @@ class Conexion extends ChangeNotifier {
         .timeout(const Duration(seconds: 20));
     return _respuesta(r);
   }
+
+  /// Instala una app para los lentes desde un archivo (.haloapp, .zip o .lua). Si trae varias: {elegir: [...]}.
+  Future<Map<String, dynamic>> subirAppLentes(String nombre, Uint8List datos, {String ruta = ''}) async {
+    final r = await http
+        .post(_http('/lentes/apps/importar', {'nombre': nombre, if (ruta.isNotEmpty) 'ruta': ruta}),
+            headers: {'Authorization': 'Bearer ${ajustes.token}', 'Content-Type': 'application/octet-stream'},
+            body: datos)
+        .timeout(const Duration(minutes: 5));
+    return Map<String, dynamic>.from(_respuesta(r) as Map);
+  }
+
+  /// Baja una app de los lentes como paquete .haloapp, para compartirla.
+  String urlAppLentes(String id) => '${ajustes.servidor}/lentes/apps/$id/exportar?token=${ajustes.token}';
 
   Future<dynamic> delete(String ruta) async {
     final r = await http.delete(_http(ruta), headers: _cabeceras).timeout(const Duration(seconds: 20));
