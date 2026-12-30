@@ -745,6 +745,33 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         log.info("[composio] %s", str(e)[:200])
         raise HTTPException(502, "No pude hablar con Composio ahora. Intenta en un rato.")
 
+    # ------------------------------------------------------------------ busqueda web gratis (Tavily)
+    @app.get("/web-gratis")
+    async def web_gratis_estado():
+        from . import web_gratis
+        clave = str(estado.cfg.datos.get("herramientas", {}).get("tavily_api_key") or "")
+        return {"tavily": bool(clave), "final": clave[-4:] if len(clave) > 8 else "",
+                "usados": web_gratis.tavily_usados(estado.cfg.carpeta), "tope": web_gratis.TAVILY_TOPE_MES}
+
+    @app.put("/web-gratis/tavily")
+    async def web_gratis_tavily(datos: dict = Body(...)):
+        """La clave gratis de Tavily va directo a la PC y se queda solo alli. Se prueba antes de guardarla."""
+        from . import web_gratis
+        clave = str(datos.get("api_key") or "").strip().strip('"').strip("'")
+        if clave:
+            if len(clave) < 10 or " " in clave:
+                raise HTTPException(400, "Esa no parece una clave de Tavily (empieza con tvly-).")
+            try:
+                ok = await web_gratis.tavily_probar(estado.herramientas._http, clave)
+            except Exception:  # noqa: BLE001
+                raise HTTPException(502, "No pude hablar con Tavily ahora. Intenta en un rato.") from None
+            if not ok:
+                raise HTTPException(400, "Tavily no aceptó esa clave. Cópiala otra vez en app.tavily.com.")
+            web_gratis.anotar_prueba(estado.cfg.carpeta)
+        estado.cfg.datos.setdefault("herramientas", {})["tavily_api_key"] = clave
+        estado.cfg.guardar()
+        return await web_gratis_estado()
+
     @app.get("/composio")
     async def composio_estado(revisar: bool = False):
         d = estado.composio.publico()

@@ -215,6 +215,7 @@ DEFAULTS: dict = {
         "internet": True,            # buscar_web y leer_pagina
         "google": True,              # Gmail, Calendar y Drive (si conectas tu cuenta)
         "brave_api_key": "",         # opcional: busqueda mas estable (gratis 2000 al mes)
+        "tavily_api_key": "",        # opcional: busqueda rapida y sin bloqueos (plan gratis, 1,000 al mes)
         "navegacion": "ambos",       # rutas en el celular: "ambos" (Google Maps y Waze), "waze" o "maps"
     },
     "voz": {

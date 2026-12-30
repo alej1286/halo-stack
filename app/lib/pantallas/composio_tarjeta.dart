@@ -304,3 +304,97 @@ class _ExplorarComposioState extends State<ExplorarComposio> {
     );
   }
 }
+
+/// Busqueda web gratis con Tavily (1,000 al mes sin tarjeta): la clave va directo a la PC y se queda solo alli.
+class WebGratisTarjeta extends StatefulWidget {
+  final Conexion c;
+  const WebGratisTarjeta(this.c, {super.key});
+
+  @override
+  State<WebGratisTarjeta> createState() => _WebGratisTarjetaState();
+}
+
+class _WebGratisTarjetaState extends State<WebGratisTarjeta> {
+  Map<String, dynamic>? _e;
+  bool _ocupado = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    try {
+      final d = await widget.c.get('/web-gratis');
+      if (mounted) setState(() => _e = Map<String, dynamic>.from(d as Map));
+    } catch (_) {}
+  }
+
+  Future<void> _poner([String? fija]) async {
+    String? clave = fija;
+    if (clave == null) {
+      final campo = TextEditingController();
+      clave = await showDialog<String>(
+          context: context,
+          builder: (c) => AlertDialog(
+                title: const Text('Clave gratis de Tavily'),
+                content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('Crea tu cuenta gratis en app.tavily.com (sin tarjeta) y copia tu API key (empieza con '
+                      'tvly-). Va directo a tu PC y se queda solo allí.', style: TextStyle(fontSize: 13)),
+                  const SizedBox(height: 8),
+                  TextField(controller: campo, obscureText: true, autocorrect: false, enableSuggestions: false,
+                      decoration: const InputDecoration(labelText: 'API key')),
+                ]),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancelar')),
+                  FilledButton(onPressed: () => Navigator.pop(c, campo.text.trim()), child: const Text('Guardar')),
+                ],
+              ));
+      campo.dispose();
+      if (clave == null || clave.isEmpty) return;
+    }
+    setState(() => _ocupado = true);
+    try {
+      final d = await widget.c.put('/web-gratis/tavily', {'api_key': clave});
+      setState(() => _e = Map<String, dynamic>.from(d as Map));
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text((clave ?? '').isEmpty ? 'Clave quitada.' : 'Clave guardada y probada.')));
+      }
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    } finally {
+      if (mounted) setState(() => _ocupado = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final e = _e;
+    if (e == null) return const Padding(padding: EdgeInsets.all(12), child: LinearProgressIndicator());
+    final con = e['tavily'] == true;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Búsquedas más rápidas y sin bloqueos, gratis: Tavily da 1,000 al mes sin tarjeta. Si se acaban, '
+              'Halo sigue con los buscadores de siempre. Las páginas difíciles se leen con Jina Reader (gratis, sin cuenta).',
+              style: TextStyle(fontSize: 13)),
+          const SizedBox(height: 10),
+          if (!con)
+            FilledButton.icon(
+                onPressed: _ocupado ? null : () => _poner(), icon: const Icon(Icons.key), label: const Text('Poner clave de Tavily'))
+          else
+            Row(children: [
+              const Icon(Icons.check_circle, color: Colors.greenAccent, size: 18),
+              const SizedBox(width: 6),
+              Expanded(child: Text('Tavily activo (…${e['final'] ?? ''}): ${e['usados']} de ${e['tope']} este mes')),
+              TextButton(onPressed: _ocupado ? null : () => _poner(), child: const Text('Cambiar')),
+              TextButton(onPressed: _ocupado ? null : () => _poner(''), child: const Text('Quitar')),
+            ]),
+        ]),
+      ),
+    );
+  }
+}

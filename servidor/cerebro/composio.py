@@ -320,8 +320,9 @@ class Composio:
             d = json.loads(texto)
         except Exception:  # noqa: BLE001
             d = {"texto": texto}
-        if res.get("isError"):
-            raise ErrorComposio(f"Composio: {texto[:300]}")
+        if res.get("isError") or (isinstance(d, dict) and d.get("successful") is False):
+            msg = d.get("error") if isinstance(d, dict) else texto
+            raise ErrorComposio(f"Composio no pudo hacerlo: {str(msg or texto)[:240]}")
         return d if isinstance(d, dict) else {"datos": d}
 
     async def _c_probar(self) -> dict:
@@ -332,16 +333,16 @@ class Composio:
         return {"ok": True}
 
     async def _c_buscar_crudo(self, casos: list[str]) -> dict:
-        d = await self._herramienta("COMPOSIO_SEARCH_TOOLS", {
-            "queries": [{"use_case": c[:900]} for c in casos], "session": {"generate_id": True}}, 60)
+        d = await self._herramienta("COMPOSIO_SEARCH_TOOLS", {  # Composio acepta hasta 7 a la vez
+            "queries": [{"use_case": c[:900]} for c in casos[:7]], "session": {"generate_id": True}}, 60)
         datos = d.get("data") or d
         with contextlib.suppress(Exception):
             self._c_sesion = (datos.get("session") or {}).get("id") or self._c_sesion
         return datos
 
     INICIO = ["get driving directions with traffic", "search the web for current information",
-              "read the full text of a web page", "find photos", "track a package shipment",
-              "manage tasks and notes", "get weather forecast", "search for flights or hotels"]
+              "read the full text of a web page that blocks bots", "track a package shipment",
+              "get weather forecast", "search for flights or hotels", "find a business phone and hours"]
 
     async def _c_explorar(self, buscar: str) -> dict:
         datos = await self._c_buscar_crudo([buscar] if buscar.strip() else self.INICIO)

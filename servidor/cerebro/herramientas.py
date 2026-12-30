@@ -684,6 +684,11 @@ class Herramientas:
             if r.status_code == 200:
                 for x in r.json().get("web", {}).get("results", [])[:5]:
                     resultados.append((x.get("title", ""), x.get("description", ""), x.get("url", "")))
+        if not resultados and not fondo:  # Tavily (plan gratis, si pegaste su clave): rapido y sin bloqueos
+            from . import web_gratis
+            tav = self.cfg.datos.get("herramientas", {}).get("tavily_api_key", "")
+            if tav:
+                resultados = await web_gratis.tavily_buscar(self._http, tav, consulta, self.cfg.carpeta)
         noticias = bool(re.search(r"(?i)\b(noticias?|news|[uú]ltima hora|titulares)\b", consulta))
         if not resultados and noticias and not fondo:
             # noticias: primero Google Noticias (RSS publico, no bloquea como los buscadores); trae titulares de hoy
@@ -768,22 +773,29 @@ class Herramientas:
         p = urllib.parse.urlparse(url)
         if p.scheme not in ("http", "https") or not p.hostname or await asyncio.to_thread(_privada, p.hostname):
             return "Esa direccion no se puede abrir."
-        r = await self._http.get(url)
-        if r.status_code >= 400:
-            return f"La pagina respondio {r.status_code}."
-        html = r.text[:2_000_000]
+        try:
+            r = await self._http.get(url)
+            codigo, html = r.status_code, (r.text[:2_000_000] if r.status_code < 400 else "")
+        except Exception:  # noqa: BLE001
+            codigo, html = 0, ""
 
         def extraer():
             import trafilatura
             return trafilatura.extract(html, include_links=False, include_tables=True, favor_precision=True) or ""
-        texto = (await asyncio.to_thread(extraer)).strip()
+        texto = (await asyncio.to_thread(extraer)).strip() if html else ""
+        if len(texto) < 400:  # bloqueada o hecha con JavaScript: primero Jina Reader (gratis, ~5 s)
+            from . import web_gratis
+            if len(jina := await web_gratis.jina_leer(self._http, url)) > len(texto):
+                texto = jina
         if len(texto) < 400 and getattr(self, "navegador", None) is not None:
             # casi sin texto: la pagina se arma con JavaScript (portales oficiales, consultas). Se abre en el
             # navegador de Halo, que si la ve completa (con sus campos y botones para consultar)
             with contextlib.suppress(Exception):
                 return await self.navegador.navegar(url)
         if not texto:
-            texto = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+            texto = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).strip()
+        if not texto:
+            return f"La pagina respondio {codigo}." if codigo else "No pude abrir esa pagina."
         return EXTERNO + f"Texto de {p.hostname}:\n{texto[:3000]}"
 
     async def _navegar_web(self, url: str = "", acciones: list | None = None, **_) -> str:

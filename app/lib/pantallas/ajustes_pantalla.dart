@@ -1527,6 +1527,10 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         ]),
       ],
       if (conectado) ...[
+        _seccion(Icons.travel_explore, 'Búsqueda web gratis', [
+        WebGratisTarjeta(_c),
+        const SizedBox(height: 12),
+        ]),
         _seccion(Icons.extension_outlined, 'Más herramientas (Composio)', [
         ComposioTarjeta(_c),
         const SizedBox(height: 12),
