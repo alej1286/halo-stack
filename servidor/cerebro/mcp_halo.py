@@ -20,7 +20,7 @@ VERSION_PROTOCOLO = "2025-06-18"
 
 
 def _cliente() -> httpx.Client:
-    return httpx.Client(base_url=os.environ.get("HALO_URL", "http://127.0.0.1:8765"), timeout=120,
+    return httpx.Client(base_url=os.environ.get("HALO_URL", "http://127.0.0.1:8765"), timeout=170,
                         headers={"Authorization": f"Bearer {os.environ.get('HALO_TOKEN', '')}"})
 
 

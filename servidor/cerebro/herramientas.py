@@ -48,6 +48,14 @@ WEB = [
        {"consulta": {"type": "string", "description": "lo que hay que buscar, en pocas palabras"}}, ["consulta"]),
     _f("leer_pagina", "Lee el texto de una pagina web (por ejemplo un enlace de buscar_web) para dar detalles.",
        {"url": {"type": "string"}}, ["url"]),
+    _f("investigar", "Investiga a fondo una pregunta que necesita varias fuentes (requisitos, tramites, leyes, "
+       "comparar opciones, como funciona algo hoy, costos, plazos): la parte en preguntas concretas, busca y lee "
+       "las mejores paginas (primero las oficiales) y devuelve SOLO los datos que responden, cada uno con su "
+       "fuente. Usala en vez de buscar y leer pagina por pagina. Para un dato simple (clima, una hora, un precio) "
+       "basta buscar_web.",
+       {"pregunta": {"type": "string", "description": "lo que hay que averiguar, completo"},
+        "contexto": {"type": "string", "description": "lo que ya se sabe y ayuda a enfocar (opcional)"}},
+       ["pregunta"]),
 ]
 NAVEGADOR = [
     _f("consulta_oficial", "Estado EN VIVO en la corte de inmigracion (EOIR/ACIS: si tiene caso o audiencia) o en "
@@ -270,7 +278,7 @@ def palabras_clave(pregunta: str, maximo: int = 8) -> str:
     return ", ".join(vistas[:maximo])
 
 
-FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "gmail_buscar": "Reviso tu correo. ",
+FRASES = {"buscar_web": "Déjame buscarlo. ", "leer_pagina": "", "investigar": "Lo investigo. ", "gmail_buscar": "Reviso tu correo. ",
           "gmail_leer": "", "gmail_adjuntos": "Bajo los adjuntos. ", "gmail_borrador": "Preparo el borrador. ", "correo_redactar": "Escribo el correo. ", "calendario_ver": "Reviso tu calendario. ",
           "calendario_crear": "", "drive_buscar": "Busco en tu Drive. ", "drive_leer": "",
           "drive_crear_documento": "Creo el documento. ", "drive_crear_hoja": "Creo la hoja. ",
@@ -551,7 +559,7 @@ class Herramientas:
             if fn is None or nombre not in {e["function"]["name"] for e in self.esquemas()}:
                 return f"La herramienta {nombre} no esta disponible."
             plazo = {"correo_redactar": 150, "completar_ficha": 200, "navegar_web": 90, "keep_buscar": 60, "keep_revisar": 30, "consulta_oficial": 10, "gmail_adjuntos": 90, "drive_leer": 90, "discord_buscar": 60, "discord_publicar": 40, "whatsapp_grupos": 55, "discord_leer": 40, "discord_servidores": 40,
-                     "composio_buscar": 50, "composio_usar": 95, "finanzas_saldos": 45, "finanzas_movimientos": 45, "finanzas_resumen": 45,
+                     "investigar": 150, "composio_buscar": 50, "composio_usar": 95, "finanzas_saldos": 45, "finanzas_movimientos": 45, "finanzas_resumen": 45,
                      "whatsapp_leer": 40}.get(nombre, 25)
             return await asyncio.wait_for(fn(**{k: v for k, v in args.items() if v not in (None, "")}), plazo)
         except asyncio.TimeoutError:
@@ -745,6 +753,16 @@ class Herramientas:
             cache.clear()
         cache[k] = (time.monotonic(), texto)
         return texto
+
+    async def _investigar(self, pregunta: str, contexto: str = "", **_) -> str:
+        from . import investigacion
+        estado = getattr(self, "estado", None)
+        if estado is None:
+            return fallo("investigar", "no esta lista")
+        try:
+            return EXTERNO + await investigacion.investigar(estado, self, pregunta, contexto)
+        except Exception as e:  # noqa: BLE001
+            return fallo("investigar", str(e)[:200])
 
     async def _leer_pagina(self, url: str, **_) -> str:
         p = urllib.parse.urlparse(url)

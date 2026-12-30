@@ -580,7 +580,8 @@ def entorno_claude_pro(cuenta: str = "claude-pro") -> dict:
     # Solo afecta al Claude Code que usa Halo Stack, no al tuyo.
     env.update({"MAX_THINKING_TOKENS": "0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                 "DISABLE_TELEMETRY": "1", "DISABLE_AUTOUPDATER": "1",
-                "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1"})
+                "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1",
+                "MCP_TOOL_TIMEOUT": "170000"})  # una investigacion a fondo tarda hasta ~2 min
     return env
 
 
@@ -698,9 +699,14 @@ def _prompt_claude(mensajes) -> str:
 # Instrucciones minimas en lugar del enorme prompt de programador de Claude Code:
 # menos texto que leer = primera palabra mucho antes.
 _SISTEMA_CLAUDE = ("Eres el asistente personal del usuario dentro de Halo Stack. "
-                   "Responde en el idioma del usuario, breve y directo. Si la pregunta necesita informacion "
-                   "actual (noticias, precios, clima, horarios, resultados), busca en internet antes de responder.")
+                   "Responde en el idioma del usuario: la respuesta concreta primero, completa pero sin adornos, sin "
+                   "introducciones, sin repetir, sin cierres ni ofrecimientos. Si la pregunta necesita informacion "
+                   "actual (noticias, precios, clima, horarios, resultados), busca en internet antes de responder. "
+                   "Busca con intencion: cada busqueda va a un dato que falta, nunca repitas una parecida, y para "
+                   "cuando ya tienes lo necesario con fuente.")
 _SISTEMA_HERRAMIENTAS = (
+    " Para investigar a fondo (requisitos, tramites, leyes, comparar opciones, costos, plazos) usa "
+    "mcp__halo__investigar en vez de buscar y leer pagina por pagina: te devuelve solo los datos con su fuente."
     " Tienes las herramientas de Halo (mcp__halo__...): Gmail, Calendar, Drive, tareas, WhatsApp, Discord, el "
     "celular, recordatorios, Google Keep (keep_buscar) y el navegador de Halo (navegar_web). Cuando la pregunta es "
     "sobre sus cuentas o mensajes, usalas tu mismo, con varias busquedas si hace falta, en vez de pedirle al "
@@ -764,10 +770,11 @@ class _ClaudeCaliente:
         args = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--verbose", "--include-partial-messages", "--max-turns", "10" if mcp else "4",
                 "--system-prompt", _SISTEMA_CLAUDE + (_SISTEMA_HERRAMIENTAS if mcp else ""),
-                "--allowedTools", "WebSearch,WebFetch" + (",mcp__halo" if mcp else "")]
+                "--allowedTools", ("WebSearch,mcp__halo" if mcp else "WebSearch,WebFetch")]
         if not self._sin_extras:
-            # internet y las herramientas de Halo; nada de archivos ni comandos de la PC
-            args += ["--strict-mcp-config", "--tools", "WebSearch,WebFetch"]
+            # internet y las herramientas de Halo; nada de archivos ni comandos de la PC. Con las de Halo, Claude no
+            # lee paginas enteras el mismo (es lo que mas gasta): para eso tiene investigar y leer_pagina de Halo
+            args += ["--strict-mcp-config", "--tools", "WebSearch" if mcp else "WebSearch,WebFetch"]
             if mcp:
                 args += ["--mcp-config", mcp]
         if modelo:

@@ -2597,7 +2597,7 @@ def test_claude_pro_con_herramientas_de_halo_por_mcp(entorno, tmp_path):
     try:
         args = proveedores._ClaudeCaliente()._args("claude", "sonnet")
         assert "--mcp-config" in args and "mcp__halo" in args[args.index("--allowedTools") + 1]
-        assert args[args.index("--tools") + 1] == "WebSearch,WebFetch"
+        assert args[args.index("--tools") + 1] == "WebSearch"  # las paginas las lee Halo (investigar), no Claude
         conf = json.loads(open(args[args.index("--mcp-config") + 1], encoding="utf-8").read())
         assert conf["mcpServers"]["halo"]["args"] == ["-m", "cerebro.mcp_halo"]
     finally:

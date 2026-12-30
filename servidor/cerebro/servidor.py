@@ -184,6 +184,7 @@ class Estado:
         from .composio import Composio
         self.composio = Composio(cfg)  # mas apps con tu cuenta de Composio (solo las que agregues)
         self.herramientas.composio = self.composio
+        self.herramientas.estado = self  # la investigacion usa los modelos rapidos de Halo
         self.asistente.agente_celular = AgenteCelular(self)
         self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos(),
                                           vocabulario=lambda: self.mem.grafo.vocabulario_voz(),

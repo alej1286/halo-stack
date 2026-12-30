@@ -141,8 +141,9 @@ def hora_o_fecha(p_plano: str, ahora: datetime | None = None) -> str | None:
 ESTILO = {
     "halo": "La respuesta se lee en la pantalla redonda de unos lentes: 1 a 3 frases cortas, sin listas ni markdown.",
     "voz": "La respuesta se va a leer en voz alta: 1 o 2 frases naturales, sin listas ni markdown.",
-    "telefono": ("Responde en 1 o 2 frases cortas y directas, sin markdown ni negritas, "
-                 "salvo que el usuario pida detalle, pasos o una lista."),
+    "telefono": ("Responde corto pero completo: la respuesta concreta primero; si hace falta mas, solo los datos "
+                 "necesarios (una lista corta si son varios), sin introducciones, sin repetir la pregunta, sin "
+                 "relleno, sin cierres ni ofrecimientos, sin negritas. Si es simple, 1 o 2 frases."),
     "llamada": ("Estas en una llamada de voz con el usuario. Al citar una fuente dilo de forma natural "
                 "(por ejemplo: 'segun la BBC'), sin leer direcciones web. Habla en espanol latino natural y calido, como "
                 "una persona por telefono: 1 o 2 frases cortas, sin listas, sin markdown, sin emojis, sin "
@@ -288,6 +289,10 @@ RELLENO = re.compile(
     r"|(?:solo|solamente|unicamente) (?:revise|busque|mire|consulte|lei|pude revisar|pude buscar|pude ver|tengo acceso)"
     r"|(?:revise|busque|consulte|lei) (?:solo|solamente|unicamente)"
     r"|(?:la busqueda|el resultado|la herramienta) (?:no )?(?:devolvio|arrojo|dio|trajo|mostro)"
+    # avance del trabajo dicho en voz alta ("Ya tengo el costo; me falta confirmar el tiempo."): no es respuesta
+    r"|(?:ya )?(?:tengo|encontre|consegui|revise|lei)\b[^.!?\n]{0,120}(?:me falta|falta|solo falta|ahora (?:busco|reviso|"
+    r"confirmo|verifico|leo))"
+    r"|(?:me falta|solo me falta|falta) (?:confirmar|revisar|buscar|ver|leer|verificar|comprobar)\b"
     r"|(?:encontre|tengo|ya tengo) (?:la informacion|los resultados|resultados|lo que necesitaba)\s*[.:!]"
     # cierres de robot: ofrecer ayuda en vez de terminar
     r"|(?:y )?(?:en que|que mas|en que mas) (?:mas )?(?:te|le) (?:puedo|podria) (?:ayudar|servir)"
@@ -303,6 +308,23 @@ INICIOS_RELLENO = {"perfecto", "entendido", "bien", "ok", "okay", "listo", "clar
                    "reviso", "busco", "consulto", "miro", "verifico", "compruebo", "intento", "solo", "solamente",
                    "unicamente", "revise", "busque", "consulte", "lei", "la", "el", "encontre", "tengo", "ya",
                    "en", "que", "y", "si", "quieres", "deseas", "necesitas", "no", "espero", "estoy"}
+
+
+def _con_respaldo_propio(x: str, respuesta: str) -> bool:
+    """Lo que no es un dato sin respaldo: la primera palabra de un renglon, de una lista o de una celda (Tarifa,
+    Copia, Prueba...) y lo que esta en un renglon que trae su propio enlace a la fuente."""
+    for linea in respuesta.splitlines():
+        if x not in linea:
+            continue
+        if re.search(r"https?://", linea):
+            continue
+        if re.match(r"^\s*(?:[-*•]|\d+[.)]|\|)?\s*" + re.escape(x) + r"\b", linea) and x[:1].isupper() and not \
+                any(ch.isdigit() for ch in x):
+            continue
+        if re.search(r"\|\s*" + re.escape(x) + r"\b", linea) and not any(ch.isdigit() for ch in x):
+            continue
+        return False  # hay un renglon donde aparece sin fuente ni como titulo: se marca
+    return True
 
 
 class SinRelleno:
@@ -1685,6 +1707,7 @@ class Asistente:
             raros = [x for x in raros if not all(
                 re.search(r"\b(no|ni|ningun|ninguna|nada|sin)\b", plano(f).lower())
                 for f in frases if x in f) or not any(x in f for f in frases)]
+            raros = [x for x in raros if not _con_respaldo_propio(x, respuesta)]
             if raros:
                 log.warning("[fiabilidad] la respuesta nombro algo que no esta en su memoria: %s", ", ".join(raros))
                 if origen not in ("llamada", "voz", "halo"):  # en voz no se lee una nota tecnica en alto
@@ -3483,7 +3506,8 @@ class Asistente:
                 log.info("[redactor] %s no pudo: %s", nombre, str(e)[:160])
         return ""
 
-    async def completar_rapido(self, prompt: str, max_tokens: int = 900, espera: float = 10) -> str:
+    async def completar_rapido(self, prompt: str, max_tokens: int = 900, espera: float = 10,
+                               sin_claude: bool = False) -> str:
         """Una respuesta corta del modelo que de verdad contesta mas rapido EN TU PC (medido: rapidez.json, al menos 3
         respuestas buenas), entre los que NO entrenan con lo que reciben (tu Claude incluido). Para planear la primera
         ronda del agente: lleva solo la pregunta y lo que ya sabe la memoria, nunca lo leido de sus correos o chats.
@@ -3492,7 +3516,8 @@ class Asistente:
         activos = self.cfg.proveedores_activos()
         d = self._rapidez()
         candidatos = [n for n, p in activos.items() if not entrena_con_datos(n, activos) and p.get("tipo") != "ollama"
-                      and (d.get(n) or [0, 0])[1] >= 3 and not proveedores.en_pausa(n)]
+                      and (d.get(n) or [0, 0])[1] >= 3 and not proveedores.en_pausa(n)
+                      and not (sin_claude and p.get("tipo") == "claude_code")]
         candidatos.sort(key=lambda n: d[n][0])
         hasta = time.monotonic() + espera
         for nombre in candidatos[:2]:
