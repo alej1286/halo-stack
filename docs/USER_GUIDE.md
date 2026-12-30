@@ -136,12 +136,19 @@ images in a row.
 point the camera at it, in the center, and say "esto es el termostato". Your word wins over the recognizer. Do it two or
 three times from different sides. **Congelar imagen** stops the image so you can look at it calmly.
 
-**Tour of the house** (**Recorrido por la casa**), so that it knows which part of the house it is looking at:
+**Introduce your house** (**Recorrido por la casa**), so that it knows every part, what is in it and where each thing is:
 
-1. Turn on the virtual glasses on the phone and say "empieza el recorrido de la casa".
-2. In each part say where you are, "esto es la cocina", and show it slowly for about 30 seconds from several sides: walls,
-   doors and furniture. The page counts the views (40 is good) and says when to move on. Then go to the next part and say its name.
-3. Say "termina el recorrido". The list shows how often it recognizes each part; repeat the ones below 80%.
+1. Turn on the virtual glasses on the phone, choose the mode **Siempre escuchando** and, at the front door, say "te presento
+   mi casa" (or "empieza el recorrido").
+2. Walk through it naming each part: "esta es la entrada", "ahora pasamos a la sala", "aquí queda la cocina". Show each one
+   slowly for about 30 seconds from several sides: walls, doors and furniture. The page counts the views (40 is good) and says when to move on.
+3. Point at what you want it to remember and say it: "aquí está el termostato". It learns where it is and how it looks. If you
+   name several at once ("aquí tengo la cafetera y aquí está la tostadora") it notes the place, not how they look.
+4. Say "eso es todo". The list shows how often it recognizes each part, what is in it and what is next to it; repeat the parts below 80%.
+
+Then ask "¿dónde está el termostato?", "¿en qué parte está la cafetera?", "¿qué hay en la cocina?" or "¿dónde queda el baño?" (it answers which
+parts are next to it, from the order of the tour). During the tour training mode is on, so other things it saw join their room when Claude or
+you name them; afterwards it goes back to how you had it.
 
 It needs at least two parts. You can also write the name and press **Estoy aquí: aprender**. Repeating a part adds to what it
 knows; if you change the furniture, show it again. After that the place of your things comes from the tour ("en el cuarto") and

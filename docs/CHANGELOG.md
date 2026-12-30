@@ -5,6 +5,8 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-30
 
+- **Introduce your house** walking from the front door ("te presento mi casa", "ahora pasamos a la sala", "aquí está el termostato"): it
+  remembers what you say is in each part and which parts are next to each other, and answers where each thing is.
 - **Tour of the house**: say "empieza el recorrido", name each part ("esto es la cocina") and show it. Halo then knows which part
   it is looking at, where your things are and what is in each part. It keeps numbers, not pictures.
 - **Correct a wrong name** by touching the thing in the image or saying "esto es el termostato". Claude also checks once the

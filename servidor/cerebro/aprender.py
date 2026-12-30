@@ -131,6 +131,7 @@ class Aprender:
         self.preguntar_claude = None  # funcion async (texto, jpeg) -> str; None si no hay cuenta de trabajo
         self._bd: sqlite3.Connection | None = None
         self._candado = threading.RLock()
+        self.zona = lambda: 0  # la parte de la casa que se esta presentando
         self._memo = None             # (ids de grupo, huellas, huellas ajustadas) de lo identificado
         self._ajuste = None           # (matriz o None, desde que parecido es la misma cosa)
         self._entrenando = False
@@ -160,6 +161,8 @@ class Aprender:
                 b.execute("update grupos set visto_claude=1 where quien!='reconocedor'")
                 self._separar_mezcladas(b)
                 b.commit()
+            if "zona" not in {c[1] for c in b.execute("pragma table_info(grupos)")}:
+                b.execute("alter table grupos add column zona integer default 0")  # la parte de la casa, si se vio en el recorrido
             # lo que solo dijo el reconocedor y ya no tiene foto para revisarlo no se usa (tampoco se borra)
             b.execute(f"update grupos set estado='apartada' where estado='identificada' and {SIN_REVISAR} "
                       "and not exists (select 1 from vistas v where v.grupo=grupos.id and v.archivo!='')")
@@ -295,12 +298,13 @@ class Aprender:
         ahora = time.time()
         with self._candado:
             bd = self._base()
+            zona = self.zona()
             for c, rec, h in zip(cand, recortes, hu):
                 solo, con_foto = 0, VISTAS
                 mia = ya.get(id(c["caja"]))
                 if mia:
                     r["conocidas"] += 1
-                    bd.execute("update grupos set veces=veces+1, ultima=? where id=?", (ahora, mia["grupo"]))
+                    bd.execute("update grupos set veces=veces+1, ultima=?, zona=case when ? then ? else zona end where id=?", (ahora, zona, zona, mia["grupo"]))
                     g, tope = mia["grupo"], VISTAS_CONOCIDA
                     # una vista nueva de algo conocido: solo sus numeros. Si duda entre dos cosas, no aprende de si mismo
                     if mia["parecido"] > .93 or not mia["clara"]:
@@ -344,6 +348,8 @@ class Aprender:
                     elif bd.execute("select estado from grupos where id=?", (g,)).fetchone()["estado"] == "descartada":
                         continue
                     tope = VISTAS
+                if zona:
+                    bd.execute("update grupos set zona=? where id=?", (zona, g))
                 van = bd.execute("select count(*) from vistas where grupo=?", (g,)).fetchone()[0]
                 if van >= tope and (tope == VISTAS or not self._hacer_sitio(bd, g, h)):
                     continue
@@ -664,6 +670,14 @@ class Aprender:
             return [{"id": g["id"], "nombre": g["nombre"], "idea": g["idea"], "quien": g["quien"], "veces": g["veces"], "tuya": g["estado"] == "tuya",
                      "archivos": [v["archivo"] for v in bd.execute("select archivo from vistas where grupo=? and archivo!='' order by id desc limit 3",
                                                                     (g["id"],))]} for g in gs]
+
+    def por_zona(self) -> list[tuple[int, str]]:
+        """Lo que se vio en cada parte de la casa durante el recorrido y ya tiene nombre seguro."""
+        if not (self.raiz / "aprender.db").exists():
+            return []
+        with self._candado:
+            return [(f["zona"], f["nombre"]) for f in self._base().execute(
+                f"select zona, nombre from grupos where zona>0 and estado='identificada' and not {SIN_REVISAR} and veces>1 order by veces desc")]
 
     def recorte(self, archivo: str) -> bytes:
         f = self.raiz / "recortes" / Path(archivo).name

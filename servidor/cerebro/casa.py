@@ -32,15 +32,53 @@ PARTES = {"cocina", "sala", "cuarto", "bano", "pasillo", "comedor", "balcon", "t
 _MASC = {"cuarto", "bano", "comedor", "pasillo", "balcon", "closet", "garaje", "patio", "estudio", "portal", "sotano", "dormitorio",
          "jardin", "recibidor", "vestidor", "lavadero", "living"}
 EMPIEZA = re.compile(r"\b(?:empieza|empezar|empecemos|inicia|iniciar|comienza|comenzar|hagamos|vamos a (?:hacer|empezar)|quiero (?:hacer|darte)|te (?:doy|voy a dar))\b"
-                     r".*\b(?:recorrido|tour)\b")
-TERMINA = re.compile(r"\b(?:termina\w*|acaba\w*|fin|para|deten|listo)\b.*\b(?:recorrido|tour)\b")
+                     r".*\b(?:recorrido|tour)\b|"
+                     r"\b(?:te (?:presento|enseno|muestro|voy a (?:presentar|ensenar|mostrar))|quiero (?:presentarte|ensenarte|mostrarte|que conozcas)|"
+                     r"(?:voy|vamos) a (?:presentarte|ensenarte|mostrarte)|bienvenido a|conoce)\b(?: \w+){0,2} (?:casa|apartamento)$")
+TERMINA = re.compile(r"\b(?:termina\w*|acaba\w*|fin|para|deten|listo)\b.*\b(?:recorrido|tour)\b|^(?:halo |bueno |listo )*(?:eso es todo|ya (?:termine|terminamos|esta todo|viste todo)|esa es (?:toda )?mi casa|esa es toda la casa)$")
 ESTO_ES = re.compile(r"^(?:oye |halo |mira |ok |bueno |y |ahora |eso no es \w+(?: \w+)? )*(?:(?:esto|esta|este|eso|esa|ese|aqui|aca)(?: de aqui)? (?:es|son)|"
                      r"se llama|(?:estoy|estamos|entro|entramos|pasamos|paso|voy) (?:en|a|al)) (.{3,45})$")
+
+# solo durante el recorrido, donde todo lo que dice es sobre la casa: "aqui esta el bano", "pasamos a la sala", "aqui tengo la impresora"
+AQUI_ESTA = re.compile(r"^(?:oye |halo |mira |ok |bueno |y |ahora |luego |despues |al lado |al fondo |a la derecha |a la izquierda |enfrente |(?:aqui|aca|ahi|alli) )*"
+                       r"(?:te presento|(?:esta|estan|queda|quedan|tenemos|tengo|hay|sigue|viene)|(?:llegamos|seguimos|vamos|llego|sigo|entramos|entro|salimos|salgo) (?:en|a|al)) (.{3,45})$")
+CORTE = re.compile(r"[.;,:!]+\s*|\s+y\s+(?=(?:aqu[ií]|ac[aá]|ah[ií]|all[ií]|est[aeo]s?|es[aeo]s?|al|ahora|despu[eé]s|luego|tambi[eé]n)\b)", re.I)
+UN_ARTICULO = re.compile(r"(?:el|la|los|las|un|una|unos|unas|mi|mis) ")
+PREGUNTA_SITIO = re.compile(r"(?:donde (?:esta|estan|queda|quedan|tengo|hay)|en (?:que|cual) (?:parte|lugar|cuarto|sitio|habitacion)(?: de (?:la|mi) casa)?"
+                            r" (?:esta|estan|queda|quedan|tengo|hay)) (?:(?:el|la|los|las|mi|mis|un|una|unos|unas) )?(.{3,40})$")
+
+
+def _raices(t: str) -> set[str]:
+    return {re.sub(r"(?:es|s)$", "", w) for w in plano(t).split() if len(w) > 2 and w not in ("los", "las", "del", "mis", "una", "uno", "unos", "unas", "que", "con", "para", "tus")}
+
+
+def lo_que_presenta(texto: str, recorrido: bool) -> list[tuple[str, str]]:
+    """ "Esta es la cocina y aqui esta el termostato" -> [("parte", "la cocina"), ("cosa", "el termostato")]."""
+    salida = []
+    for trozo in CORTE.split(" ".join((texto or "").split())):
+        q = plano(trozo)
+        m = ESTO_ES.match(q) or (AQUI_ESTA.match(q) if recorrido else None)
+        if not m or len(q.split()) > 12:
+            continue
+        # el nombre como lo dijo, con sus acentos
+        n = len(m.group(1).split())
+        dicho = " ".join(re.sub(r"[^\w\s]", " ", trozo).split()[-n:])
+        if es_parte(m.group(1)):
+            # "estoy en la oficina" fuera del recorrido es conversacion
+            if recorrido or re.search(r"\b(?:esto|esta|aqui) es\b", q):
+                salida.append(("parte", dicho))
+        elif UN_ARTICULO.match(m.group(1)) and (not re.search(r"\b(?:estoy|estamos|voy|vamos|paso|pasamos|entro|entramos|llegamos|seguimos|salimos|salgo)\b", q)):
+            salida.append(("cosa", re.split(r" (?:que|donde|en|para que|porque) ", dicho)[0]))
+    return salida
 
 
 def plano(t: str) -> str:
     t = unicodedata.normalize("NFKD", str(t or "").lower())
     return " ".join(re.sub(r"[^a-z0-9 ]", " ", "".join(c for c in t if not unicodedata.combining(c))).split())
+
+
+def plano_con_acentos(t: str) -> str:
+    return re.sub(r"^(?:el|la|los|las|un|una|unos|unas|mi|mis) ", "", " ".join(re.sub(r"[^\w\s]", " ", t or "").lower().split()))
 
 
 def es_parte(nombre: str) -> bool:
@@ -71,6 +109,8 @@ class Casa:
         self._memo = None             # (ids de parte, huellas)
         self._notas: dict[int, float] | None = None
         self._ultimas: deque = deque(maxlen=12)
+        self.apagar_despues = False
+        self.aprendidas = lambda: []  # (parte, nombre) de lo que se vio en el recorrido y ya tiene nombre
         self.recorrido: dict | None = None  # {zona: id o None, van, aviso, desde}
 
     def _base(self) -> sqlite3.Connection:
@@ -80,7 +120,10 @@ class Casa:
             self._bd.row_factory = sqlite3.Row
             self._bd.executescript("create table if not exists zonas (id integer primary key, nombre text unique, ts real);"
                                    "create table if not exists huellas (id integer primary key, zona integer, huella blob, ts real);"
-                                   "create table if not exists cosas (zona integer, nombre text, veces integer, ts real, primary key (zona, nombre));")
+                                   "create table if not exists cosas (zona integer, nombre text, veces integer, ts real, primary key (zona, nombre));"
+                                   # lo que el usuario dijo que hay en cada parte, y de que parte se pasa a cual
+                                   "create table if not exists dichas (zona integer, nombre text, ts real, primary key (zona, nombre));"
+                                   "create table if not exists pasos (a integer, b integer, primary key (a, b));")
         return self._bd
 
     def _hay(self) -> bool:
@@ -108,7 +151,7 @@ class Casa:
 
     # ------------------------------------------------------------------ recorrido
     def empezar(self) -> dict:
-        self.recorrido = {"zona": None, "nombre": "", "van": 0, "aviso": "Dime en qué parte estás", "ts": time.monotonic()}
+        self.recorrido = {"zona": None, "nombre": "", "van": 0, "aviso": "Dime en qué parte estás", "ts": time.monotonic(), "visto": time.monotonic()}
         return self.estado()
 
     def entrar(self, nombre: str) -> str:
@@ -120,9 +163,12 @@ class Casa:
             bd = self._base()
             f = next((z for z in bd.execute("select * from zonas") if plano(z["nombre"]) == plano(n)), None)
             id_ = f["id"] if f else bd.execute("insert into zonas (nombre, ts) values (?,?)", (n, time.time())).lastrowid
+            antes = self.recorrido
+            if antes and antes["zona"] and antes["zona"] != id_ and time.monotonic() - antes["visto"] < 90:
+                bd.execute("insert or ignore into pasos values (?,?)", (min(id_, antes["zona"]), max(id_, antes["zona"])))
             bd.commit()
             van = bd.execute("select count(*) from huellas where zona=?", (id_,)).fetchone()[0]
-        self.recorrido = {"zona": id_, "nombre": n, "van": van, "aviso": "", "ts": time.monotonic()}
+        self.recorrido = {"zona": id_, "nombre": n, "van": van, "aviso": "", "ts": time.monotonic(), "visto": time.monotonic()}
         self._ultimas.clear()
         return n
 
@@ -138,6 +184,7 @@ class Casa:
         h, ahora = np.asarray(huella, np.float32), time.monotonic()
         r = self.recorrido
         if r and r["zona"]:
+            r["visto"] = ahora
             if ahora - r["ts"] < 1.5:
                 return  # todavia esta entrando
             if not nitida:
@@ -204,7 +251,40 @@ class Casa:
                                      "set veces=veces+1, ts=excluded.ts", [(z, n, time.time()) for n in nombres])
             self._bd.commit()
 
+    def anotar_dicha(self, nombre: str) -> str:
+        """El usuario dijo que esta cosa esta en la parte donde esta ahora. Devuelve la parte, o vacio si no se sabe cual es."""
+        z, n = self.id_actual(), " ".join(plano_con_acentos(nombre).split())
+        if not z or not n:
+            return ""
+        with self._candado:
+            self._base().execute("insert or replace into dichas values (?,?,?)", (z, n, time.time()))
+            self._bd.commit()
+        return self.nombre(z)
+
     # ------------------------------------------------------------------ que sabe
+    def responder(self, pregunta: str) -> str | None:
+        """ "¿Donde esta el termostato?", "¿en que parte queda la impresora?", "¿donde queda el baño?": al instante, con lo que
+        el usuario presento. None si no lo sabe."""
+        if not self._hay():
+            return None
+        m = PREGUNTA_SITIO.search(plano(pregunta))
+        pide = _raices(m.group(1)) if m else set()
+        if not pide:
+            return None
+        zs = self.zonas()
+        for z in zs:
+            if _raices(z["nombre"]) == pide:
+                junto = ["del " + n[3:] if n.startswith("el ") else "de " + n for n in z["junto"]]
+                return f"{z['nombre'][0].upper()}{z['nombre'][1:]} está al lado {' y '.join(junto)}." if junto else None
+        for campo in ("dichas", "cosas"):
+            en = [(z["nombre"], n) for z in zs for n in z[campo] if pide <= _raices(n)]
+            if en:
+                partes = list(dict.fromkeys(p for p, _ in en))
+                if campo == "cosas":  # lo vio pasar, no lo dijo el usuario: puede haberse movido
+                    return f"En el recorrido por tu casa vi {en[0][1]} en {' y en '.join(partes[:4])}."
+                return (f"{en[0][1][0].upper()}{en[0][1][1:]}: en {' y en '.join(partes[:4])}.")
+        return None
+
     def examen(self) -> dict[int, float]:
         """De cada parte, cuantas de sus vistas reconoce sin contar las tomadas en esos mismos segundos."""
         import numpy as np
@@ -223,18 +303,23 @@ class Casa:
     def zonas(self) -> list[dict]:
         if not self._hay():
             return []
-        notas = self.examen()
+        notas, vistas = self.examen(), {}
+        for z, n in self.aprendidas():
+            vistas.setdefault(z, []).append(n)
         with self._candado:
             bd = self._base()
             return [{"id": z["id"], "nombre": z["nombre"], "vistas": bd.execute("select count(*) from huellas where zona=?", (z["id"],)).fetchone()[0],
                      "acierto": notas.get(z["id"]),
-                     "cosas": [c["nombre"] for c in bd.execute("select nombre from cosas where zona=? and veces>=3 order by veces desc limit 25", (z["id"],))]}
+                     "dichas": [c["nombre"] for c in bd.execute("select nombre from dichas where zona=? order by ts", (z["id"],))],
+                     "junto": [o["nombre"] for o in bd.execute("select nombre from zonas where id in (select b from pasos where a=? union select a from pasos where b=?)", (z["id"], z["id"]))],
+                     "cosas": list(dict.fromkeys([c["nombre"] for c in bd.execute("select nombre from cosas where zona=? and veces>=3 order by veces desc limit 25", (z["id"],))]
+                                                + vistas.get(z["id"], [])))[:40]}
                     for z in bd.execute("select * from zonas order by id")]
 
     def borrar(self, id_: int):
         with self._candado:
             bd = self._base()
-            for t, c in (("huellas", "zona"), ("cosas", "zona"), ("zonas", "id")):
+            for t, c in (("huellas", "zona"), ("cosas", "zona"), ("dichas", "zona"), ("pasos", "a"), ("pasos", "b"), ("zonas", "id")):
                 bd.execute(f"delete from {t} where {c}=?", (id_,))
             bd.commit()
             self._memo = self._notas = None
@@ -262,7 +347,12 @@ class Casa:
         if not nombradas and not re.search(r"\b(casa|apartamento|cuartos?|donde)\b", p):
             return "", False
         t = "\nLa casa del usuario por partes, como la aprendio en el recorrido (lo fijo que hay en cada una; no es una lista completa):\n" + "\n".join(
-            f"- {z['nombre']}: {', '.join(z['cosas'][:18]) or 'sin cosas anotadas'}" for z in (nombradas or zs))
+            f"- {z['nombre']}" + (f" (al lado: {', '.join(z['junto'])})" if z["junto"] else "") + ": "
+            + (", ".join(list(dict.fromkeys(z["dichas"] + z["cosas"]))[:25]) or "sin cosas anotadas") for z in (nombradas or zs))
+        # "¿donde esta el sofa?": la cosa esta en la lista de alguna parte
+        w = _raices(p)
+        if not nombradas and "donde" in p and any(w & _raices(n) for z in zs for n in z["dichas"] + z["cosas"]):
+            return t, True
         return t, bool(nombradas) and bool(re.search(r"\b(que|cuales|hay|tengo|ves|viste)\b", p))
 
 

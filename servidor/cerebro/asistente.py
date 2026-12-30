@@ -1387,6 +1387,10 @@ class Asistente:
                 visto = None
                 with contextlib.suppress(Exception):
                     visto = await asyncio.to_thread(obj.responder, pregunta)
+                    # lo que se presento en el recorrido por la casa: el termostato no se mueve
+                    casa = await asyncio.to_thread(obj.casa.responder, pregunta) if getattr(obj, "casa", None) is not None else None
+                    if casa and not (visto and re.search(r"\ben (?:la|el|los|las|tu|tus) ", visto.replace("sobre", ""))):
+                        visto = casa + (" " + visto if visto else "")
                 if visto:
                     self.mem.guardar_intercambio(pregunta, visto, origen, "objetos vistos", None, 0)
                     yield {"t": "delta", "texto": visto}

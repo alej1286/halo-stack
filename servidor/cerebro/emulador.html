@@ -141,7 +141,7 @@
   </section>
   <section class="ancha">
     <h2>Recorrido por la casa</h2>
-    <small>Para que sepa en qué parte de la casa estás. Con los lentes virtuales encendidos di "empieza el recorrido"; en cada parte di "esto es la cocina" y muéstrala despacio unos 30 segundos, desde varios lados. Al final, "termina el recorrido". Repite una parte cuando quieras: suma. No se guardan fotos de la casa, solo números.</small>
+    <small>Preséntale tu casa desde la entrada. Con los lentes virtuales encendidos y el modo <b>Siempre escuchando</b>, di "te presento mi casa". En cada parte di dónde están ("esta es la cocina", "ahora pasamos a la sala") y muéstrala despacio unos 30 segundos. Apunta a lo que quieras que recuerde: "aquí está el termostato". Al final di "eso es todo". Repite una parte cuando quieras: suma. De los cuartos no se guardan fotos, solo números.</small>
     <div class="fila">
       <input type="text" id="casaNombre" maxlength="40" list="casaSug" placeholder="Parte de la casa (por ejemplo: la cocina)">
       <datalist id="casaSug"><option>la cocina<option>la sala<option>el comedor<option>mi cuarto<option>el baño<option>el pasillo<option>la entrada<option>el balcón<option>la oficina<option>el clóset<option>la lavandería</datalist>
@@ -377,8 +377,9 @@ function estadoCasa(d) {
   $("casaZonas").replaceChildren(...d.zonas.map((z) => {
     const f = document.createElement("div"), t = document.createElement("div"), b = document.createElement("b"), q = document.createElement("button");
     f.className = "fila1"; b.textContent = z.nombre;
+    const todo = [...new Set([...(z.dichas || []), ...z.cosas])];
     const nota = z.vistas < 12 ? "le faltan vistas" : z.acierto == null ? "falta otra parte para examinarla" : "la reconoce el " + pc(z.acierto) + " de las veces" + (z.acierto < .8 ? ": repítela" : "");
-    t.append(b, " · " + z.vistas + " vistas · " + nota + (z.cosas.length ? " · tiene: " + z.cosas.slice(0, 10).join(", ") : ""));
+    t.append(b, " · " + z.vistas + " vistas · " + nota + (todo.length ? " · tiene: " + todo.slice(0, 16).join(", ") : "") + (z.junto?.length ? " · al lado: " + z.junto.join(", ") : ""));
     q.textContent = "Borrar"; q.onclick = () => { if (q.dataset.si) mandar({ t: "casa_borrar", id: z.id }); else { q.dataset.si = 1; q.textContent = "¿Borrar? Sí"; } };
     f.append(t, q); return f;
   }));

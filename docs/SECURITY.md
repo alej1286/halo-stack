@@ -20,7 +20,7 @@
 - API keys and the Google OAuth client and refresh token (`%USERPROFILE%\HaloStack\google`). The phone only sends Google a one-time authorization code that the PC exchanges.
 - Speech-to-text and text-to-speech run locally.
 
-The tour of the house keeps numbers that describe how each part looks (`vision/casa`), never pictures, and they do not leave the PC.
+The tour of the house keeps numbers that describe how each part looks (`vision/casa`), never pictures, and they do not leave the PC. The tour turns training mode on until it ends, with what the next lines say about it.
 Camera images used to recognize objects are processed and kept on the PC (`objetos.db`, `vistas/`); the option is off by
 default. The names, places and times of what was seen (never the picture) join the context of a question about where things
 are, like your memories do, so the model that answers receives them. Training mode is off by default too; while it is on,

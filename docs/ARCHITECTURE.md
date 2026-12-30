@@ -245,7 +245,9 @@ part (numbers, no pictures) in `vision/casa/casa.db`. Afterwards each image vote
 the most similar, with a minimum similarity and a margin over the second one, and the votes of the last 6 seconds must agree.
 Its exam compares each view with the others, without those taken in the same 4 seconds. With 12 scenes from public photos, views
 of the other side of the same scene were placed right 99% of the time and none was placed wrong; the exam of each house is the one that counts. It also counts
-the furniture and appliances seen in each part, for questions such as "what is in the kitchen". Spoken orders go through
+the furniture and appliances seen in each part, for questions such as "what is in the kitchen". What the user says is in a part (`dichas`) and which parts are walked one after the other (`pasos`) are kept too, and crops seen
+during the tour remember their part (`grupos.zona`), so they join its list once they have a verified name. `Casa.responder`
+answers where a presented thing or a part is, without a model. Spoken orders go through
 `Estado._orden_camara`, before any model.
 
 `aprender.py` is the training mode. A name from the detector is only shared by crops that look alike, and Claude checks each of

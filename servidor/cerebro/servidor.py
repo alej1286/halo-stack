@@ -152,6 +152,8 @@ class Estado:
         self.aprender.preguntar_claude = self._claude_mira
         from .casa import Casa
         self.casa = self.objetos.casa = Casa(cfg.carpeta, self.emulador)  # las partes de su casa
+        self.casa.aprendidas = self.aprender.por_zona
+        self.aprender.zona = lambda: (self.casa.recorrido or {}).get("zona") or 0
         from .papeles import Papeles
         self.papeles = self.objetos.papeles = Papeles(cfg.carpeta, self.emulador)  # facturas, cartas: lo que muestra a la camara
         self.papeles.preguntar_claude = lambda t, j: self._claude_mira(t, j, 3500)
@@ -236,37 +238,56 @@ class Estado:
         from . import casa as c
         q = c.plano(pregunta)
         conectada = self.emulador.celular["conectado"] and self.emulador.ultimo_cuadro
-        if c.TERMINA.search(q) and self.casa.recorrido:
-            e = await asyncio.to_thread(self.casa.terminar)
-            await self.casa.decir()
-            flojas = [z["nombre"] for z in e["zonas"] if (z["acierto"] is not None and z["acierto"] < .8) or z["vistas"] < 12]
-            return f"Listo, terminé el recorrido: conozco {len(e['zonas'])} partes de tu casa." + (
-                f" Me falta ver mejor {', '.join(flojas[:4])}." if flojas else "")
+        if self.casa.recorrido and c.TERMINA.search(q):
+            return await self._fin_recorrido()
         if len(q.split()) <= 14 and c.EMPIEZA.search(q):
             if not conectada:
-                return "Para el recorrido enciende primero los lentes virtuales en el celular."
-            self.casa.empezar()
-            if not self.objetos.activa:
-                await self.objetos.poner(activa=True)
-            await self.casa.decir()
-            return "Empezamos el recorrido. En cada parte dime dónde estás, por ejemplo: esto es la cocina, y muéstramela despacio unos segundos."
-        m = c.ESTO_ES.match(q)
-        if not m or not conectada or len(q.split()) > 12:
+                return "Para presentarme tu casa enciende primero los lentes virtuales en el celular."
+            await self._recorrido()
+            return ("Me encanta, empecemos. En cada parte dime dónde estamos, por ejemplo: esta es la entrada, y muéstramela despacio. "
+                    "Si quieres que recuerde algo, apúntale y dime qué es.")
+        if not conectada:
             return None
-        dicho = re.search(r"\b" + m.group(1).split()[0] + r"\b.*$", " ".join(pregunta.split()), re.I)
-        dicho = (dicho.group(0) if dicho else m.group(1)).strip(" .!¡?¿")
-        if c.es_parte(m.group(1)):
-            if not self.casa.recorrido and not re.search(r"\b(?:esto|esta|aqui) es\b", q):
-                return None  # "estoy en la oficina" fuera del recorrido es conversacion
-            n = await asyncio.to_thread(self.casa.entrar, dicho)
-            if not self.objetos.activa:
-                await self.objetos.poner(activa=True)
-            await self.casa.decir()
-            return f"Bien, {n}. Muéstramela despacio: paredes, puertas y muebles, desde varios lados."
-        if re.search(r"\b(?:estoy|estamos|voy|paso|pasamos|entro|entramos)\b", q) or not re.match(r"(?:el|la|los|las|un|una|unos|unas|mi|mis) ", m.group(1)):
+        dicho = c.lo_que_presenta(pregunta, bool(self.casa.recorrido))
+        partes, cosas = [n for t, n in dicho if t == "parte"], [n for t, n in dicho if t == "cosa"]
+        if not dicho:
             return None
-        n = await self.objetos.ensenar_aqui(dicho, base64.b64decode(self.emulador.ultimo_cuadro))
-        return f"Anotado: eso es {n}. Muéstramelo desde otro lado y repítelo si quieres que lo aprenda mejor."
+        texto = ""
+        if partes:  # si nombra varias de paso, esta en la ultima
+            n = await asyncio.to_thread(self.casa.entrar, partes[-1])
+            await self._recorrido(False)
+            texto = f"Bien, {n}. Muéstramela despacio, de varios lados." if self.casa.recorrido["van"] < 12 else f"Bien, {n}."
+        en = [await asyncio.to_thread(self.casa.anotar_dicha, x) for x in cosas]
+        if len(cosas) == 1:  # lo que apunta: tambien aprende como se ve
+            n = await self.objetos.ensenar_aqui(cosas[0], base64.b64decode(self.emulador.ultimo_cuadro))
+            texto += f" Anotado: {n}" + (f", en {en[0]}." if en[0] else ". Muéstramelo desde otro lado y repítelo si quieres que lo aprenda mejor.")
+        elif cosas:
+            texto += f" Anotado, en {en[0]}: {', '.join(c.plano_con_acentos(x) for x in cosas)}." if en[0] else ""
+        await self.casa.decir()
+        return texto.strip() or None
+
+    async def _recorrido(self, nuevo: bool = True):
+        """Presentar la casa necesita todo encendido: reconocer, recordar y aprender. Al terminar, aprender queda como estaba."""
+        if nuevo:
+            await asyncio.to_thread(self.casa.empezar)
+        if not self.objetos.activa or not self.objetos.recordar:
+            await self.objetos.poner(activa=True, recordar=True)
+        if not self.aprender.activa:
+            self.casa.apagar_despues = True
+            self.aprender.poner(activa=True)
+            await self.aprender._decir()
+        await self.casa.decir()
+
+    async def _fin_recorrido(self) -> str:
+        e = await asyncio.to_thread(self.casa.terminar)
+        if self.casa.apagar_despues:
+            self.casa.apagar_despues = False
+            self.aprender.poner(activa=False)
+            await self.aprender._decir()
+        await self.casa.decir()
+        flojas = [z["nombre"] for z in e["zonas"] if (z["acierto"] is not None and z["acierto"] < .8) or z["vistas"] < 12]
+        return f"Listo, ya conozco {len(e['zonas'])} partes de tu casa: {', '.join(z['nombre'] for z in e['zonas'][:12])}." + (
+            f" Me falta ver mejor {', '.join(flojas[:4])}." if flojas else "")
 
     async def _al_celular(self, orden: dict):
         """Una orden a los lentes virtuales (tomar una foto grande, mostrar un aviso)."""
@@ -4013,12 +4034,9 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
                 if t == "casa_empezar":
                     if d.get("nombre"):
                         await asyncio.to_thread(c.entrar, str(d["nombre"]))
-                    else:
-                        c.empezar()
-                    if not estado.objetos.activa:
-                        await estado.objetos.poner(activa=True)
+                    await estado._recorrido(not d.get("nombre"))
                 elif t == "casa_terminar":
-                    await asyncio.to_thread(c.terminar)
+                    await estado._fin_recorrido()
                 elif t == "casa_borrar":
                     await asyncio.to_thread(c.borrar, int(d.get("id") or 0))
             except ValueError as e:

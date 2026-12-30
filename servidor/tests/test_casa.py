@@ -77,7 +77,7 @@ def test_lo_que_ve_queda_en_su_parte_y_contesta(tmp_path):
     for _ in range(3):
         c.anotar_cosas({"espejo", "mia"})
     t, clara = o.contexto("¿qué hay en el baño?")
-    assert clara and "el baño: " in t and "espejo" in t
+    assert clara and "el baño (al lado: la sala): " in t and "espejo" in t
 
 
 def test_senalar_corrige_al_reconocedor(tmp_path):
@@ -112,23 +112,47 @@ def test_lo_seguro_del_reconocedor_tambien_lo_revisa_claude(tmp_path):
     assert asyncio.run(a.identificar(todas=True))["hechas"] == 0  # no se pregunta dos veces
 
 
-def test_hablando_con_la_camara(entorno):
-    _, est, c, _ = entorno
+def test_presentar_la_casa_hablando(entorno):
+    _, est, _, _ = entorno
     est.aprender.huellas = PorColor()
     est.objetos.detector = Falso([])
     est.objetos.detector.mirar = lambda _, piso=.35: []
     est.objetos.buscador = None
-    f = est._orden_camara
-    assert asyncio.run(f("esto es la cocina")) is None  # sin camara es conversacion
+    f = lambda t: asyncio.run(est._orden_camara(t))  # noqa: E731
+    assert f("esto es la cocina") is None  # sin camara es conversacion
     est.emulador.celular["conectado"], est.emulador.ultimo_cuadro = True, base64.b64encode(_foto()).decode()
-    assert "Empezamos" in asyncio.run(f("Halo, empieza el recorrido de la casa"))
-    assert asyncio.run(f("Esto es la cocina.")).startswith("Bien, la cocina.") and est.casa.recorrido["nombre"] == "la cocina"
-    assert asyncio.run(f("ahora estoy en el cuarto de Leo")).startswith("Bien, el cuarto de Leo.")
-    assert asyncio.run(f("Esto es el termostato")) == "Anotado: eso es termostato. Muéstramelo desde otro lado y repítelo si quieres que lo aprenda mejor."
-    assert "terminé" in asyncio.run(f("termina el recorrido")) and est.casa.recorrido is None
-    for q in ("estoy en la oficina", "esto es muy raro", "¿qué es esto?", "eso es lo que te dije ayer"):
-        assert asyncio.run(f(q)) is None, q
-    assert "termostato" in est.aprender.nombres()
+    assert "empecemos" in f("Halo, quiero presentarte mi casa") and est.aprender.activa and est.objetos.recordar
+    assert f("Esta es la entrada.").startswith("Bien, la entrada.")
+    assert f("Ahora pasamos a la sala").startswith("Bien, la sala.")
+    assert "Anotado: termostato, en la sala." in f("aquí está el termostato")
+    r = f("Aquí queda la cocina, y aquí tengo el refrigerador, y ahí está la cafetera")
+    assert r.startswith("Bien, la cocina.") and "refrigerador, cafetera" in r
+    assert f("ahora estoy en el cuarto de Leo").startswith("Bien, el cuarto de Leo.")
+    z = {x["nombre"]: x for x in est.casa.zonas()}
+    assert z["la sala"]["junto"] == ["la entrada", "la cocina"] and z["la cocina"]["dichas"] == ["refrigerador", "cafetera"]
+    c = est.casa
+    assert c.responder("¿Dónde está el termostato?") == "Termostato: en la sala."
+    assert c.responder("¿en qué parte de la casa está la cafetera?") == "Cafetera: en la cocina."
+    assert c.responder("¿dónde queda la sala?") == "La sala está al lado de la entrada y de la cocina."
+    assert c.responder("¿dónde está el pasaporte?") is None and c.responder("¿dónde está Miami?") is None
+    t, clara = c.contexto("¿qué hay en la cocina?")
+    assert clara and "cafetera" in t and "termostato" not in t
+    assert "ya conozco 4 partes" in f("eso es todo") and c.recorrido is None and not est.aprender.activa
+    for q in ("estoy en la oficina", "esto es muy raro", "¿qué es esto?", "aquí está la factura", "voy a la cocina"):
+        assert f(q) is None, q
+    assert "Anotado: cerrojo" in f("esto es el cerrojo") and {"termostato", "cerrojo"} <= set(est.aprender.nombres())
+
+
+def test_lo_visto_en_el_recorrido_toma_su_nombre_despues(tmp_path):
+    a, c = Aprender(tmp_path, huellas=PorColor()), cs.Casa(tmp_path)
+    c.aprendidas, a.zona = a.por_zona, lambda: (c.recorrido or {}).get("zona") or 0
+    a.poner(activa=True)
+    c.entrar("la cocina")
+    for _ in range(2):
+        a.mirar(_foto(), [VISTOS[1]], ob.nombre_es)
+    assert c.zonas()[0]["cosas"] == []  # nadie sabe que es todavia
+    a.ensenar(a.lista("pendientes")[0]["id"], "tostadora vieja")
+    assert c.zonas()[0]["cosas"] == ["tostadora vieja"] and c.responder("¿dónde está la tostadora?") == "En el recorrido por tu casa vi tostadora vieja en la cocina."
 
 
 def test_lo_que_nadie_reviso_no_entrena_y_sin_foto_se_aparta(tmp_path):
@@ -148,3 +172,24 @@ def test_lo_que_nadie_reviso_no_entrena_y_sin_foto_se_aparta(tmp_path):
     # y si Claude esta apagado, vale lo del reconocedor y se limpia
     b.mirar(_foto(), [_v("clock", LUGARES["b"], .95)], ob.nombre_es)
     assert b.entrenar()["borradas"] == 2  # la suya y la que quedo suelta
+
+
+def test_por_el_camino_de_verdad(entorno):
+    """Lo mismo, entrando por donde entra lo que se le habla: ninguna otra regla se lo queda."""
+    _, est, _, _ = entorno
+    est.aprender.huellas = PorColor()
+    est.objetos.detector = Falso([])
+    est.objetos.detector.mirar = lambda _, piso=.35: []
+    est.objetos.buscador = None
+    est.emulador.celular["conectado"], est.emulador.ultimo_cuadro = True, base64.b64encode(_foto()).decode()
+
+    async def di(t):
+        return "".join([x["texto"] async for x in est.asistente.responder(t, origen="lentes") if x["t"] == "fin"])
+
+    async def todo():
+        return [await di(t) for t in ("Te presento mi casa.", "Esta es la entrada.", "Aquí está el termostato.", "Ahora vamos a la cocina.", "Aquí tengo la cafetera.",
+                                      "Eso es todo.", "¿Dónde está el termostato?", "¿En qué parte de la casa está la cafetera?", "¿Dónde queda la cocina?")]
+    r = asyncio.run(todo())
+    assert "empecemos" in r[0] and r[1].startswith("Bien, la entrada") and "termostato, en la entrada" in r[2] and r[3].startswith("Bien, la cocina")
+    assert "cafetera, en la cocina" in r[4] and "ya conozco 2 partes" in r[5]
+    assert r[6:] == ["Termostato: en la entrada.", "Cafetera: en la cocina.", "La cocina está al lado de la entrada."]
