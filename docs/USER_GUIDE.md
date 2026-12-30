@@ -55,6 +55,10 @@ The memory also learns *during* the call, in long silences, so nothing is lost i
 
 ## Settings
 
+Each section of **Ajustes** is an accordion with its **own color** (a stripe on the left, the icon and the title),
+so you can find it at a glance: for example blue *Tu PC*, cyan *Lentes Halo*, purple *Modelos*, red *Cuentas de
+Google*, green *Celular*, yellow *Reloj*, orange-red *Voz*. The search box at the top opens the matching section.
+
 - **PC:** connection status, pairing (scan QR or by hand) and **Use on the web** (copies a private link to open this app in a browser).
 - **Google accounts:** connect Gmail, Calendar, Drive, Tasks and Contacts with the Google account on your phone (**Continue with Google**). If new permissions are needed, a **Grant new permissions** button appears.
 - **Halo glasses** (phone only): connect, microphone gain, keep connected with the screen off.
@@ -87,6 +91,19 @@ time (about a minute) and afterwards only when it changes.
 To develop and test without the Halo glasses, the phone can play their part. It is part of the same app, not a
 separate one: open **Ajustes > Lentes Halo > Lentes virtuales (emulador)** on the phone, and on the server PC open
 <http://127.0.0.1:8765/emulador>. The option is shown only while no real Halo glasses have been paired with the app.
+
+**Ver el emulador de los lentes** (in **Ajustes > Lentes Halo**, on the phone and in the web version) opens the
+emulator page for you. It detects where you are using the app from and tells you before you tap:
+
+- **Servidor local (esta PC):** the web version is open on the server PC, so it opens `http://127.0.0.1:8765/emulador`.
+- **Servidor a distancia (por Tailscale):** you are on another computer or on the phone, so it opens the same page
+  on the server PC's address, with your token so it lets you in.
+
+The web version only shows the page; the camera and microphone always come from the phone (**Lentes virtuales**).
+
+**Permissions:** the first time, the screen asks for **Camera** and **Microphone**. If one is missing, a
+**Permisos** card at the top shows it with a **Permitir** button. If Android no longer asks, the button opens the
+Halo Stack app settings: go to **Permissions**, turn on Camera and Microphone, and come back; it starts by itself.
 
 ```mermaid
 flowchart LR

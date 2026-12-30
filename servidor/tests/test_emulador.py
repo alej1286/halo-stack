@@ -87,3 +87,21 @@ def test_lentes_reales_no_van_a_la_pagina(entorno):
         recibir_hasta_fin(cel)
     assert not [d for d in vistos if d.get("id") == "r1"]
     est.emulador.quitar_pagina(espia)
+
+
+def test_emulador_a_distancia_pide_token(entorno):
+    """Desde otro equipo (la web a distancia por Tailscale) el emulador se abre solo con el token."""
+    from starlette.testclient import TestClient
+    cfg, _, c, _ = entorno
+    tok = cfg["servidor"]["token"]
+    lejos = TestClient(c.app, client=("fd7a:115c:a1e0::9", 50000))
+    assert lejos.get("/emulador").status_code == 401
+    r = lejos.get(f"/emulador?token={tok}")
+    assert r.status_code == 200 and "Lentes virtuales" in r.text
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+    with pytest.raises(WebSocketDisconnect):
+        with lejos.websocket_connect("/emulador/ws") as ws:
+            ws.receive_text()
+    with lejos.websocket_connect(f"/emulador/ws?token={tok}") as ws:
+        assert json.loads(ws.receive_text())["t"]

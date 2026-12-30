@@ -84,6 +84,15 @@
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+// abierta a distancia (desde la web de la app): el token llega en el enlace; se guarda en la pestana y se quita
+// de la barra de direcciones para que no quede a la vista ni en el historial
+const TOKEN = (() => {
+  const q = new URLSearchParams(location.search), t = q.get("token");
+  try {
+    if (t) { sessionStorage.setItem("emu_token", t); history.replaceState(null, "", location.pathname); }
+    return t || sessionStorage.getItem("emu_token") || "";
+  } catch (e) { return t || ""; }
+})();
 let ws = null, ctx = null, siguiente = 0, respuestaId = "";
 let oirMic = true;
 try { oirMic = localStorage.getItem("emu_oir_mic") !== "no"; } catch (_) {}
@@ -167,7 +176,8 @@ function actividad(texto, clase) {
 // ---------- conexion con la PC ----------
 function chip(id, texto, clase) { const c = $(id); c.textContent = texto; c.className = "chip " + (clase || ""); }
 function conectar() {
-  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/emulador/ws");
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/emulador/ws" +
+    (TOKEN ? "?token=" + encodeURIComponent(TOKEN) : ""));
   ws.onopen = () => chip("chipPc", "PC: conectada", "ok");
   ws.onclose = () => { chip("chipPc", "PC: sin conexión, reintento…", "mal"); setTimeout(conectar, 2000); };
   ws.onmessage = (m) => {

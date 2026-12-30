@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../main.dart';
@@ -23,8 +24,13 @@ class LentesVirtualesPantalla extends StatefulWidget {
   State<LentesVirtualesPantalla> createState() => _LentesVirtualesState();
 }
 
-class _LentesVirtualesState extends State<LentesVirtualesPantalla> {
+class _LentesVirtualesState extends State<LentesVirtualesPantalla> with WidgetsBindingObserver {
   CameraController? _cam;
+  // permisos que necesita: camara y microfono (null = todavia no se sabe)
+  bool? _permCamara;
+  bool? _permMic;
+  bool _arrancado = false;
+  bool _revisando = false;
   String _error = '';
   final _mic = Microfono();
   Timer? _cuadros;
@@ -54,6 +60,7 @@ class _LentesVirtualesState extends State<LentesVirtualesPantalla> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WakelockPlus.enable().catchError((_) {});
     _ordenes = _c.emulador.listen(_alOrden);
     unawaited(_arrancar());
@@ -61,6 +68,7 @@ class _LentesVirtualesState extends State<LentesVirtualesPantalla> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _cuadros?.cancel();
     _ordenes?.cancel();
     unawaited(_mic.liberar());
@@ -70,8 +78,43 @@ class _LentesVirtualesState extends State<LentesVirtualesPantalla> {
     super.dispose();
   }
 
+  // al volver de los ajustes de Android: si ya dio los permisos, arranca solo
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState estado) {
+    if (estado == AppLifecycleState.resumed && !_arrancado) unawaited(_arrancar(pedir: false));
+  }
+
+  /// Pide (o revisa) los permisos de camara y microfono. Devuelve true si estan los dos.
+  Future<bool> _permisos({bool pedir = true}) async {
+    var cam = await Permission.camera.status;
+    var mic = await Permission.microphone.status;
+    if (pedir && !cam.isGranted && !cam.isPermanentlyDenied) cam = await Permission.camera.request();
+    if (pedir && !mic.isGranted && !mic.isPermanentlyDenied) mic = await Permission.microphone.request();
+    if (mounted) setState(() {
+      _permCamara = cam.isGranted;
+      _permMic = mic.isGranted;
+    });
+    return cam.isGranted && mic.isGranted;
+  }
+
+  /// Boton Permitir: lo pide otra vez, o abre los ajustes de Android si el celular ya no deja preguntar.
+  Future<void> _darPermiso(Permission p) async {
+    final st = await p.status;
+    if (st.isPermanentlyDenied || (await p.request()).isPermanentlyDenied) {
+      await openAppSettings();
+      return;
+    }
+    await _arrancar(pedir: false);
+  }
+
   // ------------------------------------------------------------------ camara y microfono
-  Future<void> _arrancar() async {
+  Future<void> _arrancar({bool pedir = true}) async {
+    if (_arrancado || _revisando) return; // el dialogo de permisos tambien pausa y reanuda la app
+    _revisando = true;
+    final ok = await _permisos(pedir: pedir).whenComplete(() => _revisando = false);
+    if (!ok || _arrancado || !mounted) return; // si falta, la tarjeta de permisos lo dice
+    _arrancado = true;
+    setState(() => _error = '');
     try {
       final camaras = await availableCameras();
       final trasera = camaras.firstWhere((c) => c.lensDirection == CameraLensDirection.back,
@@ -319,12 +362,36 @@ class _LentesVirtualesState extends State<LentesVirtualesPantalla> {
       _c.enviarEmulador({'t': 'emu_estado', 'modo': _modo, 'estado': _estado, 'oir': _oirEnPc});
 
   // ------------------------------------------------------------------ pantalla del celular
+  Widget _tarjetaPermisos() {
+    Widget fila(IconData icono, String nombre, String para, bool? ok, Permission p) => ListTile(
+          leading: Icon(icono, color: ok == true ? Colors.greenAccent : Colors.orangeAccent),
+          title: Text(nombre),
+          subtitle: Text(para),
+          trailing: ok == true
+              ? const Icon(Icons.check_circle, color: Colors.greenAccent)
+              : FilledButton(onPressed: () => _darPermiso(p), child: const Text('Permitir')),
+        );
+    return Card(
+      child: Column(children: [
+        const ListTile(
+          leading: Icon(Icons.lock_open),
+          title: Text('Permisos de los lentes virtuales'),
+          subtitle: Text('Si Android ya no pregunta, Permitir abre los ajustes de Halo Stack: entra en Permisos y '
+              'activa Camara y Microfono. Al volver, arranca solo.'),
+        ),
+        fila(Icons.photo_camera, 'Camara', 'Para ver lo que verian los lentes', _permCamara, Permission.camera),
+        fila(Icons.mic, 'Microfono', 'Para oir tus preguntas', _permMic, Permission.microphone),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cam = _cam;
     return Scaffold(
       appBar: AppBar(title: const Text('Lentes virtuales')),
       body: ListView(padding: const EdgeInsets.all(12), children: [
+        if (_permCamara == false || _permMic == false) ...[_tarjetaPermisos(), const SizedBox(height: 10)],
         AspectRatio(
           aspectRatio: 3 / 4,
           child: ClipRRect(
@@ -332,7 +399,13 @@ class _LentesVirtualesState extends State<LentesVirtualesPantalla> {
             child: cam != null && cam.value.isInitialized
                 ? CameraPreview(cam)
                 : Container(color: Colors.black, alignment: Alignment.center,
-                    child: Text(_error.isEmpty ? 'Abriendo la camara...' : _error, textAlign: TextAlign.center)),
+                    child: Text(
+                        _error.isNotEmpty
+                            ? _error
+                            : (_permCamara == false || _permMic == false)
+                                ? 'Faltan permisos: dalos arriba'
+                                : 'Abriendo la camara...',
+                        textAlign: TextAlign.center)),
           ),
         ),
         const SizedBox(height: 10),

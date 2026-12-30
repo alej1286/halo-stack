@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
 import 'aviso_dialogo.dart';
@@ -1216,6 +1217,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       ),
       const SizedBox(height: 12),
       ]),
+      // en la web no hay camara de lentes: solo el enlace a la pagina del emulador
+      if (kIsWeb) _seccion(Icons.visibility_outlined, 'Lentes Halo', [_tarjetaEmulador()]),
       if (!kIsWeb) ...[
       if (conectado)
         _seccion(Icons.memory, 'Uso de la PC', [RecursosTarjeta(widget.s)]),
@@ -1233,6 +1236,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
               .push(MaterialPageRoute(builder: (_) => LentesVirtualesPantalla(widget.s))),
         ),
       ),
+      if ((a.ultimoHalo ?? '').isEmpty && !h.conectado) _tarjetaEmulador(),
       Card(
         child: Column(children: [
           ListTile(
@@ -1664,23 +1668,101 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       final donde = _plano('$titulo $resumen $claves');
       if (!_plano(_filtro).split(RegExp(r'\s+')).every(donde.contains)) return const SizedBox.shrink();
     }
+    final color = _colorDe(titulo);
     return Card(
         margin: const EdgeInsets.symmetric(vertical: 6),
         clipBehavior: Clip.antiAlias,
-        child: ExpansionTile(
-          // buscando, la seccion encontrada se abre sola
-          key: PageStorageKey('ajustes-$titulo${buscando ? '-buscando' : ''}'),
-          initiallyExpanded: buscando,
-          leading: Icon(icono),
-          title: Text(titulo, style: Theme.of(context).textTheme.titleMedium),
-          subtitle: resumen.isEmpty ? null : Text(resumen, style: Theme.of(context).textTheme.bodySmall),
-          shape: const Border(),
-          collapsedShape: const Border(),
-          childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-          children: hijos,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: color.withAlpha(110)),
+        ),
+        child: Container(
+          // cada seccion con su color: una franja a la izquierda y un tinte suave, para encontrarla de un vistazo
+          decoration: BoxDecoration(
+            color: color.withAlpha(20),
+            border: Border(left: BorderSide(color: color, width: 6)),
+          ),
+          child: ExpansionTile(
+            // buscando, la seccion encontrada se abre sola
+            key: PageStorageKey('ajustes-$titulo${buscando ? '-buscando' : ''}'),
+            initiallyExpanded: buscando,
+            leading: CircleAvatar(
+              radius: 18,
+              backgroundColor: color.withAlpha(55),
+              child: Icon(icono, color: color, size: 22),
+            ),
+            title: Text(titulo,
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(color: color, fontWeight: FontWeight.w600)),
+            subtitle: resumen.isEmpty ? null : Text(resumen, style: Theme.of(context).textTheme.bodySmall),
+            iconColor: color,
+            collapsedIconColor: color,
+            shape: const Border(),
+            collapsedShape: const Border(),
+            childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+            children: hijos,
+          ),
         ),
       );
+  }
+
+  /// Donde se ve el emulador: si esta app habla con el servidor en esta misma PC, la pagina local; si no
+  /// (a distancia, por Tailscale), la misma pagina en la PC del servidor, con el token para entrar.
+  ({bool local, String url, String mostrar}) _enlaceEmulador() {
+    final base = Uri.tryParse(kIsWeb ? Uri.base.origin : widget.s.ajustes.servidor);
+    final host = base?.host ?? '';
+    final local = const {'127.0.0.1', 'localhost', '::1'}.contains(host);
+    if (base == null || host.isEmpty) return (local: false, url: '', mostrar: '');
+    final pagina = '${base.origin}/emulador';
+    return (
+      local: local,
+      url: local ? pagina : '$pagina?token=${Uri.encodeQueryComponent(widget.s.ajustes.token)}',
+      mostrar: pagina,
+    );
+  }
+
+  Widget _tarjetaEmulador() {
+    final e = _enlaceEmulador();
+    return Card(
+      child: ListTile(
+        leading: Icon(e.local ? Icons.computer : Icons.public),
+        title: const Text('Ver el emulador de los lentes'),
+        subtitle: Text(e.url.isEmpty
+            ? 'Primero vincula la PC'
+            : '${e.local ? 'Servidor local (esta PC)' : 'Servidor a distancia (por Tailscale)'}: abre ${e.mostrar}'
+                '${kIsWeb ? '\nLa camara y el microfono los pone el celular: Ajustes > Lentes Halo > Lentes virtuales.' : ''}'),
+        isThreeLine: kIsWeb,
+        trailing: const Icon(Icons.open_in_new),
+        onTap: e.url.isEmpty
+            ? null
+            : () => launchUrl(Uri.parse(e.url), mode: LaunchMode.externalApplication, webOnlyWindowName: '_blank'),
+      ),
+    );
+  }
+
+  /// Un color nitido y distinto para cada seccion de Ajustes (las nuevas toman uno de la lista por su nombre).
+  static const _colores = <String, Color>{
+    'Versión de la web': Color(0xFF7986CB),
+    'Versión de la app': Color(0xFF9575CD),
+    'Tu PC': Color(0xFF42A5F5),
+    'Uso de la PC': Color(0xFF26A69A),
+    'Lentes Halo': Color(0xFF26C6DA),
+    'Modelos': Color(0xFFBA68C8),
+    'Navegador de Halo': Color(0xFFFFA726),
+    'Cuentas de Google': Color(0xFFEF5350),
+    'Búsqueda web gratis': Color(0xFFD4E157),
+    'Más herramientas (Composio)': Color(0xFFF06292),
+    'Celular (mensajes, llamadas, Waze)': Color(0xFF66BB6A),
+    'Reloj (Galaxy Watch)': Color(0xFFFFCA28),
+    'Voz': Color(0xFFFF7043),
+    'Mantenimiento': Color(0xFFBCAAA4),
+  };
+
+  static Color _colorDe(String titulo) {
+    final c = _colores[titulo];
+    if (c != null) return c;
+    final lista = _colores.values.toList();
+    return lista[titulo.codeUnits.fold<int>(0, (a, b) => a + b) % lista.length];
   }
 }
 

@@ -3811,14 +3811,16 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
     # ------------------------------------------------------------------ vincular
     @app.get("/emulador", response_class=HTMLResponse)
     async def pagina_emulador(request: Request):
-        """Lentes virtuales: lo que ve y oye el celular, la pantalla de Halo simulada y lo que Halo hace."""
-        _solo_esta_pc(request)
+        """Lentes virtuales: lo que ve y oye el celular, la pantalla de Halo simulada y lo que Halo hace.
+        Desde esta PC se abre sin mas; desde otro equipo (la web a distancia) pasa por el token como todo lo demas."""
         return HTMLResponse((Path(__file__).parent / "emulador.html").read_text(encoding="utf-8"))
 
     @app.websocket("/emulador/ws")
     async def ws_emulador(sock: WebSocket):
-        if (sock.client.host if sock.client else "") not in ("127.0.0.1", "::1", "testclient"):
-            await sock.close(code=4403)  # solo desde la PC del servidor
+        ip = sock.client.host if sock.client else ""
+        if ip not in ("127.0.0.1", "::1", "testclient") and not (
+                ip_permitida(ip, cfg["servidor"].get("acceso", "tailscale")) and token_ok(sock.query_params.get("token"))):
+            await sock.close(code=4403)  # desde otro equipo: solo tus dispositivos y con el token
             return
         await sock.accept()
         envio = asyncio.Lock()

@@ -5,6 +5,14 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-30
 
+- Settings: every accordion section has its own clear color (left stripe, icon and title) to find it faster.
+- Virtual glasses: the screen asks for the camera and microphone permissions and shows a **Permisos** card with a
+  **Permitir** button for each one that is missing (it opens Android settings if Android no longer asks); it starts
+  by itself when you come back.
+- Virtual glasses: the web version now has the **Lentes Halo** section with a **Ver el emulador de los lentes** link,
+  also on the phone. It detects local (same PC) or remote (Tailscale) use and opens the right page; from a distance
+  the emulator page and its socket require the token.
+
 - Virtual glasses: the phone plays the Halo glasses (camera, microphone, button or always listening) and the server
   PC page `/emulador` shows the live camera, plays the microphone and Halo's voice, simulates the 256x256 display and
   shows what Halo understood, answers and does. Develop without the hardware. Part of the same app, shown only while

@@ -199,7 +199,9 @@ Background work pauses when free RAM is low or you are on a call. Nothing is del
 `emulador.py` relays between the phone screen *Lentes virtuales* (`app/lib/pantallas/lentes_virtuales_movil.dart`)
 and the PC page `emulador.html`. The phone sends camera images, microphone audio and the simulated display text;
 its questions go through the normal glasses path (`origen: halo`, flag `virtual`), and every answer event is also
-copied to the page, plus the brain's own activity log lines. The page's buttons travel back to the phone. See the
+copied to the page, plus the brain's own activity log lines. The page's buttons travel back to the phone. The app
+(web and phone) shows a **Ver el emulador de los lentes** link that detects whether it talks to the server on the
+same PC (opens `http://127.0.0.1:8765/emulador`) or from a distance (opens the server's address with the token). See the
 [User guide](USER_GUIDE.md#virtual-glasses-emulator-no-hardware-needed).
 
 ## 11. Halo glasses protocol

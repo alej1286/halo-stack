@@ -88,9 +88,10 @@ JSON text messages, plus binary frames for microphone audio.
 | `{"t":"sync","que":"chat"\|"memoria"\|"config", ...}` | Something changed on another device. `config` includes the public provider list |
 | `{"t":"emu_boton","tipo"}`, `{"t":"emu_modo","modo"}`, `{"t":"emu_oir","activo"}` | From the emulator page: tap (`1`) or long press (`3`), mode `boton` or `siempre`, stop (`false`) or resume sending the microphone |
 
-## Emulator page (server PC only)
+## Emulator page
 
-`GET /emulador` serves the page and `WebSocket /emulador/ws` feeds it; both answer only to the PC itself
-(127.0.0.1). The page receives the phone's `emu_*` messages, the mirrored answer events (`emu_pregunta`,
+`GET /emulador` serves the page and `WebSocket /emulador/ws` feeds it. From the server PC itself (127.0.0.1) they
+open without a token; from another of your devices (Tailscale, or LAN if allowed) both need the token
+(`?token=`, the link in the app adds it; the page keeps it in the tab and removes it from the address bar). The page receives the phone's `emu_*` messages, the mirrored answer events (`emu_pregunta`,
 `transcripcion`, `delta`, `herramienta`, `fin`, `audio`, `audio_fin`, `error`) and `emu_actividad` lines (route,
 agent, tools, model) while it is open; it sends `emu_boton` and `emu_modo` to the phone.
