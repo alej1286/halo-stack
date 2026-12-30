@@ -3839,9 +3839,11 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
                 await enviar({"t": "emu_hud", "texto": emu.hud})
             while True:
                 d = json.loads(await sock.receive_text() or "{}")
-                if d.get("t") in ("emu_boton", "emu_modo", "emu_oir"):  # boton, modo o silenciar el microfono
+                if d.get("t") in ("emu_boton", "emu_modo", "emu_oir", "emu_detener"):  # boton, modo, silenciar, apagar
                     orden = {"t": d["t"], "tipo": int(d.get("tipo") or 1), "modo": str(d.get("modo") or "")[:20],
                              "activo": bool(d.get("activo", True))}
+                    if d["t"] == "emu_detener":
+                        emu.pide_detener = True
                     for cliente in list(estado.clientes):
                         with contextlib.suppress(Exception):
                             await cliente(orden)
@@ -4031,6 +4033,8 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                 d = json.loads(msg.get("text") or "{}")
                 t, id_ = d.get("t"), str(d.get("id", ""))
                 if str(t or "").startswith("emu_") and await estado.emulador.del_celular(d):
+                    if estado.emulador.pide_detener:  # se pulso Detener sin conexion: se le dice ahora
+                        await enviar({"t": "emu_detener"})
                     continue  # camara, microfono y pantalla de los lentes virtuales: a la pagina de la PC
                 foto = base64.b64decode(d["foto"]) if d.get("foto") else None
                 if t == "pregunta":

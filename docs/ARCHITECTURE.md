@@ -196,8 +196,9 @@ Background work pauses when free RAM is low or you are on a call. Nothing is del
 
 ## 10. Virtual glasses (emulator)
 
-`emulador.py` relays between the phone screen *Lentes virtuales* (`app/lib/pantallas/lentes_virtuales_movil.dart`)
-and the PC page `emulador.html`. The phone sends camera images, microphone audio and the simulated display text;
+`emulador.py` relays between the phone service *Lentes virtuales* (`app/lib/servicios/lentes_virtuales_servicio.dart`;
+its screen is only a view, and the camera is native, `CamaraVirtual` in `tools/parchar_android.py`, so both survive a
+locked screen under a camera and microphone foreground service) and the PC page `emulador.html`. The phone sends camera images, microphone audio and the simulated display text;
 its questions go through the normal glasses path (`origen: halo`, flag `virtual`), and every answer event is also
 copied to the page, plus the brain's own activity log lines. The page's buttons travel back to the phone. The app
 (web and phone) shows a **Ver el emulador de los lentes** link that detects whether it talks to the server on the

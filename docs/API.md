@@ -87,6 +87,7 @@ JSON text messages, plus binary frames for microphone audio.
 | `{"t":"cancelado","id"}`, `{"t":"error","id","mensaje"}`, `{"t":"pong","id"}` | |
 | `{"t":"sync","que":"chat"\|"memoria"\|"config", ...}` | Something changed on another device. `config` includes the public provider list |
 | `{"t":"emu_boton","tipo"}`, `{"t":"emu_modo","modo"}`, `{"t":"emu_oir","activo"}` | From the emulator page: tap (`1`) or long press (`3`), mode `boton` or `siempre`, stop (`false`) or resume sending the microphone |
+| `{"t":"emu_detener"}` | From the emulator page: turn the virtual glasses off. Repeated until the phone answers `emu_salir` |
 
 ## Emulator page
 
@@ -94,4 +95,4 @@ JSON text messages, plus binary frames for microphone audio.
 open without a token; from another of your devices (Tailscale, or LAN if allowed) both need the token
 (`?token=`, the link in the app adds it; the page keeps it in the tab and removes it from the address bar). The page receives the phone's `emu_*` messages, the mirrored answer events (`emu_pregunta`,
 `transcripcion`, `delta`, `herramienta`, `fin`, `audio`, `audio_fin`, `error`) and `emu_actividad` lines (route,
-agent, tools, model) while it is open; it sends `emu_boton` and `emu_modo` to the phone.
+agent, tools, model) while it is open; it sends `emu_boton`, `emu_modo`, `emu_oir` and `emu_detener` to the phone.

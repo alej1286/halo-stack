@@ -25,7 +25,6 @@ dependencies:
   speech_to_text: ^7.0.0
   flutter_tts: ^4.2.0
   image_picker: ^1.1.2
-  camera: ^0.11.1
   file_picker: ^10.3.8
   mobile_scanner: ^7.0.0
   app_links: ^6.4.0

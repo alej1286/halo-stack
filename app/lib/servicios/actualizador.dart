@@ -18,6 +18,7 @@ class Actualizador extends ChangeNotifier {
   int progreso = -1; // 0-100 mientras descarga
   bool trabajando = false;
   bool enLlamada = false;
+  bool enEmulador = false; // lentes virtuales encendidos: actualizar los apagaria
   Timer? _reloj;
 
   Actualizador() {
@@ -80,7 +81,7 @@ class Actualizador extends ChangeNotifier {
         disponible = v;
         mensaje = 'Hay una version nueva de Halo Stack ($v)';
         notifyListeners();
-        if (instalarSola && !enLlamada) await instalar(c);
+        if (instalarSola && !enLlamada && !enEmulador) await instalar(c);
         return true;
       }
       disponible = null;

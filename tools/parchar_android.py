@@ -644,6 +644,8 @@ class MainActivity : FlutterActivity(), SensorEventListener {
 
     override fun onAccuracyChanged(s: Sensor?, a: Int) {}
 
+    private var camaraVirtual: CamaraVirtual? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         // boveda: la llave queda en el chip seguro del celular y solo se usa con tu huella
@@ -654,6 +656,11 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         val consulta = ConsultaFondo(this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/consulta")
             .setMethodCallHandler { c, r -> consulta.manejar(c, r) }
+        // lentes virtuales: la camara sigue aunque se apague la pantalla (hasta Detener)
+        val canalCam = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/camara")
+        val cam = CamaraVirtual(applicationContext, canalCam)
+        camaraVirtual = cam
+        canalCam.setMethodCallHandler { c, r -> cam.manejar(c, r) }
         canal = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/audio")
         canal!!.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -786,6 +793,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     }
 
     override fun onDestroy() {
+        camaraVirtual?.cerrar()
         silenciar(false)
         modoLlamada(false)
         try { escritor.execute { pistaParar() }; escritor.shutdown() } catch (_: Exception) {}
@@ -1544,6 +1552,236 @@ class ConsultaFondo(private val act: Activity) {
 }
 '''
 
+CAMARA_KT = r'''package PAQUETE
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.YuvImage
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.media.Image
+import android.media.ImageReader
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
+import android.view.OrientationEventListener
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+
+/**
+ * Camara de los lentes virtuales. No depende de ninguna pantalla: sigue con el celular bloqueado o en otra app
+ * (la protege el servicio en primer plano de tipo camara). Manda unas 3 imagenes JPEG por segundo a Flutter. Si
+ * otra app le quita la camara, lo intenta de nuevo cada 3 segundos hasta que se detiene.
+ */
+class CamaraVirtual(private val ctx: Context, private val canal: MethodChannel) {
+    private val ui = Handler(Looper.getMainLooper())
+    @Volatile private var activa = false
+    private var hilo: HandlerThread? = null
+    private var h: Handler? = null
+    // lo de abajo solo se toca desde el hilo de la camara
+    private var camara: CameraDevice? = null
+    private var sesion: CameraCaptureSession? = null
+    private var lector: ImageReader? = null
+    private var ultimo = 0L
+    private var ultimaImagen = 0L
+    private var abriendoDesde = 0L
+    private var sensor = 90
+    @Volatile private var giro = 0  // como esta sostenido el celular: 0, 90, 180, 270
+    private var orientacion: OrientationEventListener? = null
+
+    fun manejar(c: MethodCall, r: MethodChannel.Result) {
+        when (c.method) {
+            "abrir" -> { abrir(); r.success(true) }
+            "cerrar" -> { cerrar(); r.success(true) }
+            else -> r.notImplemented()
+        }
+    }
+
+    private fun abrir() {
+        if (activa) return
+        activa = true
+        val t = HandlerThread("camara-virtual").also { it.start() }
+        hilo = t
+        val hh = Handler(t.looper)
+        h = hh
+        orientacion = object : OrientationEventListener(ctx) {
+            override fun onOrientationChanged(o: Int) {
+                if (o != ORIENTATION_UNKNOWN) giro = (o + 45) / 90 * 90 % 360
+            }
+        }.also { if (it.canDetectOrientation()) it.enable() }
+        hh.post(vigilar)
+    }
+
+    fun cerrar() {
+        if (!activa) return
+        activa = false
+        orientacion?.disable()
+        orientacion = null
+        val t = hilo
+        h?.removeCallbacksAndMessages(null)
+        h?.post {
+            soltar()
+            t?.quitSafely()
+        }
+        hilo = null
+        h = null
+    }
+
+    /** Cada 3 segundos: si no hay camara, o lleva 6 segundos sin dar imagenes, se (re)abre. */
+    private val vigilar = object : Runnable {
+        override fun run() {
+            if (!activa) return
+            val ahora = SystemClock.elapsedRealtime()
+            val abriendo = abriendoDesde != 0L && ahora - abriendoDesde < 6000
+            if (!abriendo && (camara == null || ahora - ultimaImagen > 6000)) {
+                soltar()
+                conectar()
+            }
+            h?.postDelayed(this, 3000)
+        }
+    }
+
+    private fun soltar() {
+        try { sesion?.close() } catch (_: Exception) {}
+        try { camara?.close() } catch (_: Exception) {}
+        try { lector?.close() } catch (_: Exception) {}
+        sesion = null
+        camara = null
+        lector = null
+        abriendoDesde = 0L
+    }
+
+    private fun falla(e: String) {
+        if (activa) ui.post { canal.invokeMethod("error", e) }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun conectar() {
+        val hh = h ?: return
+        try {
+            val m = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val id = m.cameraIdList.firstOrNull {
+                m.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+            } ?: m.cameraIdList.firstOrNull() ?: return falla("este celular no tiene camara")
+            val info = m.getCameraCharacteristics(id)
+            sensor = info.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            // la mas cercana a 640x480: se ve bien y viaja rapido
+            val medida = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputSizes(ImageFormat.YUV_420_888)
+                ?.minByOrNull { Math.abs(it.width - 640) + Math.abs(it.height - 480) }
+                ?: return falla("la camara no da imagenes")
+            val l = ImageReader.newInstance(medida.width, medida.height, ImageFormat.YUV_420_888, 3)
+            l.setOnImageAvailableListener({ alLlegar(it) }, hh)
+            lector = l
+            abriendoDesde = SystemClock.elapsedRealtime()
+            m.openCamera(id, object : CameraDevice.StateCallback() {
+                override fun onOpened(c: CameraDevice) {
+                    if (!activa || lector !== l) { c.close(); return }
+                    camara = c
+                    empezar(c, l, hh)
+                }
+                override fun onDisconnected(c: CameraDevice) {
+                    c.close()
+                    if (lector === l) { soltar(); falla("otra app la esta usando") }
+                }
+                override fun onError(c: CameraDevice, e: Int) {
+                    c.close()
+                    if (lector === l) { soltar(); falla("error $e") }
+                }
+            }, hh)
+        } catch (e: Exception) {
+            soltar()
+            falla(e.message ?: e.toString())
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun empezar(c: CameraDevice, l: ImageReader, hh: Handler) {
+        try {
+            c.createCaptureSession(listOf(l.surface), object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(s: CameraCaptureSession) {
+                    if (!activa || camara !== c) { s.close(); return }
+                    try {
+                        val p = c.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                        p.addTarget(l.surface)
+                        p.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                        s.setRepeatingRequest(p.build(), null, hh)
+                        sesion = s
+                        ultimaImagen = SystemClock.elapsedRealtime()
+                        abriendoDesde = 0L
+                    } catch (e: Exception) {
+                        soltar()
+                        falla(e.message ?: e.toString())
+                    }
+                }
+                override fun onConfigureFailed(s: CameraCaptureSession) {
+                    if (camara === c) { soltar(); falla("no se pudo configurar") }
+                }
+            }, hh)
+        } catch (e: Exception) {
+            soltar()
+            falla(e.message ?: e.toString())
+        }
+    }
+
+    private fun alLlegar(l: ImageReader) {
+        val im = try { l.acquireLatestImage() } catch (_: Exception) { null } ?: return
+        try {
+            val ahora = SystemClock.elapsedRealtime()
+            ultimaImagen = ahora
+            if (!activa || ahora - ultimo < 300) return
+            ultimo = ahora
+            val jpeg = aJpeg(im)
+            ui.post { if (activa) canal.invokeMethod("cuadro", jpeg) }
+        } catch (e: Exception) {
+            falla(e.message ?: e.toString())
+        } finally {
+            im.close()
+        }
+    }
+
+    /** YUV de la camara a JPEG, ya derecho segun como esta sostenido el celular. */
+    private fun aJpeg(im: Image): ByteArray {
+        val w = im.width
+        val alto = im.height
+        val nv21 = ByteArray(w * alto * 3 / 2)
+        val y = im.planes[0]
+        for (f in 0 until alto) {
+            y.buffer.position(f * y.rowStride)
+            y.buffer.get(nv21, f * w, w)
+        }
+        val u = im.planes[1]
+        val v = im.planes[2]
+        var i = w * alto
+        for (f in 0 until alto / 2) for (c in 0 until w / 2) {
+            nv21[i++] = v.buffer.get(f * v.rowStride + c * v.pixelStride)
+            nv21[i++] = u.buffer.get(f * u.rowStride + c * u.pixelStride)
+        }
+        val crudo = ByteArrayOutputStream()
+        YuvImage(nv21, ImageFormat.NV21, w, alto, null).compressToJpeg(Rect(0, 0, w, alto), 85, crudo)
+        val grados = (sensor + giro) % 360
+        if (grados == 0) return crudo.toByteArray()
+        val b = BitmapFactory.decodeByteArray(crudo.toByteArray(), 0, crudo.size())
+        val derecho = Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { postRotate(grados.toFloat()) }, true)
+        val sal = ByteArrayOutputStream()
+        derecho.compress(Bitmap.CompressFormat.JPEG, 75, sal)
+        if (derecho !== b) derecho.recycle()
+        b.recycle()
+        return sal.toByteArray()
+    }
+}
+'''
+
 principal = app / "android" / "app" / "src" / "main"
 destinos = list(principal.rglob("MainActivity.kt")) + list(principal.rglob("MainActivity.java"))
 for d in destinos:
@@ -1555,4 +1793,5 @@ carpeta.mkdir(parents=True, exist_ok=True)
 (carpeta / "Notificaciones.kt").write_text(notificaciones)
 (carpeta / "Boveda.kt").write_text(BOVEDA_KT.replace("PAQUETE", ns))
 (carpeta / "ConsultaFondo.kt").write_text(CONSULTA_KT.replace("PAQUETE", ns))
+(carpeta / "CamaraVirtual.kt").write_text(CAMARA_KT.replace("PAQUETE", ns))
 print("MainActivity escrita en", carpeta)

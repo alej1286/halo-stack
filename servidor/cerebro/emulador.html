@@ -45,6 +45,7 @@
   <span id="chipModo" class="chip">Modo: —</span>
   <span id="chipEstado" class="chip">—</span>
   <span style="flex:1"></span>
+  <button id="detener" title="Apaga la cámara y el micrófono del celular" disabled>Detener emulador</button>
   <button id="silencio" title="Atajo: M">Silenciar micrófono</button>
   <button id="sonido" class="primario">Activar sonido</button>
 </header>
@@ -52,7 +53,14 @@
   <section>
     <h2>Cámara del celular (en vivo)</h2>
     <img id="cam" alt="">
-    <div id="sincam">Abre en el celular: Ajustes &gt; Lentes Halo &gt; Lentes virtuales.</div>
+    <div id="sincam">
+      <b id="sincamTitulo">El celular no está mandando nada</b>
+      <ol style="text-align:left;margin:8px 0 0;padding-left:20px">
+        <li>En el celular abre Halo Stack &gt; Ajustes &gt; Lentes Halo &gt; <b>Lentes virtuales (emulador)</b>.</li>
+        <li>Ya encendido, puedes apagar la pantalla del celular o usar otra app: <b>sigue hasta que pulses Detener emulador</b>.</li>
+        <li>Cuando arriba diga "Celular: conectado", pulsa <b>Activar sonido</b> y luego <b>Toque: preguntar</b>, y habla.</li>
+      </ol>
+    </div>
     <div class="nivel"><div id="nivel"></div></div>
     <small id="estadoMic">Micrófono: se oye en la PC.</small><br>
     <small>Usa audífonos en la PC: si el celular está cerca de los parlantes, oye su propio eco.</small>
@@ -93,6 +101,20 @@ const TOKEN = (() => {
     return t || sessionStorage.getItem("emu_token") || "";
   } catch (e) { return t || ""; }
 })();
+// el celular: conectado (pantalla de lentes abierta) y cuando llego lo ultimo, para no dejar una imagen congelada
+let celular = false, ultimo = 0;
+function pintarCelular() {
+  const vivo = celular && Date.now() - ultimo < 8000;
+  chip("chipCel", vivo ? "Celular: conectado" : celular ? "Celular: en pausa" : "Celular: sin conectar", vivo ? "ok" : "mal");
+  $("cam").style.display = vivo && $("cam").getAttribute("src") ? "" : "none";
+  $("sincam").style.display = vivo ? "none" : "";
+  $("sincamTitulo").textContent = celular ? "El celular dejó de mandar imagen: se reintenta solo. Si no vuelve en un minuto, abre Halo Stack en el celular" :
+    "El celular no está mandando nada";
+  $("detener").disabled = !celular;
+  if (!vivo) $("nivel").style.width = "0%";
+}
+function llego() { celular = true; ultimo = Date.now(); pintarCelular(); }
+setInterval(pintarCelular, 2000);
 let ws = null, ctx = null, siguiente = 0, respuestaId = "";
 let oirMic = true;
 try { oirMic = localStorage.getItem("emu_oir_mic") !== "no"; } catch (_) {}
@@ -184,7 +206,9 @@ function conectar() {
     const d = JSON.parse(m.data);
     switch (d.t) {
       case "emu_estado":
-        chip("chipCel", d.conectado ? "Celular: conectado" : "Celular: sin conectar", d.conectado ? "ok" : "mal");
+        celular = !!d.conectado; if (celular) ultimo = Date.now();
+        pintarCelular();
+        if (!celular) { chip("chipEstado", "—"); cabecera = "Sin celular"; textoHud = "Enciende Lentes virtuales en el celular"; pintarHud(); break; }
         chip("chipModo", "Modo: " + (d.modo === "siempre" ? "siempre escuchando" : "botón"));
         if (d.modo) $("modo").value = d.modo;
         if (d.conectado && d.oir !== oirMic) mandar({ t: "emu_oir", activo: oirMic }); // lo que elegiste en esta PC manda
@@ -192,8 +216,9 @@ function conectar() {
         if (d.hud) { textoHud = d.hud; pintarHud(); }
         break;
       case "emu_cuadro":
-        $("cam").src = "data:image/jpeg;base64," + d.jpeg; $("sincam").style.display = "none"; break;
+        $("cam").src = "data:image/jpeg;base64," + d.jpeg; llego(); break;
       case "emu_mic":
+        llego();
         if (oirMic) $("nivel").style.width = Math.round(nivelDe(d.pcm) * 100) + "%";
         if (oirMic) reproducir(d.pcm, d.tasa || 16000);
         break;
@@ -225,8 +250,14 @@ conectar();
 
 // ---------- boton y modo (viajan al celular) ----------
 function mandar(d) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(d)); }
-$("toque").onclick = () => { activarSonido(); mandar({ t: "emu_boton", tipo: 1 }); };
-$("largo").onclick = () => { activarSonido(); mandar({ t: "emu_boton", tipo: 3 }); };
+function tocar(tipo) {
+  activarSonido();
+  if (!celular) { actividad("El celular no está conectado: enciende Lentes virtuales en el celular", "err"); return; }
+  mandar({ t: "emu_boton", tipo });
+}
+$("toque").onclick = () => tocar(1);
+$("largo").onclick = () => tocar(3);
+$("detener").onclick = () => { mandar({ t: "emu_detener" }); actividad("Emulador detenido desde la PC"); };
 $("modo").onchange = () => mandar({ t: "emu_modo", modo: $("modo").value });
 $("silencio").onclick = () => ponerSilencio(!oirMic, true);
 pintarSilencio();

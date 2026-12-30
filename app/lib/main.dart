@@ -36,6 +36,8 @@ class Servicios {
   // los numeritos de las pestañas (los avisos ya no tapan la parte de abajo)
   final insignias = Insignias();
   final TelefonoNativo telefono;
+  // lentes virtuales (emulador) encendidos: siguen aunque salgas de su pantalla, hasta Detener
+  final lentesVirtuales = ValueNotifier<bool>(false);
   // te lee avisos y mensajes en voz alta si lo activaste (aunque el telefono este bloqueado)
   late final Lector lector;
   Servicios(this.ajustes, this.conexion, this.voz, this.halo) : telefono = TelefonoNativo() {

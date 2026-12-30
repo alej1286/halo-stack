@@ -50,6 +50,7 @@ class SegundoPlano {
   /// Durante una llamada: microfono y audio protegidos aunque la pantalla se apague o abras otra app.
   static Future<void> iniciarLlamada() async {
     _enLlamada = true;
+    if (_enEmulador) return; // el servicio del emulador ya protege microfono y audio (y no se corta la camara)
     try {
       if (await FlutterForegroundTask.isRunningService) await FlutterForegroundTask.stopService();
       await FlutterForegroundTask.requestNotificationPermission();
@@ -72,12 +73,51 @@ class SegundoPlano {
   static Future<void> terminarLlamada({required bool seguir}) async {
     if (!_enLlamada) return;
     _enLlamada = false;
+    if (_enEmulador) return;
+    await detener();
+    if (seguir) await iniciar();
+  }
+
+  static bool _enEmulador = false;
+
+  /// Lentes virtuales: camara y microfono siguen con la pantalla apagada o en otra app. Se llama con la app a la
+  /// vista (Android no deja empezar un servicio de camara desde el fondo). false si Android no lo permitio.
+  static Future<bool> iniciarEmulador() async {
+    _enEmulador = true;
+    try {
+      if (await FlutterForegroundTask.isRunningService) await FlutterForegroundTask.stopService();
+      await FlutterForegroundTask.requestNotificationPermission();
+      if (!_enEmulador) return false; // se detuvo mientras preguntaba
+      final r = await FlutterForegroundTask.startService(
+        serviceId: 4242,
+        serviceTypes: [
+          ForegroundServiceTypes.camera,
+          ForegroundServiceTypes.microphone,
+          ForegroundServiceTypes.mediaPlayback,
+          ForegroundServiceTypes.connectedDevice,
+        ],
+        notificationTitle: 'Lentes virtuales encendidos',
+        notificationText: 'La camara y el microfono van a tu PC. Para apagarlos: Detener emulador',
+        callback: iniciarTarea,
+      );
+      _iniciado = true;
+      return r is ServiceRequestSuccess;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Al detener el emulador: vuelve al servicio normal si hace falta; si no, lo apaga.
+  static Future<void> terminarEmulador({required bool seguir}) async {
+    if (!_enEmulador) return;
+    _enEmulador = false;
+    if (_enLlamada) return;
     await detener();
     if (seguir) await iniciar();
   }
 
   static Future<void> iniciar() async {
-    if (_enLlamada) return; // la llamada ya mantiene todo vivo
+    if (_enLlamada || _enEmulador) return; // la llamada o el emulador ya mantienen todo vivo
     if (_iniciado || await FlutterForegroundTask.isRunningService) return;
     try {
       await FlutterForegroundTask.requestNotificationPermission();
@@ -100,7 +140,7 @@ class SegundoPlano {
   }
 
   static Future<void> detener() async {
-    if (_enLlamada) return; // no se apaga en medio de una llamada
+    if (_enLlamada || _enEmulador) return; // no se apaga en medio de una llamada ni con el emulador encendido
     _iniciado = false;
     try {
       await FlutterForegroundTask.stopService();

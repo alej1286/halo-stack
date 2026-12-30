@@ -43,6 +43,8 @@ def test_celular_y_pagina_se_ven(entorno):
         assert _hasta(cel, "emu_modo")["modo"] == "boton"
         pag.send_text(json.dumps({"t": "emu_oir", "activo": False}))  # silenciar el microfono en la PC
         assert _hasta(cel, "emu_oir")["activo"] is False
+        pag.send_text(json.dumps({"t": "emu_detener"}))  # el boton Detener de la pagina apaga los lentes virtuales
+        assert _hasta(cel, "emu_detener")
         cel.send_text(json.dumps({"t": "emu_estado", "oir": False}))
         assert _hasta(pag, "emu_estado")["oir"] is False
     assert not est.emulador.paginas  # al cerrar la pagina se saca
@@ -105,3 +107,44 @@ def test_emulador_a_distancia_pide_token(entorno):
             ws.receive_text()
     with lejos.websocket_connect(f"/emulador/ws?token={tok}") as ws:
         assert json.loads(ws.receive_text())["t"]
+
+
+def test_al_salir_no_queda_imagen_congelada(entorno):
+    import asyncio
+    from cerebro.emulador import Emulador
+
+    async def caso():
+        emu, vistos = Emulador(), []
+
+        async def pagina(d):
+            vistos.append(d)
+
+        emu.agregar_pagina(pagina)
+        await emu.del_celular({"t": "emu_cuadro", "jpeg": "abc"})
+        await emu.del_celular({"t": "emu_hud", "texto": "Hola"})
+        assert emu.ultimo_cuadro and emu.hud
+        await emu.del_celular({"t": "emu_salir"})
+        assert emu.ultimo_cuadro is None and not emu.hud
+        assert vistos[-1]["conectado"] is False and vistos[-1]["hay_cuadro"] is False
+        emu.quitar_pagina(pagina)
+    asyncio.run(caso())
+
+
+def test_detener_se_repite_hasta_que_el_celular_lo_confirma(entorno):
+    """Si se pulsa Detener justo cuando el celular no tiene conexion, la orden le llega al volver."""
+    cfg, est, c, _ = entorno
+    tok = cfg["servidor"]["token"]
+    est.emulador.pide_detener = True
+    with c.websocket_connect(f"/ws?token={tok}") as cel:
+        cel.receive_text()
+        cel.send_text(json.dumps({"t": "emu_estado", "estado": "Listo"}))
+        assert _hasta(cel, "emu_detener")
+        cel.send_text(json.dumps({"t": "emu_salir"}))
+        cel.send_text(json.dumps({"t": "ping", "id": "x"}))
+        assert _hasta(cel, "pong")
+        assert not est.emulador.pide_detener
+        # y encenderlos otra vez no arrastra una orden vieja
+        est.emulador.pide_detener = True
+        cel.send_text(json.dumps({"t": "emu_estado", "inicio": True}))
+        cel.send_text(json.dumps({"t": "ping", "id": "y"}))
+        assert json.loads(cel.receive_text())["t"] == "pong"

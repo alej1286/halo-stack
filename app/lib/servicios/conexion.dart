@@ -251,7 +251,7 @@ class Conexion extends ChangeNotifier {
       _acciones.add(d);
       return;
     }
-    if (t == 'emu_boton' || t == 'emu_modo' || t == 'emu_oir') {
+    if (t == 'emu_boton' || t == 'emu_modo' || t == 'emu_oir' || t == 'emu_detener') {
       _emu.add(d);
       return;
     }

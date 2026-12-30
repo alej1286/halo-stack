@@ -1229,8 +1229,15 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         child: ListTile(
           leading: const Icon(Icons.view_in_ar),
           title: const Text('Lentes virtuales (emulador)'),
-          subtitle: const Text('El celular hace de lentes: su camara y su microfono van a la PC, que muestra la '
-              'pantalla de los Halo en http://127.0.0.1:8765/emulador'),
+          subtitle: ValueListenableBuilder<bool>(
+            valueListenable: widget.s.lentesVirtuales,
+            builder: (_, on, __) => Text(
+                on
+                    ? 'ENCENDIDOS: la camara y el microfono van a la PC. Entra para detenerlos'
+                    : 'El celular hace de lentes: su camara y su microfono van a la PC, que muestra la '
+                        'pantalla de los Halo en http://127.0.0.1:8765/emulador',
+                style: on ? const TextStyle(color: Colors.greenAccent) : null),
+          ),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.of(context)
               .push(MaterialPageRoute(builder: (_) => LentesVirtualesPantalla(widget.s))),

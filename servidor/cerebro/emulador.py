@@ -35,6 +35,7 @@ class Emulador:
         self.celular = {"conectado": False, "modo": "boton", "estado": "", "oir": True, "visto": 0.0}
         self.ultimo_cuadro: str | None = None  # JPEG en base64
         self.hud = ""
+        self.pide_detener = False  # pulsaste Detener en la PC: se repite hasta que el celular lo confirme
         self._registro = _AlRegistro(self)
 
     @property
@@ -69,6 +70,8 @@ class Emulador:
         t = d.get("t") or ""
         if not t.startswith("emu_"):
             return False
+        if d.get("inicio") or t == "emu_salir":
+            self.pide_detener = False
         self.celular["conectado"], self.celular["visto"] = True, time.time()
         if t == "emu_cuadro":
             jpeg = str(d.get("jpeg") or "")
@@ -91,6 +94,7 @@ class Emulador:
             await self.difundir(self.resumen())
         elif t == "emu_salir":
             self.celular["conectado"] = False
+            self.ultimo_cuadro, self.hud = None, ""  # sin celular no se deja una imagen congelada
             await self.difundir(self.resumen())
         return True
 

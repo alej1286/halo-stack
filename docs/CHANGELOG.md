@@ -5,6 +5,11 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-30
 
+- Virtual glasses keep running with the phone screen off, on another screen or in another app (native camera plus an
+  Android foreground service), recover by themselves after an interruption, and stop only with **Detener emulador**, on
+  the phone or on the PC page.
+- Emulator page: it never shows a frozen image; if the phone sends nothing it says so, lists the steps to start, and the
+  buttons explain why nothing happens.
 - Settings: every accordion section has its own clear color (left stripe, icon and title) to find it faster.
 - Virtual glasses: the screen asks for the camera and microphone permissions and shows a **Permisos** card with a
   **Permitir** button for each one that is missing (it opens Android settings if Android no longer asks); it starts

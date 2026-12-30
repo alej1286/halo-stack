@@ -99,6 +99,17 @@ emulator page for you. It detects where you are using the app from and tells you
 - **Servidor a distancia (por Tailscale):** you are on another computer or on the phone, so it opens the same page
   on the server PC's address, with your token so it lets you in.
 
+**It keeps running until you press *Detener emulador*** (red button on the phone screen, or on the PC page). Once it is
+on you can turn the phone screen off, leave that screen or use another app: camera and microphone run in an Android
+foreground service, with a permanent notification. If something interrupts it (another app takes the camera, the
+connection drops, the server restarts) it recovers by itself. When the page says *Celular: conectado*, press **Activar
+sonido**, then **Toque: preguntar** (Space) and speak.
+
+- It has to be turned on from the phone: Android does not let an app start the camera from the background.
+- Swiping Halo Stack away from the recent apps, or restarting the phone, does turn it off.
+- Camera and microphone stay on all that time, so it uses battery: keep the phone charging in long sessions. The app
+  does not update itself while the emulator is on.
+
 The web version only shows the page; the camera and microphone always come from the phone (**Lentes virtuales**).
 
 **Permissions:** the first time, the screen asks for **Camera** and **Microphone**. If one is missing, a
@@ -128,7 +139,7 @@ flowchart LR
     A --> H
     A --> T
     A --> S
-    Page -- tap / long press / mode --> Phone
+    Page -- tap / long press / mode / stop --> Phone
 ```
 
 | On the phone or on the PC page | Action |
@@ -143,8 +154,6 @@ flowchart LR
   close to the speakers, it hears its own echo.
 - **Silenciar micrófono** (on the page, or the M key; also a switch on the phone screen) stops sending what the
   phone hears to the PC. Your questions still reach Halo. The page remembers your choice.
-- The page works only on the server PC itself. The phone must stay on that screen (the camera stops in the
-  background).
 
 ## What the assistant can do for you
 
