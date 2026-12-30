@@ -108,8 +108,9 @@ assistant's `instrucciones`, the recognition language `[voz] idioma` and the voi
 
 Working: chat, voice calls, hybrid memory with knowledge graph, document library search by meaning, automatic
 model routing with fallback, web research, Google tools, WhatsApp and Discord reading, read-only bank balances,
-notifications filter, encrypted full backups, web app with live sync. Pending: real-world testing with the Halo
-glasses (hardware not yet received).
+notifications filter, encrypted full backups, web app with live sync, virtual glasses emulator (phone camera and
+microphone, simulated display on the PC). Pending: real-world testing with the Halo glasses (hardware not yet
+received).
 
 ## License
 

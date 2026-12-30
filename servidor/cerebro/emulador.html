@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Halo Stack - Lentes virtuales</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --fondo:#0f1115; --panel:#171a21; --borde:#262b36; --texto:#e6e8ee; --suave:#8b93a5; --acento:#00b4dc; --ok:#3cc81e; --mal:#dc1e1e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, "Segoe UI", sans-serif; background:var(--fondo); color:var(--texto); }
+  header { display:flex; align-items:center; gap:14px; padding:12px 18px; border-bottom:1px solid var(--borde); flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; font-weight:600; }
+  .chip { font-size:12px; padding:3px 9px; border-radius:99px; background:var(--panel); border:1px solid var(--borde); color:var(--suave); }
+  .chip.ok { color:var(--ok); border-color:#2c4a22; } .chip.mal { color:#ff6b6b; border-color:#4a2222; }
+  main { display:grid; grid-template-columns: minmax(280px,1.1fr) minmax(300px,1fr) minmax(280px,1fr); gap:14px; padding:14px 18px; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--panel); border:1px solid var(--borde); border-radius:12px; padding:12px; min-width:0; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--suave); margin:0 0 10px; font-weight:600; }
+  #cam { width:100%; aspect-ratio: 4/3; object-fit:cover; background:#000; border-radius:8px; display:block; }
+  #sincam { color:var(--suave); font-size:13px; padding:8px 0 0; }
+  .hud-marco { display:flex; justify-content:center; padding:6px 0 12px; }
+  canvas { width:384px; height:384px; max-width:100%; border-radius:50%; background:#000; box-shadow:0 0 0 6px #222, 0 0 30px rgba(0,180,220,.15); }
+  .botones { display:flex; gap:8px; flex-wrap:wrap; margin-top:4px; }
+  button, select { background:#222836; color:var(--texto); border:1px solid #333a4a; border-radius:8px; padding:8px 12px; font-size:14px; cursor:pointer; }
+  button.primario { background:var(--acento); color:#001018; border:none; font-weight:600; }
+  button:disabled { opacity:.5; cursor:default; }
+  button.mudo { background:#4a2222; border-color:#7a3333; color:#ffb3b3; }
+  label { font-size:13px; color:var(--suave); display:flex; align-items:center; gap:6px; }
+  .fila { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+  .caja { background:#0f1218; border:1px solid var(--borde); border-radius:8px; padding:10px; min-height:44px; font-size:15px; line-height:1.45; white-space:pre-wrap; }
+  #actividad { height:330px; overflow:auto; font: 12px ui-monospace, Consolas, monospace; color:#b8c0d0; }
+  #actividad div { padding:3px 0; border-bottom:1px dashed #222733; }
+  #actividad .h { color:#6c7486; margin-right:6px; }
+  #actividad .tool { color:var(--acento); } #actividad .fin { color:var(--ok); } #actividad .err { color:#ff6b6b; }
+  .nivel { height:6px; background:#0f1218; border-radius:4px; overflow:hidden; margin-top:8px; }
+  .nivel > div { height:100%; width:0; background:var(--ok); transition:width .1s; }
+  small { color:var(--suave); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Lentes virtuales</h1>
+  <span id="chipPc" class="chip">PC: conectando…</span>
+  <span id="chipCel" class="chip">Celular: sin conectar</span>
+  <span id="chipModo" class="chip">Modo: —</span>
+  <span id="chipEstado" class="chip">—</span>
+  <span style="flex:1"></span>
+  <button id="silencio" title="Atajo: M">Silenciar micrófono</button>
+  <button id="sonido" class="primario">Activar sonido</button>
+</header>
+<main>
+  <section>
+    <h2>Cámara del celular (en vivo)</h2>
+    <img id="cam" alt="">
+    <div id="sincam">Abre en el celular: Ajustes &gt; Lentes Halo &gt; Lentes virtuales.</div>
+    <div class="nivel"><div id="nivel"></div></div>
+    <small id="estadoMic">Micrófono: se oye en la PC.</small><br>
+    <small>Usa audífonos en la PC: si el celular está cerca de los parlantes, oye su propio eco.</small>
+  </section>
+  <section>
+    <h2>Pantalla de los Halo (simulada)</h2>
+    <div class="hud-marco"><canvas id="hud" width="512" height="512"></canvas></div>
+    <div class="botones">
+      <button id="toque" class="primario">Toque: preguntar</button>
+      <button id="largo">Toque largo: foto y preguntar</button>
+    </div>
+    <div class="fila">
+      <label>Modo
+        <select id="modo"><option value="boton">Botón</option><option value="siempre">Siempre escuchando</option></select>
+      </label>
+      <label><input type="checkbox" id="oirVoz" checked> Oír la voz de Halo</label>
+    </div>
+    <small>Atajos: espacio = toque, F = toque largo, M = silenciar el micrófono.</small>
+  </section>
+  <section>
+    <h2>Lo que entendió</h2>
+    <div id="entendio" class="caja"></div>
+    <h2 style="margin-top:12px">Lo que contesta</h2>
+    <div id="respuesta" class="caja"></div>
+    <h2 style="margin-top:12px">Lo que hace Halo</h2>
+    <div id="actividad" class="caja"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let ws = null, ctx = null, siguiente = 0, respuestaId = "";
+let oirMic = true;
+try { oirMic = localStorage.getItem("emu_oir_mic") !== "no"; } catch (_) {}
+function pintarSilencio() {
+  $("silencio").textContent = oirMic ? "Silenciar micrófono" : "Micrófono silenciado";
+  $("silencio").className = oirMic ? "" : "mudo";
+  $("estadoMic").textContent = oirMic ? "Micrófono: se oye en la PC." :
+    "Micrófono silenciado: la PC no recibe lo que oye el celular (tus preguntas sí llegan).";
+  if (!oirMic) $("nivel").style.width = "0%";
+}
+function ponerSilencio(oir, avisar) {
+  oirMic = oir;
+  try { localStorage.setItem("emu_oir_mic", oir ? "si" : "no"); } catch (_) {}
+  pintarSilencio();
+  if (avisar) mandar({ t: "emu_oir", activo: oir });
+}
+
+// ---------- sonido (PCM 16 bits, mono) ----------
+function activarSonido() {
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume();
+  $("sonido").textContent = "Sonido activado"; $("sonido").disabled = true;
+}
+$("sonido").onclick = activarSonido;
+function reproducir(b64, tasa) {
+  if (!ctx || ctx.state !== "running") return;
+  const bin = atob(b64), n = bin.length >> 1;
+  if (!n) return;
+  const buf = ctx.createBuffer(1, n, tasa || 24000), d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) {
+    let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+    if (v >= 32768) v -= 65536;
+    d[i] = v / 32768;
+  }
+  const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
+  const ahora = ctx.currentTime;
+  if (siguiente < ahora || siguiente > ahora + 3) siguiente = ahora + 0.05; // sin acumular retraso
+  src.start(siguiente); siguiente += buf.duration;
+}
+function nivelDe(b64) {
+  const bin = atob(b64), n = bin.length >> 1; let s = 0;
+  for (let i = 0; i < n; i += 4) { let v = bin.charCodeAt(2*i) | (bin.charCodeAt(2*i+1) << 8); if (v >= 32768) v -= 65536; s += v*v; }
+  const rms = Math.sqrt(s / Math.max(1, n / 4)) / 32768;
+  return Math.min(1, rms * 6);
+}
+
+// ---------- pantalla de los Halo: 256 x 256, caja de texto (37,67,182,120) como sus scripts ----------
+const hud = $("hud").getContext("2d"), E = 2;
+let textoHud = "", cabecera = "";
+function envolver(texto, ancho) {
+  const palabras = texto.split(/\s+/), lineas = []; let l = "";
+  for (const p of palabras) {
+    const prueba = l ? l + " " + p : p;
+    if (hud.measureText(prueba).width > ancho && l) { lineas.push(l); l = p; } else l = prueba;
+  }
+  if (l) lineas.push(l);
+  return lineas;
+}
+function pintarHud() {
+  hud.setTransform(1, 0, 0, 1, 0, 0);
+  hud.fillStyle = "#000"; hud.fillRect(0, 0, 512, 512);
+  hud.setTransform(E, 0, 0, E, 0, 0);
+  hud.fillStyle = "#00B4DC"; hud.font = "600 11px system-ui"; hud.textAlign = "center";
+  hud.fillText(cabecera, 128, 44);
+  hud.textAlign = "left"; hud.fillStyle = "#D8D8D8"; hud.font = "13px system-ui";
+  const lineas = envolver(textoHud, 182);
+  lineas.slice(0, 8).forEach((l, i) => hud.fillText(l, 37, 67 + 13 + i * 15));
+}
+pintarHud();
+
+// ---------- registro ----------
+function actividad(texto, clase) {
+  const caja = $("actividad"), d = document.createElement("div");
+  const h = document.createElement("span"); h.className = "h"; h.textContent = new Date().toLocaleTimeString();
+  const t = document.createElement("span"); if (clase) t.className = clase; t.textContent = texto;
+  d.append(h, t); caja.append(d);
+  while (caja.children.length > 300) caja.firstChild.remove();
+  caja.scrollTop = caja.scrollHeight;
+}
+
+// ---------- conexion con la PC ----------
+function chip(id, texto, clase) { const c = $(id); c.textContent = texto; c.className = "chip " + (clase || ""); }
+function conectar() {
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/emulador/ws");
+  ws.onopen = () => chip("chipPc", "PC: conectada", "ok");
+  ws.onclose = () => { chip("chipPc", "PC: sin conexión, reintento…", "mal"); setTimeout(conectar, 2000); };
+  ws.onmessage = (m) => {
+    const d = JSON.parse(m.data);
+    switch (d.t) {
+      case "emu_estado":
+        chip("chipCel", d.conectado ? "Celular: conectado" : "Celular: sin conectar", d.conectado ? "ok" : "mal");
+        chip("chipModo", "Modo: " + (d.modo === "siempre" ? "siempre escuchando" : "botón"));
+        if (d.modo) $("modo").value = d.modo;
+        if (d.conectado && d.oir !== oirMic) mandar({ t: "emu_oir", activo: oirMic }); // lo que elegiste en esta PC manda
+        if (d.estado) { chip("chipEstado", d.estado); cabecera = d.estado; pintarHud(); }
+        if (d.hud) { textoHud = d.hud; pintarHud(); }
+        break;
+      case "emu_cuadro":
+        $("cam").src = "data:image/jpeg;base64," + d.jpeg; $("sincam").style.display = "none"; break;
+      case "emu_mic":
+        if (oirMic) $("nivel").style.width = Math.round(nivelDe(d.pcm) * 100) + "%";
+        if (oirMic) reproducir(d.pcm, d.tasa || 16000);
+        break;
+      case "emu_hud": textoHud = d.texto || ""; pintarHud(); break;
+      case "emu_pregunta":
+        respuestaId = d.id; $("entendio").textContent = "…"; $("respuesta").textContent = "";
+        actividad(d.foto ? "Pregunta con foto" : "Pregunta por voz");
+        if (d.foto) $("cam").src = "data:image/jpeg;base64," + d.foto;
+        break;
+      case "emu_actividad": actividad(d.texto); break;
+      case "transcripcion":
+        $("entendio").textContent = d.texto || "(no se entendió nada)";
+        actividad("Whisper: " + (d.texto || "(nada)") + (d.ms ? "  (" + d.ms + " ms)" : ""));
+        break;
+      case "delta": if (d.id === respuestaId) $("respuesta").textContent += d.texto || ""; break;
+      case "herramienta": actividad("Usa la herramienta: " + d.nombre, "tool"); break;
+      case "respaldo": case "tarda": actividad(d.texto || d.t); break;
+      case "fin":
+        if (d.id === respuestaId && d.texto) $("respuesta").textContent = d.texto;
+        actividad("Respondió con " + (d.proveedor || "?") + (d.auto ? " [" + d.auto + "]" : "") + (d.ms ? " en " + d.ms + " ms" : ""), "fin");
+        break;
+      case "audio": if ($("oirVoz").checked) reproducir(d.pcm, d.tasa || 24000); break;
+      case "error": actividad("Error: " + (d.mensaje || ""), "err"); break;
+      case "cancelado": actividad("Cancelado", "err"); break;
+    }
+  };
+}
+conectar();
+
+// ---------- boton y modo (viajan al celular) ----------
+function mandar(d) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(d)); }
+$("toque").onclick = () => { activarSonido(); mandar({ t: "emu_boton", tipo: 1 }); };
+$("largo").onclick = () => { activarSonido(); mandar({ t: "emu_boton", tipo: 3 }); };
+$("modo").onchange = () => mandar({ t: "emu_modo", modo: $("modo").value });
+$("silencio").onclick = () => ponerSilencio(!oirMic, true);
+pintarSilencio();
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "SELECT" || e.repeat) return;
+  if (e.code === "Space") { e.preventDefault(); $("toque").click(); }
+  if (e.code === "KeyF") $("largo").click();
+  if (e.code === "KeyM") $("silencio").click();
+});
+</script>
+</body>
+</html>

@@ -82,6 +82,53 @@ time (about a minute) and afterwards only when it changes.
 - The glasses software (scripts and firmware) comes from Brilliant Labs' open-source Noa app; see
   `app/assets/halo/NOTICE.txt`.
 
+## Virtual glasses (emulator, no hardware needed)
+
+To develop and test without the Halo glasses, the phone can play their part. It is part of the same app, not a
+separate one: open **Ajustes > Lentes Halo > Lentes virtuales (emulador)** on the phone, and on the server PC open
+<http://127.0.0.1:8765/emulador>. The option is shown only while no real Halo glasses have been paired with the app.
+
+```mermaid
+flowchart LR
+    subgraph Phone["Phone: Lentes virtuales"]
+        C[Camera, about 3 images/s]
+        M[Microphone]
+        B[Button: tap / long press<br/>or always listening]
+    end
+    subgraph PC["PC brain"]
+        A[Same path as the real glasses<br/>origin halo]
+    end
+    subgraph Page["PC page /emulador"]
+        V[Live camera]
+        O[Hear the phone microphone]
+        H[Halo display, simulated 256x256]
+        T[What it understood, the answer,<br/>what Halo is doing]
+        S[Halo's voice]
+    end
+    C --> A --> V
+    M --> A --> O
+    B --> A
+    A --> H
+    A --> T
+    A --> S
+    Page -- tap / long press / mode --> Phone
+```
+
+| On the phone or on the PC page | Action |
+|---|---|
+| Tap (PC: button or space bar) | Ask by voice; tap again to finish (it also stops by itself when you go quiet) |
+| Long press (PC: button or F) | Photo from the camera + question; with a long answer, next page |
+| Mode **Siempre escuchando** | No button: Halo starts listening when you speak and answers when you stop |
+
+- For Halo a virtual question is exactly like one from the real glasses, so what you see is what the glasses would
+  do. The answer is shown with the same pages and text box as the real display.
+- Halo's voice plays on the PC page (press **Activar sonido** once). Use headphones on the PC: if the phone is
+  close to the speakers, it hears its own echo.
+- **Silenciar micrófono** (on the page, or the M key; also a switch on the phone screen) stops sending what the
+  phone hears to the PC. Your questions still reach Halo. The page remembers your choice.
+- The page works only on the server PC itself. The phone must stay on that screen (the camera stops in the
+  background).
+
 ## What the assistant can do for you
 
 - Answer questions about you from memory ("¿cómo se llama la pediatra de mi hijo?").

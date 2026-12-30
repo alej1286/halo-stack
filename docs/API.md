@@ -70,6 +70,8 @@ JSON text messages, plus binary frames for microphone audio.
 | `{"t":"audio_inicio","id","origen","proveedor"?,"voz"?}` then binary PCM (16 kHz, mono, 16-bit) then `{"t":"audio_fin","id"}` | Ask by voice |
 | `{"t":"decir","id","texto"}` | Synthesize a fixed phrase with the PC voice |
 | `{"t":"cancelar","id"}` | Cancel a running answer |
+| `audio_inicio` with `"virtual": true` | A question from the virtual glasses: answered like `halo`, and mirrored to the emulator page |
+| `{"t":"emu_cuadro","jpeg"}`, `{"t":"emu_mic","pcm"}`, `{"t":"emu_hud","texto"}`, `{"t":"emu_estado","modo","estado"}`, `{"t":"emu_salir"}` | Virtual glasses: camera image (base64 JPEG), microphone (base64 16 kHz PCM), display text, mode and state, closed |
 | `{"t":"ping","id"}` | Keep-alive |
 
 ### Brain → client
@@ -84,3 +86,11 @@ JSON text messages, plus binary frames for microphone audio.
 | `{"t":"fin","id","texto","proveedor","auto","ms","ms_primer","ms_contexto","ms_busqueda"}` | Answer complete. `auto` = question type when automatic routing was used |
 | `{"t":"cancelado","id"}`, `{"t":"error","id","mensaje"}`, `{"t":"pong","id"}` | |
 | `{"t":"sync","que":"chat"\|"memoria"\|"config", ...}` | Something changed on another device. `config` includes the public provider list |
+| `{"t":"emu_boton","tipo"}`, `{"t":"emu_modo","modo"}`, `{"t":"emu_oir","activo"}` | From the emulator page: tap (`1`) or long press (`3`), mode `boton` or `siempre`, stop (`false`) or resume sending the microphone |
+
+## Emulator page (server PC only)
+
+`GET /emulador` serves the page and `WebSocket /emulador/ws` feeds it; both answer only to the PC itself
+(127.0.0.1). The page receives the phone's `emu_*` messages, the mirrored answer events (`emu_pregunta`,
+`transcripcion`, `delta`, `herramienta`, `fin`, `audio`, `audio_fin`, `error`) and `emu_actividad` lines (route,
+agent, tools, model) while it is open; it sends `emu_boton` and `emu_modo` to the phone.

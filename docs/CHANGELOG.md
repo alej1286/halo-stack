@@ -5,6 +5,11 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-30
 
+- Virtual glasses: the phone plays the Halo glasses (camera, microphone, button or always listening) and the server
+  PC page `/emulador` shows the live camera, plays the microphone and Halo's voice, simulates the 256x256 display and
+  shows what Halo understood, answers and does. Develop without the hardware. Part of the same app, shown only while
+  no real glasses are paired; the PC page can mute the phone microphone.
+
 - Guide rewritten with diagrams: installation from scratch with system requirements, moving to a new PC, phone,
   glasses or watch, architecture, memory rules and lifecycle, models and publishing. Front page shows the minimum
   hardware, the default language (Spanish, any language usable) and that all tests ran on Windows.

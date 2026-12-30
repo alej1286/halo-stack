@@ -194,7 +194,15 @@ Background work pauses when free RAM is low or you are on a call. Nothing is del
 - **Same text for every model**: `config.CARACTER` (tone and common sense rules) goes in the fixed system message,
   so any model behaves alike, and the fixed part can be cached.
 
-## 10. Halo glasses protocol
+## 10. Virtual glasses (emulator)
+
+`emulador.py` relays between the phone screen *Lentes virtuales* (`app/lib/pantallas/lentes_virtuales_movil.dart`)
+and the PC page `emulador.html`. The phone sends camera images, microphone audio and the simulated display text;
+its questions go through the normal glasses path (`origen: halo`, flag `virtual`), and every answer event is also
+copied to the page, plus the brain's own activity log lines. The page's buttons travel back to the phone. See the
+[User guide](USER_GUIDE.md#virtual-glasses-emulator-no-hardware-needed).
+
+## 11. Halo glasses protocol
 
 The glasses run Brilliant Labs' open-source Noa scripts unchanged (`app/assets/halo/`, Apache-2.0, see
 `NOTICE.txt`). `app/lib/servicios/halo_movil.dart` talks to them like the Noa app:

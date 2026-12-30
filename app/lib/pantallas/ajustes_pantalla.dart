@@ -15,6 +15,7 @@ import '../servicios/halo.dart';
 import 'celular_tarjeta.dart';
 import 'entrenar_voz_pantalla.dart';
 import 'reloj_tarjeta.dart';
+import 'lentes_virtuales.dart';
 import 'vincular_sesion.dart';
 import 'recursos_tarjeta.dart';
 import 'examen_tarjeta.dart';
@@ -41,7 +42,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     'Versión de la app': ('Instalar la nueva o volver a la anterior', 'actualizar instalar version apk volver anterior'),
     'Tu PC': ('Conexión con tu computadora', 'vincular conectar qr codigo web enlace servidor tailscale'),
     'Uso de la PC': ('RAM y tarjeta de video: cuánto usa Halo y cuánto queda', 'ram memoria gpu tarjeta video vram grafica uso recursos'),
-    'Lentes Halo': ('Conectar, volumen, texto y firmware', 'lentes gafas bluetooth microfono volumen firmware brilliant'),
+    'Lentes Halo': ('Conectar, volumen, texto, firmware y lentes virtuales', 'lentes gafas bluetooth microfono volumen firmware brilliant emulador virtuales'),
     'Modelos': ('Qué inteligencia contesta y su uso', 'modelo ia claude openai gemini local gemma cuota limite cuenta clave api'),
     'Navegador de Halo': ('Cuándo Halo navega solo y qué acepta por ti', 'navegador web cookies avisos legales pantalla'),
     'Cuentas de Google': ('Correo, calendario, Drive y Keep', 'google gmail correo calendario drive keep contactos'),
@@ -1219,6 +1220,19 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
       if (conectado)
         _seccion(Icons.memory, 'Uso de la PC', [RecursosTarjeta(widget.s)]),
       _seccion(Icons.visibility_outlined, 'Lentes Halo', [
+      // mientras no hay lentes reales vinculados: el celular hace de lentes para probar y desarrollar
+      if ((a.ultimoHalo ?? '').isEmpty && !h.conectado)
+      Card(
+        child: ListTile(
+          leading: const Icon(Icons.view_in_ar),
+          title: const Text('Lentes virtuales (emulador)'),
+          subtitle: const Text('El celular hace de lentes: su camara y su microfono van a la PC, que muestra la '
+              'pantalla de los Halo en http://127.0.0.1:8765/emulador'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.of(context)
+              .push(MaterialPageRoute(builder: (_) => LentesVirtualesPantalla(widget.s))),
+        ),
+      ),
       Card(
         child: Column(children: [
           ListTile(

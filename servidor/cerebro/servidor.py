@@ -138,6 +138,8 @@ class Estado:
         self.mem = Memoria(cfg.carpeta, self.emb, int(cfg["memoria"].get("lado_foto", 1024)))
         self.google = CuentaGoogle(cfg.carpeta)
         self.telefono = Telefono()
+        from .emulador import Emulador
+        self.emulador = Emulador()  # lentes virtuales: el celular hace de Halo y la PC lo muestra en /emulador
         self.whatsapp = WhatsApp(cfg)
         self.discord = DiscordWeb(cfg, self.whatsapp)  # tu Discord, en otra pestana del mismo navegador oculto
         self.herramientas = Herramientas(cfg, self.google, self.telefono, self.discord)
@@ -626,7 +628,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                                  "/whatsapp/diagnostico", "/discord", "/discord/iniciar", "/discord/estado",
                                  "/discord/qr.png", "/discord/pantalla.jpg", "/discord/diagnostico",
                                  "/discord/probar", "/plaid", "/plaid/llaves", "/plaid/estado",
-                                 "/plaid/link_token", "/plaid/conectar", "/plaid/quitar")
+                                 "/plaid/link_token", "/plaid/conectar", "/plaid/quitar", "/emulador")
                              and ip in ("127.0.0.1", "::1", "testclient")) or (
             # enlaces de un solo uso (10 min) para bajar/subir la memoria desde el navegador del telefono
             request.url.path.startswith("/memoria/x/")) or (
@@ -3807,6 +3809,45 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
 </body></html>"""
 
     # ------------------------------------------------------------------ vincular
+    @app.get("/emulador", response_class=HTMLResponse)
+    async def pagina_emulador(request: Request):
+        """Lentes virtuales: lo que ve y oye el celular, la pantalla de Halo simulada y lo que Halo hace."""
+        _solo_esta_pc(request)
+        return HTMLResponse((Path(__file__).parent / "emulador.html").read_text(encoding="utf-8"))
+
+    @app.websocket("/emulador/ws")
+    async def ws_emulador(sock: WebSocket):
+        if (sock.client.host if sock.client else "") not in ("127.0.0.1", "::1", "testclient"):
+            await sock.close(code=4403)  # solo desde la PC del servidor
+            return
+        await sock.accept()
+        envio = asyncio.Lock()
+
+        async def enviar(d: dict):
+            async with envio:
+                await sock.send_text(json.dumps(d, ensure_ascii=False))
+
+        emu = estado.emulador
+        emu.agregar_pagina(enviar)
+        try:
+            await enviar(emu.resumen())
+            if emu.ultimo_cuadro:
+                await enviar({"t": "emu_cuadro", "jpeg": emu.ultimo_cuadro})
+            if emu.hud:
+                await enviar({"t": "emu_hud", "texto": emu.hud})
+            while True:
+                d = json.loads(await sock.receive_text() or "{}")
+                if d.get("t") in ("emu_boton", "emu_modo", "emu_oir"):  # boton, modo o silenciar el microfono
+                    orden = {"t": d["t"], "tipo": int(d.get("tipo") or 1), "modo": str(d.get("modo") or "")[:20],
+                             "activo": bool(d.get("activo", True))}
+                    for cliente in list(estado.clientes):
+                        with contextlib.suppress(Exception):
+                            await cliente(orden)
+        except (WebSocketDisconnect, RuntimeError, ValueError):
+            pass
+        finally:
+            emu.quitar_pagina(enviar)
+
     @app.get("/vincular", response_class=HTMLResponse)
     async def vincular():
         from .red import direcciones, qr_svg
@@ -3858,9 +3899,20 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                         return
                     await enviar({"t": "pensando", "id": id_})
 
+        def _con_espejo(enviar_, virtual: bool):
+            """Lo que se le contesta a los lentes virtuales tambien va a la pagina del emulador en la PC."""
+            if not virtual:
+                return enviar_
+
+            async def ambos(d: dict):
+                await enviar_(d)
+                await estado.emulador.espejo(d)
+            return ambos
+
         async def atender(id_: str, pregunta: str, foto: bytes | None, origen: str, prov: str | None,
                           voz: bool = False, archivos: list[tuple[str, bytes]] | None = None,
-                          subidos: list[tuple[str, bytes]] | None = None):
+                          subidos: list[tuple[str, bytes]] | None = None, virtual: bool = False):
+            env = _con_espejo(enviar, virtual)
             # con voz=True la PC tambien habla: cada frase se sintetiza (Kokoro) apenas se completa
             # y se manda como audio; al final llega "audio_fin".
             t_atender = time.perf_counter()
@@ -3883,7 +3935,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                             # cada trozo se manda apenas llega (Gemini en streaming): empieza a sonar antes
                             primero = True
                             async for pcm in estado.habla.flujo(frase):
-                                await enviar({"t": "audio", "id": id_, "n": n, "tasa": 24000,
+                                await env({"t": "audio", "id": id_, "n": n, "tasa": 24000,
                                               "texto": frase if primero else "",
                                               "pcm": base64.b64encode(pcm).decode()})
                                 n += 1
@@ -3891,7 +3943,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                         except Exception as e:
                             log.warning("[habla] %s", e)
                             continue
-                    await enviar({"t": "audio_fin", "id": id_, "n": n})
+                    await env({"t": "audio_fin", "id": id_, "n": n})
                 locutor = asyncio.create_task(hablar())
             frases = Frases()
             try:
@@ -3903,7 +3955,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                     peso = sum(len(d) for _, d in todos)
                     if len(todos) > 1 or peso > 5 * 1048576:
                         cuantos = f"tus {len(todos)} archivos" if len(todos) > 1 else "el archivo"
-                        await enviar({"t": "delta", "id": id_, "texto": f"Leo {cuantos}… "})
+                        await env({"t": "delta", "id": id_, "texto": f"Leo {cuantos}… "})
                     adjunto, foto_a = await estado.asistente.preparar_archivos(todos, origen)
                     foto = foto or foto_a
                 eventos = estado.asistente.responder(pregunta, foto, origen, prov, adjunto)
@@ -3915,7 +3967,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                         log.info("[respuesta] %s%s %s %s ms (primera palabra %s ms)", ev.get("proveedor"),
                                  f" [{quien}]" if quien else "", ev.get("auto") or "", ev.get("ms"),
                                  ev.get("ms_primer"))
-                    await enviar({**ev, "id": id_})
+                    await env({**ev, "id": id_})
                     if ev.get("t") == "fin":  # el chat de los otros dispositivos se actualiza
                         asyncio.create_task(estado.avisar("chat", excepto=enviar, origen=origen))
                     if cola is not None:
@@ -3932,34 +3984,35 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                 log.info("[respuesta] cancelada (%s) a los %.1f s", origen, time.perf_counter() - t_atender)
                 if locutor:
                     locutor.cancel()
-                await enviar({"t": "cancelado", "id": id_})
+                await env({"t": "cancelado", "id": id_})
             except Exception as e:
                 log.warning("[respuesta] fallo (%s): %s", origen, str(e)[:300])
                 if locutor:
                     locutor.cancel()
-                await enviar({"t": "error", "id": id_, "mensaje": str(e) or e.__class__.__name__})
+                await env({"t": "error", "id": id_, "mensaje": str(e) or e.__class__.__name__})
             finally:
                 trabajos.pop(id_, None)
 
-        async def atender_audio(id_: str, pcm: bytes, foto, origen, prov, voz: bool = False):
+        async def atender_audio(id_: str, pcm: bytes, foto, origen, prov, voz: bool = False, virtual: bool = False):
+            env = _con_espejo(enviar, virtual)
             try:
                 t0 = time.perf_counter()
                 texto = await estado.whisper.transcribir(pcm)
                 incompleta = bool(texto) and origen == "llamada" and bool(INCOMPLETA.search(texto))
-                await enviar({"t": "transcripcion", "id": id_, "texto": texto, "incompleta": incompleta,
+                await env({"t": "transcripcion", "id": id_, "texto": texto, "incompleta": incompleta,
                               "ms": int((time.perf_counter() - t0) * 1000)})
                 if not texto and not foto:
-                    await enviar({"t": "fin", "id": id_, "texto": "", "proveedor": "", "ms": 0})
+                    await env({"t": "fin", "id": id_, "texto": "", "proveedor": "", "ms": 0})
                     if voz:
-                        await enviar({"t": "audio_fin", "id": id_, "n": 0})
+                        await env({"t": "audio_fin", "id": id_, "n": 0})
                     return
                 if incompleta:
                     await asyncio.sleep(0.8)  # si sigues hablando, el telefono cancela y junta las dos partes
-                await atender(id_, texto or "¿Qué estoy viendo?", foto, origen, prov, voz)
+                await atender(id_, texto or "¿Qué estoy viendo?", foto, origen, prov, voz, virtual=virtual)
             except asyncio.CancelledError:
-                await enviar({"t": "cancelado", "id": id_})
+                await env({"t": "cancelado", "id": id_})
             except Exception as e:
-                await enviar({"t": "error", "id": id_, "mensaje": f"voz: {e}"})
+                await env({"t": "error", "id": id_, "mensaje": f"voz: {e}"})
             finally:
                 trabajos.pop(id_, None)
 
@@ -3975,6 +4028,8 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                     continue
                 d = json.loads(msg.get("text") or "{}")
                 t, id_ = d.get("t"), str(d.get("id", ""))
+                if str(t or "").startswith("emu_") and await estado.emulador.del_celular(d):
+                    continue  # camara, microfono y pantalla de los lentes virtuales: a la pagina de la PC
                 foto = base64.b64decode(d["foto"]) if d.get("foto") else None
                 if t == "pregunta":
                     log.info("[pregunta] %s %s: %s", ip, d.get("origen", "telefono"),
@@ -4001,11 +4056,16 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                 elif t == "audio_inicio":
                     estado.asistente.ocupado(d.get("origen", "halo"))  # empezaste a hablar: pausa el fondo
                     audio = {"id": id_, "pcm": bytearray(), "foto": foto, "origen": d.get("origen", "halo"),
-                             "proveedor": d.get("proveedor"), "voz": bool(d.get("voz")) and estado.habla.disponible}
+                             "proveedor": d.get("proveedor"), "voz": bool(d.get("voz")) and estado.habla.disponible,
+                             "virtual": bool(d.get("virtual"))}
+                    if audio["virtual"]:
+                        asyncio.create_task(estado.emulador.difundir(
+                            {"t": "emu_pregunta", "id": id_, "foto": d.get("foto") or ""}))
                 elif t == "audio_fin" and audio:
                     a, audio = audio, {}
                     trabajos[a["id"]] = asyncio.create_task(
-                        atender_audio(a["id"], bytes(a["pcm"]), a["foto"], a["origen"], a["proveedor"], a["voz"]))
+                        atender_audio(a["id"], bytes(a["pcm"]), a["foto"], a["origen"], a["proveedor"], a["voz"],
+                                      a.get("virtual", False)))
                     asyncio.create_task(latido(a["id"]))
                 elif t == "decir":
                     async def decir(id_=id_, texto=str(d.get("texto", ""))[:500]):

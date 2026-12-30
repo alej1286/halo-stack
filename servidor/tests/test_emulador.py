@@ -1,0 +1,89 @@
+import base64
+import json
+import struct
+
+from test_cerebro import entorno, recibir_hasta_fin  # noqa: F401
+
+
+def _hasta(ws, tipo, n=40):
+    for _ in range(n):
+        d = json.loads(ws.receive_text())
+        if d.get("t") == tipo:
+            return d
+    raise AssertionError(f"no llego {tipo}")
+
+
+def test_pagina_solo_en_esta_pc(entorno):
+    _, _, c, _ = entorno
+    r = c.get("/emulador")  # el cliente de pruebas cuenta como esta PC
+    assert r.status_code == 200 and "Lentes virtuales" in r.text
+
+
+def test_celular_y_pagina_se_ven(entorno):
+    cfg, est, c, whisper = entorno
+    tok = cfg["servidor"]["token"]
+    with c.websocket_connect("/emulador/ws") as pag, c.websocket_connect(f"/ws?token={tok}") as cel:
+        assert _hasta(pag, "emu_estado")["conectado"] is False
+        cel.receive_text()  # hola
+        cel.send_text(json.dumps({"t": "emu_estado", "modo": "siempre", "estado": "Te escucho..."}))
+        d = _hasta(pag, "emu_estado")
+        assert d["conectado"] and d["modo"] == "siempre" and d["estado"] == "Te escucho..."
+        jpeg = base64.b64encode(b"\xff\xd8 foto \xff\xd9").decode()
+        cel.send_text(json.dumps({"t": "emu_cuadro", "jpeg": jpeg}))
+        assert _hasta(pag, "emu_cuadro")["jpeg"] == jpeg
+        pcm = base64.b64encode(struct.pack("<4h", 0, 100, -100, 0)).decode()
+        cel.send_text(json.dumps({"t": "emu_mic", "pcm": pcm}))
+        assert _hasta(pag, "emu_mic")["pcm"] == pcm
+        cel.send_text(json.dumps({"t": "emu_hud", "texto": "Pensando..."}))
+        assert _hasta(pag, "emu_hud")["texto"] == "Pensando..."
+        # la pagina toca el boton: le llega al celular
+        pag.send_text(json.dumps({"t": "emu_boton", "tipo": 3}))
+        assert _hasta(cel, "emu_boton")["tipo"] == 3
+        pag.send_text(json.dumps({"t": "emu_modo", "modo": "boton"}))
+        assert _hasta(cel, "emu_modo")["modo"] == "boton"
+        pag.send_text(json.dumps({"t": "emu_oir", "activo": False}))  # silenciar el microfono en la PC
+        assert _hasta(cel, "emu_oir")["activo"] is False
+        cel.send_text(json.dumps({"t": "emu_estado", "oir": False}))
+        assert _hasta(pag, "emu_estado")["oir"] is False
+    assert not est.emulador.paginas  # al cerrar la pagina se saca
+
+
+def test_respuesta_de_lentes_virtuales_va_a_la_pagina(entorno):
+    # (en las pruebas cada websocket corre en su propio hilo: la pagina se prueba con un receptor directo)
+    cfg, est, c, _ = entorno
+    tok = cfg["servidor"]["token"]
+    vistos = []
+
+    async def pagina(d):
+        vistos.append(d)
+
+    est.emulador.agregar_pagina(pagina)
+    with c.websocket_connect(f"/ws?token={tok}") as cel:
+        cel.receive_text()
+        cel.send_text(json.dumps({"t": "audio_inicio", "id": "v1", "origen": "halo", "virtual": True}))
+        cel.send_bytes(b"\x00\x00" * 1600)
+        cel.send_text(json.dumps({"t": "audio_fin", "id": "v1"}))
+        recibir_hasta_fin(cel)
+    tipos = [d.get("t") for d in vistos if d.get("id") == "v1"]
+    assert tipos[0] == "emu_pregunta" and "transcripcion" in tipos and "fin" in tipos
+    assert "Max" in next(d["texto"] for d in vistos if d.get("t") == "transcripcion")
+    est.emulador.quitar_pagina(pagina)
+
+
+def test_lentes_reales_no_van_a_la_pagina(entorno):
+    cfg, est, c, whisper = entorno
+    tok = cfg["servidor"]["token"]
+    vistos = []
+
+    async def espia(d):
+        vistos.append(d)
+
+    est.emulador.agregar_pagina(espia)
+    with c.websocket_connect(f"/ws?token={tok}") as cel:
+        cel.receive_text()
+        cel.send_text(json.dumps({"t": "audio_inicio", "id": "r1", "origen": "halo"}))
+        cel.send_bytes(b"\x00\x00" * 1600)
+        cel.send_text(json.dumps({"t": "audio_fin", "id": "r1"}))
+        recibir_hasta_fin(cel)
+    assert not [d for d in vistos if d.get("id") == "r1"]
+    est.emulador.quitar_pagina(espia)

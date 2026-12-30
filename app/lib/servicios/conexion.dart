@@ -46,6 +46,13 @@ class Conexion extends ChangeNotifier {
   /// Lo que la PC le pide al celular: {t:accion, id, tipo, ...} (SMS, WhatsApp, llamar, Waze...).
   Stream<Map<String, dynamic>> get acciones => _acciones.stream;
 
+  /// Ordenes de la pagina del emulador en la PC (lentes virtuales): tocar el boton, cambiar el modo.
+  final _emu = StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get emulador => _emu.stream;
+
+  /// Camara, microfono y pantalla de los lentes virtuales hacia la PC. false si no hay conexion.
+  bool enviarEmulador(Map<String, dynamic> d) => _enviar(d);
+
   /// Manda un mensaje suelto a la PC (resultado de una accion, notificaciones...).
   bool mandar(Map<String, dynamic> d) => _enviar(d);
 
@@ -244,6 +251,10 @@ class Conexion extends ChangeNotifier {
       _acciones.add(d);
       return;
     }
+    if (t == 'emu_boton' || t == 'emu_modo' || t == 'emu_oir') {
+      _emu.add(d);
+      return;
+    }
     if (t == 'sync') {
       final que = d['que'] as String? ?? '';
       // los avisos de la PC (correo importante, citas, notas de voz) llegan como sync "aviso": antes solo se
@@ -319,7 +330,7 @@ class Conexion extends ChangeNotifier {
 
   /// Audio en vivo (PCM 16 kHz) desde los lentes. Llamar a audioFin() al terminar.
   (String, Stream<Evento>) audioInicio(
-      {Uint8List? foto, String origen = 'halo', String? proveedor, bool voz = false}) {
+      {Uint8List? foto, String origen = 'halo', String? proveedor, bool voz = false, bool virtual = false}) {
     final id = _nuevoId();
     final s = _abrir(id);
     if (voz) _conVoz.add(id);
@@ -328,6 +339,7 @@ class Conexion extends ChangeNotifier {
       'id': id,
       'origen': origen,
       if (voz) 'voz': true,
+      if (virtual) 'virtual': true,
       if (proveedor != null && proveedor.isNotEmpty) 'proveedor': proveedor,
       if (foto != null) 'foto': base64Encode(foto),
     });
