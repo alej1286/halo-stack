@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import json
+import math
 import re
 import time
 import unicodedata
@@ -977,6 +978,46 @@ async def aviso_si_tarda(fuente, segundos: float):
                 await sig
         with contextlib.suppress(BaseException):
             await it.aclose()
+
+
+def _en_pedazos(pagina: str, largo: int = 3000) -> list[str]:
+    """Una pagina (o un documento sin paginas) muy larga, en pedazos de tamano parecido con su encabezado: si no, un
+    texto enorme le gana a todo solo por tener mas palabras y tapa la pagina que de verdad contesta."""
+    if len(pagina) <= largo + 500:
+        return [pagina]
+    cabeza = pagina.split("\n", 1)[0] if pagina.startswith("--- Pagina") else ""
+    cuerpo = pagina[len(cabeza):] if cabeza else pagina
+    pedazos, i = [], 0
+    while i < len(cuerpo):
+        fin = min(len(cuerpo), i + largo)
+        if fin < len(cuerpo):  # cortar en un fin de linea o de frase cercano, no a mitad de palabra
+            corte = max(cuerpo.rfind("\n", i + largo // 2, fin), cuerpo.rfind(". ", i + largo // 2, fin))
+            fin = corte + 1 if corte > 0 else fin
+        trozo = cuerpo[i:fin].strip()
+        if trozo:
+            pedazos.append(f"{cabeza} (parte {len(pedazos) + 1})\n{trozo}" if cabeza else trozo)
+        i = fin
+    return pedazos
+
+def _tramo_con_claves(pagina: str, claves: set[str], largo: int) -> str:
+    """Si la pagina es larga, el tramo que mas palabras de la pregunta tiene (con su encabezado de pagina), para no
+    cortar justo la parte que contesta."""
+    if len(pagina) <= largo:
+        return pagina
+    cabeza = pagina.split("\n", 1)[0] if pagina.startswith("--- Pagina") else ""
+    bajo = pagina.lower()
+    pos = sorted(m.start() for k in claves for m in re.finditer(re.escape(k), bajo))
+    if not pos:
+        return pagina[:largo]
+    mejor_ini, mejor_n, j = 0, -1, 0
+    for i, ini in enumerate(pos):  # ventana que empieza en cada aparicion: cuantas caen dentro
+        while j < len(pos) and pos[j] < ini + largo - 300:
+            j += 1
+        if j - i > mejor_n:
+            mejor_n, mejor_ini = j - i, ini
+    ini = max(0, mejor_ini - 300)  # un poco de lo de antes, para el contexto de la frase
+    trozo = pagina[ini:ini + largo - len(cabeza) - 2]
+    return trozo if ini == 0 or not cabeza else f"{cabeza}\n…{trozo}"
 
 class Asistente:
     def __init__(self, cfg, memoria: Memoria, herramientas=None):
@@ -2045,7 +2086,7 @@ class Asistente:
         self._biblioteca_cache = None
         return n
 
-    def buscar_en_biblioteca(self, pregunta: str, maximo: int = 40_000) -> str:
+    def buscar_en_biblioteca(self, pregunta: str, maximo: int = 14_000, paginas_max: int = 6) -> str:
         """Las paginas de sus documentos guardados que mas tienen que ver con la pregunta (de cualquier documento)."""
         import gzip
         carpeta = self.cfg.carpeta / "biblioteca"
@@ -2061,7 +2102,7 @@ class Asistente:
                     nombre = t.split("\n", 1)[0].lstrip("# ").strip()
                     for p in re.split(r"(?=--- Pagina \d+)", t.split("\n", 1)[-1]):
                         if p.strip():
-                            paginas.append((nombre, p))
+                            paginas.extend((nombre, trozo) for trozo in _en_pedazos(p))
             cache = (firma, paginas)
             self._biblioteca_cache = cache
         paginas = cache[1]
@@ -2069,25 +2110,57 @@ class Asistente:
             return ""
         q = "".join(c for c in unicodedata.normalize("NFKD", pregunta.lower()) if not unicodedata.combining(c))
         claves = {w for w in re.findall(r"[a-z0-9-]{4,}", q) if w not in documentos._VACIAS}
+        # siglas escritas en mayusculas (NTA, EAD, SSN, W-2): cortas, pero son lo que mas identifica al documento
+        claves |= {w.lower() for w in re.findall(r"\b[A-Z][A-Z0-9-]{1,5}\b", pregunta) if any(c.isalpha() for c in w)}
         # equivalencias ingles-espanol de lo que mas se pregunta de inmigracion
         for es, en in (("audiencia", "hearing"), ("juez", "judge"), ("corte", "court"), ("asilo", "asylum"),
                        ("deportacion", "removal"), ("fianza", "bond"), ("orden", "order"), ("decision", "decision"),
                        ("direccion", "address"), ("matrimonio", "marriage"), ("entrada", "entry"),
-                       ("cerrado", "closure"), ("permiso de trabajo", "employment"), ("foia", "freedom")):
+                       ("cerrado", "closure"), ("permiso de trabajo", "employment"), ("foia", "freedom"),
+                       # lo de todos los dias: sus documentos suelen estar en ingles y la pregunta en espanol
+                       ("licencia", "license"), ("conducir", "driver"), ("temporal", "temporary"), ("vencimiento", "expiration"),
+                       ("vence", "expiration"), ("vencer", "expiration"), ("emision", "issue"), ("fecha", "date"),
+                       ("contrato", "agreement"), ("arrendamiento", "lease"), ("renta", "lease"),
+                       ("alquiler", "lease"), ("casa", "property"), ("pago", "payment"), ("factura", "invoice"),
+                       ("prima", "premium"), ("seguro", "insurance"), ("recibo", "receipt"), ("firma", "signature"),
+                       ("firmado", "signed"), ("tarjeta", "card"), ("cuenta", "account"), ("deuda", "balance"),
+                       ("impuesto", "tax"), ("nacimiento", "birth"), ("pasaporte", "passport"),
+                       ("cita", "appointment"), ("direccion", "address"), ("residencia", "resident"),
+                       ("nombre", "name"), ("multa", "fine"), ("poliza", "policy"), ("empresa", "company"),
+                       ("nta", "notice to appear"), ("firmo", "signature"), ("permiso", "authorization")):
             if es in q:
                 claves.add(en)
         if not claves:
             return ""
 
-        def puntaje(p: str) -> float:
-            bajo = p.lower()
-            return sum(min(bajo.count(k), 5) * 3 for k in claves) + len(documentos._PALABRAS_CLAVE.findall(p)) * 0.3
-        puntuadas = sorted(((puntaje(p), n, p) for n, p in paginas), key=lambda x: -x[0])
-        salida, total = [], 0
-        for s, n, p in puntuadas:
-            if s < 3 or total > maximo:
+        # cada palabra pesa segun que tan rara es en SU biblioteca: "date" o "license" salen en casi todos los
+        # formularios y no distinguen nada; "temporary" o el nombre del documento si
+        bajas = [(n.lower(), p.lower()) for n, p in paginas]
+        total_p = len(bajas)
+        peso = {k: math.log(1 + total_p / (1 + sum(1 for _, b in bajas if k in b))) for k in claves}
+
+        def puntaje(n: str, p: str) -> tuple[float, int]:
+            bajo, nombre = p.lower(), n.lower()
+            en_nombre = {k for k in claves if k in nombre}  # "contrato de la casa" -> Contrato-de-arrendamiento.pdf
+            presentes = {k for k in claves if k in bajo}
+            return (sum(peso[k] * (2 + min(bajo.count(k), 3) * 0.5) for k in presentes)
+                    + sum(peso[k] * 2 for k in en_nombre)
+                    + min(len(documentos._PALABRAS_CLAVE.findall(p)), 10) * 0.1, len(presentes | en_nombre))
+        puntuadas = sorted(((*puntaje(n, p), n, p) for n, p in paginas), key=lambda x: -x[0])
+        if not puntuadas:
+            return ""
+        mejor = puntuadas[0][0]
+        # solo lo que de verdad se parece a la pregunta: antes bastaba UNA palabra en comun ("court", "order") y se
+        # colaban hasta 40,000 caracteres de documentos ajenos (un contrato de tarjeta), ~19,000 tokens por pregunta
+        minimo_distintas = min(2, max(x[1] for x in puntuadas))
+        salida, total, por_doc = [], 0, {}
+        for s, distintas, n, p in puntuadas:
+            if s < 2 or s < mejor * 0.3 or len(salida) >= paginas_max or total >= maximo:
                 break
-            trozo = p[:5000]
+            if distintas < minimo_distintas or por_doc.get(n, 0) >= 3:  # que un solo documento no ocupe todo
+                continue
+            por_doc[n] = por_doc.get(n, 0) + 1
+            trozo = _tramo_con_claves(p, claves, min(3000, maximo - total))
             salida.append(f"[{n}] {trozo}")
             total += len(trozo)
         return "\n".join(salida)
@@ -3352,7 +3425,8 @@ class Asistente:
             except Exception as e:
                 log.warning("[lecciones] contexto: %s", e.__class__.__name__)
         if hechos:  # del grafo: relaciones exactas (Tu = el usuario)
-            contexto += "\nRelaciones que conoces (Tu = el usuario):\n" + "\n".join(f"- {h}" for h in hechos[:10])
+            contexto += "\nRelaciones que conoces (Tu = el usuario):\n" + "\n".join(
+                f"- {h if len(str(h)) <= 300 else str(h)[:300] + '…'}" for h in hechos[:10])  # cortas: 10 sumaban 8,000 letras
         if cuenta:
             contexto += ("\nResultado exacto de la cuenta (ya verificado): di la cuenta y el resultado directo, sin mencionar contexto ni fuentes: " + cuenta)
         if isinstance(web, asyncio.Future):

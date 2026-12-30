@@ -88,11 +88,13 @@ JS_MENSAJES = r"""
 JS_AUDIO = r"""
 (() => {
   window.__haloAudios = [];
+  window.__haloAudiosN = 0;  // cuantos llegaron en total (la lista guarda solo los ultimos 6)
   const crear = URL.createObjectURL;
   URL.createObjectURL = function (o) {
     const u = crear.apply(this, arguments);
     try {
       if (o && o.type && /^audio\//.test(o.type)) {
+        window.__haloAudiosN = (window.__haloAudiosN || 0) + 1;
         window.__haloAudios.push(o);
         if (window.__haloAudios.length > 6) window.__haloAudios.shift();
       }
@@ -145,8 +147,10 @@ JS_NO_LEIDOS = r"""
 
 JS_AUDIO_TOMAR = r"""
 async (antes) => {
+  // se compara con el total que llego, no con el largo de la lista: la lista se queda en 6 y despues de la sexta
+  // nota de voz "no llegaba" ninguna (por eso fallaban casi todas en los grupos con muchos audios)
   const a = window.__haloAudios || [];
-  if (a.length <= antes) return null;
+  if ((window.__haloAudiosN || 0) <= antes || !a.length) return null;
   const b = a[a.length - 1];
   const buf = new Uint8Array(await b.arrayBuffer());
   let s = '';
@@ -415,11 +419,14 @@ class WhatsApp:
                 await self._rueda(p, paso)
                 if await fila.count():
                     break
-        boton = fila.locator("button[aria-label*='play' i], [data-icon*='audio-play'], [data-icon*='ptt-play']").first
+        # WhatsApp en ingles ("Play") o en espanol ("Reproducir"), y los iconos de sus versiones
+        boton = fila.locator("button[aria-label*='play' i], button[aria-label*='reproducir' i], "
+                             "[aria-label*='reproducir' i][role='button'], [data-icon*='audio-play'], "
+                             "[data-icon*='ptt-play'], [data-icon*='play']").first
         if not await boton.count():
             # la fila se redibujo o aun no carga: se reintenta (antes se daba por perdida al primer intento)
             raise ErrorWhatsApp("no encontre el boton de play de la nota de voz")
-        antes = await p.evaluate("() => (window.__haloAudios || []).length")
+        antes = await p.evaluate("() => window.__haloAudiosN || 0")
         await boton.scroll_into_view_if_needed(timeout=5000)
         await boton.click(timeout=5000)
         b64 = None
@@ -429,7 +436,8 @@ class WhatsApp:
             if b64:
                 break
         with contextlib.suppress(Exception):  # pausa
-            pausa = fila.locator("button[aria-label*='pause' i], [data-icon*='audio-pause']").first
+            pausa = fila.locator("button[aria-label*='pause' i], button[aria-label*='pausar' i], "
+                                 "[data-icon*='audio-pause'], [data-icon*='pause']").first
             if await pausa.count():
                 await pausa.click(timeout=3000)
         if not b64:

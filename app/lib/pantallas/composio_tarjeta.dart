@@ -389,7 +389,8 @@ class _WebGratisTarjetaState extends State<WebGratisTarjeta> {
             Row(children: [
               const Icon(Icons.check_circle, color: Colors.greenAccent, size: 18),
               const SizedBox(width: 6),
-              Expanded(child: Text('Tavily activo (…${e['final'] ?? ''}): ${e['usados']} de ${e['tope']} este mes')),
+              Expanded(child: Text('Tavily activo (…${e['final'] ?? ''}): ${e['usados']} de 1,000 este mes '
+                  '(Halo para en ${e['tope']})')),
               TextButton(onPressed: _ocupado ? null : () => _poner(), child: const Text('Cambiar')),
               TextButton(onPressed: _ocupado ? null : () => _poner(''), child: const Text('Quitar')),
             ]),

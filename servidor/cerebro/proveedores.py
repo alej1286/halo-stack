@@ -785,7 +785,11 @@ class _ClaudeCaliente:
         exe = shutil.which("claude")
         if not exe or not claude_pro_con_sesion(self.cuenta):
             return None
-        carpeta = tempfile.mkdtemp(prefix="halo-claude-")
+        # siempre la misma carpeta: Claude Code pone la carpeta de trabajo en sus instrucciones, y una distinta en cada
+        # pregunta (antes, una temporal nueva) impedia reusar el cache y se volvian a cobrar miles de tokens cada vez.
+        # No se escribe nada alli (sin herramientas de archivos)
+        carpeta = os.path.join(tempfile.gettempdir(), "halo-claude")
+        os.makedirs(carpeta, exist_ok=True)
         proc = await asyncio.create_subprocess_exec(
             *self._args(exe, modelo), cwd=carpeta, env=entorno_claude_pro(self.cuenta),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
