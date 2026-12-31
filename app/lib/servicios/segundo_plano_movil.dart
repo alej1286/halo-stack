@@ -44,6 +44,33 @@ class SegundoPlano {
     );
   }
 
+  /// Arranca el servicio con los tipos pedidos y, si Android no lo deja, con los imprescindibles. Devuelve '' o que fallo.
+  /// Android 14 y siguientes rechazan el servicio entero si falta el permiso de UNO de sus tipos: "connectedDevice" pide
+  /// el de Bluetooth (o CHANGE_NETWORK_STATE), y sin lentes emparejados ese permiso nunca se habia dado.
+  static Future<String> _arrancar(String titulo, String texto, List<List<ForegroundServiceTypes>> intentos) async {
+    var fallo = '';
+    for (final tipos in intentos) {
+      final cuantos = '${tipos.length} tipos';
+      try {
+        final r = await FlutterForegroundTask.startService(
+          serviceId: 4242,
+          serviceTypes: tipos,
+          notificationTitle: titulo,
+          notificationText: texto,
+          callback: iniciarTarea,
+        );
+        if (r is ServiceRequestSuccess) {
+          _iniciado = true;
+          return '';
+        }
+        fallo = '$cuantos: ${r is ServiceRequestFailure ? r.error : r}';
+      } catch (e) {
+        fallo = '$cuantos: $e';
+      }
+    }
+    return fallo;
+  }
+
   static bool _enLlamada = false;
   static bool get enLlamada => _enLlamada;
 
@@ -54,18 +81,11 @@ class SegundoPlano {
     try {
       if (await FlutterForegroundTask.isRunningService) await FlutterForegroundTask.stopService();
       await FlutterForegroundTask.requestNotificationPermission();
-      await FlutterForegroundTask.startService(
-        serviceId: 4242,
-        serviceTypes: [
-          ForegroundServiceTypes.microphone,
-          ForegroundServiceTypes.mediaPlayback,
-          ForegroundServiceTypes.connectedDevice,
-        ],
-        notificationTitle: 'Llamada con Halo',
-        notificationText: 'Puedes apagar la pantalla o usar otra app',
-        callback: iniciarTarea,
-      );
-      _iniciado = true;
+      await _arrancar('Llamada con Halo', 'Puedes apagar la pantalla o usar otra app', [
+        [ForegroundServiceTypes.microphone, ForegroundServiceTypes.mediaPlayback, ForegroundServiceTypes.connectedDevice],
+        [ForegroundServiceTypes.microphone, ForegroundServiceTypes.mediaPlayback],
+        [ForegroundServiceTypes.microphone],
+      ]);
     } catch (_) {}
   }
 
@@ -81,29 +101,20 @@ class SegundoPlano {
   static bool _enEmulador = false;
 
   /// Lentes virtuales: camara y microfono siguen con la pantalla apagada o en otra app. Se llama con la app a la
-  /// vista (Android no deja empezar un servicio de camara desde el fondo). false si Android no lo permitio.
-  static Future<bool> iniciarEmulador() async {
+  /// vista (Android no deja empezar un servicio de camara desde el fondo). Devuelve '' o por que no se pudo.
+  static Future<String> iniciarEmulador() async {
     _enEmulador = true;
     try {
       if (await FlutterForegroundTask.isRunningService) await FlutterForegroundTask.stopService();
       await FlutterForegroundTask.requestNotificationPermission();
-      if (!_enEmulador) return false; // se detuvo mientras preguntaba
-      final r = await FlutterForegroundTask.startService(
-        serviceId: 4242,
-        serviceTypes: [
-          ForegroundServiceTypes.camera,
-          ForegroundServiceTypes.microphone,
-          ForegroundServiceTypes.mediaPlayback,
-          ForegroundServiceTypes.connectedDevice,
-        ],
-        notificationTitle: 'Lentes virtuales encendidos',
-        notificationText: 'La camara y el microfono van a tu PC. Para apagarlos: Detener emulador',
-        callback: iniciarTarea,
-      );
-      _iniciado = true;
-      return r is ServiceRequestSuccess;
-    } catch (_) {
-      return false;
+      if (!_enEmulador) return ''; // se detuvo mientras preguntaba
+      return await _arrancar(
+          'Lentes virtuales encendidos', 'La camara y el microfono van a tu PC. Para apagarlos: Detener emulador', [
+        [ForegroundServiceTypes.camera, ForegroundServiceTypes.microphone, ForegroundServiceTypes.mediaPlayback],
+        [ForegroundServiceTypes.camera, ForegroundServiceTypes.microphone],
+      ]);
+    } catch (e) {
+      return '$e';
     }
   }
 
@@ -121,13 +132,11 @@ class SegundoPlano {
     if (_iniciado || await FlutterForegroundTask.isRunningService) return;
     try {
       await FlutterForegroundTask.requestNotificationPermission();
-      await FlutterForegroundTask.startService(
-        serviceId: 4242,
-        notificationTitle: 'Halo Stack activo',
-        notificationText: 'Conectado a tus lentes y a tu PC',
-        callback: iniciarTarea,
-      );
-      _iniciado = true;
+      // sin tipos se pedian todos los del manifiesto (tambien camara y microfono)
+      await _arrancar('Halo Stack activo', 'Conectado a tus lentes y a tu PC', [
+        [ForegroundServiceTypes.connectedDevice, ForegroundServiceTypes.mediaPlayback],
+        [ForegroundServiceTypes.mediaPlayback],
+      ]);
     } catch (_) {}
   }
 

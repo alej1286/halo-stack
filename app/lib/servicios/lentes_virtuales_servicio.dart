@@ -75,8 +75,9 @@ class LentesVirtuales extends ChangeNotifier {
     // 'inicio': si quedaba una orden vieja de detener en la PC, ya no vale
     _c.enviarEmulador({'t': 'emu_estado', 'modo': modo, 'estado': estado, 'oir': oirEnPc, 'inicio': true});
     _ordenes = _c.emulador.listen(_alOrden);
-    if (!await SegundoPlano.iniciarEmulador()) {
-      error = 'Android no dejo encender el servicio de fondo: con la pantalla apagada se puede cortar';
+    final fondo = await SegundoPlano.iniciarEmulador();
+    if (fondo.isNotEmpty) {
+      error = 'Android no dejo encender el servicio de fondo: con la pantalla apagada se puede cortar ($fondo)';
     }
     if (!encendido.value) return; // se detuvo mientras arrancaba
     _canal.setMethodCallHandler((m) async {

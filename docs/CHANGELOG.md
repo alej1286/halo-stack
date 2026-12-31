@@ -5,6 +5,9 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-31
 
+- **The camera and calls keep working in the background.** Android rejected the whole background service because one of its types needs a Bluetooth
+  permission that is only given when the glasses are paired. Now that type is not asked for the camera, the app has the permission from the
+  installation, and if Android still says no it tries with the essential types and the log says why.
 - **Organizar todo con Claude**: one button sends every pending or doubtful thing to Claude in sheets of 16; in each one it joins the pictures of the
   same object from different sides and names it. It can be scheduled outside the hours of the work account. You can also join several cards by
   hand and take a wrong picture out of a profile.
