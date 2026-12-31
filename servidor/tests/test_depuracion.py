@@ -607,3 +607,25 @@ def test_consultar_trabajo_halla_trabaja_en_y_no_lo_que_solo_comparte_una_palabr
     assert "Acme Trading ubicado en 742 Evergreen" in hechos[:2], hechos
     otra = "Oficina del Alguacil ubicado en Shelbyville"
     assert otra not in hechos or hechos.index(otra) > hechos.index("Acme Trading ubicado en 742 Evergreen")
+
+
+def test_el_carro_y_el_seguro_con_su_tipo(entorno):
+    """Leidos en un documento quedaban como "documento" u "otro": la revision los veia al reves y podia quitarlos."""
+    from cerebro.conocimiento import relaciones_sospechosas
+    _, est, _, _ = entorno
+    m, g = est.mem, est.mem.grafo
+    r1 = asyncio.run(m.agregar("El usuario compro su primer carro: un Acme Cruiser 2020.", "usuario"))
+    r2 = asyncio.run(m.agregar("El usuario tiene cobertura del seguro Plan Bronce Acme.", "usuario"))
+    with m._lock:
+        yo = g.id_usuario()
+        ids = [m.db.execute("INSERT INTO entidades (clave, nombre, tipo, creado, usado) VALUES (?,?,?,1,1)", x).lastrowid
+               for x in (("acme cruiser 2020", "Acme Cruiser 2020", "documento"), ("plan bronce acme", "Plan Bronce Acme", "otro"))]
+        for a, t, b, r in ((yo, "tiene_carro", ids[0], r1), (ids[1], "seguro_medico_de", yo, r2)):
+            m.db.execute("INSERT INTO relaciones (origen, tipo, destino, recuerdo, creado) VALUES (?,?,?,?,1)", (a, t, b, r))
+        m.db.commit()
+        assert len(relaciones_sospechosas(m.db)) == 1  # el carro; "otro" cabe en cualquier lado
+    g.recargar()
+    assert g.depurar()["tipos_corregidos"] == 2
+    with m._lock:
+        assert not relaciones_sospechosas(m.db)
+        assert {f[0] for f in m.db.execute("SELECT tipo FROM relaciones")} >= {"tiene_carro", "seguro_medico_de"}

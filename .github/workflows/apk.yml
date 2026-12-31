@@ -72,7 +72,7 @@ jobs:
 
       - name: Revisar codigo
         working-directory: app
-        run: flutter analyze --no-fatal-infos
+        run: flutter analyze
 
       - name: Compilar
         working-directory: app

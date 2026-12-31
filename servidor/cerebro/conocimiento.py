@@ -404,6 +404,11 @@ FIRMAS: dict[str, tuple[frozenset, frozenset]] = {
     **{t: (_P, _P) for t in ("esposa_de", "esposo_de", "pareja_de", "fue_esposa_de", "fue_esposo_de", "hijo_de",
                              "hija_de", "padre_de", "madre_de", "hermano_de", "hermana_de")},
 }
+# si su recuerdo dice que es tu carro, es un objeto aunque se leyera en un documento: (que lado, que es, que tipos se corrigen)
+_TIPO_POR_RELACION = {
+    "tiene_carro": ("destino", "objeto", ("otro", "documento")), "tuvo_carro": ("destino", "objeto", ("otro", "documento")),
+    "tiene_mascota": ("destino", "mascota", ("otro",)), "seguro_medico_de": ("origen", "organizacion", ("otro",)),
+}
 # una organizacion no tiene cuenta, ni es cliente, ni trabaja en una persona: es al reves
 _NUNCA_DESDE_ORG = {"tiene_cuenta_en", "cliente_de", "trabaja_en", "trabajo_en"}
 # al reves no se sabe que quiso decir ("Clinica medico_de Teresa" no es "Teresa medico_de Clinica"): si no encaja, fuera
@@ -1898,9 +1903,14 @@ class Conocimiento:
         - nombres con un valor de la boveda: se le quita el numero;
         - relaciones que no encajan con lo que son las entidades o que su recuerdo no dice: fuera;
         - "fue esposa de" cuando siguen casados, parentescos al reves, direcciones repetidas: se corrigen."""
-        rep = {"nodos_sin_sentido": 0, "nombres_limpiados": 0, "relaciones_quitadas": 0, "direcciones_unidas": 0}
+        rep = {"nodos_sin_sentido": 0, "nombres_limpiados": 0, "relaciones_quitadas": 0, "direcciones_unidas": 0,
+               "tipos_corregidos": 0}
         yo = self.id_usuario()
-        with self.mem._lock:
+        with self.mem._lock:  # antes que nada: con el tipo equivocado, abajo se quitaria una relacion verdadera
+            for rel, (lado, tipo, de) in _TIPO_POR_RELACION.items():
+                rep["tipos_corregidos"] += self.mem.db.execute(
+                    f"UPDATE entidades SET tipo=? WHERE id<>? AND tipo IN ({','.join('?' * len(de))}) AND id IN "
+                    f"(SELECT {lado} FROM relaciones WHERE tipo=? AND vigente=1)", (tipo, yo, *de, rel)).rowcount
             ents = [dict(f) for f in self.mem.db.execute("SELECT id, clave, nombre, tipo FROM entidades")]
         for e in ents:
             if e["id"] == yo or e["clave"] == USUARIO:

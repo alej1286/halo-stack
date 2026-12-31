@@ -99,7 +99,7 @@ flowchart TD
    private replacement list: if a personal name, address or similar appears, **nothing is published**.
 2. It commits and pushes to `main`. Commit messages are in English and describe what the change is for.
 3. **`apk.yml`** creates the Flutter project files, patches Android (`tools/parchar_android.py`), runs
-   `flutter analyze` (a warning stops the build; the Flutter version is pinned), builds the release APK, the watch app (`gradle -p reloj assembleRelease`) and the web app
+   `flutter analyze` (any notice stops the build; the Flutter version is pinned), builds the release APK, the watch app (`gradle -p reloj assembleRelease`) and the web app
    (`flutter build web --release --base-href /web/ --no-web-resources-cdn`), and publishes a GitHub Release
    `app-N` with `HaloStack-N.apk`, `HaloReloj-N.apk` and `HaloStack-web-N.zip`.
 4. If the app changed, the script waits for the release and downloads it; then it runs
@@ -136,3 +136,12 @@ keytool -printcert -jarfile HaloStack-N.apk
   in [CHANGELOG.md](CHANGELOG.md). A change is not finished until the manual matches the system.
 - Diagrams are Mermaid and are checked to render before publishing.
 - Never commit secrets (signing keys, tokens, API keys, `config.toml`).
+
+## Known notices from others
+
+The build still prints these, and none comes from this code:
+
+- **Kotlin Gradle Plugin:** five plugins have not all moved to built-in Kotlin (`flutter_tts` has no version that does). The Flutter version is
+  pinned, so nothing breaks. Moving `flutter_foreground_task` and `file_picker` to their new major versions needs a test on a real phone.
+- **`--pwa-strategy` is deprecated:** it is kept on purpose. Without it the current Flutter adds a service worker that serves an old web version.
+- **Java source value 8:** compiler options of a plugin.

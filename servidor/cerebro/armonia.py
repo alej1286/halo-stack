@@ -48,7 +48,9 @@ def revisar_bd(db, ids_boveda: set[int] | None, modelo_vec: str) -> list[dict]:
     if "ref" in cols:
         sin_ref = db.execute("SELECT count(*) FROM recuerdos WHERE ref IS NULL OR trim(ref)=''").fetchone()[0]
         out.append(_c("bd: cada dato con su fuente", sin_ref == 0, f"{sin_ref} de {total} sin fuente"))
-    rep = db.execute("SELECT count(*) FROM (SELECT texto FROM recuerdos GROUP BY lower(trim(texto)) "
+    # lo ya no vigente es historia: no se borra ni se usa, repetido o no
+    vale = "WHERE vigente_hasta IS NULL " if "vigente_hasta" in cols else ""
+    rep = db.execute(f"SELECT count(*) FROM (SELECT texto FROM recuerdos {vale}GROUP BY lower(trim(texto)) "
                      "HAVING count(*) > 1)").fetchone()[0]
     out.append(_c("bd: sin datos repetidos", rep == 0, f"{rep} textos repetidos"))
     sin_vec = db.execute("SELECT count(*) FROM recuerdos WHERE vec IS NULL OR modelo_vec IS NOT ?",

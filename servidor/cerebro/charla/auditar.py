@@ -152,7 +152,7 @@ class Auditar:
                 hoy=datetime.now().strftime("%d/%m/%Y"), pregunta=pregunta[:1500], contexto=contexto or "(nada)",
                 leido=(leido or "(nada)")[-10000:], respuesta=respuesta[:6000]), 2500, 25), 25)
         except Exception as e:
-            log.info("[revision] no pude revisar la respuesta: %s", str(e)[:120])
+            log.info("[revision] no pude revisar la respuesta: %s", str(e)[:120] or e.__class__.__name__)
             return None
         d = _leer_objeto(crudo) or {}
         if d.get("ok", True) is not False:
