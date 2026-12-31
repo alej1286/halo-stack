@@ -83,26 +83,35 @@ JS_MENSAJES = r"""
 """
 
 
-# notas de voz: guarda (en memoria de la pagina) los audios ya descifrados que crea WhatsApp al reproducirlos,
-# y reproduce todo en silencio (es el navegador oculto del asistente)
+# notas de voz: anota que audio suena de verdad (y todo en silencio: es el navegador oculto del asistente). Solo mirar los
+# audios que la pagina CREA no basta: WhatsApp baja muchos por su cuenta y entonces, al darles play, no crea ninguno
 JS_AUDIO = r"""
 (() => {
-  window.__haloAudios = [];
-  window.__haloAudiosN = 0;  // cuantos llegaron en total (la lista guarda solo los ultimos 6)
+  const h = window.__halo = {urls: new Map(), audios: [], n: 0, plays: 0, src: '', otros: {}};
+  const contar = k => { h.otros[k] = (h.otros[k] || 0) + 1; };
+  const guardar = o => { h.n++; h.audios.push(o); if (h.audios.length > 6) h.audios.shift(); };
   const crear = URL.createObjectURL;
   URL.createObjectURL = function (o) {
     const u = crear.apply(this, arguments);
     try {
-      if (o && o.type && /^audio\//.test(o.type)) {
-        window.__haloAudiosN = (window.__haloAudiosN || 0) + 1;
-        window.__haloAudios.push(o);
-        if (window.__haloAudios.length > 6) window.__haloAudios.shift();
-      }
+      if (o instanceof Blob) {
+        contar(o.type || 'sin tipo');
+        if (!/^(image|text)\//.test(o.type)) { h.urls.set(u, o); if (h.urls.size > 60) h.urls.delete(h.urls.keys().next().value); }
+        if (/^audio\//.test(o.type)) guardar(o);
+      } else contar('flujo');
     } catch (e) {}
     return u;
   };
   const play = HTMLMediaElement.prototype.play;
-  HTMLMediaElement.prototype.play = function () { try { this.muted = true; this.volume = 0; } catch (e) {} return play.apply(this, arguments); };
+  HTMLMediaElement.prototype.play = function () {
+    try { this.muted = true; this.volume = 0; h.plays++; h.src = this.currentSrc || this.src || ''; } catch (e) {}
+    return play.apply(this, arguments);
+  };
+  const Ctx = window.BaseAudioContext;
+  if (Ctx) {
+    const abrir = Ctx.prototype.decodeAudioData;
+    Ctx.prototype.decodeAudioData = function (d) { try { guardar(new Blob([d.slice(0)])); } catch (e) {} return abrir.apply(this, arguments); };
+  }
 })();
 """
 
@@ -128,7 +137,10 @@ JS_NO_LEIDOS = r"""
       if (m) { cuando = m[1]; quien = m[2]; }
     }
     const texto = [...f.querySelectorAll('span.selectable-text')].map(s => s.innerText).join('\n').trim();
-    const voz = !!f.querySelector('[data-icon*="audio-play"], [data-icon*="ptt"], button[aria-label*="voice message" i], button[aria-label*="play" i]');
+    // un video tambien tiene boton de play: solo es nota de voz si lo dice o si trae la barra para adelantar el audio
+    const voz = !!f.querySelector('[data-icon*="audio-play"], [data-icon*="ptt"], button[aria-label*="voice message" i], button[aria-label*="mensaje de voz" i]')
+      || (!!f.querySelector('button[aria-label*="play" i], button[aria-label*="reproducir" i]') && !!f.querySelector('[role="slider"], input[type="range"]')
+          && !f.querySelector('video, [data-icon*="video"], [data-icon*="media-play"]'));
     const imagen = !!f.querySelector('img[src^="blob:"]');
     const doc = f.querySelector('[data-icon*="document"], [title^="Download"]');
     const tipo = voz ? 'nota de voz' : (texto ? 'texto' : (imagen ? 'imagen' : (doc ? 'documento' : '')));
@@ -145,13 +157,21 @@ JS_NO_LEIDOS = r"""
 }
 """
 
+JS_AUDIO_MARCA = "() => { const h = window.__halo || {}; return {n: h.n || 0, plays: h.plays || 0}; }"
+
 JS_AUDIO_TOMAR = r"""
 async (antes) => {
-  // se compara con el total que llego, no con el largo de la lista: la lista se queda en 6 y despues de la sexta
-  // nota de voz "no llegaba" ninguna (por eso fallaban casi todas en los grupos con muchos audios)
-  const a = window.__haloAudios || [];
-  if ((window.__haloAudiosN || 0) <= antes || !a.length) return null;
-  const b = a[a.length - 1];
+  // lo que se puso a sonar despues del clic; si no sono nada, el audio que llego despues del clic. Se compara con el total,
+  // no con el largo de la lista (se queda en 6)
+  const h = window.__halo;
+  if (!h) return null;
+  let b = null;
+  if (h.plays > antes.plays && h.src) {
+    b = h.urls.get(h.src) || null;
+    if (!b && h.src.startsWith('blob:')) try { b = await (await fetch(h.src)).blob(); } catch (e) {}
+  }
+  if (!b && h.n > antes.n && h.audios.length) b = h.audios[h.audios.length - 1];
+  if (!b || !b.size || b.size > 40e6) return null;
   const buf = new Uint8Array(await b.arrayBuffer());
   let s = '';
   for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
@@ -159,6 +179,15 @@ async (antes) => {
 }
 """
 
+# si no llega, por que: cuantos archivos creo la pagina de cada clase y si algo sono (sin nombres ni mensajes)
+JS_AUDIO_DIAG = """
+([fila, antes]) => {
+  const h = window.__halo || {otros: {}};
+  const b = fila ? [...fila.querySelectorAll('button, [data-icon]')].slice(0, 12)
+      .map(x => x.getAttribute('data-icon') || (x.getAttribute('aria-label') || '').replace(/\\d+/g, '#').slice(0, 24)) : [];
+  return JSON.stringify({sono: (h.plays || 0) - antes.plays, clase: (h.src || '').slice(0, 5), nuevos: (h.n || 0) - antes.n, creados: h.otros, fila: b});
+}
+"""
 
 
 def _juntar_mensajes(previos: list[dict], vista: list[dict], arriba: bool) -> list[dict]:
@@ -249,7 +278,7 @@ class WhatsApp:
             canal = str(self.conf.get("motor", "chrome"))  # "motor": el ajuste viejo "navegador" ya no se usa
             opciones = dict(
                 headless=not visible, locale="en-US", viewport={"width": 1280, "height": 900},
-                args=["--lang=en-US", "--disable-blink-features=AutomationControlled",
+                args=["--lang=en-US", "--mute-audio", "--disable-blink-features=AutomationControlled",
                       "--disable-gpu",  # oculto: no necesita la GPU (la memoria de video queda para los modelos)
                       "--renderer-process-limit=4",  # menos procesos: cada uno ocupaba memoria (21 procesos, 3.5 GB)
                       "--disable-features=Translate,MediaRouter,OptimizationHints"],
@@ -412,7 +441,7 @@ class WhatsApp:
     async def _escuchar(self, p, i: int, transcribir, ident: str = "") -> str:
         """Da play (en silencio) a la nota de voz (por su id de WhatsApp, o la fila i), copia el audio
         descifrado y lo transcribe."""
-        fila = p.locator(f"#main [data-id='{ident}']") if ident else p.locator(f"#main [data-halo-i='{i}']")
+        fila = p.locator(f"#main [data-id='{ident}']").first if ident else p.locator(f"#main [data-halo-i='{i}']").first
         if ident and not await fila.count():
             # la lista solo dibuja lo que esta a la vista: se baja (y luego se sube) hasta encontrarla
             for paso in [2500] * 10 + [-2500] * 20:
@@ -420,15 +449,27 @@ class WhatsApp:
                 if await fila.count():
                     break
         # WhatsApp en ingles ("Play") o en espanol ("Reproducir"), y los iconos de sus versiones
-        boton = fila.locator("button[aria-label*='play' i], button[aria-label*='reproducir' i], "
-                             "[aria-label*='reproducir' i][role='button'], [data-icon*='audio-play'], "
-                             "[data-icon*='ptt-play'], [data-icon*='play']").first
+        play = ("button[aria-label*='play' i], button[aria-label*='reproducir' i], [aria-label*='reproducir' i][role='button'], "
+                "[data-icon*='audio-play'], [data-icon*='ptt-play'], [data-icon*='play']")
+        boton = fila.locator(play).first
+        if ident and not await boton.count():
+            # segun la version, el id esta en un pedazo del mensaje y el boton en otro de la misma fila
+            fila = p.locator("#main [role='row']").filter(has=p.locator(f"[data-id='{ident}']")).first
+            boton = fila.locator(play).first
+        if not await boton.count():
+            # todavia no se bajo: el boton es "Descargar"; se pide y se espera el de play
+            bajar = fila.locator("button[aria-label*='download' i], button[aria-label*='descargar' i], [data-icon*='audio-download']").first
+            if await bajar.count():
+                await _clic(bajar)
+                with contextlib.suppress(Exception):
+                    await boton.wait_for(state="attached", timeout=15000)
         if not await boton.count():
             # la fila se redibujo o aun no carga: se reintenta (antes se daba por perdida al primer intento)
-            raise ErrorWhatsApp("no encontre el boton de play de la nota de voz")
-        antes = await p.evaluate("() => window.__haloAudiosN || 0")
-        await boton.scroll_into_view_if_needed(timeout=5000)
-        await boton.click(timeout=5000)
+            raise ErrorWhatsApp(f"no encontre el boton de play de la nota de voz {await self._por_que(p, fila, {'n': 0, 'plays': 0})}")
+        with contextlib.suppress(Exception):
+            await boton.scroll_into_view_if_needed(timeout=5000)
+        antes = await p.evaluate(JS_AUDIO_MARCA)
+        await _clic(boton)
         b64 = None
         for _ in range(20):
             await p.wait_for_timeout(400)
@@ -441,10 +482,17 @@ class WhatsApp:
             if await pausa.count():
                 await pausa.click(timeout=3000)
         if not b64:
-            raise ErrorWhatsApp("la nota de voz no llego a descargarse")
+            raise ErrorWhatsApp(f"la nota de voz no llego a descargarse {await self._por_que(p, fila, antes)}")
         import base64
         pcm = await asyncio.to_thread(audio_a_pcm, base64.b64decode(b64))
         return (await transcribir(pcm)).strip()
+
+    async def _por_que(self, p, fila, antes: dict) -> str:
+        """Lo que se vio al fallar, para el registro (sin nombres ni mensajes)."""
+        with contextlib.suppress(Exception):
+            e = await fila.element_handle(timeout=500) if await fila.count() else None
+            return str(await p.evaluate(JS_AUDIO_DIAG, [e, antes]))[:400]
+        return ""
 
     async def no_leidos(self, chat: str, transcribir=None, maximo: int = 200, max_audios: int = 20) -> dict:
         """Los mensajes sin leer de un chat (lo que hay despues de "N mensajes no leidos"), con las notas de
@@ -502,7 +550,7 @@ class WhatsApp:
                             break
                         except Exception as e:
                             if intento == 2:
-                                log.warning("[whatsapp] no pude escuchar una nota de voz en %s: %s", chat, str(e)[:160])
+                                log.warning("[whatsapp] no pude escuchar una nota de voz en %s: %s", chat, str(e)[:420])
                                 if ident:
                                     fallidas[ident] = time.time()
                                     if len(fallidas) > 500:

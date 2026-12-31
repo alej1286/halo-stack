@@ -467,7 +467,7 @@ def preguntas_de_prueba() -> list[dict]:
 
 def calificar(item: dict, respuesta: str) -> dict:
     """Correcta si dice todo lo que se espera y nada de lo que no; 'no inventa' si dice que no lo sabe."""
-    from .asistente import plano
+    from .charla.patrones import plano
 
     r = plano(respuesta or "").lower()
     if item.get("no_inventa"):
@@ -490,11 +490,11 @@ async def calentar(asist, p: dict) -> int:
     """Lee una vez lo fijo (reglas, tus datos fijos, herramientas) en tu espacio: la primera pregunta de verdad
     ya no espera a que el modelo lo lea ni a que salga del disco."""
     from . import proveedores
-    from .asistente import REGLA_LOCAL
+    from .charla.textos import REGLA_LOCAL
 
     t0 = time.perf_counter()
     msgs = await asist._contexto("hola", "telefono", herramientas=asist.herramientas is not None)
-    from .asistente import con_nota
+    from .charla.utiles import con_nota
     msgs = con_nota(msgs, REGLA_LOCAL)  # igual que las preguntas de verdad: el comienzo queda identico
     with __import__("contextlib").suppress(Exception):
         async for _ in proveedores.responder({**p, "_slot": 0}, msgs, None, 1, 0.1, herramientas=asist.herramientas):
@@ -764,7 +764,8 @@ async def vigilar(asist):
         try:
             # mientras hablas con Halo (o hace menos de 10 min) no se prende: cargarlo se come la RAM y la PC
             # solo cuenta HABLAR (llamada o voz), no escribir en el chat: la voz y Whisper son los que necesitan RAM
-            from .preparar_llamada import ESTADO as _PREP, en_llamada
+            from .preparar_llamada import ESTADO as _PREP
+            from .preparar_llamada import en_llamada
             hablando = en_llamada(asist)
             if _PREP.get("fase") == "volviendo":  # al colgar lo carga preparar_llamada: aqui no se toca
                 await asyncio.sleep(10)

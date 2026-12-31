@@ -18,8 +18,8 @@ flowchart TB
     A <-->|WebSocket /ws + HTTP<br/>inside Tailscale| S
     Web <-->|same| S
     subgraph Brain["PC brain (FastAPI, port 8765)"]
-        S[servidor.py<br/>API, WebSocket, sync]
-        AS[asistente.py<br/>context, answers, learning]
+        S[servidor.py + rutas/<br/>API, WebSocket, sync]
+        AS[asistente.py + charla/<br/>context, answers, learning]
         SE[selector.py<br/>picks the model]
         PR[proveedores.py<br/>talks to every model]
         HE[herramientas.py<br/>tools: web, Google, WhatsApp, Composio]

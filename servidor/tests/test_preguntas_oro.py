@@ -7,7 +7,7 @@ de la persona nunca van al repo.
 import pytest
 
 from cerebro import selector
-from cerebro.asistente import TUYO, hora_o_fecha, plano, saludo_corto
+from cerebro.charla.patrones import TUYO, hora_o_fecha, plano, saludo_corto
 from cerebro.herramientas import PREGUNTA_POR_ALGUIEN
 
 # pregunta, tipo esperado, habla de el (TUYO), atajo esperado: "saludo" | "hora" | None

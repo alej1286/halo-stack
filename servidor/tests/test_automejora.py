@@ -247,11 +247,11 @@ def test_ejemplos_de_oro_seleccion_y_nota(mem):
 
 
 def test_ejemplos_van_al_final_sin_tocar_el_comienzo():
-    from cerebro import asistente
+    from cerebro.charla import utiles
     m = [{"role": "system", "content": "fijo"}, {"role": "user", "content": "pregunta"}]
     nota = automejora.nota_ejemplos([{"pregunta": "¿Dónde vive Ana?", "hechos": "Ana vive en Lima.",
                                       "respuesta": "Ana vive en Lima."}])
-    out = asistente.con_nota(m, nota)
+    out = utiles.con_nota(m, nota)
     assert out[0] == m[0] and out[-1]["content"].startswith("pregunta") and out[-1]["content"].endswith(nota.split("\n")[-1])
 
 

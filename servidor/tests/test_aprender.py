@@ -122,7 +122,7 @@ def test_nunca_la_cuenta_personal(entorno, monkeypatch):
     async def responde(p, mensajes, foto, *a, **k):
         usadas.append(p["cuenta"])
         yield '{"1": {"nombre": "x", "seguro": true}}'
-    monkeypatch.setattr("cerebro.servidor.proveedores.responder", responde)
+    monkeypatch.setattr("cerebro.proveedores.responder", responde)
     cuentas = {"p": {"tipo": "claude_code", "rol": "personal", "cuenta": "claude-pro"}}
     monkeypatch.setattr(est.asistente, "_activos_sin_pausa", lambda: cuentas)
     monkeypatch.setattr(est.asistente, "proveedor", lambda n: (n, cuentas[n]))

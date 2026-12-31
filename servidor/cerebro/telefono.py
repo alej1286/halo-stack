@@ -14,6 +14,8 @@ import time
 import unicodedata
 from collections import deque
 
+from .tareas import lanzar
+
 APPS_MENSAJES = {"whatsapp": "WhatsApp", "sms": "SMS", "discord": "Discord"}
 
 
@@ -101,7 +103,7 @@ class Telefono:
             m["wa_clave"] = str(d["wa_clave"])[:300]
         if d.get("nota_voz") and not m["grupo"] and self.al_nota_voz:
             with contextlib.suppress(RuntimeError):  # sin bucle de eventos (pruebas): no se transcribe
-                asyncio.get_running_loop().create_task(
+                lanzar(
                     self.al_nota_voz(m, str(d["nota_voz"]), str(d.get("nota_ruta") or "")))
 
     def recientes(self, app: str = "", chat: str = "", cantidad: int = 10) -> list[dict]:

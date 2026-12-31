@@ -10,7 +10,7 @@ from test_cerebro import entorno  # noqa: F401
 
 from cerebro.__main__ import texto_de_consola
 from cerebro.base import abrir, compactar, copiar
-from cerebro.servidor import pagina_ajena
+from cerebro.acceso import pagina_ajena
 from cerebro.tareas import lanzar
 
 
@@ -85,3 +85,29 @@ def test_tarea_suelta_termina_y_si_falla_se_sabe(caplog):
 def test_barras_de_descarga_no_son_errores():
     assert texto_de_consola("\r 45%|####      | 10.2M/22M [00:01<00:01, 9.8MB/s]") == ""
     assert texto_de_consola("\x1b[31mNo encontre el modelo\x1b[0m\n") == "No encontre el modelo"
+
+
+def test_dos_preguntas_a_la_vez_no_se_mezclan():
+    """Mientras te contesta, Halo puede estar investigando otra cosa: cada una con su documento y lo que leyo."""
+    from cerebro import por_pregunta
+    from cerebro.asistente import Asistente
+    from cerebro.herramientas import Herramientas
+    a, h = object.__new__(Asistente), object.__new__(Herramientas)
+    assert getattr(a, "_doc", None) is None and getattr(h, "registro", None) is None
+
+    async def leer(x):
+        h.registro.append(x)  # una herramienta, en su propia tarea
+
+    async def pregunta(quien):
+        por_pregunta.empezar()
+        a._doc, h.registro = quien, []
+        await asyncio.sleep(.01)
+        await asyncio.gather(leer(quien), leer(quien))
+        await asyncio.sleep(.01)
+        return a._doc, h.registro
+
+    async def todo():
+        return await asyncio.gather(*(asyncio.create_task(pregunta(q)) for q in ("tuya", "de fondo")))
+
+    assert asyncio.run(todo()) == [("tuya", ["tuya"] * 2), ("de fondo", ["de fondo"] * 2)]
+    assert a._doc == "de fondo"  # desde fuera, la ultima

@@ -2,7 +2,8 @@
 claro y revisiones automaticas que no pueden pisar lo que confirmo el usuario. Todo con datos inventados."""
 import asyncio
 
-from cerebro import asistente, boveda as bv, conocimiento as K, reglas
+from cerebro import boveda as bv, conocimiento as K, reglas
+from cerebro.charla import utiles
 from test_cerebro import entorno  # noqa: F401
 
 
@@ -47,8 +48,8 @@ def test_dato_sin_sujeto_y_dudas():
 
 def test_revision_no_agrega_contenido():
     viejo = "Pedro informo el 19/12/2026 que el usuario toma un medicamento (WhatsApp de Pedro)."
-    assert asistente._solo_forma(viejo, "El 19/12/2026 Pedro informo que el usuario toma un medicamento.")
-    assert not asistente._solo_forma(viejo, viejo[:-1] + " (en el grupo de WhatsApp, otra persona conto que...).")
+    assert utiles._solo_forma(viejo, "El 19/12/2026 Pedro informo que el usuario toma un medicamento.")
+    assert not utiles._solo_forma(viejo, viejo[:-1] + " (en el grupo de WhatsApp, otra persona conto que...).")
 
 
 def test_detecta_numeros_con_palabras_en_medio():
@@ -473,7 +474,7 @@ def test_primera_persona_es_de_su_vida():
 
 
 def test_falta_el_dato_se_dice_corto():
-    from cerebro.asistente import NO_LO_TENGO
+    from cerebro.charla.textos import NO_LO_TENGO
     from cerebro.armonia import NO_SUPO
     assert NO_LO_TENGO == "Eso no lo tengo anotado." and NO_SUPO.search(NO_LO_TENGO)
 

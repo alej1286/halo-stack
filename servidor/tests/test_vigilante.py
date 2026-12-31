@@ -1,7 +1,8 @@
 """Vigilante: se da cuenta solo de lo que falla. Lineas de registro inventadas."""
 import asyncio
 
-from cerebro import asistente, vigilante as V
+from cerebro import vigilante as V
+from cerebro.charla import filtros
 from test_cerebro import entorno  # noqa: F401
 
 LOG = """2026-12-23 10:00:01,1 WARNING cerebro: [whatsapp] no pude descargar la nota 123 del chat 'Ana'
@@ -33,6 +34,6 @@ def test_agrupa_y_avisa_una_vez(entorno):
 def test_repetir_la_pregunta_cuenta_como_queja():
     import time
     previa = {"ts": time.time() - 120, "pregunta": "a que hora es mi cita con el dentista manana"}
-    assert asistente._repite(previa, "a que hora es la cita del dentista manana?")
-    assert not asistente._repite(previa, "cuanto debo en la tarjeta")
-    assert not asistente._repite({**previa, "ts": time.time() - 3600}, previa["pregunta"])
+    assert filtros._repite(previa, "a que hora es la cita del dentista manana?")
+    assert not filtros._repite(previa, "cuanto debo en la tarjeta")
+    assert not filtros._repite({**previa, "ts": time.time() - 3600}, previa["pregunta"])

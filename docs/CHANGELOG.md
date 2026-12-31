@@ -11,6 +11,13 @@ What changed in the system, newest first. Every change adds a line here and upda
   - Background tasks can no longer disappear halfway, and their failures are written in the log. Download bars are no longer logged as errors.
   - Empty groups of pictures are removed and no longer created.
   - **Glasses:** scripts of Noa 1.0.5 and firmware 0.8.36. A repeated message or a failed reconnection no longer leaves the connection stuck.
+  - `servidor.py` (5,051 lines) and `asistente.py` (4,479) are now small files that join the modules of `rutas/` and `charla/`.
+    Same routes and same behavior: every moved function was compared with the old one.
+  - **Two questions at once no longer mix.** A question asked while Halo was researching or taking its exam could use the document or the
+    search of the other one.
+  - **WhatsApp voice notes in groups:** the audio is taken from what is really playing. WhatsApp often downloads it before the click, and Halo
+    was waiting for a new file that never came. Videos are no longer taken for voice notes, and a failure says why in the log.
+  - The app uses the new `material_ui` package that replaces the Material library of Flutter.
   - The code has no warnings of its own. Tests of the server and of the glasses app (official emulator) run on every push; a warning stops the build.
 - **Teach it with videos** recorded with the phone camera: it hears which room you name and what each thing is, and learns from the sharp frames.
 - **What it saw can be confirmed or corrected** from the list, not only deleted. A name that nobody confirmed is shown as a question and said as "me pareció ver".

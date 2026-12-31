@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 /// Al abrirlo en el navegador, Halo Stack pasaba al fondo y a los pocos segundos dejaban de salir las imagenes de la

@@ -19,6 +19,7 @@ dependencies:
       url: https://github.com/brilliantlabsAR/brilliant_sdk.git
       ref: 373e5f73417a579e669e0a0178a59c6bd223e0b4
       path: flutter/packages/brilliant_msg
+  material_ui: ^1.10.0
   web_socket_channel: ^3.0.1
   http: ^1.2.2
   shared_preferences: ^2.3.2

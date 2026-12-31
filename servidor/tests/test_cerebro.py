@@ -14,7 +14,8 @@ from PIL import Image
 from cerebro import mantenimiento
 from cerebro.config import Config
 from cerebro.embeddings import Embeddings
-from cerebro.servidor import Estado, crear_app, ip_permitida
+from cerebro.acceso import ip_permitida
+from cerebro.servidor import Estado, crear_app
 
 PEDIDOS = []
 
@@ -907,7 +908,8 @@ def test_voz_local_en_streaming_con_respaldo(tmp_path, monkeypatch):
 def test_llamada_no_busca_por_todo_ni_repite_la_espera(tmp_path):
     """En una llamada solo se busca antes si pide algo actual; nunca por preguntas sobre la propia charla; y la
     frase de espera rota y no se repite seguido."""
-    from cerebro.asistente import Asistente, ESPERAS_LLAMADA
+    from cerebro.asistente import Asistente
+    from cerebro.charla.textos import ESPERAS_LLAMADA
     a = Asistente.__new__(Asistente)
     a.cfg = {"modelo": {"buscar_siempre": True}}
     assert not a._verificar_en_internet("¿A qué distancia está la Luna de la Tierra?", "llamada")
@@ -2052,7 +2054,7 @@ def test_no_repite_al_seguir():
 
 
 def test_pide_correos_nuevos():
-    from cerebro.asistente import ESCRIBE_CORREO, PIDE_CORREOS, plano
+    from cerebro.charla.patrones import ESCRIBE_CORREO, PIDE_CORREOS, plano
     for q in ["¿Tengo correos nuevos importantes?", "que emails me llegaron hoy", "¿Hay algún correo importante?"]:
         assert PIDE_CORREOS.search(plano(q).lower()), q
     assert ESCRIBE_CORREO.search(plano("Responde el correo nuevo de Ana").lower())
@@ -2271,7 +2273,7 @@ def test_caracter_igual_con_cualquier_modelo():
     from cerebro.config import CARACTER
     import inspect
     # el bloque de caracter va en el mensaje de sistema que comparten todos los proveedores
-    assert "CARACTER" in inspect.getsource(Asistente._contexto)
+    assert "CARACTER" in inspect.getsource(Asistente._ctx_base)
     assert "sentido comun" in CARACTER.lower() and "contesta exactamente lo que pregunto" in CARACTER.lower()
     assert "razona antes de contestar" in CARACTER.lower() and "nada de respuestas vagas" in CARACTER.lower()
     assert "como mucho una frase" in CARACTER.lower()  # proactivo, pero sin relleno
@@ -2907,7 +2909,7 @@ document.querySelectorAll('#pane-side span[title]').forEach(s => s.addEventListe
 def test_consumo_real_del_plan_de_claude(tmp_path):
     """Claude Code informa en cada respuesta el % usado de tu plan (5 horas y semana); Halo lo guarda, lo muestra
     en Ajustes y lo dice si preguntas. Si el plan dice que se acabo, Halo deja de usar Claude hasta la renovacion."""
-    from cerebro.asistente import RE_CONSUMO_CLAUDE, plano
+    from cerebro.charla.patrones import RE_CONSUMO_CLAUDE, plano
     from cerebro.config import Config
     from cerebro.cuota import Cuota
 
@@ -3101,7 +3103,7 @@ def test_resumen_de_whatsapp_hablado_sin_quien_ni_telefonos():
 
 
 def test_mis_grupos_sin_decir_whatsapp():
-    from cerebro.asistente import GRUPOS_WA, OTRA_APP, PIDE_WA, SUS_GRUPOS
+    from cerebro.charla.patrones import GRUPOS_WA, OTRA_APP, PIDE_WA, SUS_GRUPOS
     for q in ("que se hablo en mis grupos", "de que hablaron en los grupos hoy"):
         assert SUS_GRUPOS.search(q) and not OTRA_APP.search(q) and GRUPOS_WA.search(q) and not PIDE_WA.search(q)
     assert OTRA_APP.search("que se hablo en mis grupos de discord")
@@ -3269,7 +3271,7 @@ def test_claude_pro_avisa_cuando_usa_herramientas():
 def test_sin_coletillas_de_maquina():
     """'Voy a revisar de nuevo…', 'Solo revisé el servidor de…' y parecidos no llegan ni a la voz ni al chat;
     lo que el modelo encontro pasa intacto, aunque llegue partido en trozos."""
-    from cerebro.asistente import SinRelleno
+    from cerebro.charla.filtros import SinRelleno
 
     def pasar(texto, partes=7, herramienta_en=None):
         f, out = SinRelleno(), []
@@ -3472,7 +3474,7 @@ def test_local_no_inventa_nombres_y_groq_se_recorta(entorno, monkeypatch):
     recorta lo menos importante en vez de perderlo por "pedido muy grande"."""
     import asyncio as aio
     from cerebro import proveedores
-    from cerebro.asistente import NO_LO_TENGO
+    from cerebro.charla.textos import NO_LO_TENGO
     cfg, est, c, _ = entorno
     a = est.asistente
     vistos = []
@@ -3519,7 +3521,7 @@ def test_preguntas_de_su_vida_no_van_a_internet(entorno):
 
 def test_cuenta_personal_se_cuida_y_trabajo_solo_en_horario():
     from datetime import datetime
-    from cerebro.asistente import cuentas_claude_en_orden
+    from cerebro.charla.cupos import cuentas_claude_en_orden
     cuentas = {"claude_pro": {"tipo": "claude_code", "cuenta": "claude-pro", "rol": "trabajo"},
                "claude_pro_2": {"tipo": "claude_code", "cuenta": "claude-pro-2", "rol": "personal"}}
     planes = {"claude-pro-2": {"semana": {"porcentaje": 30}}}
@@ -3603,7 +3605,7 @@ def test_correccion_se_aplica_antes_de_contestar(entorno, monkeypatch):
     textos = [r["texto"] for r in m.listar(50, 0, None)]
     assert "El hijo del usuario se llama Mateo Perez Gomez." in textos
     assert not any("Pérez" in t for t in textos)
-    from cerebro.asistente import ENSENA
+    from cerebro.charla.patrones import ENSENA
     assert ENSENA.search("correccion mi hijo se llama mateo perez gomez sin acentos")
     assert not ENSENA.search("como se llama mi hijo?") and not ENSENA.search("mi hijo se llama?")
     assert ENSENA.search("mi hijo se llama mateo perez")

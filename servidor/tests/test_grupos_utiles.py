@@ -195,7 +195,7 @@ def test_lo_demas_no_repite_tus_temas(tmp_path):
 
 
 def test_preguntar_por_los_grupos_no_trae_los_mensajes(tmp_path):
-    from cerebro.asistente import pide_resumen_grupos as P
+    from cerebro.charla.patrones import pide_resumen_grupos as P
     from cerebro.whatsapp import GruposDelDia
     assert P("¿Qué se habló en mis grupos de WhatsApp?") and P("resumen de los grupos de hoy")
     assert not P("que dijeron en los grupos sobre la reunion del lunes")

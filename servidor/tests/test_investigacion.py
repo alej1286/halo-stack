@@ -48,7 +48,7 @@ def test_investiga_sin_repetir_y_devuelve_datos_con_fuente(monkeypatch):
 
 
 def test_sin_relleno_quita_el_avance_dicho_en_voz_alta():
-    from cerebro.asistente import SinRelleno, _con_respaldo_propio
+    from cerebro.charla.filtros import SinRelleno, _con_respaldo_propio
     r = SinRelleno()
     assert r.pasar("Ya tengo el costo y los documentos; me falta confirmar el tiempo de espera.") \
         + r.antes_de_herramienta() == ""

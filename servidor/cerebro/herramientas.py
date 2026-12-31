@@ -27,6 +27,7 @@ from email.message import EmailMessage
 
 import httpx
 
+from .por_pregunta import PorPregunta
 from .discord_web import plano as plano_simple
 from .google_cuenta import CuentaGoogle, ErrorGoogle
 
@@ -402,6 +403,11 @@ def tema_de_noticias(consulta: str) -> str:
     return t or "noticias de hoy"
 
 class Herramientas:
+    registro = PorPregunta()  # lo que consulto para contestar
+    vistos = PorPregunta()
+    asistida = PorPregunta()
+    pregunta = PorPregunta()
+
     def __init__(self, cfg, google: CuentaGoogle, telefono=None, discord=None):
         self.cfg = cfg
         self.google = google

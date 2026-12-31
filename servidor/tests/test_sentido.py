@@ -22,7 +22,7 @@ def test_cargar_suma_los_tuyos_sin_repetir(tmp_path):
 
 
 def test_detecta_consejo_libre_y_una_cuenta():
-    from cerebro.asistente import PIDE_CONSEJO, PIDE_LIBRE, UNA_CUENTA
+    from cerebro.charla.patrones import PIDE_CONSEJO, PIDE_LIBRE, UNA_CUENTA
     assert PIDE_CONSEJO.search("Estoy cansado, ¿me recomiendas algo para dormir mejor?")
     assert PIDE_CONSEJO.search("¿Cómo puedo mejorar mi crédito?")
     assert not PIDE_CONSEJO.search("¿Cuándo se vence mi licencia?")
@@ -33,7 +33,7 @@ def test_detecta_consejo_libre_y_una_cuenta():
 
 
 def test_solo_la_cuenta_que_pregunta():
-    from cerebro.asistente import solo_la_cuenta
+    from cerebro.charla.patrones import solo_la_cuenta
     saldos = ("Saldos (actualizados hoy):\n- American Express Gold ...1001 [credit card]: 0.00 USD (debes 0.00 de un limite de 5,000.00)\n"
               "- American Express HYSA ...5630 [savings]: 13,000.00 USD\n- Chase Total ...2222 [checking]: 900.00 USD")
     r = solo_la_cuenta(saldos, "cuanto debo en la amex")

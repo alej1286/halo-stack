@@ -17,6 +17,7 @@ from typing import AsyncIterator
 import httpx
 
 from . import uso_modelos
+from .tareas import lanzar
 
 _http = httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10))
 # APIs en la nube: si no llega nada (ni el primer trozo) en `read` s, se pasa al siguiente modelo.
@@ -52,7 +53,9 @@ def pausar_si_toca(nombre: str, error: Exception) -> float:
     if " 429" in t and __import__("re").search(r"per ?day|perday|daily", t, __import__("re").I):
         # cupo del DIA agotado (Gemini gratis): no vuelve hasta la medianoche del Pacifico; probarlo antes es perder
         # tiempo en cada pregunta
-        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        from datetime import datetime as _dt
+        from datetime import timedelta as _td
+        from datetime import timezone as _tz
         ahora_pt = _dt.now(_tz(_td(hours=-8)))  # hora del Pacifico (sin depender de tzdata en Windows)
         manana = (ahora_pt + _td(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
         segundos = max(600.0, (manana - ahora_pt).total_seconds())
@@ -968,7 +971,7 @@ async def _claude_code(p, mensajes, foto, avisar: bool = False):
             raise
         finally:
             # cerrar el proceso sin hacerte esperar (tarda ~1 s en apagarse)
-            asyncio.get_running_loop().create_task(_cerrar_claude(proc, modelo, caliente))
+            lanzar(_cerrar_claude(proc, modelo, caliente))
 
 
 async def _cerrar_claude(proc, modelo, caliente=caliente):
@@ -980,7 +983,7 @@ async def _cerrar_claude(proc, modelo, caliente=caliente):
             proc.kill()
     finally:
         # el proximo ya queda arrancando mientras lees la respuesta
-        asyncio.get_running_loop().create_task(caliente.preparar(modelo))
+        lanzar(caliente.preparar(modelo))
 
 
 async def _borrar_luego(carpeta: str, intentos: int = 10):
@@ -1024,7 +1027,7 @@ async def _claude_code_con_foto(p, mensajes, foto):
         if proc is not None and proc.returncode is None:
             with __import__("contextlib").suppress(Exception):
                 proc.kill()
-        asyncio.get_running_loop().create_task(_borrar_luego(carpeta))
+        lanzar(_borrar_luego(carpeta))
 
 
 async def modelos(p: dict) -> list[str]:

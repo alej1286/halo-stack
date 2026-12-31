@@ -26,7 +26,7 @@ def test_no_chocan_datos_de_otra_persona_ni_del_pasado():
 
 def test_llamada_no_espera_callada_mas_del_tope():
     import asyncio
-    from cerebro.servidor import con_tope_de_llamada
+    from cerebro.tope_llamada import con_tope_de_llamada
 
     avisos = []
 
@@ -115,7 +115,7 @@ def test_busqueda_no_pierde_la_palabra_que_importa(tmp_path):
 
 
 def test_sin_asteriscos_de_negrita():
-    from cerebro.asistente import SinNegritas
+    from cerebro.charla.filtros import SinNegritas
     f = SinNegritas()
     assert "".join(f.pasar(x) for x in ["Vence el *", "*30 de junio*", "* de 2027."]) + f.resto() == \
         "Vence el 30 de junio de 2027."
@@ -198,7 +198,7 @@ def test_cargos_evitables_con_su_costo_al_anio():
 
 
 def test_respuesta_vaga_detectada():
-    from cerebro.asistente import NO_SE_SABE
+    from cerebro.charla.patrones import NO_SE_SABE
     from cerebro.verdad import plano
     assert NO_SE_SABE.search(plano("No se dispone de la fecha de vencimiento en la información proporcionada.").lower())
     assert NO_SE_SABE.search(plano("Para conocer la fecha, consulte el documento.").lower())
@@ -521,7 +521,7 @@ def test_armonia_web_y_app_misma_version(tmp_path):
 def test_hora_en_otra_ciudad_y_saldo():
     from datetime import datetime
     from zoneinfo import ZoneInfo
-    from cerebro.asistente import hora_o_fecha, pide_saldo, plano
+    from cerebro.charla.patrones import hora_o_fecha, pide_saldo, plano
     ahora = datetime(2030, 1, 10, 18, 30, tzinfo=ZoneInfo("America/New_York"))
     r = hora_o_fecha(plano("¿Qué hora es en Madrid ahora mismo?").lower(), ahora)
     assert r == "En Madrid son las 12:30 de la mañana (ya es mañana allá): 6 horas más que aquí."
@@ -543,7 +543,7 @@ def test_abreviaturas_de_bancos_no_son_inventos():
 
 def test_agenda_se_lee_antes_de_contestar():
     from datetime import datetime
-    from cerebro.asistente import PIDE_AGENDA, rango_agenda, plano
+    from cerebro.charla.patrones import PIDE_AGENDA, plano, rango_agenda
     sab = datetime(2030, 1, 5, 18, 0)  # sabado
     assert PIDE_AGENDA.search(plano("¿Qué tengo en el calendario mañana?").lower())
     assert PIDE_AGENDA.search(plano("¿qué tengo hoy?").lower())
@@ -586,7 +586,7 @@ def test_reglas_nuevas_al_guardar():
 
 
 def test_hechos_como_objeto_y_fuente_concreta():
-    from cerebro.asistente import ref_concreta, texto_de_hecho
+    from cerebro.charla.utiles import ref_concreta, texto_de_hecho
     assert texto_de_hecho({"fecha": "25/12/2030", "detalle": "Moe confirmo la reparacion"}) == \
         "Moe confirmo la reparacion (25/12/2030)"
     assert texto_de_hecho(["x"]) == ""
@@ -698,7 +698,7 @@ def test_limpieza_corregir_y_confirmar(tmp_path):
 
 
 def test_investigar_pone_la_fuente_real():
-    from cerebro.asistente import bloques_de_pruebas, ref_concreta
+    from cerebro.charla.utiles import bloques_de_pruebas, ref_concreta
     pruebas = ("Moe Szyslak\nRECUERDO QUE HAY QUE ACLARAR:\nx\n\nCORREOS ENCONTRADOS:\n- id 1a: de Moe | Reparacion | Fri\n"
                "  Moe confirma\n\nCORREO 1a:\nDe: Moe <m@x.org>\nPara: Ramiro\nFecha: Fri\nAsunto: Reparacion del aire\n\n"
                "Moe confirma que el tecnico viene el lunes\n\nCONTACTOS:\n- Moe Szyslak: +1 555 0100")
@@ -709,7 +709,7 @@ def test_investigar_pone_la_fuente_real():
 
 
 def test_pregunta_general_no_es_sobre_ti():
-    from cerebro.asistente import TUYO, plano
+    from cerebro.charla.patrones import TUYO, plano
     assert not TUYO.search(plano("¿Cuál es la capital de Australia?").lower())
     assert TUYO.search(plano("¿Dónde trabajo?").lower()) and TUYO.search(plano("¿Cuánto debo?").lower())
 
@@ -797,7 +797,7 @@ def test_resultados_wikipedia():
 
 def test_saludo_corto():
     from datetime import datetime
-    from cerebro.asistente import saludo_corto
+    from cerebro.charla.patrones import saludo_corto
     assert saludo_corto("hola", datetime(2026, 1, 1, 9)) == "Buenos días."
     assert saludo_corto("¡Hola!", datetime(2026, 1, 1, 21)) == "Buenas noches."
     assert saludo_corto("¿me oyes?") == "Sí, te oigo."
@@ -874,7 +874,7 @@ def test_fechas_con_respaldo_en_cualquier_formato():
 
 
 def test_lote_de_documento_sin_repetidos():
-    from cerebro.asistente import sin_repetidos
+    from cerebro.charla.utiles import sin_repetidos
     hechos = [("El usuario firmó el contrato con Acme el 07/12/2026.", 1),
               ("El usuario firmo el contrato con Acme el 07/12/2026.", 2),  # igual salvo acentos
               ("El usuario firmó el contrato de renta con Acme el 07/12/2026 por 12 meses.", 3),  # el mas completo

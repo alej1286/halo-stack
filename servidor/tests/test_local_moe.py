@@ -48,7 +48,7 @@ def test_prueba_cortada_no_deja_nada(tmp_path, monkeypatch):
 
 
 def test_fechas_y_titulos_en_el_filtro_del_local():
-    from cerebro.asistente import nombres_sin_respaldo as n
+    from cerebro.verdad import nombres_sin_respaldo as n
 
     ctx = "El formulario se envio el 05/10/2020. Pediatra Marta R. Pinto. Boda el 7 de mayo de 2016."
     assert n("Lo firmaste el 14 de octubre de 2020.", ctx) == ["14 de octubre de 2020"]

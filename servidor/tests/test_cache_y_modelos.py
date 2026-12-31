@@ -2,6 +2,7 @@ import asyncio
 import time
 
 from cerebro import asistente, proveedores, salud_modelos
+from cerebro.charla import filtros, textos, utiles
 
 
 def test_solo_memoria_mismas_herramientas_sin_buscar():
@@ -12,16 +13,16 @@ def test_solo_memoria_mismas_herramientas_sin_buscar():
         async def ejecutar(self, nombre, args):
             raise AssertionError("no debia salir a buscar")
 
-    h = asistente.SoloMemoria(H())
+    h = filtros.SoloMemoria(H())
     assert h.esquemas() == H().esquemas()  # el modelo ve lo mismo: su cache sirve
     assert "memoria" in asyncio.run(h.ejecutar("buscar_web", {"q": "x"}))
 
 
 def test_nota_al_final_una_sola_vez():
     m = [{"role": "system", "content": "fijo"}, {"role": "user", "content": "pregunta"}]
-    una = asistente.con_nota(m, asistente.NOTA_SOLO_MEMORIA)
-    assert una[0] == m[0] and una[-1]["content"].endswith(asistente.NOTA_SOLO_MEMORIA)
-    assert asistente.con_nota(una, asistente.NOTA_SOLO_MEMORIA) == una
+    una = utiles.con_nota(m, textos.NOTA_SOLO_MEMORIA)
+    assert una[0] == m[0] and una[-1]["content"].endswith(textos.NOTA_SOLO_MEMORIA)
+    assert utiles.con_nota(una, textos.NOTA_SOLO_MEMORIA) == una
 
 
 def test_al_arrancar_solo_lo_que_le_quedaba(tmp_path):
@@ -79,7 +80,8 @@ def test_sin_creditos_es_de_pago():
 
 
 def test_donde_trabajo_lleva_el_puesto(tmp_path):
-    from cerebro.asistente import PREGUNTA_TRABAJO, plano, puesto_actual
+    from cerebro.charla.patrones import PREGUNTA_TRABAJO, plano
+    from cerebro.charla.utiles import puesto_actual
     from cerebro.memoria import Memoria
 
     for q in ("¿Dónde trabajo?", "¿En qué trabajo?", "¿Cuál es mi puesto?", "¿A qué me dedico?"):
@@ -162,4 +164,4 @@ def test_regla_estricta_al_final_en_el_modelo_grande(monkeypatch):
     asyncio.run(correr())
     enviados = vistos[0]
     assert [m["role"] for m in enviados] == ["system", "user"]  # sin un segundo mensaje de sistema
-    assert enviados[0] == msgs[0] and enviados[-1]["content"].endswith(asistente.REGLA_LOCAL)
+    assert enviados[0] == msgs[0] and enviados[-1]["content"].endswith(textos.REGLA_LOCAL)

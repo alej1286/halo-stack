@@ -196,7 +196,7 @@ def main(argv=None):
         codigo = Path(__file__).parent
 
         def huella():
-            return max((f.stat().st_mtime for f in codigo.glob("*.py")), default=0)
+            return max((f.stat().st_mtime for f in codigo.rglob("*.py")), default=0)
 
         while True:
             inicio, vista = time.time(), huella()

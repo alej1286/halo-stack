@@ -6,8 +6,23 @@
 servidor/                 PC brain (Python 3.12, managed with uv)
   cerebro/
     __main__.py           Entry point: power settings, uvicorn, file watcher ("vigilar") that restarts on .py changes
-    servidor.py           FastAPI app: HTTP API, WebSocket, pairing, web app, live sync
-    asistente.py          Prompt building, streaming, automatic routing hook, background learning, call summaries
+    servidor.py           FastAPI app: who may come in, and the routers of rutas/ joined together
+    acceso.py             Allowed addresses and rejection of other websites
+    estado.py             Every part of Halo, created once and connected
+    arranque.py           Start and stop: warm-up and the background jobs
+    rutas/                HTTP and WebSocket routes, one module per area (memory, vault, voice, glasses, WhatsApp...).
+                          Each has montar(estado) and returns its APIRouter; interno_*.py only answer this PC
+    asistente.py          The Asistente class: joins the parts of charla/
+    charla/               How a question is answered:
+      turno.py            The answer in eight steps (instant answers, reading what is needed, memory, model, speaking,
+                          checking, delivering); a Turno object goes from one to the next
+      contexto.py         What the model is told for each question
+      modelos.py, cupos.py, respaldo.py     Which model, account hours and quota, the next one if it fails
+      biblioteca.py       Documents: reading, archiving, searching
+      aprender.py, investigar.py, ordenar.py, auditar.py     Learning, completing the graph, tidying, checking
+      patrones.py, textos.py, filtros.py, utiles.py          Phrases it recognizes, prompts, answer clean-up, helpers
+    por_pregunta.py       Values that belong to one question (contextvars), so two at once never mix
+    tareas.py, base.py    Background tasks that cannot get lost; how the small databases are opened and copied
     selector.py           Automatic model routing
     calculo.py            Exact arithmetic for simple math questions (safe AST evaluator)
     proveedores.py        Ollama, Claude Code (warm process), Anthropic, OpenAI-compatible (tool calling)
@@ -112,7 +127,10 @@ keytool -printcert -jarfile HaloStack-N.apk
 ## Conventions
 
 - Code, comments and UI texts are in Spanish; documentation in English.
-- Every behavior change comes with a test in `tests/test_cerebro.py`.
+- Every behavior change comes with a test in `servidor/tests`.
+- A new route goes in the module of its area in `rutas/`; `tests/test_rutas.py` checks that no route hides another.
+- `servidor.py` and `asistente.py` only join parts: new logic goes in its own module.
+- What holds for a single question is a `PorPregunta` attribute, never a plain one.
 - **Every change updates the documentation in the same commit**: the README and every guide that describes the
   changed part (installation, moving, architecture, memory, models, configuration, API, security), plus one line
   in [CHANGELOG.md](CHANGELOG.md). A change is not finished until the manual matches the system.

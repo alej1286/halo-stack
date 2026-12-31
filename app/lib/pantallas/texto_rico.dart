@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Texto de Halo con un poco de forma, para que se lea sin esfuerzo: parrafos con aire, listas con viñetas,
 /// titulos cortos en negrita y **negritas**. Todo se puede seleccionar y copiar.

@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -1434,7 +1434,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                 child: ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: _marca(_c.principal == e.key,
-                    (e.value as Map)['listo'] == true ? () => _principal(e.key as String) : null),
+                    (e.value as Map)['listo'] == true ? () => _principal(e.key) : null),
                 title: Text('${_posicion(e.key) != null ? '${_posicion(e.key)}. ' : ''}${((e.value as Map)['nombre'] ?? e.key)}',
                     style: const TextStyle(fontWeight: FontWeight.bold)),
                 subtitle: Text(((e.value as Map)['listo'] == true
