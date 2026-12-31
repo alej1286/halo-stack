@@ -426,7 +426,7 @@ function estadoApr(d) {
   $("aprPend").textContent = "Por identificar (" + (d.nuevas + d.tuyas) + ")"; $("aprIden").textContent = "Ya identificadas (" + d.identificadas + (d.completos != null ? ", " + d.completos + " completas" : "") + ")";
   $("aprPregunta").disabled = !d.claude || !d.hay_claude || !d.por_organizar; $("aprPregunta").textContent = "Organizar todo con Claude" + (d.por_organizar ? " (" + d.por_organizar + ")" : "");
   $("aprAviso").textContent = d.aviso || (d.activa ? "Recogiendo. " : "Apagado. ") + (d.tuyas ? d.tuyas + " no las supo ni Claude: enséñamelas tú. " : "") +
-    (d.nuevas ? d.nuevas + " esperan a Claude. " : "") + "Hoy: " + d.hojas_hoy + " de " + d.hojas_tope + " consultas a Claude.";
+    (d.nuevas ? d.nuevas + " esperan a Claude. " : "") + (d.borrosas ? d.borrosas + " tienen la foto muy chica: vuelve a mostrarlas de cerca y se arreglan solas. " : "") + "Hoy: " + d.hojas_hoy + " de " + d.hojas_tope + " consultas a Claude.";
   $("aprConsejo").textContent = "Qué hacer ahora: " + (d.consejo || "") + (d.pocas?.length ? " Le faltan vistas de: " + d.pocas.join(", ") + "; muéstraselas desde varios lados." : "");
   const e = d.entreno, pc = (x) => Math.round(x * 100) + "%";
   $("aprEntrena").disabled = d.entrenando || !d.identificadas; $("aprEntrena").textContent = d.entrenando ? "Entrenando…" : "Entrenar ahora";

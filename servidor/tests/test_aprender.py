@@ -14,12 +14,12 @@ from cerebro.aprender import Aprender
 LUGARES = {"a": [.05, .5, .2, .2], "b": [.4, .5, .2, .2], "c": [.7, .5, .2, .2]}
 
 
-def _foto():
+def _foto(escala=2):
     """Tres cosas de colores distintos, con textura (nitidas)."""
     from PIL import Image
-    a = np.random.default_rng(1).integers(0, 60, (480, 640, 3)).astype(np.uint8)
+    a = np.random.default_rng(1).integers(0, 60, (480 * escala, 640 * escala, 3)).astype(np.uint8)
     for k, (x, y, w, h) in zip((0, 1, 2), LUGARES.values()):
-        a[int(y * 480):int((y + h) * 480), int(x * 640):int((x + w) * 640), k] += 190
+        a[int(y * 480 * escala):int((y + h) * 480 * escala), int(x * 640 * escala):int((x + w) * 640 * escala), k] += 190
     b = io.BytesIO()
     Image.fromarray(a).save(b, "JPEG", quality=95)
     return b.getvalue()
@@ -443,3 +443,61 @@ def test_unir_a_mano_y_sacar_una_foto(apr):
     assert apr.lista("identificada")[0]["angulos"] == 2 and len(apr.lista("pendientes")) == 1
     with pytest.raises(ValueError):
         apr.unir_varias([a], "")
+
+
+def _lados(a):
+    return [v["lado"] for v in a._base().execute("select lado from vistas where archivo!='' order by id")]
+
+
+def test_lo_que_se_ve_chico_espera_la_foto_grande(apr):
+    """Del video de 640x480 salian recortes de 90 a 130 pixeles: no se entendian ni a simple vista."""
+    r = apr.mirar(_foto(1), VISTOS, ob.nombre_es)
+    assert (r["nuevas"], r["solas"]) == (0, 1) and r["borrosas"] == 3 and _lados(apr) == [149]  # lo desconocido espera
+    assert apr.borrosas() == 1 and apr.por_organizar() == 0  # y esa foto no se le manda a Claude
+    r = apr.mirar(_foto(4), VISTOS, ob.nombre_es)
+    assert r["nuevas"] == 2 and r["mejoradas"] == 1 and r["borrosas"] == 0 and min(_lados(apr)) >= 500
+    assert apr.borrosas() == 0 and apr.por_organizar() == 3
+    from PIL import Image
+    for v in apr._base().execute("select archivo from vistas"):
+        assert max(Image.open(apr.raiz / "recortes" / v["archivo"]).size) == 640  # con algo de lo que lo rodea
+    apr.mirar(_foto(1), VISTOS, ob.nombre_es)
+    assert min(_lados(apr)) >= 500  # una borrosa nunca reemplaza a una nitida
+
+
+def test_las_fotos_de_antes_se_miden_al_abrir(tmp_path):
+    a = Aprender(tmp_path, huellas=PorColor())
+    a._base()
+    _vista(a, "", "", [1, 0, 0], "nueva")
+    a._base().execute("alter table vistas drop column lado")
+    a.cerrar()
+    b = Aprender(tmp_path, huellas=PorColor())
+    b._base()
+    assert _lados(b) == [60] and b.borrosas() == 1 and b.por_organizar() == 0
+
+
+def test_pide_la_foto_grande_al_celular_y_no_insiste_si_no_puede(entorno):
+    _, est, _, _ = entorno
+    o, a = est.objetos, est.aprender
+    a.huellas = PorColor()
+    a.poner(activa=True)
+    o.activa, o.buscador = True, None
+    o.detector = Falso([])
+    o.detector.mirar = lambda _, piso=.35: [dict(v) for v in VISTOS]
+    pedidas, dar = [], [True]
+
+    async def foto(chica):
+        pedidas.append(1)
+        return (_foto(4), True) if dar[0] else (None, False)
+    o.papeles._foto = foto
+
+    async def ver():
+        await o._mirar(_foto(1))
+        if getattr(o, "_foto_buena", None):
+            await o._foto_buena
+    asyncio.run(ver())
+    assert pedidas == [1] and len(a.lista("pendientes")) == 2 and min(_lados(a)) >= 500
+    asyncio.run(ver())
+    assert pedidas == [1]  # no antes de 5 segundos
+    dar[0], a.quiere_foto = False, True
+    asyncio.run(o._con_foto_grande(a))
+    assert o._otra_foto - time.monotonic() > 50

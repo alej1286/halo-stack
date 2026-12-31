@@ -587,6 +587,9 @@ def _encima(a, b) -> float:
     return x * y / u if u > 0 else 0.
 
 
+FOTO_CADA = 5.0          # segundos entre fotos grandes en modo entrenamiento
+
+
 class Objetos:
     def __init__(self, carpeta: Path, emulador=None, detector=None, buscador=None):
         self.carpeta = Path(carpeta)
@@ -594,6 +597,7 @@ class Objetos:
         self.emulador = emulador
         self.detector = detector or Detector(self.carpeta)
         self.buscador = buscador or (Buscador(self.carpeta) if detector is None else None)
+        self._otra_foto = 0.0
         self.aprender = None  # modo entrenamiento (aprender.Aprender)
         self.casa = None      # las partes de su casa (casa.Casa)
         self._gris_busco = None
@@ -794,6 +798,9 @@ class Objetos:
                 await self.emulador.difundir({"t": "obj_vistos", "ms": ms, "donde": self.casa.actual() if self.casa is not None else "", "objetos": [
                     {"nombre": nombre_es(v["n"]), "p": v["p"], "caja": v["caja"], "cosa": es_cosa(v["n"])} for v in vistos]})
             if apr and apr.activa:
+                if not una_sola and getattr(apr, "quiere_foto", False) and self.papeles is not None and time.monotonic() >= self._otra_foto:
+                    self._otra_foto = time.monotonic() + FOTO_CADA
+                    self._foto_buena = asyncio.get_running_loop().create_task(self._con_foto_grande(apr))
                 await apr._decir()
                 self._pregunta = asyncio.get_running_loop().create_task(apr.identificar())
         except Exception as e:  # noqa: BLE001
@@ -847,7 +854,11 @@ class Objetos:
     @staticmethod
     def _con_lo_aprendido(apr, jpeg: bytes, vistos: list[dict]) -> list[dict]:
         """Cambia el nombre generico por el aprendido, y en modo entrenamiento recoge lo que no se conoce."""
-        mias = apr.mirar(jpeg, vistos, nombre_es, afirmable)["mias"] if apr.activa else apr.nombrar(jpeg, vistos)
+        if apr.activa:
+            r = apr.mirar(jpeg, vistos, nombre_es, afirmable)
+            apr.quiere_foto, mias = r["borrosas"] > 0, r["mias"]
+        else:
+            mias = apr.nombrar(jpeg, vistos)
         nuevas = {id(m["caja"]): m for m in mias if m["mia"] and m["quien"] != "reconocedor"}
         salida = []
         for v in vistos:
@@ -857,6 +868,34 @@ class Objetos:
             elif v["p"] >= MOSTRAR:
                 salida.append(v)
         return salida
+
+    async def _con_foto_grande(self, apr):
+        """En modo entrenamiento las cosas se guardan de una foto grande (unos 5 megapixeles), no del video de 640x480: se ven unas cuatro
+        veces mas grandes. Se le pide al celular mientras haya algo que en el video se ve chico."""
+        foto, grande = await self.papeles._foto(None)
+        if not grande or not foto:
+            self._otra_foto = time.monotonic() + 60  # app vieja o camara ocupada: no insistir
+            return
+        for _ in range(60):
+            if not self._ocupado:
+                break
+            await asyncio.sleep(.1)
+        if self._ocupado or not self.activa or not apr.activa or self.detector.sesion is None or self.hablando():
+            return
+        self._ocupado = True
+        try:
+            def mirar():
+                vs = self.detector.mirar(foto, .12)
+                if self.buscador is not None and self.buscador.sesion is not None:
+                    vs = _un_nombre_por_cosa([{**v, "palabra": True} for v in self.buscador.mirar(foto, .2)] + [v for v in vs if v["n"] not in set(self.buscador.BUSCA)])
+                return apr.mirar(foto, vs, nombre_es, afirmable)
+            r = await asyncio.to_thread(mirar)
+            log.info("[aprender] foto grande: %d nuevas, %d mejoradas, %d conocidas", r["nuevas"], r["mejoradas"], r["conocidas"])
+            await apr._decir()
+        except Exception as e:  # noqa: BLE001
+            log.warning("[aprender] foto grande: %s", str(e)[:150])
+        finally:
+            self._ocupado = False
 
     async def _avisar_mientras(self):
         while True:

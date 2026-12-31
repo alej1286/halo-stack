@@ -190,6 +190,10 @@ training and its pictures are deleted. A profile that is not complete keeps its 
 find the other angles. In **Ya identificadas**, **Rebuscar con Claude** looks for more angles of that thing right away (one sheet) and
 **Con esto basta** marks it as complete, for flat things or things seen from one side only. Two things you give the same name become one profile.
 
+The pictures come from large photos that Halo asks the phone for every few seconds, not from the video. Show things from less than about two
+meters and hold still for a moment. When a picture is too small to tell what it is, it is not sent to Claude and the page says how many are waiting:
+show those things again and their pictures are replaced.
+
 **Organizar todo con Claude** does it all at once: every thing with a picture goes to Claude in sheets of 16, next to the ones that look most
 like it. In each sheet Claude says which pictures are the same object seen from another side and what it is called, and Halo joins them in one
 profile. Your names always win. Outside the hours of your work account it stays scheduled and starts by itself (60 sheets a day at most when

@@ -5,6 +5,9 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-31
 
+- **Sharper pictures to learn from.** Training mode cut the things out of the 640x480 video, and half of the cuts were under 134 pixels: nobody could tell
+  what they were. Now it asks the phone for a large photo (about 5 megapixels) and cuts from it, with some of the surroundings. What is still too
+  small is not sent to Claude: it waits, and its picture is replaced when the camera sees it again.
 - **The camera and calls keep working in the background.** Android rejected the whole background service because one of its types needs a Bluetooth
   permission that is only given when the glasses are paired. Now that type is not asked for the camera, the app has the permission from the
   installation, and if Android still says no it tries with the essential types and the log says why.
