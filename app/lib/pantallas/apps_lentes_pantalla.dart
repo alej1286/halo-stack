@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../servicios/conexion.dart';
+import 'emulador_dentro.dart';
 
 /// Las apps instaladas para los lentes Halo. Viven en la PC (carpeta HaloStack/apps), asi que la web y el celular ven
 /// lo mismo. Son Lua del SDK oficial: lo que otros hicieron entra tal cual, y lo tuyo se exporta para cualquiera.
