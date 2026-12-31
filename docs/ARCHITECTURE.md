@@ -217,6 +217,13 @@ and a task, and only the newest image stays in it, sent when the page says that 
 `apps_lentes.py` manages the apps in `HaloStack/apps` and `apps_corredor.py` runs one of them in the official emulator, in
 its own process (JSON lines over stdin and stdout). See [APPS.md](APPS.md).
 
+**What is true and what is only an idea.** The name that the detector gives is an idea: until Claude or the user confirms it, it is "to be confirmed", it
+does not train and answers say "me pareció ver". The name lives in one place, the profile (`aprender.db`); `objetos.db` keeps only where a thing was seen and
+takes its name from the profile (`tomar_nombres`). `revision.py` runs every day when no camera is connected: it makes a copy, removes what nobody confirmed in
+a week without a clear picture, views that look more like another profile, loose files and rooms that the user never showed. What the user named is never touched.
+`videos.py` learns from recorded videos: the sharpest frame of every 0.7 s that differs from the last one, plus the timed transcript (rooms and names).
+Videos never say where something is now.
+
 `objetos.py` looks at the camera with D-FINE trained on Objects365 (ONNX, Apache 2.0, downloaded once to
 `HaloStack/vision`): the extra-large model on the GPU at most every 0.4 s when 2.9 GB are free, otherwise the medium one on
 the CPU every 1.5 s (if it had to load on the CPU, it moves to the GPU when there is room). An image that barely changed is not looked at again for 3 s. OWLv2 (also Apache 2.0) searches by words

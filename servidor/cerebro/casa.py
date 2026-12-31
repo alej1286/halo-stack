@@ -300,6 +300,45 @@ class Casa:
                                      "set veces=veces+1, ts=excluded.ts", [(z, n, time.time()) for n in nombres])
             self._bd.commit()
 
+    def crear(self, nombre: str) -> int:
+        """La parte con ese nombre (la crea si falta), sin entrar en ella."""
+        n = limpio(nombre)
+        if not n:
+            raise ValueError("escribe qué parte de la casa es")
+        with self._candado:
+            bd = self._base()
+            f = next((z for z in bd.execute("select * from zonas") if plano(z["nombre"]) == plano(n)), None)
+            id_ = f["id"] if f else bd.execute("insert into zonas (nombre, ts) values (?,?)", (n, time.time())).lastrowid
+            bd.commit()
+        return id_
+
+    def juntar(self, a: int, b: int):
+        with self._candado:
+            self._base().execute("insert or ignore into pasos values (?,?)", (min(a, b), max(a, b)))
+            self._bd.commit()
+
+    def poner_dicha(self, zona: int, nombre: str):
+        n = " ".join(plano_con_acentos(nombre).split())
+        if zona and n:
+            with self._candado:
+                self._base().execute("insert or replace into dichas values (?,?,?)", (zona, n, time.time()))
+                self._bd.commit()
+
+    def aprender_vista(self, zona: int, huella, nombres: set[str]):
+        """Una imagen de un video del recorrido: se sabe de que parte es porque el usuario lo dijo."""
+        import numpy as np
+        h = np.asarray(huella, np.float32)
+        ids, m, _ = self._conocidas()
+        mias = m[ids == zona] if len(ids) else m
+        with self._candado:
+            bd = self._base()
+            if len(mias) < TOPE and not (len(mias) and float((mias @ h).max()) > DISTINTA):
+                bd.execute("insert into huellas (zona, huella, ts) values (?,?,?)", (zona, h.tobytes(), time.time()))
+                self._memo = self._notas = None
+            bd.executemany("insert into cosas (zona, nombre, veces, ts) values (?,?,1,?) on conflict(zona, nombre) do update "
+                           "set veces=veces+1, ts=excluded.ts", [(zona, n, time.time()) for n in nombres])
+            bd.commit()
+
     def hay_paso(self, nombre: str) -> str:
         """ "Por aca se accede al cuarto": esa parte existe y esta al lado de esta. No entra en ella."""
         n = limpio(re.sub(r"^(?:al|a la|a los|a las) ", "", nombre, flags=re.I))

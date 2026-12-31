@@ -60,12 +60,13 @@ def test_donde_estan_mis_llaves(tmp_path):
     asyncio.run(ver(2))
     assert {c["nombre"] for c in o.lista()} == {"llaves", "taza"}  # a las personas y los muebles no los guarda
     r = o.responder("¿Dónde están mis llaves?")
-    assert r == "Vi unas llaves hace un momento, sobre la mesa, en la cocina, al lado de una taza."
+    assert r == "Me pareció ver unas llaves hace un momento, sobre la mesa, en la cocina, al lado de una taza."
     for p in ("oye Halo, dónde dejé las llaves del carro", "no encuentro mis llaves", "¿has visto mis llaves?",
               "me puedes decir dónde están mis llaves"):
         assert o.responder(p), p
     # el mismo sitio es la misma vez; otro sitio es otra
     o.detector.vistos = [_v("key", [.5, .5, .05, .05]), _v("couch", [.1, .3, .8, .6])]
+    o._bd.execute("update vistos set ultima=ultima-60")  # en el mismo momento no habria saltado al sofa
     asyncio.run(ver(2))
     r = o.responder("donde estan mis llaves")
     assert "en el sofá" in r and "Antes, hace un momento: sobre la mesa" in r
@@ -178,7 +179,7 @@ def test_no_arrastra_el_cuarto_de_otra_mesa(tmp_path):
     o._bd.execute("update vistos set ultima=ultima-300")
     o._anotar([_v("key", [.5, .5, .05, .05]), _v("dining table", [.2, .4, .7, .5])], _jpeg(), True)
     r = o.responder("donde estan mis llaves")
-    assert r.startswith("Vi unas llaves hace un momento, sobre la mesa.") and "cocina" in r.split("Antes")[1]
+    assert r.startswith("Me pareció ver unas llaves hace un momento, sobre la mesa.") and "cocina" in r.split("Antes")[1]
 
 
 def test_buscador_lee_la_salida(tmp_path):
@@ -213,7 +214,7 @@ def test_pregunta_suelta_encuentra_la_cosa(tmp_path):
     assert o.contexto("donde deje el cargador") == ("", False)
     _llena(o, "bottle", "phone charger", "towel", "notepaper")
     texto, clara = o.contexto("oye y la cosa esa de cargar el teléfono, ¿dónde quedó?")
-    assert clara and texto.split("\n")[2].startswith("- un cargador: hace un momento, sobre la mesa") and "una toalla" in texto
+    assert clara and texto.split("\n")[2].startswith("- un cargador (sin confirmar: di que te parecio verlo): hace un momento, sobre la mesa") and "una toalla" in texto
     assert o.contexto("¿qué había en la mesa?")[1] and o.contexto("no veo la toalla, ¿dónde anda?")[1]
     assert not o.contexto("¿dónde guardé los papeles de la casa?")[1]  # sus papeles: tambien su memoria y sus cuentas
     assert o.contexto("¿cuál es la capital de Francia?") == ("", False)

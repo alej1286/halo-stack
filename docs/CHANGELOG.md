@@ -5,6 +5,10 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-31
 
+- **Teach it with videos** recorded with the phone camera: it hears which room you name and what each thing is, and learns from the sharp frames.
+- **What it saw can be confirmed or corrected** from the list, not only deleted. A name that nobody confirmed is shown as a question and said as "me pareció ver".
+- **What it learned stays clean:** one place for each name, a daily check with a copy first, and nothing trains without confirmation.
+- A thing no longer jumps from the table to the sofa every second.
 - **Sharper pictures to learn from.** Training mode cut the things out of the 640x480 video, and half of the cuts were under 134 pixels: nobody could tell
   what they were. Now it asks the phone for a large photo (about 5 megapixels) and cuts from it, with some of the surroundings. What is still too
   small is not sent to Claude: it waits, and its picture is replaced when the camera sees it again.

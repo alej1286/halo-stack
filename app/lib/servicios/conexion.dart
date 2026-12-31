@@ -438,6 +438,27 @@ class Conexion extends ChangeNotifier {
     return _respuesta(r);
   }
 
+  /// Un video o foto para ensenarle: puede pesar gigas, asi que va por partes y nunca entero en memoria.
+  Future<Map<String, dynamic>> subirVideo(String nombre, Stream<List<int>> datos, int peso,
+      {String parte = '', void Function(double)? avance}) async {
+    final p = http.StreamedRequest('POST', _http('/objetos/video', {'nombre': nombre, 'parte': parte}))
+      ..headers['Authorization'] = 'Bearer ${ajustes.token}'
+      ..headers['Content-Type'] = 'application/octet-stream'
+      ..contentLength = peso;
+    var van = 0;
+    final respuesta = p.send();
+    unawaited(p.sink
+        .addStream(datos.map((t) {
+          van += t.length;
+          if (peso > 0) avance?.call(van / peso);
+          return t;
+        }))
+        .then((_) => p.sink.close())
+        .catchError((Object _) => p.sink.close()));
+    final r = await http.Response.fromStream(await respuesta.timeout(const Duration(hours: 1)));
+    return Map<String, dynamic>.from(_respuesta(r) as Map);
+  }
+
   /// Sube un archivo (hasta 150 MB) a la PC por HTTP; devuelve su id para mandarlo en la pregunta.
   /// Asi un PDF grande (un FOIA de cientos de paginas) no viaja en base64 por el WebSocket.
   Future<String> subirArchivo(String nombre, Uint8List datos) async {

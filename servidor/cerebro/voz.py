@@ -200,6 +200,17 @@ class Whisper:
                 entrenar_voz.guardar_de_llamada(self.carpeta, pcm16, texto, seguridad)
         return texto
 
+    async def con_tiempos(self, audio) -> list[tuple[float, float, str]]:
+        """El sonido de un video del usuario: (inicio, fin, lo que dice). No guarda nada."""
+        def hacer():
+            segs, _ = self._cargar().transcribe(audio, language=self.cfg.get("idioma") or "es", beam_size=1, temperature=0.0, vad_filter=True,
+                                                condition_on_previous_text=False)
+            return [(s.start, s.end, s.text.strip()) for s in segs if s.text.strip() and not (s.no_speech_prob > .6 and s.avg_logprob < -1)
+                    and s.avg_logprob > -1.2 and not (ALUCINACIONES.search(s.text) and len(s.text) < 80)]
+        async with self._lock:
+            await self.precargar()
+            return await asyncio.to_thread(hacer)
+
     async def oir_ingles(self, audio, seguro: bool = False, seguido: bool = False) -> tuple[bool, str]:
         """Para los subtitulos en vivo: (se habla en ingles, lo que dice). seguro: ya se sabe que es ingles; seguido: hubo
         ingles hace poco. No guarda nada ni usa tus palabras: puede ser la voz de otra persona."""

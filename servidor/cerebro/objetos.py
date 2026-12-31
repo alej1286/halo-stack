@@ -620,6 +620,7 @@ class Objetos:
         self._ultima = 0.0
         self._antes: dict[str, float] = {}   # vistos en la imagen anterior
         self._vecinos: dict[str, float] = {}
+        self._sitios: dict[str, tuple] = {}  # a donde parece que se movio cada cosa
         self.error = ""
         self.hablando = lambda: False
         self._fallo_en = 0.0
@@ -860,14 +861,27 @@ class Objetos:
         else:
             mias = apr.nombrar(jpeg, vistos)
         nuevas = {id(m["caja"]): m for m in mias if m["mia"] and m["quien"] != "reconocedor"}
+        grupo = {id(m["caja"]): m["grupo"] for m in mias if m.get("grupo") and m.get("clara", True)}
         salida = []
         for v in vistos:
             m = nuevas.get(id(v["caja"]))
             if m:
-                salida.append({"n": cosa_de_nombre(m["mia"]), "p": round(min(.99, m["parecido"]), 2), "caja": v["caja"]})
+                salida.append({"n": cosa_de_nombre(m["mia"]), "p": round(min(.99, m["parecido"]), 2), "caja": v["caja"], "grupo": m["grupo"]})
             elif v["p"] >= MOSTRAR:
-                salida.append(v)
+                salida.append({**v, "grupo": grupo[id(v["caja"])]} if id(v["caja"]) in grupo else v)
         return salida
+
+    def mirar_para_aprender(self, foto: bytes, zona: int | None = None, de_la_parte: bool = True) -> dict:
+        """Una foto buena (del celular o de un video): recoge sus cosas para aprenderlas. No anota donde estan. zona: la parte de la casa,
+        si se sabe por un video; de_la_parte: ya entro del todo en ella."""
+        vs = self.detector.mirar(foto, .12)
+        if self.buscador is not None and self.buscador.sesion is not None:
+            vs = _un_nombre_por_cosa([{**v, "palabra": True} for v in self.buscador.mirar(foto, .2)] + [v for v in vs if v["n"] not in set(self.buscador.BUSCA)])
+        if zona and de_la_parte:
+            from PIL import Image
+            h = self.aprender.huellas.calcular([Image.open(io.BytesIO(foto)).convert("RGB")])[0]
+            self.casa.aprender_vista(zona, h, {nombre_es(v["n"]) for v in vs if v["p"] >= .7 and v["n"] in FIJAS})
+        return self.aprender.mirar(foto, vs, nombre_es, afirmable, zona=zona)
 
     async def _con_foto_grande(self, apr):
         """En modo entrenamiento las cosas se guardan de una foto grande (unos 5 megapixeles), no del video de 640x480: se ven unas cuatro
@@ -884,12 +898,7 @@ class Objetos:
             return
         self._ocupado = True
         try:
-            def mirar():
-                vs = self.detector.mirar(foto, .12)
-                if self.buscador is not None and self.buscador.sesion is not None:
-                    vs = _un_nombre_por_cosa([{**v, "palabra": True} for v in self.buscador.mirar(foto, .2)] + [v for v in vs if v["n"] not in set(self.buscador.BUSCA)])
-                return apr.mirar(foto, vs, nombre_es, afirmable)
-            r = await asyncio.to_thread(mirar)
+            r = await asyncio.to_thread(self.mirar_para_aprender, foto)
             log.info("[aprender] foto grande: %d nuevas, %d mejoradas, %d conocidas", r["nuevas"], r["mejoradas"], r["conocidas"])
             await apr._decir()
         except Exception as e:  # noqa: BLE001
@@ -910,6 +919,10 @@ class Objetos:
             self._bd.execute("create table if not exists vistos (id integer primary key, cosa text not null, sitio text, "
                              "cuarto text, cerca text, p real, primera real, ultima real, foto text)")
             self._bd.execute("create index if not exists vistos_cosa on vistos (cosa, ultima)")
+            cols = {c[1] for c in self._bd.execute("pragma table_info(vistos)")}
+            for c, t in (("grupo", "integer default 0"), ("quien", "text default ''")):  # el perfil que le da el nombre; quien lo confirmo
+                if c not in cols:
+                    self._bd.execute(f"alter table vistos add column {c} {t}")
             self._bd.commit()
         return self._bd
 
@@ -945,19 +958,36 @@ class Objetos:
                 seguido = bool(ult) and ahora - ult["ultima"] < 45
                 if ult and ahora - ult["ultima"] < MISMA_VEZ and (ult["sitio"] == sitio or (not sitio and seguido)) \
                         and (ult["cuarto"] == cuarto or seguido and not (cuarto and ult["cuarto"])):
+                    self._sitios.pop(n, None)
                     bd.execute("update vistos set ultima=?, cuarto=?, cerca=? where id=?",
                                (ahora, cuarto or ult["cuarto"], json.dumps(cerca or (json.loads(ult["cerca"] or "[]") if ahora - ult["ultima"] < 10 else []), ensure_ascii=False), ult["id"]))
                     bd.commit()
                     continue
+                if ult and seguido and not self._se_quedo(n, sitio, ahora):
+                    # hace un momento estaba en otro mueble: las cosas no saltan. Era la misma taza, "en la mesa" y "en el sofa" cada segundo
+                    bd.execute("update vistos set ultima=? where id=?", (ahora, ult["id"]))
+                    bd.commit()
+                    continue
                 foto = self._recorte(jpeg, v["caja"], n, ahora)
-                bd.execute("insert into vistos (cosa, sitio, cuarto, cerca, p, primera, ultima, foto) values (?,?,?,?,?,?,?,?)",
-                           (n, sitio, cuarto, json.dumps(cerca, ensure_ascii=False), v["p"], ahora, ahora, foto))
+                bd.execute("insert into vistos (cosa, sitio, cuarto, cerca, p, primera, ultima, foto, grupo, quien) values (?,?,?,?,?,?,?,?,?,?)",
+                           (n, sitio, cuarto, json.dumps(cerca, ensure_ascii=False), v["p"], ahora, ahora, foto, v.get("grupo") or 0, "perfil" if n.startswith(MIA) else ""))
                 sobran = bd.execute("select id, foto from vistos where (cosa=? and id not in (select id from vistos where "
                                     "cosa=? order by ultima desc limit ?)) or ultima<?",
                                     (n, n, GUARDAR_POR_COSA, ahora - DIAS * 86400)).fetchall()
                 self._borrar_filas(bd, sobran)
                 bd.commit()
             log.info("[objetos] %s: %s %s", nombre_es(n), sitio or "(sin mueble a la vista)", cuarto)
+
+    def _se_quedo(self, n: str, sitio: str, ahora: float) -> bool:
+        """True cuando lleva unos segundos seguidos en ese sitio nuevo."""
+        s, desde, veces, ult = self._sitios.get(n, ("", 0.0, 0, 0.0))
+        if s != sitio or ahora - ult > 6:
+            desde, veces = ahora, 0
+        self._sitios[n] = (sitio, desde, veces + 1, ahora)
+        if veces + 1 >= 3 and ahora - desde >= 4:
+            self._sitios.pop(n, None)
+            return True
+        return False
 
     @staticmethod
     def _forma(jpeg: bytes) -> float:
@@ -1012,15 +1042,76 @@ class Objetos:
             bd.commit()
 
     def lista(self, limite: int = 60) -> list[dict]:
-        """La ultima vez que se vio cada cosa."""
+        """La ultima vez que se vio cada cosa. por_confirmar: el nombre es solo lo que le parecio al reconocedor."""
         if not (self.carpeta / "objetos.db").exists():
             return []
+        self.tomar_nombres()
         with self._candado:
             filas = self._base().execute(
                 "select * from vistos v where id=(select id from vistos where cosa=v.cosa order by ultima desc limit 1) "
                 "order by ultima desc limit ?", (limite,)).fetchall()
         return [{"id": f["id"], "nombre": nombre_es(f["cosa"]), "donde": self._donde(f), "cuando": cuando(f["ultima"]),
-                 "foto": bool(f["foto"])} for f in filas]
+                 "foto": bool(f["foto"]), "por_confirmar": not f["quien"]} for f in filas]
+
+    def tomar_nombres(self):
+        """El nombre lo manda el perfil: si Claude o el usuario lo corrigieron alli, aqui cambia; si no era nada, se va."""
+        if self.aprender is None or not (self.carpeta / "objetos.db").exists():
+            return
+        with self._candado:
+            filas = self._base().execute("select id, cosa, grupo, quien, foto from vistos where grupo>0").fetchall()
+        sabe = self.aprender.de_quien({f["grupo"] for f in filas})
+        with self._candado:
+            for f in filas:
+                g = sabe.get(f["grupo"])
+                if f["quien"] == "tu":
+                    continue
+                if g is None:
+                    self._bd.execute("update vistos set grupo=0 where id=?", (f["id"],))
+                elif g["nada"]:
+                    self._borrar_filas(self._bd, [f])
+                elif g["seguro"]:
+                    self._bd.execute("update vistos set cosa=?, quien=?, grupo=? where id=?", (cosa_de_nombre(g["nombre"]), g["quien"], g["grupo"], f["id"]))
+            self._bd.commit()
+
+    def corregir(self, id_: int, nombre: str = "") -> dict:
+        """El usuario dice que es (o que el nombre esta bien, si va vacio). Lo aprende tambien el perfil, para no volver a fallar."""
+        nombre = " ".join(re.sub(r"[^\w\s]", " ", nombre or "").split())[:40]
+        with self._candado:
+            f = self._base().execute("select * from vistos where id=?", (id_,)).fetchone()
+        if f is None:
+            raise ValueError("esa ya no está")
+        n = cosa_de_nombre(nombre) if nombre else f["cosa"]
+        g = (self.aprender.de_quien({f["grupo"]}).get(f["grupo"]) if self.aprender is not None and f["grupo"] else None) or {}
+        if g.get("grupo"):
+            self.aprender.ensenar(g["grupo"], nombre or nombre_es(n))
+        with self._candado:
+            self._bd.execute("update vistos set cosa=?, quien='tu' where id=? or (grupo>0 and grupo=?)", (n, id_, f["grupo"]))
+            self._bd.commit()
+        return {"nombre": nombre_es(n), "aprendido": bool(g.get("grupo"))}
+
+    def revisar(self, a_fondo: bool = False) -> dict:
+        """Parte de la revision (revision.py): lo que nadie confirmo no se queda para siempre."""
+        self.tomar_nombres()
+        ahora, partes = time.time(), self.casa.partes() if self.casa is not None else set()
+        with self._candado:
+            bd = self._base()
+            antes = bd.execute("select count(*) from vistos").fetchone()[0]
+            if a_fondo:  # de lo que solo creyo el reconocedor, queda la ultima vez de cada cosa, si estaba bastante seguro y es de hoy
+                quedan = "select max(id) from vistos where quien='' and p>=.6 and ultima>? group by cosa"
+                sobran = bd.execute(f"select id, foto from vistos where quien='' and id not in ({quedan})", (ahora - 86400,)).fetchall()
+            else:
+                sobran = bd.execute("select id, foto from vistos where quien='' and ultima<?", (ahora - 7 * 86400,)).fetchall()
+            self._borrar_filas(bd, sobran)
+            for f in bd.execute("select id, cuarto from vistos where cuarto!=''").fetchall():
+                if f["cuarto"] not in partes:  # una parte de la casa que el usuario nunca presento
+                    bd.execute("update vistos set cuarto='' where id=?", (f["id"],))
+            bd.commit()
+            con = {Path(f["foto"]).name for f in bd.execute("select foto from vistos where foto!=''")}
+            for f in self.fotos.glob("*.jpg") if self.fotos.is_dir() else ():
+                if f.name not in con and ahora - f.stat().st_mtime > 60:
+                    f.unlink()
+            quedan_ = bd.execute("select count(*) from vistos").fetchone()[0]
+        return {"sitios_quitados": antes - quedan_, "sitios": quedan_}
 
     def _donde(self, f) -> str:
         # un cuarto anotado antes del recorrido era una suposicion: solo se dice si es una parte que el usuario presento
@@ -1073,7 +1164,7 @@ class Objetos:
         lineas = []
         for c in orden[:tope]:
             f, *antes = porcosa[c]
-            t = f"- {frase(c)}: {cuando(f['ultima'])}, {self._donde(f)}"
+            t = f"- {frase(c)}{'' if f['quien'] else ' (sin confirmar: di que te parecio verlo)'}: {cuando(f['ultima'])}, {self._donde(f)}"
             if antes and self._donde(antes[0]) != self._donde(f):
                 t += f" (antes, {cuando(antes[0]['ultima'])}: {self._donde(antes[0])})"
             lineas.append(t)
@@ -1090,6 +1181,7 @@ class Objetos:
             return None
         cosas = cosas_de(m.group(2))
         pide = {_raiz(w) for w in m.group(2).split() if w not in VACIAS}
+        self.tomar_nombres()
         with self._candado:
             # las que se nombraron en el entrenamiento: "el cargador" encuentra "cargador de celular", no al reves
             propias = {f["cosa"] for f in self._base().execute("select distinct cosa from vistos where cosa like 'mia:%'")
@@ -1105,7 +1197,7 @@ class Objetos:
         if not filas:
             return None
         f = filas[0]
-        texto = f"Vi {frase(f['cosa'])} {cuando(f['ultima'])}"
+        texto = f"{'Vi' if f['quien'] else 'Me pareció ver'} {frase(f['cosa'])} {cuando(f['ultima'])}"
         donde = self._donde(f)
         texto += f", {donde}." if donde != "sin un mueble a la vista" else ", pero no se veía sobre qué estaban." \
             if frase(f["cosa"]).startswith(("unas", "unos", "tus")) else ", pero no se veía sobre qué estaba."

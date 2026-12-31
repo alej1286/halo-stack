@@ -190,6 +190,13 @@ training and its pictures are deleted. A profile that is not complete keeps its 
 find the other angles. In **Ya identificadas**, **Rebuscar con Claude** looks for more angles of that thing right away (one sheet) and
 **Con esto basta** marks it as complete, for flat things or things seen from one side only. Two things you give the same name become one profile.
 
+**Teach it with a video.** In **Ajustes > Lentes Halo**, **Enseñarle con un video o fotos** takes videos recorded with the phone camera. Walk slowly, with
+light, 2 to 5 minutes, and talk: "esta es la cocina", "esto es la cafetera", "ahora en la sala". If you did not talk, write which part of the house it is.
+Record in 4K or Full HD without HDR. Keep the app open while it uploads. The PC deletes its copy when it finishes; yours stays on the phone.
+
+**Cosas que he visto** marks what is still to be confirmed: the check says that the name is right, the pencil corrects it. **Limpiar y revisar lo
+aprendido** removes what nobody confirmed and only has blurry pictures; it also checks itself every day.
+
 The pictures come from large photos that Halo asks the phone for every few seconds, not from the video. Show things from less than about two
 meters and hold still for a moment. When a picture is too small to tell what it is, it is not sent to Claude and the page says how many are waiting:
 show those things again and their pictures are replaced.

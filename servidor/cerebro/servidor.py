@@ -157,6 +157,11 @@ class Estado:
         self.casa = self.objetos.casa = Casa(cfg.carpeta, self.emulador)  # las partes de su casa
         self.casa.aprendidas = self.aprender.por_zona
         self.aprender.zona = lambda: (self.casa.recorrido or {}).get("zona") or 0
+        from .revision import Revision
+        from .videos import Videos
+        self.revision = Revision(cfg.carpeta, self.aprender, self.objetos, self.casa)  # que lo aprendido no se contamine
+        self.videos = Videos(cfg.carpeta, self.objetos, self.aprender, self.casa)  # ensenarle con videos del celular
+        self.videos.oir = lambda audio: self.whisper.con_tiempos(audio)
         from .papeles import Papeles
         self.papeles = self.objetos.papeles = Papeles(cfg.carpeta, self.emulador)  # facturas, cartas: lo que muestra a la camara
         self.papeles.preguntar_claude = lambda t, j: self._claude_mira(t, j, 3500)
@@ -175,6 +180,7 @@ class Estado:
             return (await local_moe.vram()).get("libre") or 0
         self.objetos.vram_libre = _vram_libre
         self.objetos.ultima_pregunta = lambda: float(getattr(self.asistente, "_ultima", 0) or 0)
+        self.videos.puede = lambda: not LLAMADA["activa"] and self.asistente._hay_ram_para_fondo()
         self.objetos.hablando = lambda: LLAMADA["activa"]  # en una llamada con Halo, la voz primero
         self.whatsapp = WhatsApp(cfg)
         self.discord = DiscordWeb(cfg, self.whatsapp)  # tu Discord, en otra pestana del mismo navegador oculto
@@ -659,6 +665,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 """La primera vez que se usa la tarjeta para reconocer objetos, Windows carga ~1.5 GB de librerias y todo lo demas se queda
                 parado (11 s medidos): justo cuando encendias los lentes y abrias la pagina. Se hace al arrancar."""
                 await asyncio.sleep(20)
+                for f in estado.videos.pendientes():
+                    estado.videos.agregar(f)  # se reinicio a medias
                 modelo = cfg.carpeta / "vision" / "dinov2-small.onnx"
                 if not estado.objetos.activa or not modelo.is_file():
                     return
@@ -676,6 +684,11 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 """Una vez al dia, de madrugada o cuando la PC este libre: sin llamadas, con RAM y sin que le estes hablando."""
                 while True:
                     await asyncio.sleep(1200)
+                    try:
+                        if estado.revision.toca() and not estado.emulador.celular.get("conectado") and estado.asistente._hay_ram_para_fondo():
+                            await asyncio.to_thread(estado.revision.revisar)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("[revision] %s", str(e)[:200])
                     with contextlib.suppress(Exception):
                         if estado.asistente._hay_ram_para_fondo():
                             await estado.aprender.ponerse_al_dia()
@@ -4272,7 +4285,45 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
     # ------------------------------------------------------------------ objetos que ve la camara
     @app.get("/objetos")
     async def objetos_ver():
-        return {**estado.objetos.estado(), "cosas": await asyncio.to_thread(estado.objetos.lista)}
+        return {**estado.objetos.estado(), "cosas": await asyncio.to_thread(estado.objetos.lista), "videos": estado.videos.estado(),
+                "revision": estado.revision.ultima()}
+
+    @app.post("/objetos/video")
+    async def objetos_video(request: Request, nombre: str = "", parte: str = ""):
+        """Un video (o foto) grabado con el celular para ensenarle. Va directo al disco: puede pesar gigas."""
+        import shutil as _sh
+        try:
+            ruta = estado.videos.ruta_para(nombre, parte)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        tmp, van = ruta.with_suffix(".sube"), 0
+        try:
+            if _sh.disk_usage(cfg.carpeta).free < int(request.headers.get("content-length") or 0) + 5 * 2**30:
+                raise HTTPException(507, "No hay espacio en la PC para ese video")
+            with tmp.open("wb") as f:
+                async for trozo in request.stream():
+                    van += len(trozo)
+                    if van > 8 * 2**30:
+                        raise HTTPException(413, "El video pasa de 8 GB: grábalo en partes")
+                    await asyncio.to_thread(f.write, trozo)
+            if van < 5000:
+                raise HTTPException(400, "El archivo llegó vacío")
+            tmp.replace(ruta)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return estado.videos.agregar(ruta, nombre)
+
+    @app.post("/objetos/revisar")
+    async def objetos_revisar(d: dict):
+        """La limpieza y el chequeo de lo aprendido (guarda copia antes)."""
+        return await asyncio.to_thread(estado.revision.revisar, bool(d.get("a_fondo")))
+
+    @app.post("/objetos/{id_}")
+    async def objetos_corregir(id_: int, d: dict):
+        try:
+            return await asyncio.to_thread(estado.objetos.corregir, id_, str(d.get("nombre") or ""))
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from None
 
     @app.post("/objetos")
     async def objetos_poner(d: dict):

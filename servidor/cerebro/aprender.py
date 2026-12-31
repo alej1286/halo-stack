@@ -61,6 +61,7 @@ LADO_MIN = 160           # menos que esto no se le ensena a Claude (ni empieza u
 LADO_BIEN = 320          # desde aqui se distingue bien: ya no se pide la foto grande
 LADO_GUARDA = 640
 SE_VE = f"(v.lado=0 or v.lado>={LADO_MIN})"  # 0: no se sabe
+CON_FOTO_BUENA = f"exists (select 1 from vistas v where v.grupo=grupos.id and v.archivo!='' and {SE_VE})"
 POR_HOJA_GRANDE = 16
 HOJAS_ORGANIZAR = 60     # tope del dia cuando se organiza todo
 ORGANIZAR = """La foto es una hoja con {n} recortes numerados (el numero esta arriba a la izquierda de cada uno), tomados con la camara de
@@ -211,6 +212,7 @@ class Aprender:
                             b.execute("update vistas set lado=? where id=?", (max(im.size), v["id"]))
                     except OSError:
                         pass
+            b.execute("create table if not exists mudanzas (de integer primary key, a integer)")  # un perfil que se unio a otro
             b.execute("create table if not exists comparadas (a integer, b integer, dijo text, primary key (a, b))")
             if "zona" not in {c[1] for c in b.execute("pragma table_info(grupos)")}:
                 b.execute("alter table grupos add column zona integer default 0")  # la parte de la casa, si se vio en el recorrido
@@ -333,7 +335,7 @@ class Aprender:
                                "clara": float(fila[i]) - otra >= .05})
         return salida
 
-    def mirar(self, jpeg: bytes, vistos: list[dict], nombre_es, conocido=lambda n: True) -> dict:
+    def mirar(self, jpeg: bytes, vistos: list[dict], nombre_es, conocido=lambda n: True, zona: int | None = None) -> dict:
         """Una imagen del modo entrenamiento. Devuelve cuantas conocia, cuantas aprendio solas y cuantas no sabe."""
         import numpy as np
         from PIL import Image
@@ -349,7 +351,7 @@ class Aprender:
         ahora = time.time()
         with self._candado:
             bd = self._base()
-            zona = self.zona()
+            zona = self.zona() if zona is None else zona
             for c, rec, h in zip(cand, recortes, hu):
                 solo, con_foto, lado = 0, VISTAS, max(rec.size)
                 mia = ya.get(id(c["caja"]))
@@ -493,8 +495,7 @@ class Aprender:
         try:
             usadas = self._fotos_del_usuario(ensenar) if ensenar is not None else []
             with self._candado:
-                if not (self.claude and self.preguntar_claude):  # nadie lo va a revisar: vale lo que dijo el reconocedor
-                    self._base().execute("update grupos set visto_claude=1")
+                # solo lo que confirmo Claude o el usuario: lo que dijo el reconocedor es una idea, y entrenar con eso lo volvia cierto
                 f = self._base().execute("select g.nombre, v.huella, v.solo from vistas v join grupos g on g.id=v.grupo "
                                          f"where g.estado='identificada' and not {SIN_REVISAR}").fetchall()
             nombres = [" ".join(x["nombre"].lower().split()) for x in f]
@@ -747,6 +748,7 @@ class Aprender:
     def _copia_antes(self):
         """Antes de juntar cientos de cosas, una copia de lo aprendido: si algo sale mal, se puede volver."""
         with self._candado:
+            self._base().commit()
             d = sqlite3.connect(self.raiz / "antes_de_organizar.db")
             self._base().backup(d)
             d.close()
@@ -1026,6 +1028,7 @@ class Aprender:
                        (f["veces"], f["ultima"], f["zona"], id_))
             bd.execute("delete from grupos where id=?", (otro,))
             bd.execute("delete from comparadas where a=? or b=?", (otro, otro))
+            bd.execute("insert or replace into mudanzas values (?,?)", (otro, id_))
 
     def marcar_completo(self, id_: int) -> dict:
         """El usuario dice que con esas vistas basta (una cosa plana, o que solo se ve de un lado)."""
@@ -1145,6 +1148,22 @@ class Aprender:
     def recorte(self, archivo: str) -> bytes:
         f = self.raiz / "recortes" / Path(archivo).name
         return f.read_bytes() if f.is_file() else b""
+
+    def de_quien(self, grupos: set[int]) -> dict[int, dict | None]:
+        """Que se sabe hoy de cada perfil: {id: {"grupo", "nombre", "seguro", "quien", "nada"}}, o None si ya no existe."""
+        if not grupos or not (self.raiz / "aprender.db").exists():
+            return {}
+        with self._candado:
+            bd, r = self._base(), {}
+            for g in grupos:
+                fin, vistos = g, set()
+                while fin not in vistos and (m := bd.execute("select a from mudanzas where de=?", (fin,)).fetchone()):
+                    vistos.add(fin)
+                    fin = m["a"]
+                f = bd.execute("select * from grupos where id=?", (fin,)).fetchone()
+                r[g] = f and {"grupo": fin, "nombre": f["nombre"], "quien": f["quien"], "nada": f["estado"] == "descartada",
+                              "seguro": f["estado"] == "identificada" and not (f["quien"] == "reconocedor" and not f["visto_claude"])}
+        return r
 
     def nombres(self) -> list[str]:
         if not (self.raiz / "aprender.db").exists():

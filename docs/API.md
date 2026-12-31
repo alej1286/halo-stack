@@ -105,6 +105,9 @@ JSON text messages, plus binary frames for microphone audio.
 | `GET /lentes/apps/{id}/exportar` | Download the `.haloapp` |
 | `DELETE /lentes/apps/{id}`, `POST /lentes/apps/recuperar` `{id}` | Remove (recoverable), recover |
 | `GET` / `POST /objetos` | State and things seen; `activa`, `recordar` |
+| `POST /objetos/{id}` | The name is right (empty) or the correct `nombre`; its profile learns it too |
+| `POST /objetos/video?nombre=&parte=` | A video or photo to learn from (raw body, up to 8 GB). Deleted after it is used |
+| `POST /objetos/revisar` | Check of what was learned; `a_fondo` cleans without the week of grace. A copy is kept first |
 | `GET /objetos/{id}/foto`, `DELETE /objetos/{id}`, `DELETE /objetos` | Picture of a sighting, forget one thing, forget all |
 
 The emulator WebSocket also carries `apps_lista`, `app_correr`, `app_parar`, `app_evento` (`toque`, `doble`, `largo`,
