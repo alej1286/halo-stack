@@ -12,7 +12,7 @@ from functools import partial
 
 from fastapi import FastAPI
 
-from . import catalogo, cuentas, entrenar_voz, local_moe, mantenimiento, proveedores, version_app
+from . import catalogo, cuentas, documentos, entrenar_voz, local_moe, mantenimiento, proveedores, recursos, version_app
 from .guardian import Guardian
 from .rutas.comun import sesiones_de
 
@@ -396,6 +396,8 @@ def ciclo_de(estado, tareas_fondo: bool):
                 tareas.append(asyncio.create_task(estado.whatsapp.dia.programar(_transcribir)))
         yield
         local_moe.parar()
+        documentos.cerrar()
+        recursos.cerrar()
         for t in tareas:
             t.cancel()
         with contextlib.suppress(Exception):

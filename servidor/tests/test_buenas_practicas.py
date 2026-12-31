@@ -111,3 +111,16 @@ def test_dos_preguntas_a_la_vez_no_se_mezclan():
 
     assert asyncio.run(todo()) == [("tuya", ["tuya"] * 2), ("de fondo", ["de fondo"] * 2)]
     assert a._doc == "de fondo"  # desde fuera, la ultima
+
+
+def test_al_salir_no_queda_un_proceso_suelto_ni_una_queja():
+    import subprocess
+    import sys
+    codigo = ("from cerebro import documentos, recursos\nimport asyncio\n"
+              "if __name__ == '__main__':\n"
+              "    print(asyncio.run(documentos.leer_aparte('a.txt', b'hola'))[0], recursos.proceso().submit(abs, -3).result())\n"
+              "    print(*[p for x in (documentos, recursos) for p in x._POOL._processes])\n")
+    r = subprocess.run([sys.executable, "-c", codigo], capture_output=True, text=True, timeout=90)
+    assert r.returncode == 0 and r.stderr == "" and r.stdout.startswith("hola 3"), r.stderr
+    import psutil
+    assert not any(psutil.pid_exists(int(p)) for p in r.stdout.split()[2:])

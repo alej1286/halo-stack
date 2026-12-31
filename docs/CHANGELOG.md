@@ -19,6 +19,7 @@ What changed in the system, newest first. Every change adds a line here and upda
     was waiting for a new file that never came. Videos are no longer taken for voice notes, and a failure says why in the log.
   - **Graph:** a car or an insurance plan first read in a document keeps the right type, so the nightly tidy-up no longer sees its relation as
     reversed. The nightly check does not count repeated history (facts no longer valid) as an error.
+  - The helper processes (documents, PC usage) close together with the brain.
   - The app uses the new `material_ui` package that replaces the Material library of Flutter.
   - The code has no warnings of its own. Tests of the server and of the glasses app (official emulator) run on every push; a warning stops the build.
 - **Teach it with videos** recorded with the phone camera: it hears which room you name and what each thing is, and learns from the sharp frames.

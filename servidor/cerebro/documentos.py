@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import atexit
 import contextlib
 
 import io
@@ -207,11 +208,20 @@ def _vigilar_padre(pid: int):
 def _cerrar_si_ocioso():
     """El proceso aparte (con el OCR cargado ocupa 1-2 GB) se cierra a los 5 min sin leer nada."""
     import time as _t
-    global _POOL
     if _POOL is not None and _t.monotonic() - _USO["ultimo"] >= 290:
-        p, _POOL = _POOL, None
+        cerrar()
+
+
+def cerrar():
+    """El proceso aparte termina con Halo: sin esto quedaba suelto (o se quejaba al salir)."""
+    global _POOL
+    p, _POOL = _POOL, None
+    if p is not None:
         with contextlib.suppress(Exception):
             p.shutdown(wait=False, cancel_futures=True)
+
+
+atexit.register(cerrar)
 
 
 async def leer_aparte(nombre: str, datos: bytes, completo: bool = False, paginas_ocr: int | None = None
@@ -238,7 +248,7 @@ async def leer_aparte(nombre: str, datos: bytes, completo: bool = False, paginas
     except ValueError:
         raise
     except Exception:
-        _POOL = None
+        cerrar()
         return await asyncio.to_thread(leer, nombre, datos, completo, paginas_ocr)
 
 

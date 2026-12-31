@@ -154,7 +154,7 @@ def montar(estado) -> APIRouter:
             try:
                 d = await loop.run_in_executor(recursos.proceso(), recursos.medir, str(cfg.carpeta))
             except Exception:  # noqa: BLE001  el proceso aparte se cayo: uno nuevo
-                recursos._POOL = None
+                recursos.cerrar()
                 d = await loop.run_in_executor(recursos.proceso(), recursos.medir, str(cfg.carpeta))
             estado._recursos = d
             return d

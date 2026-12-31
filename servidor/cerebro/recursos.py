@@ -9,6 +9,7 @@ parte de Halo, que procesos son, que modelos estan cargados y cuanto usa el rest
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import json
 import re
@@ -142,6 +143,18 @@ def proceso():
         import multiprocessing
         _POOL = concurrent.futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
     return _POOL
+
+
+def cerrar():
+    """El proceso aparte termina con Halo: sin esto quedaba suelto (o se quejaba al salir)."""
+    global _POOL
+    p, _POOL = _POOL, None
+    if p is not None:
+        with contextlib.suppress(Exception):
+            p.shutdown(wait=False, cancel_futures=True)
+
+
+atexit.register(cerrar)
 
 
 _VRAM: dict = {"t": 0.0, "d": {}, "hilo": None}
