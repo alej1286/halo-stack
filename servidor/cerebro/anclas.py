@@ -74,7 +74,7 @@ def de(texto: str) -> set:
 
 
 VACIAS = {"usuario", "esposa", "esposo", "segun", "desde", "hasta", "sobre", "entre", "para", "como", "pero", "tiene",
-          "tenia", "fueron", "esta", "estaba", "este", "esta", "cuando", "donde", "tambien", "documento", "pagina"}
+          "tenia", "fueron", "esta", "estaba", "este", "cuando", "donde", "tambien", "documento", "pagina"}
 
 
 def _palabras(t: str) -> set[str]:

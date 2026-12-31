@@ -34,7 +34,7 @@ def cuadros(ruta: Path):
     import av
     with av.open(str(ruta)) as c:
         s = c.streams.video[0]
-        s.thread_type = "AUTO"
+        s.codec_context.thread_type = "AUTO"
         s.codec_context.skip_frame = "NONREF"
         fps = float(s.average_rate or 30)
         paso, mejor, tramo, antes, n = max(1, round(fps / 8)), None, 0, None, 0

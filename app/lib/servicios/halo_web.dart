@@ -6,7 +6,7 @@ import 'voz.dart';
 
 enum EstadoHalo { desconectado, buscando, conectando, listo, foto, escuchando, pensando, hablando, actualizando, error }
 
-const firmwareIncluido = '0.8.35';
+const firmwareIncluido = '0.8.36';
 
 /// Version web: los lentes se conectan por Bluetooth desde el telefono.
 class Halo extends ChangeNotifier {

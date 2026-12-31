@@ -30,10 +30,12 @@ class _ComposioTarjetaState extends State<ComposioTarjeta> {
   Future<void> _cargar() async {
     try {
       final d = await widget.c.get('/composio', {'revisar': '1'});
-      if (mounted) setState(() {
-        _estado = Map<String, dynamic>.from(d as Map);
-        _error = null;
-      });
+      if (mounted) {
+        setState(() {
+          _estado = Map<String, dynamic>.from(d as Map);
+          _error = null;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     }
@@ -360,7 +362,7 @@ class _WebGratisTarjetaState extends State<WebGratisTarjeta> {
       setState(() => _e = Map<String, dynamic>.from(d as Map));
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text((clave ?? '').isEmpty ? 'Clave quitada.' : 'Clave guardada y probada.')));
+            .showSnackBar(SnackBar(content: Text(clave.isEmpty ? 'Clave quitada.' : 'Clave guardada y probada.')));
       }
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));

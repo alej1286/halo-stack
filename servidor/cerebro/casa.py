@@ -17,6 +17,8 @@ import unicodedata
 from collections import deque
 from pathlib import Path
 
+from .base import abrir
+
 log = logging.getLogger("cerebro")
 
 META = 40              # vistas distintas para conocer bien una parte
@@ -148,9 +150,7 @@ class Casa:
 
     def _base(self) -> sqlite3.Connection:
         if self._bd is None:
-            self.raiz.mkdir(parents=True, exist_ok=True)
-            self._bd = sqlite3.connect(self.raiz / "casa.db", check_same_thread=False)
-            self._bd.row_factory = sqlite3.Row
+            self._bd = abrir(self.raiz / "casa.db")
             self._bd.executescript("create table if not exists zonas (id integer primary key, nombre text unique, ts real);"
                                    "create table if not exists huellas (id integer primary key, zona integer, huella blob, ts real);"
                                    "create table if not exists cosas (zona integer, nombre text, veces integer, ts real, primary key (zona, nombre));"

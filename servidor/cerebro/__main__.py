@@ -56,6 +56,13 @@ class _FormatoSinSecretos(logging.Formatter):
         return re.sub(r"(?<![\w-])A[- ]?\d{3}[- ]?\d{3}[- ]?\d{3}(?![\w-])", "‹dato›", t)
 
 
+def texto_de_consola(s: str) -> str:
+    """Lo que un programa escribe en pantalla, limpio para el registro. Las barras de avance de las descargas se callan:
+    llegaban como errores, cientos por dia."""
+    s = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", s).split("\r")[-1].strip()
+    return "" if re.search(r"(?:it|B)/s|\d+%\|| \| *[\d.]+[kMGT]?B", s) else s
+
+
 def _bitacora(cfg: Config, nombre: str = "cerebro.log"):
     carpeta = cfg.carpeta / "logs"
     carpeta.mkdir(exist_ok=True)
@@ -68,15 +75,14 @@ def _bitacora(cfg: Config, nombre: str = "cerebro.log"):
             self.nivel = nivel
 
         def write(self, s):
-            s = s.strip()
-            if s:
+            if s := texto_de_consola(s):
                 logging.getLogger("cerebro").log(self.nivel, s)
 
         def flush(self):
             pass
 
     if sys.stdout is None or not sys.stdout.isatty():  # pythonw / tarea programada
-        sys.stdout, sys.stderr = _AlLog(logging.INFO), _AlLog(logging.ERROR)
+        sys.stdout, sys.stderr = _AlLog(logging.INFO), _AlLog(logging.WARNING)
 
 
 def _sin_freno_de_energia():

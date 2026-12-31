@@ -50,10 +50,16 @@ Requirements for full functionality: Ollama with the Qwen models, an NVIDIA GPU 
 
 ```bash
 cd servidor
-uv run pytest -q tests
+uvx ruff check cerebro tests                                        # rules in pyproject.toml
+uv run --with pytest --with pytest-timeout pytest -q tests
+cd .. && pip install halo-emulator==3.1.0 brilliant-msg==7.3.1 && python tools/probar_lentes.py
 ```
 
-The suite (57 tests) uses fake model servers and hash embeddings, so it runs in ~30 s without a GPU or internet. Claude Code is replaced by a fake `claude` executable created inside the test's temporary folder, so nothing outside the repository is needed. It covers pairing and auth, providers and fallback, tool calling (Ollama and OpenAI-compatible), automatic routing, memory dedupe/merge/corrections/continuous learning, the graph, calls, voice events, the Kokoro worker process, Google flows, the web app and cross-device sync.
+`tools/probar_lentes.py` starts the glasses app in the official Halo emulator with the exact list of scripts of the phone app and sends it the
+same messages (text, volume, microphone, speaker, photo, button). It checks our side without the hardware; Bluetooth itself is not covered.
+`pruebas.yml` runs the three commands on every push that changes the server or the glasses files.
+
+The suite (about 650 tests, 5 minutes) uses fake model servers and hash embeddings, so it needs no GPU. Claude Code is replaced by a fake `claude` executable created inside the test's temporary folder, so nothing outside the repository is needed. It covers pairing and auth, providers and fallback, tool calling (Ollama and OpenAI-compatible), automatic routing, memory dedupe/merge/corrections/continuous learning, the graph, calls, voice events, the Kokoro worker process, Google flows, the web app and cross-device sync.
 
 ## CI and releases
 
@@ -78,7 +84,7 @@ flowchart TD
    private replacement list: if a personal name, address or similar appears, **nothing is published**.
 2. It commits and pushes to `main`. Commit messages are in English and describe what the change is for.
 3. **`apk.yml`** creates the Flutter project files, patches Android (`tools/parchar_android.py`), runs
-   `flutter analyze`, builds the release APK, the watch app (`gradle -p reloj assembleRelease`) and the web app
+   `flutter analyze` (a warning stops the build; the Flutter version is pinned), builds the release APK, the watch app (`gradle -p reloj assembleRelease`) and the web app
    (`flutter build web --release --base-href /web/ --no-web-resources-cdn`), and publishes a GitHub Release
    `app-N` with `HaloStack-N.apk`, `HaloReloj-N.apk` and `HaloStack-web-N.zip`.
 4. If the app changed, the script waits for the release and downloads it; then it runs

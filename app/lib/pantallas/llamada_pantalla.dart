@@ -641,7 +641,6 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   /// cuando termina, reintenta envios sin conexion y pregunta si sigues ahi.
   void _vigilar() {
     if (!_activa || _despidiendo) return;
-    final voz = widget.s.voz;
     switch (_fase) {
       case _Fase.iniciando:
         break;
@@ -767,7 +766,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       return;
     }
     // al colgar se vuelve directo al chat; lo hablado se guarda por detras (sin boton "Listo")
-    final mensajero = ScaffoldMessenger.maybeOf(context);
+    final mensajero = mounted ? ScaffoldMessenger.maybeOf(context) : null;
     if (hablamos) unawaited(_guardarLlamada(widget.s, desde, mensajero));
     // la PC suelta la voz y vuelve a cargar el modelo grande: se ve el avance hasta que todo queda como antes
     await _volverPc();

@@ -48,3 +48,19 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["cerebro"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 160
+
+[tool.ruff.lint]
+# solo errores de verdad: nombres sin definir, importes de mas, tareas que se pueden perder, sintaxis
+select = ["E9", "F", "B033", "RUF006", "PLE"]
+
+[tool.ruff.lint.per-file-ignores]
+# las pruebas reciben sus "fixtures" importandolas y nombrandolas como parametro
+"tests/*" = ["F811", "F401"]
+
+[tool.pytest.ini_options]
+# de librerias ajenas, solo en las pruebas
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]

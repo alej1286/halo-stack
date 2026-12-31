@@ -20,7 +20,7 @@ def test_consolidar_borra_lo_contenido_y_une_con_la_nube(entorno, monkeypatch):
     m, a = est.mem, est.asistente
     i1 = asyncio.run(m.agregar("El usuario estudia el metodo String de ECMAScript 6.", "keep"))
     i2 = asyncio.run(m.agregar("El usuario estudia el metodo Number de ECMAScript 6.", "keep"))
-    i3 = asyncio.run(m.agregar("Mi esposa nacio en Camaguey.", "usuario"))
+    asyncio.run(m.agregar("Mi esposa nacio en Camaguey.", "usuario"))
 
     async def nube(prompt, *x, **k):
         return '{"unir": true, "texto": "El usuario estudia los metodos String y Number de ECMAScript 6."}'

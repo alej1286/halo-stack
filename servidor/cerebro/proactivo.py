@@ -24,6 +24,8 @@ import time
 import unicodedata
 from datetime import datetime, timedelta
 
+from .tareas import lanzar
+
 log = logging.getLogger("cerebro")
 
 
@@ -735,7 +737,7 @@ class Proactivo:
                 # lo duradero del correo se aprende del CORREO (con su asunto como fuente), no del aviso
                 with contextlib.suppress(Exception):
                     cuerpo = await h.ejecutar("gmail_leer", {"id": i})
-                    asyncio.create_task(self.e.asistente._aprender_de_fuentes(
+                    lanzar(self.e.asistente._aprender_de_fuentes(
                         asunto or "correo", [(f"gmail_leer|{(asunto or '(sin asunto)')[:90]}", cuerpo)]))
             if nivel == "ahora":
                 avisos.append(texto)

@@ -805,7 +805,6 @@ class Conocimiento:
         recuerdo no deja claro de quien | None si no tiene que ver con el usuario ni su familia."""
         ident = ident or self.identidades()
         u, fam = ident["usuario"], ident["familia"]
-        dudoso = bool(re.search(r"\(\s*\?\s*\)\s*$", str(nombre)))  # el modelo marco que no sabe de quien es
         clave = normalizar(re.sub(r"\(\s*\?\s*\)\s*$", "", str(nombre)))
         if clave in ("usuario", "el usuario", "yo", "tu"):
             return (USUARIO, "Tú")
@@ -1101,7 +1100,6 @@ class Conocimiento:
         """Vuelve el grafo (entidades, relaciones, menciones, descartadas) al del respaldo. Los recuerdos no se
         tocan; los creados o cambiados despues del respaldo se vuelven a leer (enlazado=0), y lo que apunta a un
         recuerdo que ya no existe se quita."""
-        import sqlite3 as _sq
         import tempfile as _tf
         import zipfile as _zf
         from pathlib import Path as _P

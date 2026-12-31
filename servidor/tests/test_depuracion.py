@@ -534,7 +534,7 @@ def test_retirado_no_cuenta_como_repetido(entorno):
     cfg, est, c, _ = entorno
     from cerebro import limpieza
     m = est.mem
-    a = asyncio.run(m.agregar("Moe Szyslak vive en Springfield desde 2010 y tiene un bar.", "archivo"))
+    asyncio.run(m.agregar("Moe Szyslak vive en Springfield desde 2010 y tiene un bar.", "archivo"))
     b = asyncio.run(m.agregar("Desde 2010 Moe Szyslak vive en Springfield, donde tiene un bar.", "archivo"))
     h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
     assert c.post(f"/memorias/{b}/retirar", json={"motivo": "repite"}, headers=h).json() == {"ok": True}

@@ -12,12 +12,12 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 import time
 import zipfile
 from pathlib import Path
 
 from .aprender import CON_FOTO_BUENA, IGUAL, SIN_REVISAR
+from .base import compactar, copiar
 
 log = logging.getLogger("cerebro")
 ESPERA_NOMBRE = 7 * 86400   # lo que nadie confirmo en una semana, o nunca se vio bien, sale
@@ -49,9 +49,7 @@ class Revision:
                     tmp = d / f"_{ruta.name}"
                     with quien._candado:
                         quien._base().commit()  # con algo a medio escribir la copia se queda esperando para siempre
-                        c = sqlite3.connect(tmp)
-                        quien._base().backup(c)
-                        c.close()
+                        copiar(ruta, tmp)
                     z.write(tmp, ruta.name)
                     tmp.unlink()
             for sub in (self.aprender.raiz / "recortes", self.objetos.fotos):
@@ -101,6 +99,7 @@ class Revision:
                            f"and entrenado=0 and exists (select 1 from vistas v where v.grupo=grupos.id and v.archivo!='') and not {CON_FOTO_BUENA}")
             limite = time.time() - (0 if a_fondo else ESPERA_NOMBRE)
             malos = [g["id"] for g in bd.execute(f"select id from grupos where quien!='tu' and (estado='apartada' or not exists (select 1 from vistas v where v.grupo=grupos.id) "
+                                                 "or (estado='nueva' and not exists (select 1 from vistas v where v.grupo=grupos.id and v.archivo!='')) "
                                                  f"or ((estado in ('nueva','tuya') or (estado='identificada' and {SIN_REVISAR})) and ultima<=? and not {CON_FOTO_BUENA}))", (limite,))]
             for g in malos:
                 self._quitar(bd, g)
@@ -121,6 +120,7 @@ class Revision:
             r["confirmadas"] = bd.execute(f"select count(*) from grupos where estado='identificada' and not {SIN_REVISAR}").fetchone()[0]
             bd.commit()
             a._memo = None
+            r["compactada"] = compactar(bd)
         return r
 
     def _quitar(self, bd, g: int):

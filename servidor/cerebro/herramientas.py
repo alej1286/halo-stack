@@ -735,7 +735,7 @@ class Herramientas:
                     encontrados = await asyncio.wait_for(asyncio.shield(tarea), timeout=max(
                         0.5, 9 - (time.monotonic() - inicio)))
                 except Exception as e:
-                    log.warning("[web] busqueda %sfallo (%s): %s", "de fondo " if fondo else "", backend, str(e)[:150])
+                    (log.info if "No results" in str(e) else log.warning)("[web] busqueda %sfallo (%s): %s", "de fondo " if fondo else "", backend, str(e)[:150])
                     encontrados = []
                 if encontrados:
                     break

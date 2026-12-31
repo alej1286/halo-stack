@@ -71,17 +71,21 @@ const _scriptsLentes = [
   'assets/halo/speech_wave.min.lua',
   'assets/halo/speech_wave_view.min.lua',
   'assets/halo/xp_coin.min.lua',
+  'assets/halo/captions_view.min.lua',
+  'assets/halo/teleprompter_view.min.lua',
   'assets/halo/base_layout.min.lua',
   'assets/halo/text_layout.min.lua',
   'assets/halo/plain_text_layout.min.lua',
   'assets/halo/speech_layout.min.lua',
   'assets/halo/encounter_layout.min.lua',
   'assets/halo/image_layout.min.lua',
+  'assets/halo/captions_layout.min.lua',
+  'assets/halo/teleprompter_layout.min.lua',
   'assets/halo/main.lua',
 ];
 const _pkgVersion = '373e5f73'; // commit de brilliant_msg (PKG_VERSION en main.lua)
-const firmwareIncluido = '0.8.35';
-const _firmwareArchivo = 'assets/firmware/halo/0.8.35.bin';
+const firmwareIncluido = '0.8.36';
+const _firmwareArchivo = 'assets/firmware/halo/$firmwareIncluido.bin';
 
 enum EstadoHalo { desconectado, buscando, conectando, listo, foto, escuchando, pensando, hablando, actualizando, error }
 
@@ -219,7 +223,8 @@ class Halo extends ChangeNotifier {
         if (!ajustes.segundoPlano) unawaited(SegundoPlano.detener());
       } else if (d.state == BrilliantConnectionState.connected && estado == EstadoHalo.desconectado) {
         _disp = d; // reconexion automatica de Android
-        unawaited(_prepararApp());
+        unawaited(_prepararApp().catchError(
+            (Object e) => _estado(EstadoHalo.error, 'No pude preparar los lentes al reconectar: $e')));
       }
     }, onError: (_) {});
     await _datos?.cancel();
@@ -340,7 +345,9 @@ class Halo extends ChangeNotifier {
 
   // ------------------------------------------------------------------ datos de los lentes
   void _print(String linea) {
-    if (linea.contains('App started')) _appIniciada?.complete();
+    // puede llegar dos veces (se reinicia dos): completar otra vez tumbaria la escucha de los lentes
+    final c = _appIniciada;
+    if (linea.contains('App started') && c != null && !c.isCompleted) c.complete();
   }
 
   void _recibir(List<int> d) {
@@ -365,8 +372,10 @@ class Halo extends ChangeNotifier {
         break;
       case HaloFlags.fotoFin:
         _foto.add(d.sublist(1)); // el ultimo trozo tambien trae datos
-        _fotoLista?.complete(_foto.takeBytes());
+        final bytes = _foto.takeBytes();
+        final f = _fotoLista;
         _fotoLista = null;
+        if (f != null && !f.isCompleted) f.complete(bytes);
         break;
       case HaloFlags.bateria:
         if (d.length > 1 && d[1] > 0) {
@@ -382,7 +391,8 @@ class Halo extends ChangeNotifier {
         }
         break;
       case HaloFlags.version:
-        _version?.complete(utf8.decode(d.sublist(1), allowMalformed: true));
+        final v = _version;
+        if (v != null && !v.isCompleted) v.complete(utf8.decode(d.sublist(1), allowMalformed: true));
         break;
       case HaloFlags.sigueVivo:
         break; // despertaron (boton, voz, cargador): nada que hacer, la app de los lentes sigue
@@ -458,7 +468,10 @@ class Halo extends ChangeNotifier {
       final f = await c.future.timeout(const Duration(seconds: 15));
       return f.isEmpty ? null : f;
     } catch (_) {
-      return null;
+      return null; // no llego a tiempo
+    } finally {
+      _fotoLista = null;
+      _foto.clear(); // lo que llegue tarde no se mezcla con la proxima foto
     }
   }
 
@@ -680,7 +693,7 @@ class AltavozHalo {
   void terminar(int total) {
     _total = total;
     if (total == 0) {
-      _fin?.complete();
+      if (!(_fin?.isCompleted ?? true)) _fin!.complete();
       activo = false;
     }
     _revisarFin();

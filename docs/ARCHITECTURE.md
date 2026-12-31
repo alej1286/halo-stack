@@ -313,4 +313,4 @@ The glasses run Brilliant Labs' open-source Noa scripts unchanged (`app/assets/h
   wake `0xFE`.
 - Speaker: the PC voice (24 kHz PCM) is resampled to 16 kHz, encoded to LC3 and paced to the audio
   characteristic.
-- Firmware updates use mcumgr with the bundled image (`app/assets/firmware/halo/`).
+- Firmware updates use mcumgr with the bundled image (`app/assets/firmware/halo/`, 0.8.36). The scripts are those of Noa 1.0.5.

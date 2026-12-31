@@ -63,10 +63,12 @@ class _EntrenarVozPantallaState extends State<EntrenarVozPantalla> {
   Future<void> _leer() async {
     try {
       final r = await _c.get('/voz/entreno');
-      if (mounted) setState(() {
-        _e = Map<String, dynamic>.from(r as Map);
-        _error = null;
-      });
+      if (mounted) {
+        setState(() {
+          _e = Map<String, dynamic>.from(r as Map);
+          _error = null;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     }

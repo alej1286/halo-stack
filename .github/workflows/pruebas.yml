@@ -1,0 +1,43 @@
+name: Pruebas
+
+on:
+  push:
+    branches: [main]
+    paths: ["servidor/**", "app/assets/**", "app/lib/servicios/halo_movil.dart", "tools/probar_lentes.py", ".github/workflows/pruebas.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  servidor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: servidor
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - name: Revisar codigo
+        run: uvx ruff@0.14 check cerebro tests
+      - name: Pruebas
+        run: >
+          uv run --frozen --with pytest --with pytest-timeout pytest -q tests --timeout 120
+          --deselect tests/test_cerebro.py::test_claude_code_streaming
+          --deselect tests/test_cerebro.py::test_citas_limpieza_y_habitos
+
+  lentes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - name: App de los lentes en el emulador oficial de Halo
+        run: uv run --no-project --python 3.12 --with halo-emulator==3.1.0 --with brilliant-msg==7.3.1 python tools/probar_lentes.py

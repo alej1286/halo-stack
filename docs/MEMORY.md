@@ -1,6 +1,6 @@
 # Memory
 
-All memory lives in `%USERPROFILE%\HaloStack\memoria.db` (SQLite, WAL mode) plus `fotos\` (WebP) and `respaldos\` (backups).
+All memory lives in `%USERPROFILE%\HaloStack\memoria.db` (SQLite, WAL mode) plus the small databases of the camera, what it learned, the house and the papers (same mode, opened by `base.py`), `fotos\` (WebP) and `respaldos\` (backups).
 
 ## The rules the memory follows
 

@@ -14,9 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"  # mcumgr_flutter (firmware de Halo) viene compilado con Java 21
@@ -24,7 +24,7 @@ jobs:
       # Maven Central limita las descargas desde servidores compartidos (error 429): lo ya bajado se guarda
       # entre compilaciones (aunque una falle), asi cada vez se baja poco o nada
       - name: Restaurar descargas de Gradle
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: |
             ~/.gradle/caches/modules-2
@@ -35,11 +35,12 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.50.4"  # fija: una version nueva de Flutter no puede romper una compilacion sin avisar
           cache: true
 
       # misma llave de firma entre compilaciones: las actualizaciones se instalan encima
       - name: Llave de depuracion estable
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.android/debug.keystore
           key: halo-stack-llave-debug-v1
@@ -71,7 +72,7 @@ jobs:
 
       - name: Revisar codigo
         working-directory: app
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+        run: flutter analyze --no-fatal-infos
 
       - name: Compilar
         working-directory: app
@@ -88,7 +89,7 @@ jobs:
 
       - name: Guardar descargas de Gradle
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: |
             ~/.gradle/caches/modules-2
@@ -99,7 +100,7 @@ jobs:
         run: cp app/build/app/outputs/flutter-apk/app-release.apk HaloStack-${{ github.run_number }}.apk
 
       # app del reloj (Wear OS): misma llave y mismo id que la del telefono. Si falla, la del telefono sale igual.
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
         continue-on-error: true
         with:
           gradle-version: "8.11.1"
@@ -132,13 +133,13 @@ jobs:
       - name: Empaquetar web
         run: cd app/build/web && zip -qr "$GITHUB_WORKSPACE/HaloStack-web-${{ github.run_number }}.zip" .
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: HaloStack-apk
           path: HaloStack-${{ github.run_number }}.apk
 
       - name: Publicar version
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: app-${{ github.run_number }}
           name: Halo Stack app ${{ github.run_number }}

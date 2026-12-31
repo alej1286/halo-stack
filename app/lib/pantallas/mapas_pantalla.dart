@@ -180,8 +180,8 @@ class _GrafoPantallaState extends State<GrafoPantalla> {
     const escala = 1.4;
     _vista.value = Matrix4.identity()
       // arriba del centro: abajo se abre la ficha del nodo y lo taparia
-      ..translate(_ventana.width / 2 - p.dx * escala, _ventana.height * 0.3 - p.dy * escala)
-      ..scale(escala);
+      ..translateByDouble(_ventana.width / 2 - p.dx * escala, _ventana.height * 0.3 - p.dy * escala, 0, 1)
+      ..scaleByDouble(escala, escala, 1, 1);
   }
 
   // ---------------------------------------------------------------- que se ve
@@ -320,7 +320,7 @@ class _GrafoPantallaState extends State<GrafoPantalla> {
                 enabled: e['es_usuario'] != true,
                 decoration: const InputDecoration(labelText: 'Nombre')),
             DropdownButtonFormField<String>(
-              value: nombresTipo.containsKey(tipo) ? tipo : 'otro',
+              initialValue: nombresTipo.containsKey(tipo) ? tipo : 'otro',
               decoration: const InputDecoration(labelText: 'Tipo'),
               items: [for (final t in nombresTipo.keys) DropdownMenuItem(value: t, child: Text(nombresTipo[t]!))],
               onChanged: (v) => set(() => tipo = v ?? tipo),

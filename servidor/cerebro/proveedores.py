@@ -345,8 +345,6 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
             cuerpo["format"] = p["_formato"]
         if esquemas and ronda < 3:
             cuerpo["tools"] = esquemas
-        if p.get("tope_tokens_dia") and "api.openai.com" in url:
-            cuerpo["stream_options"] = {"include_usage": True}  # para contar los tokens gratis del dia
         limpiar = _SinPensamiento()
         sin_repetir = _SinRepetir(ya_dicho)
         llamadas: list[dict] = []

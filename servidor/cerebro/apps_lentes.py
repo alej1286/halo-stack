@@ -14,7 +14,6 @@ Quitar no borra: la app pasa a apps/_quitadas y se puede recuperar.
 from __future__ import annotations
 
 import asyncio
-import base64
 import io
 import json
 import logging

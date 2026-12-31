@@ -152,7 +152,7 @@ def _video(ruta, segundos=6, con_voz=True):
     import io
     with av.open(str(ruta), "w") as c:
         s = c.add_stream("mpeg4", rate=10)
-        s.width, s.height, s.pix_fmt, s.bit_rate = 640, 480, "yuv420p", 4_000_000
+        s.codec_context.width, s.codec_context.height, s.codec_context.pix_fmt, s.codec_context.bit_rate = 640, 480, "yuv420p", 4_000_000
         a = c.add_stream("aac", rate=16000) if con_voz else None
         base = np.asarray(Image.open(io.BytesIO(_foto(1))))
         for i in range(segundos * 10):

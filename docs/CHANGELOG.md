@@ -5,6 +5,13 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-31
 
+- **Full review of the code, the database and the repository:**
+  - A website opened in the PC browser can no longer call the pages that work without a token or watch the virtual glasses.
+  - The small databases use the same safe mode as the memory, are copied while in use without losing the last changes, and give back free space.
+  - Background tasks can no longer disappear halfway, and their failures are written in the log. Download bars are no longer logged as errors.
+  - Empty groups of pictures are removed and no longer created.
+  - **Glasses:** scripts of Noa 1.0.5 and firmware 0.8.36. A repeated message or a failed reconnection no longer leaves the connection stuck.
+  - The code has no warnings of its own. Tests of the server and of the glasses app (official emulator) run on every push; a warning stops the build.
 - **Teach it with videos** recorded with the phone camera: it hears which room you name and what each thing is, and learns from the sharp frames.
 - **What it saw can be confirmed or corrected** from the list, not only deleted. A name that nobody confirmed is shown as a question and said as "me pareció ver".
 - When Claude looks at a thing and is not sure what it is, the name of the detector no longer passes as confirmed.

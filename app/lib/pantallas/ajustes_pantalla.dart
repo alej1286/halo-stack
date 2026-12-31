@@ -1009,7 +1009,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
               if (modelos.isNotEmpty && !(automatizable && auto))
                 DropdownButtonFormField<String>(
                   isExpanded: true,
-                  value: modelos.contains(modelo) ? modelo : null,
+                  initialValue: modelos.contains(modelo) ? modelo : null,
                   decoration: const InputDecoration(labelText: 'Modelo (elegido por ti)'),
                   items: [
                     for (final m in modelos)
@@ -1111,12 +1111,18 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
     _aviso(await widget.s.halo.actualizarFirmware());
   }
 
+  Widget _marca(bool elegido, VoidCallback? alTocar) => IconButton(
+        isSelected: elegido,
+        icon: const Icon(Icons.radio_button_off),
+        selectedIcon: const Icon(Icons.radio_button_checked),
+        onPressed: alTocar,
+      );
+
   @override
   Widget build(BuildContext context) {
     final a = widget.s.ajustes;
     final h = widget.s.halo;
     final conectado = _c.estado == EstadoConexion.conectado;
-    final titulo = Theme.of(context).textTheme.titleMedium;
     return ListView(padding: const EdgeInsets.fromLTRB(12, 8, 12, 24), children: _porImportancia([
       // buscar un ajuste por lo que hace ("volumen", "cuota", "whisper"...) en vez de abrir seccion por seccion
       TextField(
@@ -1346,11 +1352,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
         Card(
           child: Column(children: [
             ListTile(
-              leading: Radio<String>(
-                value: 'auto',
-                groupValue: _c.principal,
-                onChanged: (v) => _principal('auto'),
-              ),
+              leading: _marca(_c.principal == 'auto', () => _principal('auto')),
               title: const Text('Automatico (recomendado)'),
               subtitle: const Text('Elige solo el modelo segun la pregunta: charla y cosas tuyas con el local '
                   '(rapido y privado); correo, Drive, noticias y preguntas dificiles con Gemini.'),
@@ -1431,11 +1433,8 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                 activo: (e.value as Map)['listo'] == true,
                 child: ListTile(
                 contentPadding: EdgeInsets.zero,
-                leading: Radio<String>(
-                  value: e.key,
-                  groupValue: _c.principal,
-                  onChanged: (e.value as Map)['listo'] == true ? (v) => _principal(v!) : null,
-                ),
+                leading: _marca(_c.principal == e.key,
+                    (e.value as Map)['listo'] == true ? () => _principal(e.key as String) : null),
                 title: Text('${_posicion(e.key) != null ? '${_posicion(e.key)}. ' : ''}${((e.value as Map)['nombre'] ?? e.key)}',
                     style: const TextStyle(fontWeight: FontWeight.bold)),
                 subtitle: Text(((e.value as Map)['listo'] == true
@@ -1506,7 +1505,7 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
                   await _c.put('/navegador/ajustes', {'aceptar_avisos': v});
                   setState(() => _navegador = {...?_navegador, 'aceptar_avisos': v});
                 } catch (e) {
-                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
                 }
               },
             ),

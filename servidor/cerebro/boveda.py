@@ -89,7 +89,7 @@ def _luhn(numero: str) -> bool:
 
 _PALABRA_SEMILLA = re.compile(r"[a-z]{3,12}")  # Monero y otras listas tienen palabras de 9 o mas
 _COMUNES = {"para", "con", "que", "los", "las", "del", "una", "por", "como", "pero", "the", "and", "for", "with",
-            "that", "this", "you", "are", "from", "have", "not", "your", "una", "este", "esta", "son", "hay",
+            "that", "this", "you", "are", "from", "have", "not", "your", "este", "esta", "son", "hay",
             # palabras de union que nunca trae una frase de billetera (las cartas del banco en ingles si)
             "will", "can", "may", "more", "than", "into", "after", "before", "also", "been", "has", "had", "was",
             "were", "they", "them", "their", "there", "which", "what", "when", "where", "who", "how", "our", "its",
@@ -760,7 +760,6 @@ class Boveda:
     def devolver(self, ids: list[int]) -> dict:
         """Lo que no era secreto vuelve a su lugar en cada texto (el valor reemplaza al marcador) y sale de la
         boveda. Solo para los que falsos_positivos() senala."""
-        import gzip
         permitidos = {x["id"] for x in self.falsos_positivos()}
         hecho = []
         for i in ids:

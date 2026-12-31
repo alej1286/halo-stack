@@ -45,6 +45,7 @@ from .config import GRATIS, Config
 from .embeddings import Embeddings
 from .memoria import Memoria
 from .voz import Whisper
+from .tareas import lanzar
 
 log = logging.getLogger("cerebro")
 # frase que quedo a medias ("quiero ir a..."): se espera un poco por si sigues hablando
@@ -57,6 +58,24 @@ REDES_TAILSCALE = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("
 MAX_AUDIO = 16000 * 2 * 120  # 2 minutos de PCM
 MAX_ARCHIVOS = 10  # archivos que se leen de una vez
 MAX_SUBIDA = 160 * 1024 * 1024  # un archivo subido por HTTP (un FOIA de cientos de paginas escaneadas)
+
+
+def pagina_ajena(cabeceras) -> bool:
+    """Una pagina de internet abierta en esta PC tambien puede llamar a 127.0.0.1 (y hacerse pasar por ella con su DNS). El
+    navegador siempre dice de donde viene: se rechaza si no es de aqui. Las paginas locales no piden token, asi que sin esto
+    una web cualquiera podia desconectar Google o Plaid, o mirar la camara por el simulador."""
+    host = (cabeceras.get("host") or "").rsplit("@", 1)[-1].lower()
+    nombre = host[1:host.find("]")] if host.startswith("[") else host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    if nombre not in ("localhost", "testserver", "") and not nombre.endswith((".ts.net", ".local")):
+        try:
+            ipaddress.ip_address(nombre)
+        except ValueError:
+            if "." in nombre:  # un dominio de internet que apunta a esta PC (un nombre sin puntos es de la red propia)
+                return True
+    origen = (cabeceras.get("origin") or "").lower()
+    if origen:
+        return origen.split("://", 1)[-1] != host
+    return cabeceras.get("sec-fetch-site") == "cross-site" and cabeceras.get("sec-fetch-mode") != "navigate"
 
 
 def ip_permitida(ip: str, acceso: str) -> bool:
@@ -578,7 +597,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 local_moe.limpiar_al_arrancar(cfg)  # una prueba cortada a mitad no deja nada raro
             with contextlib.suppress(Exception):
                 if n := await asyncio.to_thread(_limpiar_huerfanos):
-                    log.warning("[cerebro] cerre %d proceso(s) huerfano(s) de un arranque anterior", n)
+                    log.info("[cerebro] cerre %d proceso(s) huerfano(s) de un arranque anterior", n)
             async def calentar():
                 try:
                     voz = asyncio.create_task(estado.habla.precargar())  # proceso aparte: arranca en paralelo
@@ -869,6 +888,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
         ip = request.client.host if request.client else ""
         if not ip_permitida(ip, cfg["servidor"].get("acceso", "tailscale")):
             return JSONResponse({"error": "red no permitida"}, status_code=403)
+        if pagina_ajena(request.headers):
+            return JSONResponse({"error": "pedido de otra pagina"}, status_code=403)
         # /app: descarga de la app Android (solo desde tus dispositivos de Tailscale)
         abiertas = request.url.path in ("/salud", "/app", "/app/version", "/app/HaloStack.apk") or (
             request.url.path in ("/vincular", "/vincular/datos", "/google", "/google/cliente", "/google/conectar", "/google/callback",
@@ -895,7 +916,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                    "config" if ruta.startswith(("/config", "/google")) else
                    "chat" if ruta.startswith(("/llamada", "/historial")) else None)
             if que:  # con la config va la parte publica (sin claves) para refrescar los modelos al instante
-                asyncio.create_task(estado.avisar(que, **(cfg.publico() if que == "config" else {})))
+                lanzar(estado.avisar(que, **(cfg.publico() if que == "config" else {})))
         return respuesta
 
     # ------------------------------------------------------------------ basico
@@ -2752,7 +2773,7 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         from . import sentido
         if sentido.ESTADO.get("corriendo"):
             return {"ya_corriendo": True, **sentido.ESTADO}
-        asyncio.create_task(sentido.tomar(estado.asistente, cfg.carpeta, solo=datos.get("solo")))
+        lanzar(sentido.tomar(estado.asistente, cfg.carpeta, solo=datos.get("solo")))
         return {"empezado": True, "casos": len(sentido.cargar(cfg.carpeta))}
 
     @app.get("/interno/sentido")
@@ -2962,7 +2983,7 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
                 log.warning("[examen] fallo: %s", e)
             finally:
                 _EXAMEN["corriendo"] = False
-        asyncio.create_task(correr())
+        lanzar(correr())
         return {"ok": True}
 
     @app.get("/pc/cargando")
@@ -3867,7 +3888,7 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
             entreno, prueba = ev.datos(cfg.carpeta)
             if len(entreno) + len(prueba) < ev.MINIMO:
                 return {"ok": False, "detalle": f"faltan grabaciones ({len(entreno) + len(prueba)} de {ev.MINIMO})"}
-            asyncio.create_task(ev.entrenar(estado))
+            lanzar(ev.entrenar(estado))
             return {"ok": True, "detalle": "empezó"}
         ev.pedir(cfg.carpeta, not (datos or {}).get("cancelar"))
         return ev.estado(cfg.carpeta, cfg["voz"])
@@ -3885,7 +3906,7 @@ fetch('/discord/iniciar',{method:'POST'}).then(()=>ver());
         if ev.ESTADO["entrenando"]:
             return {"ok": False, "detalle": "ya está entrenando"}
         ensayo = {k: datos[k] for k in ("base", "epocas", "permitir_cpu", "carpeta") if k in datos} or {"epocas": 1}
-        asyncio.create_task(ev.entrenar(estado, forzar=True, ensayo=ensayo))
+        lanzar(ev.entrenar(estado, forzar=True, ensayo=ensayo))
         return {"ok": True, "ensayo": ensayo}
 
     @app.post("/voz/transcribir")
@@ -4599,7 +4620,7 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
     @app.websocket("/emulador/ws")
     async def ws_emulador(sock: WebSocket):
         ip = sock.client.host if sock.client else ""
-        if ip not in ("127.0.0.1", "::1", "testclient") and not (
+        if pagina_ajena(sock.headers) or ip not in ("127.0.0.1", "::1", "testclient") and not (
                 ip_permitida(ip, cfg["servidor"].get("acceso", "tailscale")) and token_ok(sock.query_params.get("token"))):
             await sock.close(code=4403)  # desde otro equipo: solo tus dispositivos y con el token
             return
@@ -4692,7 +4713,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
     @app.websocket("/ws")
     async def ws(sock: WebSocket):
         ip = sock.client.host if sock.client else ""
-        if not ip_permitida(ip, cfg["servidor"].get("acceso", "tailscale")) or not token_ok(
+        if pagina_ajena(sock.headers) or not ip_permitida(ip, cfg["servidor"].get("acceso", "tailscale")) or not token_ok(
                 sock.query_params.get("token")):
             log.warning("[ws] rechazado %s (%s)", ip, "token" if ip_permitida(
                 ip, cfg["servidor"].get("acceso", "tailscale")) else "red no permitida")
@@ -4797,7 +4818,7 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                                  ev.get("ms_primer"))
                     await env({**ev, "id": id_})
                     if ev.get("t") == "fin":  # el chat de los otros dispositivos se actualiza
-                        asyncio.create_task(estado.avisar("chat", excepto=enviar, origen=origen))
+                        lanzar(estado.avisar("chat", excepto=enviar, origen=origen))
                     if cola is not None:
                         if ev.get("t") == "delta":
                             for f in frases.agregar(ev["texto"]):
@@ -4884,21 +4905,21 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                     trabajos[id_] = asyncio.create_task(
                         atender(id_, d.get("texto", ""), foto, d.get("origen", "telefono"), d.get("proveedor"),
                                 bool(d.get("voz")) and estado.habla.disponible, archivos, subidos))
-                    asyncio.create_task(latido(id_))
+                    lanzar(latido(id_))
                 elif t == "audio_inicio":
                     estado.asistente.ocupado(d.get("origen", "halo"))  # empezaste a hablar: pausa el fondo
                     audio = {"id": id_, "pcm": bytearray(), "foto": foto, "origen": d.get("origen", "halo"),
                              "proveedor": d.get("proveedor"), "voz": bool(d.get("voz")) and estado.habla.disponible,
                              "virtual": bool(d.get("virtual"))}
                     if audio["virtual"]:
-                        asyncio.create_task(estado.emulador.difundir(
+                        lanzar(estado.emulador.difundir(
                             {"t": "emu_pregunta", "id": id_, "foto": d.get("foto") or ""}))
                 elif t == "audio_fin" and audio:
                     a, audio = audio, {}
                     trabajos[a["id"]] = asyncio.create_task(
                         atender_audio(a["id"], bytes(a["pcm"]), a["foto"], a["origen"], a["proveedor"], a["voz"],
                                       a.get("virtual", False)))
-                    asyncio.create_task(latido(a["id"]))
+                    lanzar(latido(a["id"]))
                 elif t == "decir":
                     async def decir(id_=id_, texto=str(d.get("texto", ""))[:500]):
                         try:

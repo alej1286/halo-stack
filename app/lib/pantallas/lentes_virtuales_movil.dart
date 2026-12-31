@@ -54,10 +54,12 @@ class _LentesVirtualesState extends State<LentesVirtualesPantalla> with WidgetsB
     var mic = await Permission.microphone.status;
     if (pedir && !cam.isGranted && !cam.isPermanentlyDenied) cam = await Permission.camera.request();
     if (pedir && !mic.isGranted && !mic.isPermanentlyDenied) mic = await Permission.microphone.request();
-    if (mounted) setState(() {
-      _permCamara = cam.isGranted;
-      _permMic = mic.isGranted;
-    });
+    if (mounted) {
+      setState(() {
+        _permCamara = cam.isGranted;
+        _permMic = mic.isGranted;
+      });
+    }
     return cam.isGranted && mic.isGranted;
   }
 

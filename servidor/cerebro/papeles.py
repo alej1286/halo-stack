@@ -24,6 +24,8 @@ import time
 import unicodedata
 from pathlib import Path
 
+from .base import abrir
+
 log = logging.getLogger("cerebro")
 
 HOJAS = {"book", "notepaper", "folder", "receipt", "envelope", "notebook", "clipboard", "napkin", "tissue", "poker card",
@@ -202,8 +204,7 @@ class Papeles:
     # ------------------------------------------------------------------ base
     def _base(self) -> sqlite3.Connection:
         if self._bd is None:
-            self._bd = sqlite3.connect(self.carpeta / "papeles.db", check_same_thread=False)
-            self._bd.row_factory = sqlite3.Row
+            self._bd = abrir(self.carpeta / "papeles.db")
             self._bd.execute("create table if not exists papeles (id integer primary key, ts real, tipo text, emisor text, fecha text,"
                              " total text, resumen text, datos text, texto text, dudas text, quien text)")
             self._bd.commit()

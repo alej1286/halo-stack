@@ -6,6 +6,8 @@
 - As a second layer, the brain itself rejects any request that does not come from the PC or from a Tailscale address (`403 red no permitida`).
 - Tailscale encrypts all traffic between your devices (WireGuard), so plain HTTP inside the tailnet is not readable by others on your Wi-Fi or mobile network.
 - Pages that reveal secrets or change Google settings (`/vincular`, `/vincular/datos`, `/google/*` setup) only answer requests from the PC itself (`127.0.0.1`).
+- Those pages do not ask for a token, so the brain also rejects what comes from **another website** opened in the PC browser: a request or
+  WebSocket whose `Origin` is not the same address, or whose `Host` is an internet domain (`403 pedido de otra pagina`).
 
 ## Access token
 

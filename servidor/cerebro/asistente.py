@@ -30,6 +30,7 @@ from .celular_agente import PIDE_CELULAR
 from .herramientas import PIDE_LEER, PIDE_SU_DIA, PREGUNTA_POR_ALGUIEN, SOBRE_SUS_DOCUMENTOS
 from .herramientas import NECESITA_EXPEDIENTE, NECESITA_FINANZAS, NECESITA_GOOGLE, NECESITA_INTERNET, NECESITA_TELEFONO
 from .memoria import _clave, Memoria, SIN_PERSONAL
+from .tareas import lanzar
 
 PIDE_ADJUNTOS = re.compile(r"\badjunt(o|os|a|as)\b.*\b(correo|mail|email|e-mail|gmail|mensaje)|"
                            r"\b(correo|mail|email|gmail)\b.*\badjunt")
@@ -965,7 +966,7 @@ REGLA_LOCAL = ("REGLA ESTRICTA PARA ESTA RESPUESTA: responde SOLO con datos que 
 
 
 # lo que se revisa para no decir ni guardar nada inventado (nombres, fechas y cifras sin respaldo): ver verdad.py
-from .verdad import MESES, fechas_sin_respaldo, nombres_sin_respaldo, sin_respaldo  # noqa: E402,F401
+from .verdad import fechas_sin_respaldo, nombres_sin_respaldo, sin_respaldo  # noqa: E402,F401
 
 
 # ---------------------------------------------------------------- varias cuentas Claude Pro: trabajo y personal
@@ -1905,9 +1906,9 @@ class Asistente:
             fuentes.append((adjunto["nombre"], adjunto["texto"][:12000]))
         from .memoria import PRUEBA
         if fuentes and origen != "examen" and not PRUEBA.get():
-            asyncio.create_task(self._aprender_de_fuentes(pregunta, fuentes))
+            lanzar(self._aprender_de_fuentes(pregunta, fuentes))
         if adjunto and (adjunto.get("grande") or adjunto.get("incompleto")) and not adjunto.get("seguimiento"):
-            asyncio.create_task(self.archivar_pendientes(minimo_segundos=0))  # leerlo completo ya, no en 5 minutos
+            lanzar(self.archivar_pendientes(minimo_segundos=0))  # leerlo completo ya, no en 5 minutos
 
         conv_id = 0
         if origen != "investigacion":  # lo que busca solo no ensucia tu historial (te llega como aviso)

@@ -12,6 +12,7 @@ local PlainTextLayout = require("plain_text_layout.min")
 local SpeechLayout = require("speech_layout.min")
 local EncounterLayout = require("encounter_layout.min")
 local ImageLayout = require("image_layout.min")
+local TeleprompterLayout = require("teleprompter_layout.min")
 local ACCUM_RESET_MSG = 0x7E -- HaloDeviceBus.accumResetFlag
 local function clear_accum_item(item)
 for k in pairs(item.chunk_table) do
@@ -142,6 +143,7 @@ local AVATAR_CACHE_MSG = 0x54
 local SHOW_AVATAR_MSG = 0x55
 local XP_BURST_MSG = 0x56
 local IMU_READ_MSG = 0x57
+local HALO_TEXT_MSG = { SCRIPT = 0x58, CURSOR = 0x59, CAPTIONS = 0x5A }
 local SET_LAYOUT_MSG = 0x60
 local SPEECH_WAVE_MSG = 0x70
 local LIGHT_STATUS_MSG = 0x71
@@ -365,6 +367,9 @@ end
 if avatar_card_showing and ui:is("EncounterLayout") then
 return
 end
+if ui:is("TeleprompterLayout") or ui:is("CaptionsLayout") then
+return
+end
 wake_panel_for_content()
 if IS_HALO and display_in_power_save then
 display_wake(DISPLAY_OWNER_NONE)
@@ -522,6 +527,38 @@ end
 parsers[SHOW_AVATAR_MSG] = parse_utf8_text
 parsers[XP_BURST_MSG] = parse_utf8_text
 parsers[IMU_READ_MSG] = code.parse_code
+parsers[HALO_TEXT_MSG.SCRIPT] = function(raw)
+if raw == nil or #raw < 2 then
+return { font = 16, rows = 4, text = '' }
+end
+return { font = string.byte(raw, 1), rows = string.byte(raw, 2), text = string.sub(raw, 3) }
+end
+parsers[HALO_TEXT_MSG.CAPTIONS] = function(raw)
+if raw == nil or #raw < 7 then
+return { font = 0 }
+end
+local s = {
+font = string.byte(raw, 1), x = string.byte(raw, 2), y = string.byte(raw, 3),
+w = string.byte(raw, 4), h = string.byte(raw, 5), lh = string.byte(raw, 6),
+lines = {},
+}
+local i = 8
+for _ = 1, string.byte(raw, 7) do
+if i + 1 > #raw then
+break
+end
+local kind, len = string.byte(raw, i), string.byte(raw, i + 1)
+s.lines[#s.lines + 1] = { kind, string.sub(raw, i + 2, i + 1 + len) }
+i = i + 2 + len
+end
+return s
+end
+parsers[HALO_TEXT_MSG.CURSOR] = function(raw)
+if raw == nil or #raw < 2 then
+return { index = 0 }
+end
+return { index = string.byte(raw, 1) * 256 + string.byte(raw, 2) }
+end
 parsers[SET_LAYOUT_MSG] = code.parse_code
 parsers[STANDBY_MSG] = code.parse_code
 local function parse_hud_chrome(raw)
@@ -1034,6 +1071,10 @@ elseif layout_code == 4 then
 ui = ImageLayout:new()
 elseif layout_code == 6 then
 ui = ImageLayout:new(true)
+elseif layout_code == 7 then
+ui = TeleprompterLayout:new()
+elseif layout_code == 8 then
+ui = require("captions_layout.min"):new()
 else
 print("Warning: Received unknown layout code: " .. tostring(layout_code) .. ". Ignoring.")
 return false
@@ -1119,6 +1160,44 @@ if display_in_power_save then
 display_wake(DISPLAY_OWNER_NONE)
 end
 XpCoin.start(t)
+end
+handlers[HALO_TEXT_MSG.SCRIPT] = function(parsed_data)
+if not IS_HALO then
+return
+end
+local text = (parsed_data and parsed_data.text) or ''
+if not string.find(text, '%S') then
+if ui:is("TeleprompterLayout") then
+switch_layout(1)
+end
+print("TELEPROMPTER:0")
+return
+end
+if not ui:is("TeleprompterLayout") then
+switch_layout(7)
+end
+local count = ui.body:set_script(text, parsed_data.font, parsed_data.rows)
+print("TELEPROMPTER:" .. tostring(count))
+end
+handlers[HALO_TEXT_MSG.CAPTIONS] = function(screen)
+if not IS_HALO then
+return
+end
+if screen.font == 0 then
+if ui:is("CaptionsLayout") then
+switch_layout(1)
+end
+return
+end
+if not ui:is("CaptionsLayout") then
+switch_layout(8)
+end
+ui.body:set_screen(screen)
+end
+handlers[HALO_TEXT_MSG.CURSOR] = function(parsed_data)
+if ui:is("TeleprompterLayout") then
+ui.body:set_cursor(parsed_data.index or 0)
+end
 end
 handlers[IMU_READ_MSG] = function(parsed_data)
 local action = (parsed_data and parsed_data.value) or 0

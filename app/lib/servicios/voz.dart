@@ -71,11 +71,14 @@ class Voz {
     var ultimo = '';
     try {
       await _stt.listen(
-        localeId: _idioma,
         listenOptions: SpeechListenOptions(
-            partialResults: true, cancelOnError: true, listenMode: ListenMode.dictation, autoPunctuation: true),
-        pauseFor: pausa,
-        listenFor: const Duration(seconds: 60),
+            localeId: _idioma,
+            pauseFor: pausa,
+            listenFor: const Duration(seconds: 60),
+            partialResults: true,
+            cancelOnError: true,
+            listenMode: ListenMode.dictation,
+            autoPunctuation: true),
         onResult: (SpeechRecognitionResult r) {
           ultimo = r.recognizedWords;
           parcial(ultimo);

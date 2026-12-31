@@ -31,6 +31,8 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+from .base import copiar
+
 log = logging.getLogger("cerebro")
 
 MAGIA = b"HALOSTACK-COPIA\x01"
@@ -143,6 +145,15 @@ def _config_sin_accesos(cfg) -> dict:
     return datos
 
 
+def _quieta(f: Path, tmp: str) -> Path:
+    """Una base en uso se copia por SQLite: el archivo solo no trae lo ultimo que se guardo."""
+    if f.suffix != ".db":
+        return f
+    copia = Path(tmp) / f"copia-{f.name}"
+    copiar(f, copia)
+    return copia
+
+
 def armar_paquete(estado, destino_zip: Path):
     cfg, mem = estado.cfg, estado.mem
     raiz = Path(cfg.carpeta)
@@ -157,16 +168,16 @@ def armar_paquete(estado, destino_zip: Path):
             for nombre in INCLUIR_ARCHIVOS:
                 f = raiz / nombre
                 if f.is_file():
-                    z.write(f, nombre)
+                    z.write(_quieta(f, tmp), nombre)
             docs = getattr(estado.asistente, "carpeta_documentos", None)
             for carpeta in INCLUIR_CARPETAS:
                 base = Path(docs) if carpeta == "documentos" and docs else raiz / carpeta
                 if not base.is_dir():
                     continue
                 for f in sorted(base.rglob("*")):
-                    if f.is_file() and not f.is_symlink():
+                    if f.is_file() and not f.is_symlink() and not f.name.endswith(("-wal", "-shm")) and f.name != "antes_de_organizar.db":
                         rel = f.relative_to(base).as_posix()
-                        z.write(f, f"{carpeta}/{rel}", compress_type=zipfile.ZIP_STORED
+                        z.write(_quieta(f, tmp), f"{carpeta}/{rel}", compress_type=zipfile.ZIP_STORED
                                 if f.suffix.lower() in (".gz", ".webp", ".jpg", ".png", ".pdf", ".zip", ".mp3")
                                 else zipfile.ZIP_DEFLATED)
             z.writestr("manifest.json", json.dumps({

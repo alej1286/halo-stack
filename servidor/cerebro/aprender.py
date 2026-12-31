@@ -28,6 +28,8 @@ import threading
 import time
 from pathlib import Path
 
+from .base import abrir
+
 log = logging.getLogger("cerebro")
 
 SEGURO = 0.70          # el reconocedor: desde aqui se da por identificada
@@ -185,8 +187,7 @@ class Aprender:
     def _base(self) -> sqlite3.Connection:
         if self._bd is None:
             (self.raiz / "recortes").mkdir(parents=True, exist_ok=True)
-            b = sqlite3.connect(self.raiz / "aprender.db", check_same_thread=False)
-            b.row_factory = sqlite3.Row
+            b = abrir(self.raiz / "aprender.db")
             b.executescript("create table if not exists grupos (id integer primary key, estado text, nombre text, idea text, "
                             "quien text, veces integer, primera real, ultima real);"
                             "create table if not exists vistas (id integer primary key, grupo integer, archivo text,"
@@ -1045,6 +1046,9 @@ class Aprender:
         vs = {v["id"]: np.frombuffer(v["huella"], np.float32) for v in bd.execute("select id, huella from vistas where grupo=?", (grupo,))}
         otras = [i for i, h in vs.items() if i != vista and float(h @ vs[vista]) < IGUAL]
         for i in otras:
+            if not bd.execute("select 1 from vistas where id=? and archivo!=''", (i,)).fetchone():
+                bd.execute("delete from vistas where id=?", (i,))  # sin foto nadie podria decir nunca que es
+                continue
             g = bd.execute("insert into grupos (estado, nombre, idea, quien, veces, primera, ultima) "
                            "select 'nueva', '', '', '', 1, primera, ultima from grupos where id=?", (grupo,)).lastrowid
             bd.execute("update vistas set grupo=? where id=?", (g, i))

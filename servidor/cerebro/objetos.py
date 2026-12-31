@@ -27,6 +27,8 @@ import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .base import abrir
+
 log = logging.getLogger("cerebro")
 
 GRANDE = "onnx-community/dfine_x_obj365-ONNX"  # en la tarjeta de video: ve mejor y es igual de rapido
@@ -914,8 +916,7 @@ class Objetos:
     # ------------------------------------------------------------------ donde quedaron
     def _base(self) -> sqlite3.Connection:
         if self._bd is None:
-            self._bd = sqlite3.connect(self.carpeta / "objetos.db", check_same_thread=False)
-            self._bd.row_factory = sqlite3.Row
+            self._bd = abrir(self.carpeta / "objetos.db")
             self._bd.execute("create table if not exists vistos (id integer primary key, cosa text not null, sitio text, "
                              "cuarto text, cerca text, p real, primera real, ultima real, foto text)")
             self._bd.execute("create index if not exists vistos_cosa on vistos (cosa, ultima)")

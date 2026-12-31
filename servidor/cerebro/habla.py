@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from . import numeros
+from .tareas import lanzar
 
 log = logging.getLogger("cerebro")
 TASA = 24000
@@ -167,7 +168,7 @@ class ServicioLocal:
                 self.listo, self.error = True, ""
                 log.info("[habla] voz local lista: %s (RAM %s MB)", e.get("voces"), e.get("ram_mb"))
                 if self.al_listo:
-                    asyncio.create_task(self.al_listo())
+                    lanzar(self.al_listo())
                 return
             if e and e.get("error"):
                 break

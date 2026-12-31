@@ -109,7 +109,7 @@ CREATE TRIGGER IF NOT EXISTS r_au AFTER UPDATE OF texto ON recuerdos BEGIN
 VACIAS = {"del", "los", "las", "que", "con", "por", "para", "como", "donde", "quien", "cual", "cuando", "esta",
           "este", "eso", "esa", "esto", "mis", "tus", "sus", "una", "uno", "unos", "unas", "hay", "fue", "ser",
           "son", "era", "muy", "mas", "pero", "sin", "sobre", "entre", "tengo", "tiene", "tienes", "cuanto",
-          "cuanta", "cuantos", "cuantas", "que", "dime", "sabes", "algo", "todo", "nada", "porque", "les",
+          "cuanta", "cuantos", "cuantas", "dime", "sabes", "algo", "todo", "nada", "porque", "les",
           "nos", "ella", "ellos", "usted", "ustedes", "aqui", "alli", "ahora", "hoy", "ayer", "the", "and"}
 
 # palabras de la vida diaria que se dicen de varias formas (la busqueda por palabras exactas no las une sola)

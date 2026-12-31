@@ -1,0 +1,87 @@
+"""Lo que sostiene a todo lo demas: quien puede llamar al cerebro, las bases, las tareas sueltas y el registro."""
+import asyncio
+import gc
+import logging
+import sqlite3
+
+import pytest
+from starlette.websockets import WebSocketDisconnect
+from test_cerebro import entorno  # noqa: F401
+
+from cerebro.__main__ import texto_de_consola
+from cerebro.base import abrir, compactar, copiar
+from cerebro.servidor import pagina_ajena
+from cerebro.tareas import lanzar
+
+
+@pytest.mark.parametrize("cabeceras, ajena", [
+    ({"host": "127.0.0.1:8765"}, False),  # la app del telefono y los programas no dicen de que pagina vienen
+    ({"host": "localhost:8765", "origin": "http://localhost:8765"}, False),
+    ({"host": "[::1]:8765", "origin": "http://[::1]:8765"}, False),
+    ({"host": "192.168.1.9:8765", "origin": "http://192.168.1.9:8765"}, False),
+    ({"host": "pc.red.ts.net", "origin": "https://pc.red.ts.net"}, False),
+    ({"host": "mi-pc:8765", "origin": "http://mi-pc:8765"}, False),
+    ({"host": "127.0.0.1:8765", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate"}, False),  # la vuelta de Google
+    ({"host": "127.0.0.1:8765", "origin": "https://malo.example"}, True),
+    ({"host": "127.0.0.1:8765", "origin": "http://127.0.0.1:9000"}, True),
+    ({"host": "127.0.0.1:8765", "origin": "null"}, True),
+    ({"host": "127.0.0.1:8765", "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors"}, True),
+    ({"host": "malo.example:8765", "origin": "http://malo.example:8765"}, True),  # un dominio que apunta a 127.0.0.1
+])
+def test_quien_llama(cabeceras, ajena):
+    assert pagina_ajena(cabeceras) is ajena
+
+
+def test_una_web_no_toca_las_paginas_locales_ni_los_lentes(entorno):
+    _, _, cliente, _ = entorno
+    fuera = {"origin": "https://malo.example"}
+    assert cliente.get("/salud").status_code == 200
+    assert cliente.get("/salud", headers={"origin": "http://testserver"}).status_code == 200
+    assert cliente.get("/salud", headers=fuera).status_code == 403
+    assert cliente.post("/google/desconectar", headers=fuera).status_code == 403
+    for ruta in ("/emulador/ws", "/ws"):
+        with pytest.raises(WebSocketDisconnect), cliente.websocket_connect(ruta, headers=fuera) as s:
+            s.receive()
+
+
+def test_base_copia_lo_que_sigue_en_el_wal_y_devuelve_espacio(tmp_path):
+    b = abrir(tmp_path / "a" / "x.db")
+    assert b.execute("pragma journal_mode").fetchone()[0] == "wal"
+    b.execute("create table t (x blob)")
+    b.executemany("insert into t values (?)", [(b"x" * 4000,)] * 600)
+    b.commit()
+    copiar(tmp_path / "a" / "x.db", tmp_path / "copia.db")  # con la base abierta y lo nuevo sin pasar al archivo
+    c = sqlite3.connect(tmp_path / "copia.db")
+    assert c.execute("select count(*) from t").fetchone()[0] == 600
+    c.close()
+    assert not compactar(b)
+    b.execute("delete from t where rowid>50")
+    assert compactar(b) and b.execute("pragma freelist_count").fetchone()[0] == 0
+    assert b.execute("select count(*) from t").fetchone()[0] == 50
+    b.close()
+
+
+def test_tarea_suelta_termina_y_si_falla_se_sabe(caplog):
+    hechas = []
+
+    async def bien():
+        await asyncio.sleep(.02)
+        hechas.append(1)
+
+    async def mal():
+        raise ValueError("se rompio")
+
+    async def todo():
+        lanzar(bien())
+        lanzar(mal(), "la mala")
+        gc.collect()
+        await asyncio.sleep(.08)
+
+    with caplog.at_level(logging.WARNING, "cerebro"):
+        asyncio.run(todo())
+    assert hechas == [1] and "la mala fallo: se rompio" in caplog.text
+
+
+def test_barras_de_descarga_no_son_errores():
+    assert texto_de_consola("\r 45%|####      | 10.2M/22M [00:01<00:01, 9.8MB/s]") == ""
+    assert texto_de_consola("\x1b[31mNo encontre el modelo\x1b[0m\n") == "No encontre el modelo"

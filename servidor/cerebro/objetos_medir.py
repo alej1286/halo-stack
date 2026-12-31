@@ -108,7 +108,7 @@ def main(carpeta: str) -> int:
                 return s
             probar(nombre, uno, limpiar)
             probar(nombre + "-partes", partes, limpiar)
-            del m
+            m = None  # suelta la memoria de la tarjeta
         except Exception as e:  # noqa: BLE001
             res["errores"][nombre] = f"{e.__class__.__name__}: {str(e)[:300]}"
             escribir()
@@ -136,7 +136,7 @@ def main(carpeta: str) -> int:
                 etiquetas = r.get("text_labels", r["labels"])
                 return [(str(a), p, c.tolist()) for p, a, c in zip(r["scores"], etiquetas, r["boxes"])]
             probar(nombre, ver, limpiar)
-            del m
+            m = None  # suelta la memoria de la tarjeta
         except Exception as e:  # noqa: BLE001
             res["errores"][nombre] = f"{e.__class__.__name__}: {str(e)[:300]}"
             escribir()

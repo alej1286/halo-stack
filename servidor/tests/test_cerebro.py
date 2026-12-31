@@ -955,7 +955,7 @@ def _opus_de_prueba(segundos: float = 1.5) -> bytes:
     buf = io.BytesIO()
     with av.open(buf, "w", format="ogg") as cont:
         st = cont.add_stream("libopus", rate=48000)
-        st.layout = "mono"
+        st.codec_context.layout = "mono"
         n = int(48000 * segundos)
         tono = (0.2 * np.sin(2 * math.pi * 440 * np.arange(n) / 48000) * 32767).astype("int16")
         for i in range(0, n, 960):

@@ -21,6 +21,8 @@ import logging
 import time
 from collections import deque
 
+from .tareas import lanzar
+
 log = logging.getLogger("cerebro")
 
 # lineas del registro que cuentan "lo que hace Halo" (solo mientras hay una pagina abierta)
@@ -197,13 +199,13 @@ class _AlRegistro(logging.Handler):
             msg = record.getMessage()
             if not msg.startswith(PREFIJOS):
                 return
-            bucle = asyncio.get_running_loop()
+            asyncio.get_running_loop()
         except RuntimeError:  # desde un hilo: no se puede mandar desde aqui
             return
         except Exception:  # noqa: BLE001
             return
         with contextlib.suppress(Exception):
-            bucle.create_task(self.emu.difundir({"t": "emu_actividad", "texto": msg[:300],
+            lanzar(self.emu.difundir({"t": "emu_actividad", "texto": msg[:300],
                                                  "hora": time.strftime("%H:%M:%S")}))
 
 
