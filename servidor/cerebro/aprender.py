@@ -841,8 +841,8 @@ class Aprender:
                     if seguro and nombre:
                         bd.execute("update grupos set estado='identificada', nombre=?, quien='claude' where id=?", (nombre, jefe["id"]))
                         nombradas += 1
-                    elif jefe["estado"] != "identificada":
-                        bd.execute("update grupos set estado='tuya', idea=? where id=?", (nombre, jefe["id"]))
+                    elif jefe["quien"] != "claude":  # Claude tampoco lo sabe: el nombre del reconocedor no pasa por confirmado
+                        bd.execute("update grupos set estado='tuya', idea=?, nombre='', quien='' where id=?", (nombre or jefe["nombre"], jefe["id"]))
                     if not jefe["visto_claude"]:
                         self._apartar_distintas(bd, jefe["id"], jefe["foto"]["id"])
                 bd.execute("update vistas set solo=0 where id=?", (jefe["foto"]["id"],))

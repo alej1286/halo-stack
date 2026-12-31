@@ -246,3 +246,20 @@ def test_lo_que_solo_dijo_el_reconocedor_no_entrena(todo):
     a.claude = False
     assert a.entrenar()["ejemplos"] == 0
     assert asyncio.run(asyncio.sleep(0)) is None
+
+
+def test_lo_que_claude_no_supo_no_queda_confirmado(todo):
+    a, _, _, rev = todo
+    g, _ = _vista(a, "mueble", "reconocedor", [1, 0, 0])
+    a._bd.execute("update grupos set visto_claude=0")
+    a._bd.commit()
+
+    async def claude(texto, jpeg):
+        return json.dumps({"grupos": [{"nombre": "", "seguro": False, "fotos": [1]}]})
+    a.preguntar_claude, a.puede_claude = claude, lambda: True
+    asyncio.run(a.organizar(pedido=True))
+    f = a._bd.execute("select estado, nombre, idea, quien from grupos where id=?", (g,)).fetchone()
+    assert tuple(f) == ("tuya", "", "mueble", "")
+    a._bd.execute("update grupos set estado='identificada', nombre='mueble', quien='reconocedor', visto_claude=1")  # como quedaron las de hoy
+    a._bd.commit()
+    assert rev.revisar()["dudosas"] == 1 and not a.lista("identificada")

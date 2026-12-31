@@ -92,6 +92,9 @@ class Revision:
                 if f.name not in de_alguien:
                     f.unlink()
                     r["sueltos"] += 1
+            # Claude lo miro y no lo confirmo: sigue siendo una suposicion
+            r["dudosas"] = bd.execute("update grupos set estado='tuya', idea=nombre, nombre='', quien='', completo=0 "
+                                      "where estado='identificada' and quien='reconocedor' and visto_claude=1").rowcount
             # un nombre que Claude le puso a una foto que no se entiende vale lo mismo que una suposicion
             if a_fondo:
                 bd.execute("update grupos set estado='tuya', idea=nombre, nombre='', quien='', completo=0 where estado='identificada' and quien='claude' "
