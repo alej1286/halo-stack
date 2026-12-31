@@ -190,6 +190,12 @@ training and its pictures are deleted. A profile that is not complete keeps its 
 find the other angles. In **Ya identificadas**, **Rebuscar con Claude** looks for more angles of that thing right away (one sheet) and
 **Con esto basta** marks it as complete, for flat things or things seen from one side only. Two things you give the same name become one profile.
 
+**Organizar todo con Claude** does it all at once: every thing with a picture goes to Claude in sheets of 16, next to the ones that look most
+like it. In each sheet Claude says which pictures are the same object seen from another side and what it is called, and Halo joins them in one
+profile. Your names always win. Outside the hours of your work account it stays scheduled and starts by itself (60 sheets a day at most when
+organizing). A copy of what was learned is kept before starting. To do it by hand, check **Es la misma que otra** on several cards,
+write the name and press **Unir**. If a picture is not of that thing, touch it and press **Sacar fotos marcadas**.
+
 **Qué hacer ahora** on the page tells you if there is something
 to name, if it is already worth training and which things need more views. Claude only helps during the hours of your work account; what
 is seen outside them waits and is asked later, even with the camera off. Below you see the date, the exam result (good: it recognizes 80% or more and confuses 5% or less) and how many images were deleted. After that a thing has no picture,

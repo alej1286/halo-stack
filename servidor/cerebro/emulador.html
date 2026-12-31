@@ -61,6 +61,8 @@
   .tarjeta .par { display:grid; grid-template-columns:repeat(auto-fit,minmax(62px,1fr)); gap:6px; } .tarjeta .par:has(img:only-child) img { height:130px; } .tarjeta.completa { border-color:var(--ok); } .tarjeta img { width:100%; min-width:0; height:88px; object-fit:contain; background:#000; border-radius:6px; }
   .tarjeta input { background:#171a21; color:var(--texto); border:1px solid #333a4a; border-radius:6px; padding:7px; font-size:13px; width:100%; }
   .tarjeta button { padding:6px 9px; font-size:12px; } .tarjeta.tuya { border-color:#e0b020; }
+  #aprUnir { display:none; position:sticky; top:0; z-index:5; gap:10px; flex-wrap:wrap; align-items:center; background:#1c2433; border:1px solid var(--acento); border-radius:8px; padding:10px; margin-top:10px; }
+  .tarjeta.marcada { outline:3px solid var(--acento); } .tarjeta img { cursor:pointer; } .tarjeta img.fuera { outline:3px solid #ff6b6b; opacity:.55; }
   #avisoApp { min-height:18px; font-size:12px; color:#ffcf6b; margin-top:6px; }
   small { color:var(--suave); }
 </style>
@@ -170,13 +172,14 @@
     <div class="fila">
       <label><input type="checkbox" id="aprActiva"> Modo entrenamiento</label>
       <label><input type="checkbox" id="aprClaude"> Que Claude identifique (le llegan solo los recortes, por tu cuenta de trabajo)</label>
-      <button id="aprPregunta">Preguntarle ahora</button> <button id="aprEntrena">Entrenar ahora</button>
+      <button id="aprPregunta" title="Claude mira todas las fotos: junta las que son la misma pieza vista desde otro lado y le pone nombre a cada una">Organizar todo con Claude</button> <button id="aprEntrena">Entrenar ahora</button>
     </div>
     <div class="fila"><button id="aprPend" class="primario">Por identificar</button><button id="aprIden">Ya identificadas</button></div>
     <div id="aprConsejo" style="margin:10px 0;padding:10px;border-left:4px solid #e0b020;background:#0f1218;border-radius:6px;font-size:14px"></div>
     <small id="aprAviso"></small>
     <small id="aprEntreno"></small>
     <datalist id="aprNombres"></datalist>
+    <div id="aprUnir"><b id="aprUnirN"></b><input type="text" id="aprUnirNombre" maxlength="40" list="aprNombres" placeholder="Son la misma cosa: ¿cómo se llama?"><button id="aprUnirOk" class="primario">Unir</button><button id="aprUnirNo">Cancelar</button></div>
     <div id="aprCosas" class="tarjetas"></div>
   </section>
   <section class="ancha">
@@ -421,7 +424,7 @@ let aprLista = "", aprFirma = "", aprTope = 24;
 function estadoApr(d) {
   $("aprActiva").checked = d.activa; $("aprClaude").checked = d.claude; $("aprClaude").disabled = !d.hay_claude;
   $("aprPend").textContent = "Por identificar (" + (d.nuevas + d.tuyas) + ")"; $("aprIden").textContent = "Ya identificadas (" + d.identificadas + (d.completos != null ? ", " + d.completos + " completas" : "") + ")";
-  $("aprPregunta").disabled = !d.claude || !d.hay_claude || !d.nuevas;
+  $("aprPregunta").disabled = !d.claude || !d.hay_claude || !d.por_organizar; $("aprPregunta").textContent = "Organizar todo con Claude" + (d.por_organizar ? " (" + d.por_organizar + ")" : "");
   $("aprAviso").textContent = d.aviso || (d.activa ? "Recogiendo. " : "Apagado. ") + (d.tuyas ? d.tuyas + " no las supo ni Claude: enséñamelas tú. " : "") +
     (d.nuevas ? d.nuevas + " esperan a Claude. " : "") + "Hoy: " + d.hojas_hoy + " de " + d.hojas_tope + " consultas a Claude.";
   $("aprConsejo").textContent = "Qué hacer ahora: " + (d.consejo || "") + (d.pocas?.length ? " Le faltan vistas de: " + d.pocas.join(", ") + "; muéstraselas desde varios lados." : "");
@@ -434,21 +437,29 @@ function estadoApr(d) {
   if (aprLista && f !== aprFirma && document.activeElement?.closest?.("#aprCosas") == null) mandar({ t: "apr_lista", lista: aprLista });
   aprFirma = f;
 }
+const aprMarcadas = new Set();
+function pintarUnir() { const n = aprMarcadas.size; $("aprUnir").style.display = n ? "flex" : "none"; $("aprUnirN").textContent = n + (n === 1 ? " marcada: marca otra igual" : " marcadas"); $("aprUnirOk").disabled = n < 2; }
+function unirMarcadas() { const nombre = $("aprUnirNombre").value.trim(); if (!nombre) return $("aprUnirNombre").focus(); if (aprMarcadas.size < 2) return;
+  mandar({ t: "apr_unir", ids: [...aprMarcadas], nombre, lista: aprLista }); aprMarcadas.clear(); $("aprUnirNombre").value = ""; $("aprUnirNombre").blur(); pintarUnir(); }
 function pintarApr(d) {
   aprLista = d.lista;
   $("aprPend").className = d.lista === "pendientes" ? "primario" : ""; $("aprIden").className = d.lista === "identificada" ? "primario" : "";
   $("aprNombres").replaceChildren(...d.nombres.map((n) => { const o = document.createElement("option"); o.value = n; return o; }));
   if (!d.cosas.length) { $("aprCosas").textContent = d.lista === "pendientes" ? "Nada pendiente. Enciende el modo entrenamiento y pasea la cámara por la casa." : "Todavía nada identificado."; return; }
+  pintarUnir();
   $("aprCosas").replaceChildren(...d.cosas.map((c) => {
     const t = document.createElement("div"), par = document.createElement("div"), s = document.createElement("small"), i = document.createElement("input"), b = document.createElement("div");
     t.className = "tarjeta" + (c.tuya ? " tuya" : ""); par.className = "par"; b.className = "botones";
-    for (const f of c.fotos) { const im = new Image(); im.src = "data:image/jpeg;base64," + f; par.append(im); }
+    for (const f of c.fotos) { const im = new Image(); im.src = "data:image/jpeg;base64," + f; im.title = "Tócala si no es de esta cosa"; im.dataset.v = c.vistas?.[c.fotos.indexOf(f)] ?? ""; im.onclick = () => { im.classList.toggle("fuera"); sacar.style.display = par.querySelector(".fuera") && c.fotos.length > 1 ? "" : "none"; }; par.append(im); }
     const quien = { claude: "Lo dijo Claude", tu: "Me lo enseñaste tú", reconocedor: "Lo reconoció solo" }[c.quien] || "";
     s.textContent = d.lista === "identificada" ? quien + " · visto " + c.veces + " veces" + (c.entrenado ? " · ya entrenada, fotos borradas" : c.completo ? " · perfil completo (" + c.angulos + " ángulos): entra en el próximo entrenamiento" : " · perfil a medias: " + c.angulos + " de " + c.meta + " ángulos") : (c.tuya ? "¿Qué es esto?" + (c.idea ? " Quizás: " + c.idea : "") : "Espera a Claude" + (c.idea ? ". Quizás: " + c.idea : ""));
     i.maxLength = 40; i.setAttribute("list", "aprNombres"); i.value = c.nombre || c.idea || ""; i.placeholder = "Qué es";
     const boton = (txt, f, cl) => { const x = document.createElement("button"); x.textContent = txt; if (cl) x.className = cl; x.onclick = f; b.append(x); };
     const guardar = () => { if (i.value.trim()) { i.blur(); mandar({ t: "apr_ensenar", id: c.id, nombre: i.value, lista: d.lista }); } else i.focus(); };
     i.onkeydown = (e) => { if (e.key === "Enter") guardar(); };
+    const mk = document.createElement("label"), ch = document.createElement("input"); ch.type = "checkbox"; ch.style.width = "auto"; ch.checked = aprMarcadas.has(c.id); mk.append(ch, "Es la misma que otra");
+    ch.onchange = () => { ch.checked ? aprMarcadas.add(c.id) : aprMarcadas.delete(c.id); t.classList.toggle("marcada", ch.checked); if (ch.checked && !$("aprUnirNombre").value) $("aprUnirNombre").value = c.nombre || c.idea || ""; pintarUnir(); };
+    boton("Sacar fotos marcadas", () => mandar({ t: "apr_sacar", id: c.id, vistas: [...par.querySelectorAll(".fuera")].map((x) => +x.dataset.v).filter(Boolean), lista: d.lista })); const sacar = b.lastChild; sacar.style.display = "none";
     boton(d.lista === "identificada" ? "Corregir" : "Es esto", guardar, "primario");
     if (d.lista !== "identificada") boton("No importa", () => mandar({ t: "apr_descartar", id: c.id, lista: d.lista }));
     if (d.lista === "identificada" && !c.completo) {
@@ -457,7 +468,8 @@ function pintarApr(d) {
       boton("Con esto basta", () => mandar({ t: "apr_completo", id: c.id, lista: d.lista }));
     } else if (d.lista === "identificada") t.className = "tarjeta completa";
     boton("Borrar", () => mandar({ t: "apr_borrar", id: c.id, lista: d.lista }));
-    t.append(par, s, i, b); return t;
+    if (ch.checked) t.classList.add("marcada");
+    t.append(par, s, mk, i, b); return t;
   }));
   if (d.cosas.length >= aprTope) { const m = document.createElement("button"); m.textContent = "Ver más"; m.onclick = () => { aprTope += 48; mandar({ t: "apr_lista", lista: d.lista }); }; $("aprCosas").append(m); }
 }
@@ -673,7 +685,9 @@ $("papArchivo").onchange = async () => {
 $("papVer").onclick = () => mandar({ t: "pap_lista" });
 $("aprActiva").onchange = () => mandar({ t: "apr_poner", activa: $("aprActiva").checked });
 $("aprClaude").onchange = () => mandar({ t: "apr_poner", claude: $("aprClaude").checked });
-$("aprPregunta").onclick = () => { $("aprPregunta").disabled = true; mandar({ t: "apr_preguntar", lista: aprLista || "pendientes" }); };
+$("aprPregunta").onclick = () => { $("aprPregunta").disabled = true; mandar({ t: "apr_organizar", lista: aprLista || "pendientes" }); };
+$("aprUnirOk").onclick = unirMarcadas; $("aprUnirNombre").onkeydown = (e) => { if (e.key === "Enter") unirMarcadas(); };
+$("aprUnirNo").onclick = () => { aprMarcadas.clear(); $("aprUnirNombre").value = ""; pintarUnir(); document.querySelectorAll(".tarjeta.marcada").forEach((t) => { t.classList.remove("marcada"); t.querySelector("input[type=checkbox]").checked = false; }); };
 $("aprEntrena").onclick = () => { $("aprEntrena").disabled = true; mandar({ t: "apr_entrenar", lista: aprLista || "pendientes" }); };
 $("aprPend").onclick = () => mandar({ t: "apr_lista", lista: "pendientes" });
 $("aprIden").onclick = () => mandar({ t: "apr_lista", lista: "identificada" });

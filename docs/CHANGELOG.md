@@ -3,6 +3,13 @@
 What changed in the system, newest first. Every change adds a line here and updates the guides it affects
 (see [Development > Conventions](DEVELOPMENT.md#conventions)).
 
+## 2026-12-31
+
+- **Organizar todo con Claude**: one button sends every pending or doubtful thing to Claude in sheets of 16; in each one it joins the pictures of the
+  same object from different sides and names it. It can be scheduled outside the hours of the work account. You can also join several cards by
+  hand and take a wrong picture out of a profile.
+- Long requests to Claude no longer stop the video of the emulator page.
+
 ## 2026-12-30
 
 - **The emulator opens inside the app on the phone.** In the phone browser the app went to the background, and a few seconds later the camera

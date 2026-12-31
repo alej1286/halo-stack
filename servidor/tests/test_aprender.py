@@ -349,3 +349,97 @@ def test_el_mismo_nombre_dicho_por_el_usuario_es_un_solo_perfil(apr):
     apr.ensenar(b, "Mi termo")
     c = apr.lista("identificada")
     assert len(c) == 1 and c[0]["angulos"] == 2 and c[0]["veces"] == 4
+
+
+def _hay(a, g):
+    return a._base().execute("select * from grupos where id=?", (g,)).fetchone()
+
+
+def test_organizar_todo_junta_angulos_y_nombra_en_la_misma_hoja(apr):
+    apr._base()
+    (apr.raiz / "recortes").mkdir(parents=True, exist_ok=True)
+    taza, _ = _vista(apr, "", "", [1, 0, 0], "nueva")
+    lado, _ = _vista(apr, "", "", [.8, .6, 0], "tuya")          # la misma, de lado: Claude antes no la supo
+    otra, _ = _vista(apr, "taza", "claude", [.9, 0, .4])         # otra taza distinta
+    mia, _ = _vista(apr, "llaves de casa", "tu", [0, 1, 0])      # la nombro el usuario
+    suya, _ = _vista(apr, "", "", [0, .9, .1], "nueva")          # las mismas llaves
+    pared, _ = _vista(apr, "", "", [0, 0, 1], "nueva")
+    raro, _ = _vista(apr, "", "", [.1, .1, .9], "nueva")
+    es = {taza: ("taza roja", True), lado: ("taza roja", True), otra: ("taza verde", True), mia: ("manojo de llaves", True),
+          suya: ("manojo de llaves", True), pared: ("nada", True), raro: ("pieza de metal", False)}
+    hojas = []
+
+    async def claude(texto, jpeg):
+        filas = [g["id"] for g in apr._hoja_por_organizar()]
+        hojas.append(filas)
+        assert f"{len(filas)} recortes" in texto and "MISMA PIEZA" in texto
+        juntas = {}
+        for i, g in enumerate(filas, 1):
+            juntas.setdefault(es[g], []).append(i)
+        return json.dumps({"grupos": [{"nombre": n, "seguro": s, "fotos": f} for (n, s), f in juntas.items()]})
+    apr.preguntar_claude = claude
+    r = asyncio.run(apr.organizar(pedido=True))
+    assert r["unidas"] == 2 and len(hojas) == 1 and not apr.organizar_pendiente and "Listo" in r["texto"]
+    assert _hay(apr, mia)["nombre"] == "llaves de casa" and _hay(apr, suya) is None  # tu nombre manda, y gana un angulo
+    roja = _hay(apr, taza) or _hay(apr, lado)
+    assert roja["nombre"] == "taza roja" and roja["estado"] == "identificada" and apr._angulos(apr._bd, roja["id"]) == 2
+    assert _hay(apr, otra)["nombre"] == "taza verde" and _hay(apr, pared)["estado"] == "descartada"
+    assert (_hay(apr, raro)["estado"], _hay(apr, raro)["idea"]) == ("tuya", "pieza de metal")
+    assert (apr.raiz / "antes_de_organizar.db").is_file()
+    assert asyncio.run(apr.organizar(pedido=True))["miradas"] == 0 and len(hojas) == 1  # no repite lo ya mirado
+
+
+def test_organizar_fuera_de_horario_queda_programado(tmp_path, apr):
+    apr._base()
+    (apr.raiz / "recortes").mkdir(parents=True, exist_ok=True)
+    for i in range(20):
+        _vista(apr, "", "", np.eye(20)[i], "nueva")
+    abierta, preguntas = [False], []
+
+    async def claude(texto, jpeg):
+        n = int(texto.split(" recortes")[0].split()[-1])
+        preguntas.append(n)
+        return json.dumps({"grupos": [{"nombre": f"cosa {len(preguntas)} {k}", "seguro": True, "fotos": [k]} for k in range(1, n + 1)]})
+    apr.preguntar_claude, apr.puede_claude = claude, lambda: abierta[0]
+    assert "Programado: 20" in asyncio.run(apr.organizar(pedido=True))["texto"] and not preguntas
+    b = Aprender(tmp_path, huellas=PorColor())  # se reinicio el cerebro: no se olvida
+    b.preguntar_claude, b.puede_claude = claude, lambda: abierta[0]
+    assert b.organizar_pendiente
+    abierta[0] = True
+    asyncio.run(b.ponerse_al_dia())
+    assert preguntas[:2] == [16, 4] and not b.organizar_pendiente and len(b.lista("identificada", 99)) == 20
+
+
+def test_respuesta_rara_al_organizar_no_une_ni_pierde_nada(apr):
+    apr._base()
+    (apr.raiz / "recortes").mkdir(parents=True, exist_ok=True)
+    a, _ = _vista(apr, "taza de Ana", "tu", [1, 0, 0])
+    b, _ = _vista(apr, "taza de Luis", "tu", [.9, .1, 0])
+    c, _ = _vista(apr, "", "", [.5, .5, 0], "nueva")
+
+    async def claude(texto, jpeg):
+        return json.dumps({"grupos": ["x", {"nombre": "taza", "seguro": True, "fotos": [1, 2, 3, 99, "2", True]}, {"nombre": "otra", "seguro": True, "fotos": [1]}]})
+    apr.preguntar_claude = claude
+    assert asyncio.run(apr.organizar(pedido=True))["unidas"] == 0  # el usuario dijo que son dos: no se juntan
+    assert {_hay(apr, a)["nombre"], _hay(apr, b)["nombre"]} == {"taza de Ana", "taza de Luis"} and _hay(apr, c)
+
+    async def roto(texto, jpeg):
+        return "no puedo"
+    _vista(apr, "", "", [0, 0, 1], "nueva")
+    apr.preguntar_claude = roto
+    assert "no pudo" in asyncio.run(apr.organizar(pedido=True))["texto"] and apr.por_organizar() == 1 and apr.organizar_pendiente
+
+
+def test_unir_a_mano_y_sacar_una_foto(apr):
+    apr._base()
+    (apr.raiz / "recortes").mkdir(parents=True, exist_ok=True)
+    a, _ = _vista(apr, "", "", [1, 0, 0], "nueva")
+    b, _ = _vista(apr, "taza", "claude", [0, 1, 0])
+    c, v = _vista(apr, "", "", [0, 0, 1], "tuya")
+    apr.unir_varias([a, b, c, 999], "Mi taza")
+    (g,) = apr.lista("identificada")
+    assert g["nombre"] == "Mi taza" and g["quien"] == "tu" and g["angulos"] == 3 and not apr.lista("pendientes")
+    apr.sacar_fotos(g["id"], [v])
+    assert apr.lista("identificada")[0]["angulos"] == 2 and len(apr.lista("pendientes")) == 1
+    with pytest.raises(ValueError):
+        apr.unir_varias([a], "")

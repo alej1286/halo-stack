@@ -4139,6 +4139,12 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
                         await estado.objetos.poner(activa=True)
                 elif t == "apr_ensenar":
                     await asyncio.to_thread(a.ensenar, int(d["id"]), str(d.get("nombre") or ""))
+                elif t == "apr_organizar":
+                    await enviar({"t": "apr_dicho", "texto": (await a.organizar(pedido=True))["texto"]})
+                elif t == "apr_unir":
+                    await asyncio.to_thread(a.unir_varias, [int(x) for x in d["ids"]][:60], str(d.get("nombre") or ""))
+                elif t == "apr_sacar":
+                    await asyncio.to_thread(a.sacar_fotos, int(d["id"]), [int(x) for x in d["vistas"]][:40])
                 elif t == "apr_descartar":
                     await asyncio.to_thread(a.descartar, int(d["id"]))
                 elif t == "apr_borrar":
@@ -4158,6 +4164,7 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
                 def armar():
                     r = a.lista(cual, min(300, max(24, int(d.get("tope") or 24))))
                     for g in r:
+                        g["vistas"] = [int(x.split(".")[0]) for x in g["archivos"]]
                         g["fotos"] = [base64.b64encode(a.recorte(x)).decode() for x in g.pop("archivos")]
                     return r
                 await enviar({"t": "apr_lista", "lista": cual, "cosas": await asyncio.to_thread(armar), "nombres": await asyncio.to_thread(a.nombres)})
@@ -4536,6 +4543,8 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
                 str(carpeta), stdout=log_f, stderr=log_f, cwd=str(carpeta), creationflags=0x08000000 if os.name == "nt" else 0)
         return {"ok": True, "fotos": len(fotos)}
 
+    LENTAS = {"apr_organizar", "apr_preguntar", "apr_rebuscar", "apr_entrenar"}
+
     @app.websocket("/emulador/ws")
     async def ws_emulador(sock: WebSocket):
         ip = sock.client.host if sock.client else ""
@@ -4589,6 +4598,17 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
                     for cliente in list(estado.clientes):
                         with contextlib.suppress(Exception):
                             await cliente(orden)
+                    continue
+                if d.get("t") in LENTAS:  # tardan minutos: la pagina sigue atendida mientras (antes se paraba el video)
+                    async def aparte(d=d):
+                        try:
+                            await _pagina_pide(d, enviar)
+                        except Exception as e:  # noqa: BLE001
+                            with contextlib.suppress(Exception):
+                                await enviar({"t": "aviso", "texto": str(e)[:200]})
+                    tarea = asyncio.create_task(aparte())
+                    _TAREAS_LLAMADA.add(tarea)
+                    tarea.add_done_callback(_TAREAS_LLAMADA.discard)
                     continue
                 try:
                     await _pagina_pide(d, enviar)
