@@ -43,6 +43,10 @@ class Servicios {
   Servicios(this.ajustes, this.conexion, this.voz, this.halo) : telefono = TelefonoNativo() {
     lector = Lector(ajustes, voz, conexion, telefono);
   }
+
+  /// Con los lentes conectados, o si te lee en voz alta, la app sigue viva con el telefono bloqueado (tambien al colgar
+  /// una llamada o al detener los lentes virtuales).
+  bool get seguirDeFondo => (halo.conectado && ajustes.segundoPlano) || ajustes.leerEnVoz != 'no';
 }
 
 Future<void> main() async {
@@ -335,10 +339,7 @@ class _InicioState extends State<Inicio> with WidgetsBindingObserver {
   }
 
   void _haloCambio() {
-    // con los lentes conectados, o si te lee en voz alta, mantener todo vivo en segundo plano
-    // (asi llegan y se leen los avisos con el telefono bloqueado)
-    final leer = widget.s.ajustes.leerEnVoz != 'no';
-    if ((widget.s.halo.conectado && widget.s.ajustes.segundoPlano) || leer) {
+    if (widget.s.seguirDeFondo) {
       SegundoPlano.iniciar();
     } else {
       SegundoPlano.detener();

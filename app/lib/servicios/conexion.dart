@@ -28,6 +28,12 @@ class Conexion extends ChangeNotifier {
   StreamSubscription? _sub;
   Timer? _reintento;
   Timer? _latido;
+  Timer? _plazoSaludo;
+  /// Cuanto se espera el saludo de la PC al abrir y la señal de que recibio lo que dijiste (las pruebas lo acortan).
+  @visibleForTesting
+  Duration esperaSaludo = const Duration(seconds: 10);
+  @visibleForTesting
+  Duration esperaRecibido = const Duration(seconds: 12);
   DateTime _ultimoTic = DateTime.now();
   int _intentos = 0;
   int _contador = 0;
@@ -65,6 +71,10 @@ class Conexion extends ChangeNotifier {
   // celular dormido) se vuelven a mandar solas al reconectar, en vez de esperar para siempre.
   final Map<String, Map<String, dynamic>> _sinRespuesta = {};
   final Map<String, int> _reenvios = {};
+  // Las que la PC ya tiene (o a las que se les mando toda la voz): si se corta, al volver se pide seguir desde donde iban.
+  final Set<String> _enLaPc = {};
+  final Map<String, int> _eventos = {}; // cuantos eventos llegaron de cada una
+  final Set<String> _porCancelar = {}; // lo que paraste: se le repite a la PC en la proxima conexion
   final Map<String, Timer> _vigias = {};
   DateTime _ultimoRecibido = DateTime.now();
 
@@ -124,7 +134,13 @@ class Conexion extends ChangeNotifier {
         _motivo = 'error ${e.toString().split('\n').first}';
         _caido();
       }, cancelOnError: true);
-      _intentos = 0;
+      // abrio pero la red se fue antes del saludo: sin este plazo se quedaba en "Conectando" para siempre
+      _plazoSaludo?.cancel();
+      _plazoSaludo = Timer(esperaSaludo, () {
+        if (turno != _turno || estado != EstadoConexion.conectando) return;
+        _motivo = 'sin saludo';
+        _caido();
+      });
       error = null;
       _ultimoRecibido = DateTime.now();
       _latido?.cancel();
@@ -166,22 +182,29 @@ class Conexion extends ChangeNotifier {
 
   void _caido() {
     _latido?.cancel();
+    _plazoSaludo?.cancel();
     final viejo = _sub;
     _sub = null;
     unawaited(viejo?.cancel());
     unawaited(_canal?.sink.close());
     _canal = null;
     if (estado == EstadoConexion.sinConfigurar) return;
+    final estaba = estado == EstadoConexion.conectado;
     estado = EstadoConexion.desconectado;
-    // lo que ya estaba respondiendo se corta con un aviso; lo que no habia llegado se reenvia al volver
+    // lo que no habia llegado se reenvia al volver y lo que ya tenia la PC sigue donde iba; lo demas se corta con un aviso
     for (final id in _pendientes.keys.toList()) {
       if (_sinRespuesta.containsKey(id)) continue;
+      if (_enLaPc.contains(id)) {
+        if (estaba) _vigilarPedido(id, espera: const Duration(seconds: 45)); // la PC la sigue 60 s sin nadie conectado
+        continue;
+      }
       _falla(id, 'Se perdio la conexion con la PC. Vuelve a preguntar.');
     }
     notifyListeners();
     // reintento con espera creciente: 1, 2, 4 ... hasta 15 s (con preguntas esperando: enseguida)
-    final espera = _sinRespuesta.isNotEmpty ? 1 : min(15, pow(2, _intentos).toInt());
+    final espera = _sinRespuesta.isNotEmpty || _enLaPc.isNotEmpty ? 1 : min(15, pow(2, _intentos).toInt());
     _intentos++;
+    _reintento?.cancel(); // uno solo: dos en fila abrian conexiones en paralelo
     _reintento = Timer(Duration(seconds: espera), _conectar);
   }
 
@@ -228,7 +251,11 @@ class Conexion extends ChangeNotifier {
         _forzarReconexion('pregunta sin respuesta');
         _vigilarPedido(id, espera: const Duration(seconds: 15));
       } else {
-        _falla(id, 'Tu PC dejo de responder. Vuelve a preguntar.');
+        _falla(
+            id,
+            estado == EstadoConexion.conectado
+                ? 'Tu PC dejo de responder. Vuelve a preguntar.'
+                : 'Se corto la conexion con tu PC. Si pediste hacer algo, revisa si ya quedo hecho antes de repetirlo.');
       }
     });
   }
@@ -237,6 +264,7 @@ class Conexion extends ChangeNotifier {
     _turno++;
     _reintento?.cancel();
     _latido?.cancel();
+    _plazoSaludo?.cancel();
     await _sub?.cancel();
     await _canal?.sink.close();
     _canal = null;
@@ -248,6 +276,8 @@ class Conexion extends ChangeNotifier {
     final d = jsonDecode(msg) as Map<String, dynamic>;
     final t = d['t'] as String? ?? '';
     if (t == 'hola') {
+      _plazoSaludo?.cancel();
+      _intentos = 0;
       proveedores = Map<String, dynamic>.from(d['proveedores'] ?? {});
       principal = d['principal'] as String? ?? '';
       vozPc = d['voz_pc'] == true;
@@ -255,6 +285,13 @@ class Conexion extends ChangeNotifier {
       notifyListeners();
       for (final paquete in _sinRespuesta.values.toList()) {
         _canal?.sink.add(jsonEncode(paquete));
+      }
+      for (final id in _porCancelar) {
+        _enviar({'t': 'cancelar', 'id': id});
+      }
+      _porCancelar.clear();
+      for (final id in _enLaPc) {
+        if (!_sinRespuesta.containsKey(id)) _enviar({'t': 'retomar', 'id': id, 'desde': _eventos[id] ?? 0});
       }
       return;
     }
@@ -284,6 +321,11 @@ class Conexion extends ChangeNotifier {
     final c = _pendientes[id];
     if (c == null) return;
     if (_sinRespuesta.remove(id) != null) _reenvios.remove(id);
+    if (t == 'recibido') {
+      _enLaPc.add(id);
+    } else if (t != 'pensando') {
+      _eventos[id] = (_eventos[id] ?? 0) + 1;
+    }
     // llego algo: mientras siga respondiendo, el vigia espera hasta 90 s entre eventos
     _vigilarPedido(id, espera: const Duration(seconds: 90));
     c.add(Evento(t, d));
@@ -292,8 +334,14 @@ class Conexion extends ChangeNotifier {
       c.close();
       _pendientes.remove(id);
       _conVoz.remove(id);
+      _olvidar(id);
       _vigias.remove(id)?.cancel();
     }
+  }
+
+  void _olvidar(String id) {
+    _enLaPc.remove(id);
+    _eventos.remove(id);
   }
 
   bool _enviar(Map<String, dynamic> d) {
@@ -307,6 +355,7 @@ class Conexion extends ChangeNotifier {
 
   Stream<Evento> _abrir(String id) {
     final c = StreamController<Evento>();
+    _olvidar(id);
     _pendientes[id] = c;
     return c.stream;
   }
@@ -344,10 +393,14 @@ class Conexion extends ChangeNotifier {
     return (id, s);
   }
 
-  /// Audio en vivo (PCM 16 kHz) desde los lentes. Llamar a audioFin() al terminar.
+  int _bytesVoz = 0; // lo mandado del turno en curso
+
+  /// Audio en vivo (PCM 16 kHz) desde los lentes. Llamar a audioFin() al terminar. [repetir]: el id de un turno que se manda
+  /// otra vez tras un corte; si la PC ya lo tenia, sigue con el en vez de hacerlo dos veces.
   (String, Stream<Evento>) audioInicio(
-      {Uint8List? foto, String origen = 'halo', String? proveedor, bool voz = false, bool virtual = false}) {
-    final id = _nuevoId();
+      {String? repetir, Uint8List? foto, String origen = 'halo', String? proveedor, bool voz = false, bool virtual = false}) {
+    final id = repetir ?? _nuevoId();
+    _bytesVoz = 0;
     final s = _abrir(id);
     if (voz) _conVoz.add(id);
     final ok = _enviar({
@@ -363,14 +416,43 @@ class Conexion extends ChangeNotifier {
     return (id, s);
   }
 
-  void audio(Uint8List pcm) => _canal?.sink.add(pcm);
+  void audio(Uint8List pcm) {
+    _bytesVoz += pcm.length;
+    _canal?.sink.add(pcm);
+  }
 
-  void audioFin(String id) => _enviar({'t': 'audio_fin', 'id': id});
+  /// Terminaste de hablar. La PC contesta enseguida que lo recibio; si no dice nada, la conexion esta muerta (por
+  /// ejemplo, al pasar de wifi a datos): se reconecta ya, no a los 45 s del latido, y se le pide seguir. Si la voz no le habia
+  /// llegado, contesta con un error que trae "perdida".
+  void audioFin(String id) {
+    if (!_pendientes.containsKey(id)) return;
+    if (!_enviar({'t': 'audio_fin', 'id': id})) {
+      _falla(id, 'Se perdio la conexion con la PC. Vuelve a preguntar.');
+      return;
+    }
+    _enLaPc.add(id);
+    _vigias[id]?.cancel();
+    // con mala señal subir la voz tarda: el plazo cuenta tambien eso (20 KB por segundo)
+    _vigias[id] = Timer(esperaRecibido + Duration(milliseconds: _bytesVoz ~/ 20), () {
+      if (!_pendientes.containsKey(id)) return;
+      _vigilarPedido(id, espera: const Duration(seconds: 45));
+      _forzarReconexion('voz sin respuesta');
+    });
+  }
 
   void cancelar(String id) {
     _sinRespuesta.remove(id); // cancelada: no se reenvia al reconectar
+    _reenvios.remove(id);
+    _conVoz.remove(id);
     _vigias.remove(id)?.cancel();
     _enviar({'t': 'cancelar', 'id': id});
+    if (_enLaPc.contains(id)) _porCancelar.add(id); // y otra vez al volver: la red pudo morir sin que se note todavia
+    _olvidar(id);
+    // se cierra aqui, sin esperar a la PC: si la pregunta no le llego, nunca contesta y el chat se quedaba cargando
+    final c = _pendientes.remove(id);
+    if (c == null) return;
+    c.add(Evento('cancelado', {'t': 'cancelado', 'id': id}));
+    unawaited(c.close());
   }
 
   /// La PC dice una frase con su voz natural (saludos y avisos de la llamada).
@@ -387,6 +469,7 @@ class Conexion extends ChangeNotifier {
     _reenvios.remove(id);
     _vigias.remove(id)?.cancel();
     _conVoz.remove(id);
+    _olvidar(id);
     final c = _pendientes.remove(id);
     if (c == null) return;
     scheduleMicrotask(() {

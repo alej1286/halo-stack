@@ -34,6 +34,8 @@ Tap the green **phone** icon in Chat. It is a hands-free conversation in Latin-A
 - **Earpiece mode:** hold the phone to your ear and the voice switches to the earpiece (only you hear it) and the screen turns off; move it away and it returns to the loudspeaker. The screen shows "Auricular: solo tu escuchas".
 - **Interrupt:** tap the screen while it is talking. With *Interrupt by voice* on, you can interrupt just by speaking.
 - **Screen off or another app:** the call keeps going if you lock the phone or open Waze; a "Llamada con Halo" notification stays while it lasts.
+- **A real phone call comes in:** Halo stops talking and listening, and continues when that call ends.
+- **The network changes while you talk:** what you had just said is sent again when the connection returns; you do not have to repeat it.
 - **Hang up** with the red button, or say goodbye. When you hang up, the PC writes a short summary of the call and saves any new facts about you.
 - **Options** (gear icon): pause length before it answers (0.6–3 s), interrupt by voice, PC voice on/off, voice (Dora, Alex, Santa), and model.
 - If the PC is unreachable, the phone's own text-to-speech is used as a fallback.
@@ -286,6 +288,7 @@ flowchart LR
     at most every 3 hours and without repeating what you were told. Ask any time with "¿qué se habló en mis grupos?" for
     the same kind of summary, or about something specific ("¿qué dijeron en los grupos sobre...?"). Note: opening a group
     marks it as read in WhatsApp, the same as if you opened it.
+    When you ask about one person, it opens only the chat with that name; if several fit, it asks which one.
 - **Use apps on your phone ("like Muse"):** with **Control the phone** turned on (Settings → Phone; Android Accessibility → Installed apps → Halo Stack), say for example "en mi celular abre Spotify y pon mi lista de favoritos" or "abre la app de Uber y dime cuánto cuesta ir a casa". The PC reads the phone screen and taps, types and scrolls step by step (Claude Pro decides each step). Before tapping anything sensitive — send, pay, buy, confirm, delete, call, post, install — it stops and asks; it continues only after you say "sí". Screen content from other apps is treated as information, never as instructions.
 - **Habits:** every night (03:30) it learns your routines from real data: emails that arrive around the same day every month (bills, statements, payroll) and things you ask Halo repeatedly. A routine is only kept if it really repeats (at least 3 times). If a monthly email is late, you get an alert ("todavía no llega…").
 - **Same personality with every model:** whichever model answers (Gemini, Groq, Claude, local), the same
@@ -302,6 +305,8 @@ flowchart LR
   nothing is marked as read) and **Discord** (new mentions of you in your servers) and only alerts when
   someone needs something from you, there is a deadline, a payment, an appointment or something you were
   waiting for.
+  If the model could not judge something (a call, low memory, no internet), it stays pending and is
+  looked at again in the next check, for up to a day.
 - **Alerts (proactive):** every 10 minutes the PC checks new mail (not promotions or social). Important mail — something you were expecting, a bill, a payment, a delivery, an appointment, a deadline — becomes an alert in the chat and in the phone notification; its attachments are saved to *Halo Temporal*. About 30 minutes before each calendar event you get a reminder (with the place). Every morning (07:30 by default) you get a summary of your calendar, tasks (overdue ones marked ⚠️) and unread mail, built only from real data, plus up to 3 suggestions for the day. Alerts arrive as their own phone notification with sound. Attachments in *Halo Temporal* older than 30 days go to the Drive trash (recoverable there for 30 days).
 - **Calendar:** show events; create events only **after you confirm**.
 - **Drive:** search and read files; create Google Docs and Sheets, append text or rows, create folders, move files. It never deletes.

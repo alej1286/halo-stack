@@ -324,8 +324,8 @@ async def _arrancar_uno(n_cpu_moe: int, hilos: int = 6) -> bool:
 
 async def _arrancar(n_cpu_moe: int, hilos: int, extra: list[str]) -> bool:
     global _proc
-    parar()
-    matar_sueltos()
+    await asyncio.to_thread(parar)  # cerrar el motor tarda segundos: en un hilo, o Halo no contesta a nadie mientras tanto
+    await asyncio.to_thread(matar_sueltos)
     exe = server_exe()
     if not exe or not modelo_path().exists():
         raise RuntimeError("falta instalar llama.cpp o el modelo")
@@ -359,7 +359,7 @@ async def _arrancar(n_cpu_moe: int, hilos: int, extra: list[str]) -> bool:
                     return _proc is mio and mio.poll() is None  # que conteste el nuestro, no una copia vieja
             except Exception:
                 pass
-    parar()
+    await asyncio.to_thread(parar)
     return False
 
 
@@ -594,7 +594,7 @@ async def comparar(asist, preguntas: list[dict] | None = None, vueltas: int = 2,
                 _fase("comparando", f"calentando {var}")
                 medidas.setdefault(var, {})["calentar_ms"] = await calentar(asist, prov)
             else:
-                parar()
+                await asyncio.to_thread(parar)
                 provs.pop(NOMBRE, None)
                 cfg.datos["modelo"]["local_preferido"] = antes_pref
                 provs["local"]["contexto"] = 16384 if var == "actual_16k" else ctx_original
@@ -627,7 +627,7 @@ async def _restaurar(cfg):
     """Todo como estaba: llama.cpp apagado y el modelo de siempre otra vez en la GPU."""
     from . import proveedores
 
-    parar()
+    await asyncio.to_thread(parar)
     cfg.datos["proveedores"].pop(NOMBRE, None)
     if cfg.datos["modelo"].get("local_preferido") == NOMBRE:
         cfg.datos["modelo"]["local_preferido"] = "local"
@@ -778,7 +778,7 @@ async def vigilar(asist):
                         # tambien ahi no caben los tres y la voz salia entrecortada. Vuelve 10 min despues.
                         log.info("[moe] estas hablando con Halo: la tarjeta queda para tu voz y Whisper "
                                  "(RAM libre %.1f GB)", libre)
-                        parar()
+                        await asyncio.to_thread(parar)
                         await _vaciar_ollama()
                         respaldo_desde, altas, por_llamada = time.monotonic(), 0, True
                     elif not corriendo() and not hablando and libre >= RAM_PARA_VOLVER_GB:
@@ -793,7 +793,7 @@ async def vigilar(asist):
                             apagones = apagones + 1 if time.monotonic() - encendido_desde < 6 * 3600 else 1
                             log.warning("[moe] RAM libre %.1f GB: apago el modelo grande y contesta el 9B "
                                         "(reintento en %d min)", libre, _espera_volver(apagones) // 60)
-                            parar()
+                            await asyncio.to_thread(parar)
                             respaldo_desde, altas = time.monotonic(), 0
                     else:
                         bajas = 0

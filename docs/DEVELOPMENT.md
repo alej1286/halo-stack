@@ -22,6 +22,7 @@ servidor/                 PC brain (Python 3.12, managed with uv)
       aprender.py, investigar.py, ordenar.py, auditar.py     Learning, completing the graph, tidying, checking
       patrones.py, textos.py, filtros.py, utiles.py          Phrases it recognizes, prompts, answer clean-up, helpers
     por_pregunta.py       Values that belong to one question (contextvars), so two at once never mix
+    vueltas.py            A question repeated after the network drops continues instead of being done twice
     tareas.py, base.py    Background tasks that cannot get lost; how the small databases are opened and copied
     selector.py           Automatic model routing
     calculo.py            Exact arithmetic for simple math questions (safe AST evaluator)
@@ -99,7 +100,7 @@ flowchart TD
    private replacement list: if a personal name, address or similar appears, **nothing is published**.
 2. It commits and pushes to `main`. Commit messages are in English and describe what the change is for.
 3. **`apk.yml`** creates the Flutter project files, patches Android (`tools/parchar_android.py`), runs
-   `flutter analyze` (any notice stops the build; the Flutter version is pinned), builds the release APK, the watch app (`gradle -p reloj assembleRelease`) and the web app
+   `flutter analyze` (any notice stops the build; the Flutter version is pinned) and `flutter test` (`app/test`), builds the release APK, the watch app (`gradle -p reloj assembleRelease`) and the web app
    (`flutter build web --release --base-href /web/ --no-web-resources-cdn`), and publishes a GitHub Release
    `app-N` with `HaloStack-N.apk`, `HaloReloj-N.apk` and `HaloStack-web-N.zip`.
 4. If the app changed, the script waits for the release and downloads it; then it runs

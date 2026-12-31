@@ -74,12 +74,16 @@ class SegundoPlano {
   static bool _enLlamada = false;
   static bool get enLlamada => _enLlamada;
 
+  /// El servicio de Android esta andando (sin permiso de microfono, el de la llamada no arranca).
+  static bool get activo => _iniciado;
+
   /// Durante una llamada: microfono y audio protegidos aunque la pantalla se apague o abras otra app.
   static Future<void> iniciarLlamada() async {
     _enLlamada = true;
     if (_enEmulador) return; // el servicio del emulador ya protege microfono y audio (y no se corta la camara)
     try {
       if (await FlutterForegroundTask.isRunningService) await FlutterForegroundTask.stopService();
+      _iniciado = false;
       await FlutterForegroundTask.requestNotificationPermission();
       await _arrancar('Llamada con Halo', 'Puedes apagar la pantalla o usar otra app', [
         [ForegroundServiceTypes.microphone, ForegroundServiceTypes.mediaPlayback, ForegroundServiceTypes.connectedDevice],

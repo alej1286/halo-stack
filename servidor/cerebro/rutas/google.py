@@ -1,6 +1,7 @@
 """La cuenta de Google."""
 from __future__ import annotations
 
+from html import escape
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Body, HTTPException
@@ -16,7 +17,7 @@ def montar(estado) -> APIRouter:
     async def google_pagina(ok: str = "", error: str = ""):
         e = estado.google.estado()
         if e["conectada"]:
-            cuerpo = (f"<p class=ok>Conectada: <b>{e['correo'] or 'tu cuenta'}</b>. Halo ya puede revisar tu correo, "
+            cuerpo = (f"<p class=ok>Conectada: <b>{escape(e['correo'] or 'tu cuenta')}</b>. Halo ya puede revisar tu correo, "
                       "crear borradores, ver y agendar en tu calendario y leer tu Drive.</p>"
                       "<form method=post action=/google/desconectar><button>Desconectar</button></form>")
         elif e["cliente"]:
@@ -33,7 +34,8 @@ def montar(estado) -> APIRouter:
                       "<button onclick=\"fetch('/google/cliente',{method:'POST',headers:{'Content-Type':"
                       "'application/json'},body:document.getElementById('j').value}).then(r=>r.ok?location.reload():"
                       "r.json().then(d=>alert(d.detail)))\">Guardar</button>")
-        aviso = f"<p class=ok>{ok}</p>" if ok else (f"<p class=err>{error}</p>" if error else "")
+        # llegan en la direccion y cualquiera puede armarla: sin escapar, un enlace corria codigo aqui y se llevaba el token
+        aviso = f"<p class=ok>{escape(ok)}</p>" if ok else (f"<p class=err>{escape(error)}</p>" if error else "")
         return HTMLResponse(f"""<!doctype html><meta charset=utf-8><title>Google - Halo Stack</title>
 <style>body{{font-family:system-ui;max-width:640px;margin:40px auto;padding:0 16px;background:#111;color:#eee}}
 .ok{{color:#7ee787}}.err{{color:#ff7b72}}.nota{{color:#aaa;font-size:14px}}

@@ -396,6 +396,7 @@ def ciclo_de(estado, tareas_fondo: bool):
                 tareas.append(asyncio.create_task(estado.whatsapp.dia.programar(_transcribir)))
         yield
         local_moe.parar()
+        estado.vueltas.cerrar()
         documentos.cerrar()
         recursos.cerrar()
         for t in tareas:

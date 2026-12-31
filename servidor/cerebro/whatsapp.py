@@ -239,6 +239,25 @@ async def _clic(elemento):
         await elemento.click(force=True, timeout=4000)
 
 
+def elegir_chat(nombres: list[str], pedido: str) -> int | None:
+    """Cual de esos chats es el pedido: el que se llama igual; si no, el unico que tiene esa palabra ("Ana" no es
+    "Mariana"); si no, el unico que tiene una que empieza asi. Si hay varios no se adivina: abrir uno lo marca como leido."""
+    buscado = plano(pedido)
+    if not buscado:
+        return None
+    planos = [plano(n) for n in nombres]
+    if buscado in planos:
+        return planos.index(buscado)
+    for patron in (rf"(?<!\w){re.escape(buscado)}(?!\w)", rf"(?<!\w){re.escape(buscado)}"):
+        hallados = {planos[i]: i for i in reversed(range(len(planos))) if re.search(patron, planos[i])}
+        if len(hallados) > 1:
+            raise ErrorWhatsApp(f"hay varios chats con «{pedido}»: " + ", ".join(nombres[i] for i in sorted(hallados.values())[:6])
+                                + ". Di cual, con su nombre completo")
+        if hallados:
+            return next(iter(hallados.values()))
+    return None
+
+
 class WhatsApp:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -249,6 +268,8 @@ class WhatsApp:
         self._lock = asyncio.Lock()
         self._iniciando: asyncio.Task | None = None
         self.ultimo_error = ""
+        self._abierto = ""      # el chat que esta abierto en la pagina
+        self._filtrado = False  # la lista muestra solo grupos
         self.dia = GruposDelDia(self, Path(cfg.carpeta) / "grupos_hoy.json")
 
     @property
@@ -265,12 +286,20 @@ class WhatsApp:
         if self.pagina is not None and not self.pagina.is_closed():
             return
         async with self._lock:
-            if self.pagina is not None and not self.pagina.is_closed():
-                return
-            try:
-                from playwright.async_api import async_playwright
-            except ImportError as e:
-                raise ErrorWhatsApp("falta instalar Playwright en la PC (se instala con actualizar)") from e
+            await self._abrir_navegador(visible)
+
+    async def _abrir_navegador(self, visible: bool = False):
+        """Con el candado ya tomado. Si algo falla (sin internet al prender la PC) no queda nada a medias: el
+        proximo intento empieza de cero. Antes la pagina en blanco pasaba por buena y WhatsApp no volvia hasta reiniciar."""
+        if self.pagina is not None and not self.pagina.is_closed():
+            return
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError as e:
+            raise ErrorWhatsApp("falta instalar Playwright en la PC (se instala con actualizar)") from e
+        await self._cerrar_navegador()
+        listo = False
+        try:
             self.carpeta.mkdir(parents=True, exist_ok=True)
             self._pw = await async_playwright().start()
             # navegador propio del asistente (oculto, con su propio perfil, separado de tu Chrome).
@@ -312,9 +341,13 @@ class WhatsApp:
                 raise ErrorWhatsApp("no pude abrir ningun navegador para WhatsApp")
             with contextlib.suppress(Exception):
                 await self._ctx.add_init_script(JS_AUDIO)
-            self.pagina = self._ctx.pages[0] if self._ctx.pages else await self._ctx.new_page()
-            await self.pagina.goto(URL, wait_until="domcontentloaded", timeout=60000)
+            pagina = self._ctx.pages[0] if self._ctx.pages else await self._ctx.new_page()
+            await pagina.goto(URL, wait_until="domcontentloaded", timeout=60000)
+            self.pagina, listo = pagina, True
             log.info("[whatsapp] navegador listo")
+        finally:
+            if not listo:
+                await self._cerrar_navegador()
 
     async def contexto(self):
         """El navegador oculto ya abierto (lo comparte Discord: es una pestana mas del mismo "Opera")."""
@@ -322,15 +355,27 @@ class WhatsApp:
             await self.iniciar()
         return self._ctx
 
+    async def reabrir(self, visible: bool = False):
+        """Cerrar y abrir sin soltar el candado: si no, una lectura de fondo que esperaba lo abria oculto en medio y la ventana
+        para iniciar sesion no salia."""
+        async with self._lock:
+            await self._cerrar_navegador()
+            await self._abrir_navegador(visible)
+
     async def apagar(self):
         async with self._lock:
-            with contextlib.suppress(Exception):
-                if self._ctx:
-                    await self._ctx.close()
-            with contextlib.suppress(Exception):
-                if self._pw:
-                    await self._pw.stop()
-            self._ctx = self._pw = self.pagina = None
+            await self._cerrar_navegador()
+
+    async def _cerrar_navegador(self):
+        ctx, pw = self._ctx, self._pw
+        self._ctx = self._pw = self.pagina = None
+        self._abierto, self._filtrado = "", False
+        with contextlib.suppress(Exception):
+            if ctx:
+                await ctx.close()
+        with contextlib.suppress(Exception):
+            if pw:
+                await pw.stop()
 
     async def _pagina(self):
         if self.pagina is None or self.pagina.is_closed():
@@ -404,7 +449,9 @@ class WhatsApp:
             await p.wait_for_timeout(600)
 
     async def _vinculado(self):
-        p = await self._pagina()
+        """Con el candado tomado: por eso el navegador se abre aqui y no con iniciar(), que esperaria ese mismo candado."""
+        await self._abrir_navegador()
+        p = self.pagina
         try:
             await p.wait_for_selector("#pane-side", timeout=20000)
         except Exception as e:
@@ -415,6 +462,7 @@ class WhatsApp:
     async def chats(self, solo_sin_leer: bool = False, cantidad: int = 15) -> list[dict]:
         async with self._lock:
             p = await self._vinculado()
+            await self._todos(p)
             lista = await p.evaluate(JS_CHATS) or []
         if solo_sin_leer:
             lista = [c for c in lista if c.get("sin_leer")]
@@ -424,6 +472,7 @@ class WhatsApp:
         async with self._lock:
             p = await self._vinculado()
             try:
+                await self._todos(p)
                 await self._abrir_chat(p, chat)
                 await p.wait_for_timeout(1200)
                 datos = await p.evaluate(JS_MENSAJES, int(cantidad))
@@ -431,6 +480,7 @@ class WhatsApp:
                 raise
             except Exception as e:
                 log.warning("[whatsapp] leer %s: %s", chat, str(e)[:300])
+                self._abierto = ""
                 with contextlib.suppress(Exception):
                     await p.keyboard.press("Escape")
                 raise ErrorWhatsApp(f"no pude abrir el chat de {chat}") from e
@@ -534,34 +584,46 @@ class WhatsApp:
             datos["mensajes"] = juntos[-max(maximo, int(datos.get("n_divisor") or 0)):]
             log.info("[whatsapp] %s: %d mensajes nuevos leidos (aviso dice %s)", chat, len(datos["mensajes"]),
                      datos.get("n_divisor") or "?")
-            if transcribir is not None:
-                audios = [m for m in datos["mensajes"] if m["tipo"] == "nota de voz"][-max_audios:]
-                fallidas = self.__dict__.setdefault("_fallidas", {})
-                for m in audios:
-                    ident = m.get("id") or ""
-                    if ident and time.time() - fallidas.get(ident, 0) < 6 * 3600:
-                        # ya fallo hace poco: no se vuelve a intentar cada pocos minutos (cada intento tenia
-                        # WhatsApp ocupado ~45 s y lo demas esperaba)
-                        m["texto"] = "(nota de voz que no se pudo escuchar)"
-                        continue
-                    for intento in range(3):
-                        try:
-                            m["texto"] = await self._escuchar(p, m["i"], transcribir, m.get("id") or "")
-                            break
-                        except Exception as e:
-                            if intento == 2:
-                                log.warning("[whatsapp] no pude escuchar una nota de voz en %s: %s", chat, str(e)[:420])
-                                if ident:
-                                    fallidas[ident] = time.time()
-                                    if len(fallidas) > 500:
-                                        fallidas.clear()
-                                break
-                            # WhatsApp redibuja la lista al cargar: la fila se busca otra vez y se reintenta
-                            log.info("[whatsapp] nota de voz en %s (intento %d): %s", chat, intento + 1, str(e)[:160])
+        if transcribir is not None:
+            await self._oir_notas(chat, datos["mensajes"], transcribir, maximo, max_audios)
+        return datos
+
+    async def _oir_notas(self, chat: str, mensajes: list[dict], transcribir, maximo: int, max_audios: int):
+        """Las notas de voz, soltando WhatsApp entre una y otra: con 20 notas, "¿que me escribio Ana?" esperaba a la ultima."""
+        fallidas = self.__dict__.setdefault("_fallidas", {})
+        for m in [m for m in mensajes if m["tipo"] == "nota de voz"][-max_audios:]:
+            ident = m.get("id") or ""
+            if ident and time.time() - fallidas.get(ident, 0) < 6 * 3600:
+                # ya fallo hace poco: no se vuelve a intentar cada pocos minutos (cada intento tenia
+                # WhatsApp ocupado ~45 s y lo demas esperaba)
+                m["texto"] = "(nota de voz que no se pudo escuchar)"
+                continue
+            for intento in range(3):
+                try:
+                    async with self._lock:
+                        p = await self._vinculado()
+                        if self._abierto != chat:  # mientras tanto se leyo otro chat
+                            if not ident:
+                                break  # sin su id no se sabe cual era: mejor sin escuchar que la de otro
+                            await self._abrir_chat(p, chat)
+                            await p.wait_for_timeout(1500)
+                            await p.evaluate(JS_NO_LEIDOS, int(maximo))
+                        elif intento:
+                            # WhatsApp redibuja la lista al cargar: la fila se busca otra vez
                             await p.wait_for_timeout(700)
                             with contextlib.suppress(Exception):
                                 await p.evaluate(JS_NO_LEIDOS, int(maximo))  # vuelve a marcar las filas
-        return datos
+                        m["texto"] = await self._escuchar(p, m["i"], transcribir, ident)
+                    break
+                except Exception as e:
+                    if intento == 2:
+                        log.warning("[whatsapp] no pude escuchar una nota de voz en %s: %s", chat, str(e)[:420])
+                        if ident:
+                            fallidas[ident] = time.time()
+                            if len(fallidas) > 500:
+                                fallidas.clear()
+                    else:
+                        log.info("[whatsapp] nota de voz en %s (intento %d): %s", chat, intento + 1, str(e)[:160])
 
     async def _rueda(self, p, cuanto: int):
         """Desplaza la lista de mensajes del chat abierto, como con la rueda del mouse."""
@@ -578,23 +640,33 @@ class WhatsApp:
         b = p.locator(self._BOTONES).filter(has_text=re.compile(rf"^\s*({nombre})\s*\d*\s*$", re.I)).first
         if not await b.count():
             return False
+        self._filtrado = not nombre.startswith("All")  # antes del clic: si se corta a medias, igual se deshace
         await _clic(b)
         await p.wait_for_timeout(1200)
         return True
+
+    async def _todos(self, p):
+        """Quita el filtro "Grupos" si quedo puesto: con el, los chats directos no aparecen."""
+        if self._filtrado:
+            with contextlib.suppress(Exception):
+                await self._filtro(p, "All|Todos")
 
     async def chats_de_grupos(self, dejar_filtro: bool = False) -> list[dict]:
         """Tus grupos, con el filtro "Grupos" de la lista de WhatsApp (no abre ningun chat). Si no aparece ese
         filtro, se adivina por la lista. dejar_filtro: la lista queda mostrando solo grupos (asi estan a mano)."""
         async with self._lock:
             p = await self._vinculado()
-            if await self._filtro(p, "Groups|Grupos"):
-                lista = await p.evaluate(JS_CHATS) or []
-                for c in lista:
-                    c["grupo"] = True
-                if not dejar_filtro:
-                    with contextlib.suppress(Exception):
-                        await self._filtro(p, "All|Todos")
-                return lista
+            dejar = False
+            try:
+                if await self._filtro(p, "Groups|Grupos"):
+                    lista = await p.evaluate(JS_CHATS) or []
+                    for c in lista:
+                        c["grupo"] = True
+                    dejar = dejar_filtro
+                    return lista
+            finally:  # tambien si se acabo el tiempo a la mitad
+                if not dejar:
+                    await self._todos(p)
             log.info("[whatsapp] no vi el filtro Grupos: los adivino por la lista")
             return [c for c in (await p.evaluate(JS_CHATS) or []) if c.get("grupo")]
 
@@ -626,37 +698,50 @@ class WhatsApp:
             with contextlib.suppress(Exception):
                 async with self._lock:
                     p = await self._vinculado()
+                    self._abierto = ""
                     with contextlib.suppress(Exception):
                         await p.keyboard.press("Escape")
                     await self._filtro(p, "All|Todos")
         return out
 
+    async def _titulos(self, p) -> tuple[list, list[str]]:
+        """El nombre de cada fila de la lista (el primer titulo; el segundo es la vista previa del mensaje)."""
+        filas = p.locator("#pane-side [role='listitem'], #pane-side [role='row']")
+        sitios, nombres = [], []
+        for i in range(min(await filas.count(), 60)):
+            t = filas.nth(i).locator("span[title]").first
+            if await t.count():
+                sitios.append(t)
+                nombres.append(await t.get_attribute("title") or "")
+        return sitios, nombres
+
     async def _abrir_chat(self, p, chat: str):
-        buscado = plano(chat)
-        # 1) si esta en la lista visible, clic en esa fila
-        titulos = p.locator("#pane-side span[title]")
-        n = await titulos.count()
-        for i in range(min(n, 60)):
-            t = titulos.nth(i)
-            titulo = await t.get_attribute("title") or ""
-            if plano(titulo) == buscado or (buscado and buscado in plano(titulo)):
-                with contextlib.suppress(Exception):
-                    await t.scroll_into_view_if_needed(timeout=3000)
-                await _clic(t)
-                return
-        # 2) si no, el buscador de WhatsApp (escribe como una persona)
+        self._abierto = ""
+        # 1) si esta en la lista visible con ese mismo nombre, clic en esa fila
+        sitios, nombres = await self._titulos(p)
+        iguales = [t for t, n in zip(sitios, nombres, strict=True) if plano(n) == plano(chat)]
+        if iguales:
+            with contextlib.suppress(Exception):
+                await iguales[0].scroll_into_view_if_needed(timeout=3000)
+            await _clic(iguales[0])
+            self._abierto = chat
+            return
+        # 2) si no, el buscador de WhatsApp (escribe como una persona), que mira en todos los chats
         caja = p.locator("#side [contenteditable='true'], #side input[type='text'], #side [role='textbox'], "
                          "#side input[aria-label*='Search' i]").first
         await caja.click(timeout=10000)
         await p.keyboard.press("Control+A")
         await p.keyboard.type(chat, delay=70)
         await p.wait_for_timeout(1800)
-        res = p.locator("#pane-side span[title]")
-        if not await res.count():
+        try:
+            sitios, nombres = await self._titulos(p)
+            cual = elegir_chat(nombres, chat)
+            if cual is None:
+                raise ErrorWhatsApp(f"no encontre el chat '{chat}' en WhatsApp")
+            await _clic(sitios[cual])
+            self._abierto = chat
+        finally:
             await p.keyboard.press("Escape")
-            raise ErrorWhatsApp(f"no encontre el chat '{chat}' en WhatsApp")
-        await _clic(res.first)
-        await p.keyboard.press("Escape")
 
     async def diagnostico(self) -> dict:
         """Solo para ajustar el codigo (desde la misma PC): que ve el navegador."""

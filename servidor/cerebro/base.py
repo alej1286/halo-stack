@@ -1,6 +1,8 @@
 """Como se abren las bases pequenas (lo que ve la camara, lo aprendido, la casa, los papeles): igual que la memoria."""
 from __future__ import annotations
 
+import contextlib
+import json
 import sqlite3
 from pathlib import Path
 
@@ -24,6 +26,40 @@ def compactar(b: sqlite3.Connection) -> bool:
     b.execute("vacuum")
     b.execute("pragma wal_checkpoint(truncate)")
     return True
+
+
+def sana(ruta: Path) -> bool:
+    """¿Se puede leer entera?"""
+    with contextlib.closing(sqlite3.connect(ruta, timeout=10)) as b:
+        try:
+            return b.execute("pragma quick_check").fetchone()[0] == "ok"
+        except sqlite3.OperationalError:
+            raise  # ocupada: no se sabe
+        except sqlite3.DatabaseError:
+            return False
+
+
+def restaurar(copia: Path, destino: Path):
+    """Pone en una base lo que hay en una copia, tambien con la base en uso: por SQLite. Cambiar solo el archivo dejaba al
+    lado el -wal de antes, y al abrirla lo viejo volvia a quedar encima de lo restaurado."""
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    if destino.exists() and not sana(destino):  # dañada: SQLite no escribe encima, se empieza de cero
+        for f in (destino, Path(f"{destino}-wal"), Path(f"{destino}-shm")):
+            f.unlink(missing_ok=True)
+    a, b = sqlite3.connect(copia), sqlite3.connect(destino, timeout=10)
+    try:
+        a.backup(b)
+    finally:
+        a.close()
+        b.close()
+
+
+def guardar_json(ruta: Path, datos):
+    """Entero o nada: si se va la luz a la mitad, queda lo anterior."""
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ruta.with_suffix(".tmp")
+    tmp.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(ruta)
 
 
 def copiar(origen: Path, destino: Path):

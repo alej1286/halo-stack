@@ -127,7 +127,8 @@ async def buscar(mem, completar, maximo: int = 30) -> dict:
     preparar_tabla(mem)
     with mem._lock:
         rec = [dict(f) for f in mem.db.execute(
-            "SELECT id, texto FROM recuerdos WHERE confianza != 'por_confirmar' AND tipo='hecho'")]
+            "SELECT id, texto FROM recuerdos WHERE confianza != 'por_confirmar' AND tipo='hecho' "
+            "AND vigente_hasta IS NULL AND coalesce(clase,'')!='oculto'")]  # lo que ya es historia no contradice a lo de hoy
     # las abiertas que con las reglas de hoy ya no son pareja (un falso aviso) se cierran solas
     por_id = {r["id"]: r for r in rec}
     with mem._lock:
@@ -159,14 +160,14 @@ async def buscar(mem, completar, maximo: int = 30) -> dict:
 
 
 def abiertas(mem) -> list[dict]:
-    """Las que esperan tu decision, con el texto de los dos datos (si alguno ya no existe, se cierra sola)."""
+    """Las que esperan tu decision, con el texto de los dos datos (si alguno ya no existe o ya no es vigente, se cierra sola)."""
     preparar_tabla(mem)
     out = []
     with mem._lock:
         filas = [dict(f) for f in mem.db.execute("SELECT * FROM contradicciones WHERE estado='abierta'")]
         for f in filas:
-            ta = mem.db.execute("SELECT texto, ref FROM recuerdos WHERE id=?", (f["a"],)).fetchone()
-            tb = mem.db.execute("SELECT texto, ref FROM recuerdos WHERE id=?", (f["b"],)).fetchone()
+            ta, tb = (mem.db.execute("SELECT texto, ref FROM recuerdos WHERE id=? AND vigente_hasta IS NULL "
+                                     "AND coalesce(clase,'')!='oculto'", (f[x],)).fetchone() for x in ("a", "b"))
             if ta is None or tb is None:
                 mem.db.execute("UPDATE contradicciones SET estado='cerrada' WHERE id=?", (f["id"],))
                 continue

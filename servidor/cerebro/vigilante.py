@@ -39,6 +39,8 @@ REMEDIOS = [
      "A Google le falta un permiso: en la app toca Ajustes > Cuentas de Google > Dar permisos nuevos."),
     (r"\[google\].*(invalid_grant|Google no acepto el acceso)", "avisar",
      "Google cerró la sesión de Halo: vuelve a conectar tu cuenta en Ajustes > Cuentas de Google."),
+    (r"\[finanzas\].*volver a iniciar sesion", "avisar",
+     "Un banco pide que vuelvas a iniciar sesión: en la PC abre http://127.0.0.1:8765/plaid y vuelve a conectarlo. Los demás siguen al día."),
     (r"\[whatsapp\].*(vincular|QR|cerro la sesion)", "avisar",
      "WhatsApp Web pide volver a vincular: abre WhatsApp en el celular > Dispositivos vinculados."),
 ]
@@ -103,8 +105,9 @@ class Vigilante:
                     "ejemplo=excluded.ejemplo, estado=CASE WHEN estado='resuelto' THEN 'abierto' ELSE estado END",
                     (f, ej, n, ahora, ahora))
             # lo que no volvio a pasar en 2 dias queda resuelto (si vuelve, se reabre solo): antes quedaban
-            # abiertos para siempre y la lista no decia que seguia fallando de verdad
-            self.mem.db.execute("UPDATE problemas SET estado='resuelto' WHERE estado='abierto' AND ultimo < ?",
+            # abiertos para siempre y la lista no decia que seguia fallando de verdad. Tambien lo ya avisado: si meses
+            # despues vuelve a caerse, se avisa otra vez
+            self.mem.db.execute("UPDATE problemas SET estado='resuelto' WHERE estado!='resuelto' AND ultimo < ?",
                                 (ahora - 2 * 86400,))
         return {f: tuple(v) for f, v in vistos.items()}
 
@@ -142,8 +145,7 @@ class Vigilante:
         try:
             if (await wa.estado()).get("estado") in ("vinculado", "esperando_qr", "esperando_codigo"):
                 return False
-            await wa.apagar()
-            await wa.iniciar()
+            await wa.reabrir()
             return True
         except Exception as ex:
             log.info("[vigilante] no pude reabrir el navegador: %s", ex)

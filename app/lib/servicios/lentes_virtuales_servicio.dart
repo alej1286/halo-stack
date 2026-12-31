@@ -147,7 +147,7 @@ class LentesVirtuales extends ChangeNotifier {
     } catch (_) {}
     await _mic.cerrar();
     await SegundoPlano.terminarEmulador(
-        seguir: (s.halo.conectado && s.ajustes.segundoPlano) || s.ajustes.leerEnVoz != 'no');
+        seguir: s.seguirDeFondo);
   }
 
   // ------------------------------------------------------------------ microfono

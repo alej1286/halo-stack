@@ -78,6 +78,10 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   _Turno? _turnoUsuario;
   _Turno? _turnoHalo;
   Uint8List? _pendienteEnvio; // turno que no se pudo mandar por falta de conexion
+  bool _reenviado = false; // ese turno ya se mando otra vez tras un corte: no se repite sin fin
+  String? _pendienteId; // el id con que ya se habia mandado: la PC no lo hace dos veces
+  bool _enTelefono = false; // hay una llamada telefonica ahora mismo
+  bool _pausaTelefono = false; // entro una llamada telefonica: Halo espera callado hasta que termine
   DateTime _ignorarHasta = DateTime.now();
   DateTime _ultimaVoz = DateTime.now();
   // diagnostico del microfono (se manda a la PC para encontrar fallas)
@@ -89,6 +93,8 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   bool _preguntoSiSigue = false;
   bool _reemplazarUsuario = false; // al juntar dos partes, se reemplaza el texto anterior
   bool _despidiendo = false;
+  late final Future<void> _proteccion; // el servicio de Android que mantiene la llamada con la pantalla apagada
+  bool _transcrito = true; // la PC ya oyo tu ultimo turno
   DateTime _hablandoDesde = DateTime.now();
 
   Map<String, dynamic>? _resultado;
@@ -139,7 +145,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     };
     WakelockPlus.enable().catchError((_) {});
     // la llamada sigue con la pantalla apagada o en otra app (Waze...): Android no corta el microfono ni el audio
-    unawaited(SegundoPlano.iniciarLlamada());
+    _proteccion = SegundoPlano.iniciarLlamada();
     Auricular.alCambiar = (cerca) {
       unawaited(_rep.rutaOreja(cerca));
       _enOreja = cerca; // tambien con la pantalla apagada (junto a la oreja)
@@ -147,6 +153,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       _diag('oreja');
     };
     Auricular.alAudio = (info) => _diag('audio_nativo', info);
+    Auricular.alTelefono = _telefono;
     _rep.alError = (e) => _diag('audio_error', {'error': e});
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await Future.delayed(const Duration(milliseconds: 150)); // despues de preparar el reproductor
@@ -163,9 +170,10 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     unawaited(_rep.liberar());
     Auricular.alCambiar = null;
     Auricular.alAudio = null;
+    Auricular.alTelefono = null;
     unawaited(Auricular.llamada(false));
     if (!widget.s.ajustes.pantallaEncendida) WakelockPlus.disable().catchError((_) {});
-    unawaited(SegundoPlano.terminarLlamada(seguir: widget.s.halo.conectado && widget.s.ajustes.segundoPlano));
+    unawaited(SegundoPlano.terminarLlamada(seguir: widget.s.seguirDeFondo));
     widget.s.actualizador.enLlamada = false;
     super.dispose();
   }
@@ -219,10 +227,19 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       _set(() => _aviso = 'Halo Stack necesita permiso de microfono. Activalo en Ajustes de Android.');
       return;
     }
+    if (!mounted || !_activa) return; // colgaste mientras tanto
+    // la primera vez, el permiso se da recien ahora y antes Android no dejo arrancar la proteccion con la pantalla apagada
+    unawaited(_proteccion.then((_) async {
+      if (_activa && !SegundoPlano.activo) await SegundoPlano.iniciarLlamada();
+    }));
     try {
       await _mic.abrir(_alMic);
     } catch (e) {
       _set(() => _aviso = 'No pude abrir el microfono: $e');
+      return;
+    }
+    if (!mounted || !_activa) {
+      unawaited(_mic.cerrar());
       return;
     }
     _vigia = Timer.periodic(const Duration(milliseconds: 100), (_) => _vigilar());
@@ -295,6 +312,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
 
   /// Habla una frase local (saludo, avisos) y luego vuelve a escuchar.
   void _decir(String texto) {
+    if (_enTelefono) return _pausar(); // no habla encima de tu llamada
     _respuestaTerminada = true;
     _hablandoDesde = DateTime.now();
     _set(() => _fase = _Fase.hablando);
@@ -377,6 +395,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       return;
     }
     if (_fase != _Fase.escuchando) return;
+    _reenviado = false;
     _enviar(audio);
   }
 
@@ -468,12 +487,13 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
   }
 
   // ------------------------------------------------------------------ enviar y recibir
-  void _enviar(Uint8List audio) {
+  void _enviar(Uint8List audio, {String? repetir}) {
     _ultimoAudio = audio;
     _enviadoEn = DateTime.now();
     _preguntoSiSigue = false;
     if (_c.estado != EstadoConexion.conectado) {
       _pendienteEnvio = audio;
+      _pendienteId = repetir;
       _set(() => _fase = _Fase.reconectando);
       if (_c.estado == EstadoConexion.desconectado) unawaited(_c.reiniciar());
       return;
@@ -493,7 +513,8 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     final conVoz = _usaPc;
     if (conVoz) _turnoRep = _rep.empezar();
     _diag('enviado', {'audio_ms': audio.length ~/ 32});
-    final (id, eventos) = _c.audioInicio(origen: 'llamada', proveedor: _modelo(), voz: conVoz);
+    _transcrito = false;
+    final (id, eventos) = _c.audioInicio(repetir: repetir, origen: 'llamada', proveedor: _modelo(), voz: conVoz);
     _idActual = id;
     for (var i = 0; i < audio.length; i += 32000) {
       _c.audio(Uint8List.sublistView(audio, i, i + 32000 > audio.length ? audio.length : i + 32000));
@@ -512,6 +533,8 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       if (id != _idActual) return;
       switch (ev.tipo) {
         case 'transcripcion':
+          _reenviado = false;
+          _transcrito = true;
           final texto = ev.texto.trim();
           if (texto.isEmpty) {
             _set(() {
@@ -563,6 +586,17 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
           _diag('respuesta_error', {'error': ev.texto});
           _respuestaTerminada = true;
           _turnoHalo = null;
+          final perdido = _ultimoAudio;
+          final nollego = _c.estado != EstadoConexion.conectado || ev.datos['perdida'] == true;
+          if (nollego && !_transcrito && !_reenviado && perdido != null) {
+            // se corto justo al terminar de hablar y la PC no llego a oirlo: se manda solo al volver, no te lo pide otra vez
+            _reenviado = true;
+            _pendienteEnvio = perdido;
+            _pendienteId = id;
+            _reemplazarUsuario = _turnoUsuario != null;
+            _set(() => _fase = _Fase.reconectando);
+            break;
+          }
           _set(() => _aviso = ev.texto);
           _decir(_c.estado == EstadoConexion.conectado
               ? 'Perdón, no te entendí bien. ¿Me lo repites?'
@@ -585,6 +619,9 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       // espera a que Halo termine de hablar antes de seguir
       for (var i = 0; i < 120 && (!_respuestaTerminada || _fase == _Fase.hablando); i++) {
         await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      while (_enTelefono && mounted && _activa) {
+        await Future<void>.delayed(const Duration(seconds: 1)); // el resultado espera a que cuelgues la otra llamada
       }
       if (!mounted || !_activa) return;
       if (q == null) {
@@ -610,6 +647,7 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     _abajo();
     final conVoz = _usaPc;
     if (conVoz) _turnoRep = _rep.empezar();
+    _transcrito = true; // es texto: la conexion lo reenvia sola
     final (id, eventos) = _c.preguntar(texto, origen: 'llamada', proveedor: _modelo(), voz: conVoz);
     _idActual = id;
     _escuchar(id, eventos, conVoz);
@@ -680,12 +718,17 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
       case _Fase.reconectando:
         if (_c.estado == EstadoConexion.conectado) {
           final a = _pendienteEnvio;
+          final repetir = _pendienteId;
           _pendienteEnvio = null;
+          _pendienteId = null;
           _set(() => _aviso = null);
-          if (a != null) {
+          // de hace mas de 2 minutos ya no viene al caso: no se manda una orden vieja
+          if (a != null && DateTime.now().difference(_enviadoEn) < const Duration(minutes: 2)) {
             _set(() => _fase = _Fase.escuchando);
-            _enviar(a);
+            _enviar(a, repetir: repetir);
           } else {
+            if (_reemplazarUsuario) _set(() => _turnos.remove(_turnoUsuario));
+            _reemplazarUsuario = false;
             _volverAEscuchar();
           }
         }
@@ -738,10 +781,46 @@ class _LlamadaPantallaState extends State<LlamadaPantalla> {
     }
   }
 
+  /// Una llamada telefonica de verdad: Halo se calla y no escucha ni cuelga por silencio; al terminar, sigue.
+  void _telefono(bool ocupado) {
+    if (!_activa || _despidiendo) return;
+    _enTelefono = ocupado;
+    _diag('llamada_telefonica', {'ocupado': ocupado});
+    if (ocupado) {
+      // preparandose todavia: la pausa llega sola cuando vaya a saludar
+      if (_fase == _Fase.silenciada || _fase == _Fase.preparando || _fase == _Fase.iniciando) return;
+      _pausar();
+    } else if (_pausaTelefono) {
+      _pausaTelefono = false;
+      _set(() => _aviso = null);
+      if (_fase == _Fase.silenciada) _seguir();
+    }
+  }
+
+  void _pausar() {
+    _pausaTelefono = true;
+    _cancelarRespuesta();
+    _grabando = null;
+    _det.reiniciar();
+    _set(() {
+      _aviso = 'En pausa por tu llamada. Halo sigue cuando termines.';
+      _fase = _Fase.silenciada;
+    });
+  }
+
+  /// Despues de una pausa: lo que quedo sin mandar por un corte sale ahora (no en el proximo corte); si no, a escuchar.
+  void _seguir() {
+    if (_pendienteEnvio != null) {
+      _set(() => _fase = _Fase.reconectando);
+    } else {
+      _volverAEscuchar();
+    }
+  }
+
   void _silenciar() {
     HapticFeedback.selectionClick();
     if (_fase == _Fase.silenciada) {
-      _volverAEscuchar();
+      _seguir();
     } else {
       _cancelarRespuesta();
       _grabando = null;

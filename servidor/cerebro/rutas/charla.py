@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import logging
 import re
@@ -20,6 +21,7 @@ from ..limites import INCOMPLETA, MAX_ARCHIVOS, MAX_AUDIO, VERSION
 from ..subtitulos import es_ingles
 from ..tareas import lanzar
 from ..tope_llamada import con_tope_de_llamada
+from ..vueltas import Vuelta, Vueltas
 from .comun import guardar_en, token_de
 
 log = logging.getLogger("cerebro")
@@ -30,6 +32,7 @@ def montar(estado) -> APIRouter:
     cfg = estado.cfg
     guardar_adjunto = partial(guardar_en, cfg)
     token_ok = partial(token_de, cfg)
+    vueltas = estado.vueltas = Vueltas()
 
     # ------------------------------------------------------------------ conversacion
     @r.websocket("/ws")
@@ -47,6 +50,7 @@ def montar(estado) -> APIRouter:
                  f" - volvio tras: {motivo}" if motivo else "")
         envio = asyncio.Lock()
         trabajos: dict[str, asyncio.Task] = {}
+        mias: list[Vuelta] = []
         audio: dict = {}
 
         async def enviar(d: dict):
@@ -68,6 +72,23 @@ def montar(estado) -> APIRouter:
                         return
                     await enviar({"t": "pensando", "id": id_})
 
+        async def una_vez(id_: str, firma, hacer):
+            """Si la app repite una pregunta tras un corte, sigue con la que ya estaba en vez de hacerla dos veces."""
+            if (v := vueltas.conocida(id_, firma, enviar)) is not None:
+                log.info("[ws] %s vuelve tras un corte: sigo con lo que ya tenia", id_)
+            else:
+                v = vueltas.nueva(id_, firma)
+                v.empezar(hacer(v))
+            seguir_aqui(id_, v)
+
+        def seguir_aqui(id_: str, v: Vuelta, desde: int = 0):
+            for x in [x for x in mias if x.tarea.done()]:  # las terminadas no se guardan: llevan toda su voz
+                mias.remove(x)
+            mias.append(v)
+            trabajos[id_] = v.tarea
+            lanzar(latido(id_))
+            v.entregar(enviar, desde)
+
         def _con_espejo(enviar_, virtual: bool):
             """Lo que se le contesta a los lentes virtuales tambien va a la pagina del emulador en la PC."""
             if not virtual:
@@ -78,7 +99,7 @@ def montar(estado) -> APIRouter:
                 await estado.emulador.espejo(d)
             return ambos
 
-        async def atender(id_: str, pregunta: str, foto: bytes | None, origen: str, prov: str | None,
+        async def atender(enviar, id_: str, pregunta: str, foto: bytes | None, origen: str, prov: str | None,
                           voz: bool = False, archivos: list[tuple[str, bytes]] | None = None,
                           subidos: list[tuple[str, bytes]] | None = None, virtual: bool = False):
             env = _con_espejo(enviar, virtual)
@@ -140,7 +161,7 @@ def montar(estado) -> APIRouter:
                                  ev.get("ms_primer"))
                     await env({**ev, "id": id_})
                     if ev.get("t") == "fin":  # el chat de los otros dispositivos se actualiza
-                        lanzar(estado.avisar("chat", excepto=enviar, origen=origen))
+                        lanzar(estado.avisar("chat", excepto=enviar.enviar, origen=origen))
                     if cola is not None:
                         if ev.get("t") == "delta":
                             for f in frases.agregar(ev["texto"]):
@@ -164,7 +185,7 @@ def montar(estado) -> APIRouter:
             finally:
                 trabajos.pop(id_, None)
 
-        async def atender_audio(id_: str, pcm: bytes, foto, origen, prov, voz: bool = False, virtual: bool = False):
+        async def atender_audio(enviar, id_: str, pcm: bytes, foto, origen, prov, voz: bool = False, virtual: bool = False):
             env = _con_espejo(enviar, virtual)
             try:
                 t0 = time.perf_counter()
@@ -181,7 +202,7 @@ def montar(estado) -> APIRouter:
                     return
                 if incompleta:
                     await asyncio.sleep(0.8)  # si sigues hablando, el telefono cancela y junta las dos partes
-                await atender(id_, texto or "¿Qué estoy viendo?", foto, origen, prov, voz, virtual=virtual)
+                await atender(enviar, id_, texto or "¿Qué estoy viendo?", foto, origen, prov, voz, virtual=virtual)
             except asyncio.CancelledError:
                 await env({"t": "cancelado", "id": id_})
             except Exception as e:
@@ -224,10 +245,10 @@ def montar(estado) -> APIRouter:
                         if isinstance(a, dict) and a.get("datos"):
                             archivos.append((Path(str(a.get("nombre") or "archivo")).name[:120],
                                              base64.b64decode(a["datos"])))
-                    trabajos[id_] = asyncio.create_task(
-                        atender(id_, d.get("texto", ""), foto, d.get("origen", "telefono"), d.get("proveedor"),
-                                bool(d.get("voz")) and estado.habla.disponible, archivos, subidos))
-                    lanzar(latido(id_))
+                    await una_vez(id_, ("pregunta", d.get("texto", ""), len(d.get("foto") or "")), partial(
+                        atender, id_=id_, pregunta=d.get("texto", ""), foto=foto, origen=d.get("origen", "telefono"),
+                        prov=d.get("proveedor"), voz=bool(d.get("voz")) and estado.habla.disponible,
+                        archivos=archivos, subidos=subidos))
                 elif t == "audio_inicio":
                     estado.asistente.ocupado(d.get("origen", "halo"))  # empezaste a hablar: pausa el fondo
                     audio = {"id": id_, "pcm": bytearray(), "foto": foto, "origen": d.get("origen", "halo"),
@@ -238,10 +259,10 @@ def montar(estado) -> APIRouter:
                             {"t": "emu_pregunta", "id": id_, "foto": d.get("foto") or ""}))
                 elif t == "audio_fin" and audio:
                     a, audio = audio, {}
-                    trabajos[a["id"]] = asyncio.create_task(
-                        atender_audio(a["id"], bytes(a["pcm"]), a["foto"], a["origen"], a["proveedor"], a["voz"],
-                                      a.get("virtual", False)))
-                    lanzar(latido(a["id"]))
+                    pcm = bytes(a["pcm"])
+                    await una_vez(a["id"], ("voz", hashlib.sha1(pcm, usedforsecurity=False).hexdigest()), partial(
+                        atender_audio, id_=a["id"], pcm=pcm, foto=a["foto"], origen=a["origen"], prov=a["proveedor"],
+                        voz=a["voz"], virtual=a.get("virtual", False)))
                 elif t == "decir":
                     async def decir(id_=id_, texto=str(d.get("texto", ""))[:500]):
                         try:
@@ -269,8 +290,17 @@ def montar(estado) -> APIRouter:
                     estado.telefono.resultado(d)
                 elif t == "notificacion":
                     estado.telefono.notificacion(d)
-                elif t == "cancelar" and id_ in trabajos:
-                    trabajos[id_].cancel()
+                elif t == "retomar":  # volvio tras un corte: ya tenia los primeros "desde" eventos
+                    if (v := vueltas.buscar(id_)) is not None:
+                        log.info("[ws] %s sigue tras un corte (desde %s de %d)", id_, d.get("desde"), len(v.dicho))
+                        seguir_aqui(id_, v, int(d.get("desde") or 0))
+                    else:
+                        await enviar({"t": "error", "id": id_, "perdida": True,
+                                      "mensaje": "Se perdió la conexión con la PC. Vuelve a preguntar."})
+                elif t == "cancelar":
+                    if id_ in trabajos:
+                        trabajos[id_].cancel()
+                    vueltas.cancelar(id_)
                 elif t == "ping":
                     await enviar({"t": "pong", "id": id_})
         except WebSocketDisconnect:
@@ -279,9 +309,13 @@ def montar(estado) -> APIRouter:
             estado.clientes.discard(enviar)
             log.info("[ws] desconectado %s", ip)
             estado.telefono.quitar(enviar)
-            for tarea in trabajos.values():
+            de_vuelta = {v.tarea for v in mias}
+            for v in mias:  # las preguntas siguen un rato, por si solo fue un cambio de red
+                lanzar(vueltas.soltar(v, enviar))
+            otras = [t for t in trabajos.values() if t not in de_vuelta]
+            for tarea in otras:
                 tarea.cancel()
             with contextlib.suppress(Exception):
-                await asyncio.gather(*trabajos.values(), return_exceptions=True)
+                await asyncio.gather(*otras, return_exceptions=True)
 
     return r

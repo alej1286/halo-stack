@@ -102,6 +102,11 @@ class Halo extends ChangeNotifier {
   StreamSubscription? _prints;
   StreamSubscription? _estadoSub;
   EstadoHalo estado = EstadoHalo.desconectado;
+  bool _cortado = false; // Android perdio la conexion y aun no vuelve (aunque una pregunta a medias cambie el estado)
+  int _cortes = 0;
+  int _sesiones = 0; // cada pregunta limpia solo lo suyo
+  bool _preparando = false;
+  Future<void> _preparacion = Future<void>.value(); // la ultima, terminada o no
   String? mensaje;
   String ultimaPregunta = '';
   String ultimaRespuesta = '';
@@ -199,6 +204,7 @@ class Halo extends ChangeNotifier {
         }
       }
       _disp = disp;
+      _cortado = false;
       await ajustes.setUltimoHalo(disp!.uuid);
       await _prepararApp();
     } catch (e) {
@@ -211,17 +217,42 @@ class Halo extends ChangeNotifier {
     }
   }
 
+  /// Una vez a la vez: al reconectar Android y tocar Conectar casi juntos, se subirian los scripts mezclados.
   Future<void> _prepararApp() async {
+    if (_preparando) return;
+    _preparando = true;
+    final cortes = _cortes;
+    final anterior = _preparacion;
+    final lista = Completer<void>();
+    _preparacion = lista.future;
+    try {
+      // si se cortaron a media preparacion, esa termina antes: las dos a la vez mezclarian los scripts
+      await anterior.timeout(const Duration(seconds: 30), onTimeout: () {});
+      if (cortes == _cortes) await _preparar();
+    } finally {
+      lista.complete();
+      if (cortes == _cortes) _preparando = false; // tras un corte, la marca ya es de la conexion nueva
+    }
+  }
+
+  Future<void> _preparar() async {
     final disp = _disp!;
     await _estadoSub?.cancel();
     _estadoSub = disp.connectionState.listen((d) {
       if (d.state == BrilliantConnectionState.disconnected) {
+        _cortado = true;
+        _cortes++;
+        _preparando = false;
+        // la pregunta que estaba a medias termina ya: si no, seguia esperando y despues cortaba a la siguiente
+        if (_finAudio != null && !_finAudio!.isCompleted) _finAudio!.complete();
+        _finAudio = null;
         _escuchando = false;
         _ocupado = false;
         altavoz?.detener();
         _estado(EstadoHalo.desconectado, 'Lentes desconectados');
         if (!ajustes.segundoPlano) unawaited(SegundoPlano.detener());
-      } else if (d.state == BrilliantConnectionState.connected && estado == EstadoHalo.desconectado) {
+      } else if (d.state == BrilliantConnectionState.connected && _cortado) {
+        _cortado = false;
         _disp = d; // reconexion automatica de Android
         unawaited(_prepararApp().catchError(
             (Object e) => _estado(EstadoHalo.error, 'No pude preparar los lentes al reconectar: $e')));
@@ -493,6 +524,8 @@ class Halo extends ChangeNotifier {
   Future<void> _sesion({required bool conFoto}) async {
     if (_disp == null) return;
     _ocupado = true;
+    final cortes = _cortes;
+    final sesion = ++_sesiones;
     try {
       if (conexion.estado != EstadoConexion.conectado) {
         await _estadoCorto('Sin conexion con la PC');
@@ -527,6 +560,10 @@ class Halo extends ChangeNotifier {
       await _estadoCorto(conFoto ? 'Pregunta sobre la foto...' : 'Te escucho...');
       await _codigo(HaloFlags.escuchar);
       await fin.future.timeout(const Duration(seconds: 40), onTimeout: () {});
+      if (cortes != _cortes) {
+        conexion.cancelar(id);
+        return;
+      }
       _escuchando = false;
       _alAudio = null;
       _lc3?.cerrar();
@@ -539,6 +576,7 @@ class Halo extends ChangeNotifier {
       ultimaRespuesta = '';
       if (enLentes) altavoz!.empezar();
       await for (final ev in eventos) {
+        if (cortes != _cortes) break;
         if (ev.tipo == 'transcripcion') {
           ultimaPregunta = ev.texto;
           notifyListeners();
@@ -556,6 +594,10 @@ class Halo extends ChangeNotifier {
           altavoz!.terminar((ev.datos['n'] as num?)?.toInt() ?? 0);
         }
       }
+      if (cortes != _cortes) {
+        conexion.cancelar(id);
+        return;
+      }
       if (enLentes) await altavoz!.hastaTerminar();
       if (ultimaRespuesta.isEmpty) {
         await _estadoCorto('No te escuche');
@@ -570,12 +612,19 @@ class Halo extends ChangeNotifier {
         await _estadoCorto('Error: revisa el telefono');
       } catch (_) {}
     } finally {
-      _escuchando = false;
-      _alAudio = null;
-      _lc3?.cerrar();
-      _lc3 = null;
-      _ocupado = false;
-      if (_disp != null) _estado(EstadoHalo.listo, 'Lentes listos');
+      if (sesion == _sesiones) {
+        _escuchando = false;
+        _alAudio = null;
+        _lc3?.cerrar();
+        _lc3 = null;
+        _ocupado = false;
+      }
+      // si se desconectaron a mitad de la pregunta no estan listos: lo estaran cuando vuelvan y se preparen otra vez
+      if (sesion == _sesiones && _cortado) {
+        _estado(EstadoHalo.desconectado, 'Lentes desconectados');
+      } else if (_disp != null && cortes == _cortes) {
+        _estado(EstadoHalo.listo, 'Lentes listos');
+      }
     }
   }
 

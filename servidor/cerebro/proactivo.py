@@ -24,6 +24,7 @@ import time
 import unicodedata
 from datetime import datetime, timedelta
 
+from .proveedores import ErrorProveedor
 from .tareas import lanzar
 
 log = logging.getLogger("cerebro")
@@ -279,6 +280,7 @@ class Proactivo:
             self.datos["version_filtro"] = 2
         self.triaje = Triaje(estado.cfg.carpeta)  # que te interrumpe, que va al resumen y que se calla
         self._aprendiendo: asyncio.Task | None = None
+        self._adjuntos: dict[str, list] = {}  # los de un correo que hay que volver a juzgar
 
     # ------------------------------------------------------------------ configuracion y estado
     @property
@@ -710,6 +712,27 @@ class Proactivo:
         self._guardar()
         return avisos
 
+    REINTENTO = 86400  # s que se sigue intentando juzgar algo si el modelo no contesta
+    MALAS = 3          # respuestas del modelo que no se entienden antes de dejarlo
+
+    def _se_reintenta(self, clave: str, error: Exception) -> bool:
+        """Nada se da por visto sin haberlo juzgado: si el modelo no contesto (una llamada, poca RAM, sin internet), queda
+        para la proxima revision. No para siempre: un dia, o tres respuestas que no se entienden."""
+        fallidos = self.datos.setdefault("sin_juzgar", {})
+        ahora = time.time()
+        for k in [k for k, v in fallidos.items() if ahora - v["t"] > 3 * self.REINTENTO]:
+            fallidos.pop(k)
+        x = fallidos.setdefault(clave, {"t": ahora, "malas": 0})
+        x["malas"] += isinstance(error, ValueError)
+        if ahora - x["t"] <= self.REINTENTO and x["malas"] < self.MALAS:
+            return True
+        fallidos.pop(clave)
+        log.warning("[proactivo] %s: no lo pude juzgar y lo dejo (%s)", clave.split("|")[0], str(error)[:160])
+        return False
+
+    def _juzgado(self, clave: str):
+        self.datos.setdefault("sin_juzgar", {}).pop(clave, None)
+
     async def revisar_correo(self) -> list[str]:
         h = self.e.herramientas
         r = await h.google.api("GET", f"{h.GMAIL}/messages", params={"q": self.conf["consulta"], "maxResults": 15})
@@ -723,13 +746,23 @@ class Proactivo:
             return []
         avisos, urgente, remitentes, propuestas = [], False, [], []
         situacion = await self.situacion()
-        for i in reversed(nuevos[:5]):  # del mas viejo al mas nuevo
-            self.datos.setdefault("vistos", []).append(i)
+        # del mas viejo al mas nuevo; el que ya fallo, al final: si es el correo (y no el modelo), no frena a los demas
+        fallidos = self.datos.get("sin_juzgar", {})
+        for i in sorted(reversed(nuevos[:5]), key=lambda i: f"correo|{i}" in fallidos):
+            self.triaje.marcado = None
             try:
                 r = await self._evaluar(i, situacion)
             except Exception as ex:
                 log.warning("[proactivo] correo %s: %s", i, ex)
-                continue
+                if self._se_reintenta(f"correo|{i}", ex):
+                    self.triaje.desmarcar()  # o la proxima vez pareceria repetido
+                    if isinstance(ex, ErrorProveedor):
+                        break  # el modelo no esta: los demas tampoco se van a poder juzgar ahora
+                    continue
+                r = None
+            self._juzgado(f"correo|{i}")
+            self._adjuntos.pop(i, None)
+            self.datos.setdefault("vistos", []).append(i)
             if not r:
                 continue
             texto, nivel, critico, addr, quien, asunto, propuesta = r
@@ -803,7 +836,9 @@ class Proactivo:
         cuerpo = re.sub(r"\s+", " ", h._texto_correo(m.get("payload", {}))).strip()[:2500]
         adjuntos, texto_adj = [], ""
         if not probar and h.partes_adjuntas(m.get("payload", {})) and self.conf.get("guardar_adjuntos", True):
-            adjuntos = await h.bajar_adjuntos(id_, maximo=3)
+            if id_ not in self._adjuntos:  # si hay que volver a juzgarlo, no se guardan otra vez en tu Drive
+                self._adjuntos[id_] = await h.bajar_adjuntos(id_, maximo=3)
+            adjuntos = self._adjuntos[id_]
             texto_adj = "\n".join(f"Adjunto '{a['nombre']}':\n{a['texto'][:1500] or '(imagen o escaneo sin texto)'}"
                                   for a in adjuntos)
         recuerdos, hechos = await self.e.mem.buscar_hibrido(f"{asunto} {cuerpo[:300]}", k=6)
@@ -826,7 +861,9 @@ class Proactivo:
         crudo = await self.e.asistente.completar(prompt, max_tokens=700, formato="json")
         d = _json_de(crudo)
         if d is None:
-            return None
+            if probar:
+                return None
+            raise ValueError("el modelo no contesto en el formato pedido")
         critico = bool(d.get("critico"))
         nivel = decidir(str(d.get("nivel") or "").lower(), critico, masivo, self.triaje.senal(addr), regla)
         log.info("[triaje] %s -> %s (modelo %s%s, %s): %s", addr, nivel, d.get("nivel"), ", critico" if critico else "",
@@ -968,7 +1005,9 @@ class Proactivo:
             situacion=await self.situacion(), recuerdos=sabe,
             mensajes="\n".join(f"{n}. {i['texto']}" for n, i in enumerate(items, 1)),
             propuesta=PROPUESTA.format(borrador="", hoy=_ahora_texto()))
-        d = _json_de(await self.e.asistente.completar(prompt, max_tokens=900, formato="json")) or {}
+        d = _json_de(await self.e.asistente.completar(prompt, max_tokens=900, formato="json"))
+        if d is None:
+            raise ValueError("el modelo no contesto en el formato pedido")
         salida = []
         for x in d.get("decisiones") or []:
             try:
@@ -1034,7 +1073,16 @@ class Proactivo:
         if en_tel:
             senales += "\n- La app de Discord de su telefono ya le notifica las menciones."
         items = [{"texto": f"[{m['servidor']}] {m['autor']} ({m['cuando']}): {m['texto']}", "m": m} for m in lista]
-        decisiones = await self._juzgar_chats("Discord (lo mencionaron)", items, senales)
+        try:
+            decisiones = await self._juzgar_chats("Discord (lo mencionaron)", items, senales)
+        except Exception as ex:
+            if probar:
+                raise
+            if self._se_reintenta("discord", ex):
+                self.datos["dc_ultima_mencion"] = desde
+            log.info("[proactivo] discord sin juzgar: %s", str(ex)[:160])
+            return []
+        self._juzgado("discord")
         return await self._repartir("Discord", decisiones, en_tel, probar, grupo=False)
 
     async def _repartir(self, fuente: str, decisiones: list[dict], ya_te_notifica: bool, probar: bool,
@@ -1133,7 +1181,15 @@ class Proactivo:
         if not items:
             return []
         senales = "\n".join(f"- {self.triaje.describir_chat('whatsapp', i['chat'])}" for i in items)
-        decisiones = await self._juzgar_chats("sus grupos de WhatsApp (cada numero es un grupo)", items, senales)
+        try:
+            decisiones = await self._juzgar_chats("sus grupos de WhatsApp (cada numero es un grupo)", items, senales)
+        except Exception as ex:
+            if not probar and self._se_reintenta("grupos", ex):  # delante de lo que haya llegado mientras tanto
+                self.datos["grupos_por_juzgar"] = (grupos + (self.datos.get("grupos_por_juzgar") or []))[-20:]
+                self._guardar()
+            raise
+        if not probar:
+            self._juzgado("grupos")
         return await self._repartir("Grupos", decisiones, False, probar, grupo=True)
 
     async def _aprender_correo(self):
@@ -1213,9 +1269,30 @@ class Proactivo:
         if self.datos.get("grupos_por_juzgar"):
             with contextlib.suppress(Exception):
                 await self.revisar_grupos()
+        menciones = dict(self.datos.get("dc_menciones") or {})
         nuevos = (await self._mensajes_nuevos(contar_discord=discord_leido is None))[:15]
+        # cada mensaje lleva su cuenta: el fallo de uno que ya leiste no le quita el plazo a otro que llega despues
+        claves = {f"mensajes|{m['clave']}" for m in nuevos}
+        for k in [k for k in self.datos.get("sin_juzgar", {}) if k.startswith("mensajes|") and k not in claves]:
+            self._juzgado(k)
         if not nuevos:
             return []
+        try:
+            avisos = await self._juzgar_mensajes(nuevos)
+        except Exception as ex:
+            # los que sigan sin leer vuelven a salir en la proxima revision; los que ya leiste, no hacen falta
+            otra_vez = [m for m in nuevos if self._se_reintenta(f"mensajes|{m['clave']}", ex)]
+            vuelven = {m["clave"] for m in otra_vez}
+            self.datos["wa_vistos"] = [x for x in self.datos.get("wa_vistos", []) if x not in vuelven]
+            if any(m["origen"] == "Discord" for m in otra_vez):
+                self.datos["dc_menciones"] = menciones
+            log.info("[proactivo] mensajes sin juzgar: %s", str(ex)[:160])
+            return []
+        for k in claves:
+            self._juzgado(k)
+        return avisos
+
+    async def _juzgar_mensajes(self, nuevos: list[dict]) -> list[str]:
         recuerdos, hechos = await self.e.mem.buscar_hibrido(
             " ".join(f"{m['de']} {m['texto'][:80]}" for m in nuevos)[:600], k=6)
         sabe = "\n".join(f"- {r['texto']}" for r in recuerdos) or "- (nada relacionado)"
@@ -1227,10 +1304,9 @@ class Proactivo:
             for i, m in enumerate(nuevos, 1))
         crudo = await self.e.asistente.completar(PROMPT_MENSAJES.format(recuerdos=sabe, mensajes=lista),
                                                  max_tokens=400, formato="json")
-        try:
-            d = json.loads(re.search(r"\{.*\}", crudo, re.S).group(0))
-        except Exception:
-            return []
+        d = _json_de(crudo)
+        if d is None:
+            raise ValueError("el modelo no contesto en el formato pedido")
         avisos, urgente, claves = [], False, []
         for a in d.get("avisos", []) or []:
             try:

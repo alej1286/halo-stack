@@ -703,12 +703,11 @@ def test_herramientas_reglas_de_seguridad(entorno, monkeypatch):
     assert asyncio.run(h.confirmar("Sí, envíalo")) == "Listo, correo enviado a a@b.com."
     assert llamadas[-1][1].endswith("/messages/send") and "raw" in llamadas[-1][2]
     llamadas.clear()
-    # crear un evento sin confirmacion no hace nada
-    r = asyncio.run(h.ejecutar("calendario_crear", {"titulo": "Dentista", "inicio": "2027-01-05T10:00",
-                                                    "confirmado": False}))
-    assert r.startswith("Todavia no se creo") and llamadas == []
-    r = asyncio.run(h.ejecutar("calendario_crear", {"titulo": "Dentista", "inicio": "2027-01-05T10:00",
-                                                    "confirmado": True}))
+    # crear un evento sin confirmacion no hace nada, aunque el modelo diga que ya le dijeron que si
+    for extra in ({}, {"confirmado": True}):
+        r = asyncio.run(h.ejecutar("calendario_crear", {"titulo": "Dentista", "inicio": "2027-01-05T10:00", **extra}))
+        assert r.startswith("TODAVIA NO SE HIZO") and llamadas == []
+    r = asyncio.run(h.confirmar("sí"))
     assert r.startswith("Evento creado") and llamadas[-1][0] == "POST" and llamadas[-1][2]["summary"] == "Dentista"
     r = asyncio.run(h.ejecutar("gmail_borrador", {"para": "a@b.com", "asunto": "Hola", "cuerpo": "Prueba"}))
     assert "no enviado" in r and llamadas[-1][1].endswith("/drafts")

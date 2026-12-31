@@ -63,6 +63,10 @@ class Respaldo:
                 return texto
         return ""
 
+    def _origen_de_esta(self) -> str:
+        """De donde vino ESTA pregunta; el ultimo origen puede ser el de otra que entro mientras tanto."""
+        return getattr(self, "_origen", "") or getattr(self, "_ultimo_origen", "")
+
     def _tokens(self) -> int:
         """Leer o escribir un documento necesita respuestas largas; el resto, cortas y rapidas."""
         doc = getattr(self, "_doc", None) or {}
@@ -83,7 +87,7 @@ class Respaldo:
         if web := getattr(self, "_web_actual", ""):
             ctx += ("\nAcabas de buscar en internet. Responde con estos datos (son de hoy) citando el sitio de cada "
                     "dato; si no alcanzan, di 'No puedo confirmar esto'.\n" + web[:3000])
-        origen = getattr(self, "_ultimo_origen", "") or "telefono"
+        origen = self._origen_de_esta() or "telefono"
         sistema = ("Eres Halo, un asistente personal. Responde en español latinoamericano, claro, directo y breve. "
                    "Razona antes de contestar y empieza por la respuesta concreta, sin rodeos ni vaguedades; "
                    "no agregues datos relacionados que no pidio. "
@@ -135,7 +139,7 @@ class Respaldo:
         prov = _tuyo(prov)
         # primera palabra de un modelo en la nube: si no llega en pocos segundos se pasa al siguiente
         # (Gemini gratis a veces se queda pensando 20 s); en llamada aun menos, para que la voz no se calle
-        en_llamada = getattr(self, "_ultimo_origen", "") == "llamada"
+        en_llamada = self._origen_de_esta() == "llamada"
         espera = 4 if en_llamada else 6
         while True:
             dijo = False

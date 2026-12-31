@@ -4,6 +4,7 @@ import json
 import sqlite3
 
 from cerebro import boveda as bv
+import pytest
 from test_cerebro import PEDIDOS, entorno, recibir_hasta_fin  # noqa: F401
 
 
@@ -81,7 +82,8 @@ def test_herramientas_destapan_solo_al_escribir_en_la_pagina(entorno):
             return True
     h.navegador = Nav()
     r = asyncio.run(h.ejecutar("navegar_web", {"acciones": [{"escribir": [1, b.marcador(rid)]}]}))
-    assert visto["acciones"] == [{"escribir": [1, "123456789"]}]  # la pagina recibe el valor
+    # el navegador recibe el marcador y pone el valor al escribirlo, si el sitio es de confianza (test_paginas_y_datos)
+    assert visto["acciones"] == [{"escribir": [1, b.marcador(rid)]}] and h.navegador.revelar(b.marcador(rid)) == "123456789"
     assert "123456789" not in r and b.marcador(rid) in r  # el modelo no
 
 
@@ -279,13 +281,15 @@ def test_protege_lo_que_ya_estaba(entorno):
     assert est.boveda.destapar(todo).count("123-456-789") >= 1
 
 
-def test_con_el_si_termina_la_consulta_de_la_pagina(entorno):
+@pytest.mark.parametrize("hecho", ["Listo, pulse «I ACCEPT». Ahora la pagina dice: Enter your A-Number",
+                                   "Listo, escribí «A-Number» en ajeno.example. Ahora la página dice: Enter your A-Number"])
+def test_con_el_si_termina_la_consulta_de_la_pagina(entorno, hecho):
     import time as _t
     cfg, est, c, _ = entorno
     h = est.herramientas
 
     async def pulsar():
-        return "Listo, pulse «I ACCEPT». Ahora la pagina dice: Enter your A-Number"
+        return hecho
     h.pendiente = {"resumen": "Pulso «I ACCEPT» en acis.eoir.justice.gov", "hacer": pulsar, "hasta": _t.time() + 900,
                    "seguir": "¿me pusieron en corte hoy?"}
     with c.websocket_connect(f"/ws?token={cfg['servidor']['token']}") as ws:

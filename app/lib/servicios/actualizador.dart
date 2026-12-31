@@ -17,13 +17,45 @@ class Actualizador extends ChangeNotifier {
   String? mensaje;
   int progreso = -1; // 0-100 mientras descarga
   bool trabajando = false;
-  bool enLlamada = false;
-  bool enEmulador = false; // lentes virtuales encendidos: actualizar los apagaria
+  bool _enLlamada = false;
+  bool _enEmulador = false; // lentes virtuales encendidos: actualizar los apagaria
+  Conexion? _pendiente; // bajo una version durante una llamada: se instala un rato despues
   Timer? _reloj;
+  Timer? _despues;
+
+  /// Cuanto se espera despues de colgar para instalar lo que quedo pendiente (que alcance a guardarse la llamada).
+  @visibleForTesting
+  Duration pausa = const Duration(minutes: 2);
+
+  /// Android cierra la app al instalar: nunca en medio de una llamada ni con los lentes virtuales encendidos.
+  bool get puedeInstalar => !_enLlamada && !_enEmulador;
+
+  bool get enLlamada => _enLlamada;
+  set enLlamada(bool v) {
+    _enLlamada = v;
+    _retomar();
+  }
+
+  bool get enEmulador => _enEmulador;
+  set enEmulador(bool v) {
+    _enEmulador = v;
+    _retomar();
+  }
+
+  void _retomar() {
+    _despues?.cancel();
+    if (!puedeInstalar || _pendiente == null) return;
+    _despues = Timer(pausa, () {
+      final c = _pendiente;
+      if (c == null || !puedeInstalar) return;
+      unawaited(instalar(c));
+    });
+  }
 
   Actualizador() {
     if (kIsWeb) return;
     _canal.setMethodCallHandler((c) async {
+      if (c.method == 'puedeInstalar') return puedeInstalar;
       if (c.method == 'progreso') {
         progreso = (c.arguments as num?)?.toInt() ?? -1;
         mensaje = progreso >= 0 ? 'Descargando la version $disponible… $progreso%' : mensaje;
@@ -81,7 +113,7 @@ class Actualizador extends ChangeNotifier {
         disponible = v;
         mensaje = 'Hay una version nueva de Halo Stack ($v)';
         notifyListeners();
-        if (instalarSola && !enLlamada && !enEmulador) await instalar(c);
+        if (instalarSola && puedeInstalar) await instalar(c);
         return true;
       }
       disponible = null;
@@ -99,6 +131,7 @@ class Actualizador extends ChangeNotifier {
   Future<void> instalar(Conexion c) async {
     if (!soportado || trabajando) return;
     trabajando = true;
+    _pendiente = null;
     progreso = 0;
     mensaje = 'Descargando la version ${disponible ?? ''}…';
     notifyListeners();
@@ -106,11 +139,17 @@ class Actualizador extends ChangeNotifier {
       await _canal.invokeMethod('instalar', {'url': c.urlApk});
       mensaje = 'Instalando la version ${disponible ?? ''}… la app se cierra un momento y te avisa al terminar';
     } on PlatformException catch (e) {
-      mensaje = _explicar(e.message ?? e.code);
+      if (e.code == 'en_uso') {
+        _pendiente = c;
+        mensaje = 'La version ${disponible ?? 'nueva'} se instala cuando termines';
+      } else {
+        mensaje = _explicar(e.message ?? e.code);
+      }
     } catch (e) {
       mensaje = 'No se pudo actualizar: $e';
     }
     trabajando = false;
+    if (_pendiente != null) _retomar(); // pudo terminar mientras contestaba
     notifyListeners();
   }
 
@@ -122,6 +161,7 @@ class Actualizador extends ChangeNotifier {
   @override
   void dispose() {
     _reloj?.cancel();
+    _despues?.cancel();
     super.dispose();
   }
 }

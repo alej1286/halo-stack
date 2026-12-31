@@ -30,6 +30,7 @@ class Asistente(Responder, ArmarContexto, Modelos, Respaldo, Biblioteca, Ordenar
     _etapas = PorPregunta()
     _memoria_basta = PorPregunta()
     _nota_oro = PorPregunta()
+    _origen = PorPregunta()
     _papel = PorPregunta()
     _previos = PorPregunta()
     _saber_general = PorPregunta()

@@ -257,12 +257,13 @@ async def revisar(pro, inicio: bool | None = None) -> dict:
     consulta = (f"newer_than:{DIAS_INICIO}d" if primera else "newer_than:3d") + \
         " -category:promotions -category:social -in:spam"
     correos = await _correos(h, consulta, MAX_INICIO if primera else 30, vistos)
-    nuevos = 0
+    nuevos, completo = 0, True
     from .memoria import SIN_PERSONAL
     marca = SIN_PERSONAL.set(True)
     try:
         for i in range(0, len(correos), POR_LOTE):
             if hasattr(e.asistente, "_hay_ram_para_fondo") and not e.asistente._hay_ram_para_fondo():
+                completo = False
                 break  # poca RAM o una llamada: lo que falte se hace en la proxima vuelta
             lote = correos[i:i + POR_LOTE]
             texto = "\n\n".join(f"{n}. De: {c['de']} | Fecha: {c['fecha']} | Asunto: {c['asunto']}\n{c['texto']}"
@@ -276,13 +277,21 @@ async def revisar(pro, inicio: bool | None = None) -> dict:
                 if nube is not None:
                     with contextlib.suppress(Exception):
                         crudo = await nube(prompt, 900, 90)
+            if not crudo.strip():  # ningun modelo contesto: no se dan por vistos, se leen en la proxima vuelta
+                completo = False
+                log.info("[seguimiento] sin modelo: %d correo(s) quedan para despues", len(correos) - i)
+                break
             hilos = {c.get("hilo") for c in lote}
             nuevos_lote = validar(_json(crudo), lote)
-            if crudo.strip():  # la conversacion se leyo de nuevo: lo de antes de ese hilo se reemplaza por lo de ahora
-                d["asuntos"] = [a for a in d["asuntos"] if a.get("hilo") not in hilos or a.get("estado") != "abierto"]
+            d = leer(carpeta)  # mientras el modelo pensaba pudiste cerrar un asunto: manda lo que hay ahora
+            # la conversacion se leyo de nuevo: lo de antes de ese hilo se reemplaza por lo de ahora
+            recordados = {a["id"]: a["recordado"] for a in d["asuntos"] if a.get("recordado")}
+            d["asuntos"] = [a for a in d["asuntos"] if a.get("hilo") not in hilos or a.get("estado") != "abierto"]
             ids = {a["id"] for a in d["asuntos"]}
             for a in nuevos_lote:
                 if a["id"] not in ids:
+                    if a["id"] in recordados:
+                        a["recordado"] = recordados[a["id"]]  # ya te lo recordo
                     d["asuntos"].append(a)
                     nuevos += 1
             for c in lote:
@@ -291,7 +300,10 @@ async def revisar(pro, inicio: bool | None = None) -> dict:
             guardar(carpeta, d)
     finally:
         SIN_PERSONAL.reset(marca)
-    d["iniciado"] = True
+    d = leer(carpeta)
+    d["vistos"] = list(vistos)
+    if completo:
+        d["iniciado"] = True
     d["asuntos"] = [a for a in d["asuntos"] if a in abiertos(d) or time.time() - a.get("creado", 0) < 90 * 86400]
     guardar(carpeta, d)
     if nuevos:

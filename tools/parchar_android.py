@@ -184,6 +184,36 @@ class MainActivity : FlutterActivity(), SensorEventListener {
 
     private var scoActivo = false
 
+    // Cada respuesta tiene su numero. Al interrumpir cambia: lo que estaba en la fila de la respuesta anterior ya no se
+    // escribe. Antes "parar" esperaba su turno detras de todas las frases que ya habian llegado: tocabas la pantalla, Halo
+    // seguia hablando hasta el final y, como la app ya estaba escuchando, se oia a si mismo.
+    @Volatile private var turnoVoz = 0
+
+    private fun callar() {
+        turnoVoz++
+        val p = pista
+        try { p?.pause(); p?.flush() } catch (e: Exception) { }  // se calla ya; la pista se suelta en su hilo
+        escritor.execute { pistaParar() }
+    }
+
+    /** Escribe todo, aunque la pista se pause un momento (al pasar a la oreja se cortaba el resto de la frase). */
+    private fun escribirTodo(p: AudioTrack, datos: ByteArray, turno: Int): Int {
+        var hecho = 0
+        var vacios = 0
+        while (hecho < datos.size && turno == turnoVoz) {
+            val n = p.write(datos, hecho, datos.size - hecho, AudioTrack.WRITE_BLOCKING)
+            if (n < 0) return if (hecho > 0) hecho else n
+            hecho += n
+            if (n == 0) {
+                if (++vacios > 100) break  // 2 s sin poder escribir nada: no se queda esperando para siempre
+                Thread.sleep(20)
+            } else {
+                vacios = 0
+            }
+        }
+        return hecho
+    }
+
     private fun pistaParar() {
         val p = pista ?: return
         pista = null
@@ -193,6 +223,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
 
     // ---- modo llamada: al pegar el telefono a la oreja la voz sale por el auricular (solo tu la oyes)
     private var enLlamada = false
+    private var enTelefono = false  // hay una llamada telefonica de verdad encima de la de Halo
     private var cerca = false
     private var volumenSubido = false
     private var bloqueoPantalla: PowerManager.WakeLock? = null
@@ -281,6 +312,27 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         receptorListo = true
     }
 
+    private class EnUso : Exception("hay una llamada")
+
+    /** Se le pregunta a la app justo antes de instalar. Sin respuesta, no se instala (se intenta despues). */
+    private fun dejaInstalar(): Boolean {
+        val listo = java.util.concurrent.CountDownLatch(1)
+        val si = java.util.concurrent.atomic.AtomicBoolean(false)
+        runOnUiThread {
+            val c = canalAct
+            if (c == null) {
+                listo.countDown()
+            } else {
+                c.invokeMethod("puedeInstalar", null, object : MethodChannel.Result {
+                    override fun success(result: Any?) { si.set(result == true); listo.countDown() }
+                    override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) { listo.countDown() }
+                    override fun notImplemented() { listo.countDown() }
+                })
+            }
+        }
+        return listo.await(10, java.util.concurrent.TimeUnit.SECONDS) && si.get()
+    }
+
     private fun instalar(url: String, result: MethodChannel.Result) {
         escucharInstalacion()
         Thread {
@@ -318,6 +370,8 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                         s.fsync(sal)
                     }
                 }
+                // la descarga tarda: mientras tanto pudo empezar una llamada, y Android cierra la app al instalar
+                if (!dejaInstalar()) throw EnUso()
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
                 val aviso = PendingIntent.getBroadcast(this, id, Intent(ACCION).setPackage(packageName), flags)
@@ -326,7 +380,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                 runOnUiThread { result.success(true) }
             } catch (e: Exception) {
                 try { sesion?.abandon() } catch (_: Exception) {}
-                runOnUiThread { result.error("actualizar", e.message ?: e.toString(), null) }
+                runOnUiThread { result.error(if (e is EnUso) "en_uso" else "actualizar", e.message ?: e.toString(), null) }
             }
         }.start()
     }
@@ -552,6 +606,14 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     private fun rutear() {
         val a = am()
         try {
+            // entro una llamada de verdad (suena o ya hablas): la voz y la salida son de esa llamada, Halo se aparta
+            val ocupado = a.mode == AudioManager.MODE_IN_CALL || a.mode == AudioManager.MODE_RINGTONE
+            if (ocupado != enTelefono) {
+                enTelefono = ocupado
+                if (ocupado) callar()
+                canal?.invokeMethod("telefono", ocupado)
+            }
+            if (ocupado) return
             if (a.mode != AudioManager.MODE_IN_COMMUNICATION) a.mode = AudioManager.MODE_IN_COMMUNICATION
             if (cerca && !volumenSubido && externaComunicacion() == null) {
                 volumenSubido = true  // una vez por cada vez que lo pegas: si luego lo bajas con los botones, se respeta
@@ -595,6 +657,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         val sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         if (si) {
             cerca = false
+            enTelefono = false
             volumenSubido = false
             sm.getDefaultSensor(Sensor.TYPE_PROXIMITY)?.let {
                 sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
@@ -675,13 +738,15 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                 "pcmEscribir" -> {
                     val datos = call.argument<ByteArray>("pcm") ?: ByteArray(0)
                     val tasa = call.argument<Int>("tasa") ?: 24000
+                    val turno = turnoVoz
                     escritor.execute {
+                        if (turno != turnoVoz) return@execute  // de una respuesta que ya se interrumpio
                         try {
                             val nueva = pista == null || pistaTasa != tasa
                             val p = pistaLista(tasa)
                             if (p.playState != AudioTrack.PLAYSTATE_PLAYING) p.play()
                             if (cerca) p.setVolume(1.0f)
-                            val n = p.write(datos, 0, datos.size, AudioTrack.WRITE_BLOCKING)
+                            val n = escribirTodo(p, datos, turno)
                             if (n > 0 && pista === p) escritosFrames += (n / 2).toLong()
                             if (nueva || n < 0) {
                                 // para encontrar fallas (una vez por respuesta): a donde sale, con que volumen y,
@@ -720,7 +785,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                     result.success(ms.toInt())
                 }
                 "pcmParar" -> {
-                    escritor.execute { pistaParar() }
+                    callar()
                     result.success(true)
                 }
                 "audifonos" -> {

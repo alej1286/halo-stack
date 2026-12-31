@@ -89,6 +89,23 @@ _MIRAR_JS = r"""
 
 
 PERMISO = "PERMISO: pulsar "  # marca: el boton espera el si del usuario
+PERMISO_DATO = "PERMISO: dato en "  # marca: un dato protegido espera su si para escribirse en ese sitio
+
+
+def lleva_dato(accion: dict) -> bool:
+    """La accion escribe un dato protegido de la boveda (‹B3›)."""
+    return any("‹B" in str(accion.get(k) or "") for k in ("escribir", "escribir_digitos", "elegir"))
+
+
+def datos_de(acciones: list[dict]) -> set[str]:
+    """Que datos protegidos escriben esas acciones: {"3", "7"}."""
+    return {n for a in acciones for k in ("escribir", "escribir_digitos", "elegir") for n in re.findall(r"‹B(\d+)›", str(a.get(k) or ""))}
+
+
+def con_datos(accion: dict, revelar) -> dict:
+    """La misma accion con los valores reales en lo que se escribe."""
+    return {k: [v[0], revelar(str(v[1]))] if k in ("escribir", "escribir_digitos", "elegir") and isinstance(v, list) and len(v) > 1 else v
+            for k, v in accion.items()}
 
 
 class Navegador:
@@ -104,6 +121,10 @@ class Navegador:
         self.siempre: set[str] = set()      # "sitio|boton" que el usuario dejo pulsar siempre ("si, siempre")
         self.aceptar_avisos = True          # el usuario autorizo aceptar avisos legales por el (se puede apagar)
         self.aceptados: list[str] = []      # avisos que acepto en esta consulta (se le cuenta al usuario)
+        self.errores: list[str] = []        # lo que no se pudo hacer la ultima vez
+        self.escritos: set[str] = set()     # y los datos protegidos que si se escribieron
+        self.confia = lambda host, datos: False  # ¿se pueden escribir ahi esos datos protegidos sin preguntar? (herramientas)
+        self.revelar = lambda texto: texto  # marcador -> valor real, solo al escribirlo en la pagina
 
     async def _pestana(self):
         ctx = await self.wa.contexto()
@@ -159,6 +180,8 @@ class Navegador:
                          if (s && s.includes(t)) return +el.getAttribute('data-halo-ref'); } return null; }""",
                     " ".join(p["texto"].lower().split())[:40]) or ref
         r = await self.navegar("", [{"clic": ref}], permitidos={ref})
+        if self.errores:
+            return f"No lo pude hacer: {'; '.join(self.errores)[:300]}"
         texto = r.split("Texto:\n", 1)[-1].split("\nElementos", 1)[0].strip()
         return f"Listo, pulse «{p['texto']}». Ahora la pagina dice: {texto[:700]}"
 
@@ -167,6 +190,7 @@ class Navegador:
         {"tecla": "Enter"}. Devuelve lo que se ve despues."""
         permitidos = permitidos or set()
         async with self._lock:
+            self.errores, self.escritos, con_dato = [], set(), set()
             pag = await self._pestana()
             if url:
                 if (no := await self._permitida(url)):
@@ -176,9 +200,17 @@ class Navegador:
             elif pag.url in ("", "about:blank"):
                 return "No hay ninguna pagina abierta: pasa la direccion en url."
             clics = False
-            for a in (acciones or [])[:24]:
-                if not isinstance(a, dict):
-                    continue
+            pasos = [a for a in (acciones or [])[:24] if isinstance(a, dict)]
+            for i, a in enumerate(pasos):
+                self.escritos |= con_dato  # el paso anterior termino bien
+                con_dato = datos_de([a])
+                if lleva_dato(a):
+                    # el sitio donde esta la pagina AHORA (pudo redirigir), no el que dijo el modelo
+                    host = (urllib.parse.urlparse(pag.url).hostname or "").lower()
+                    if not self.confia(host, datos_de([a])):
+                        self.pendiente = {"url": pag.url, "host": host, "faltan": pasos[i:]}
+                        return PERMISO_DATO + host
+                    a = con_datos(a, self.revelar)
                 if "escribir" in a:
                     n, texto = (list(a["escribir"]) + ["", ""])[:2]
                     el = pag.locator(f'[data-halo-ref="{int(n)}"]')
@@ -227,6 +259,7 @@ class Navegador:
                         await el.click(timeout=8000)
                     except Exception:
                         # algo lo tapa (un aviso, una ventana de terminos): se cuenta que hay encima
+                        self.errores = [f"no pude pulsar «{texto.strip()[:60]}», algo lo tapa"]
                         return (f"No pude pulsar '{texto.strip()[:60]}': algo lo tapa (un aviso o una ventana encima). "
                                 "Mira los elementos: si es un aviso legal, pulsalo (Halo lo acepta por el usuario; "
                                 "otros botones piden su permiso) y vuelve a intentarlo.\n" + await self.mirar(pag))
@@ -235,6 +268,7 @@ class Navegador:
                 elif "tecla" in a and str(a["tecla"]) in ("Enter", "Tab", "Escape"):
                     await pag.keyboard.press(str(a["tecla"]))
                     await self._esperar(pag)
+            self.escritos |= con_dato
             vista = await self.mirar(pag)
             if clics:  # el resultado de una consulta (o una verificacion) puede tardar unos segundos en salir
                 for _ in range(8):
@@ -433,8 +467,7 @@ class Navegador:
         try:
             async with self._lock:
                 self.pagina = None
-                await self.wa.apagar()
-                await self.wa.iniciar(visible=True)
+                await self.wa.reabrir(visible=True)
                 ctx = await self.wa.contexto()
                 pag = await ctx.new_page()
                 await pag.goto(url, wait_until="domcontentloaded", timeout=60000)
@@ -455,9 +488,7 @@ class Navegador:
             async with self._lock:
                 self.pagina = None
                 with contextlib.suppress(Exception):
-                    await self.wa.apagar()
-                with contextlib.suppress(Exception):
-                    await self.wa.iniciar()  # otra vez oculto
+                    await self.wa.reabrir()  # otra vez oculto
             self.sesion_en_curso = False
 
 

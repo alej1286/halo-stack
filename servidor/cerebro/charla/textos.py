@@ -26,8 +26,8 @@ USO_HERRAMIENTAS = (
     "que preguntar; pregunta exactamente eso, corto, y nunca digas que ya se envio. Si pide escribir un correo o un "
     "borrador, usa correo_redactar con a quien y para que, con todos los detalles que dio en la conversacion (escribe "
     "con su voz y el contexto); gmail_borrador solo si te dicto el texto exacto. Para 'recuerdame' usa recordatorio_crear con fecha y hora exactas (mira 'Ahora' en el "
-    "contexto). Para ir a un lugar usa navegar. Antes de crear un evento, di los datos y pregunta si lo agendas; crealo "
-    "con confirmado=true solo despues de que el usuario diga que si. Para Discord y WhatsApp hazlo tu con "
+    "contexto). Para ir a un lugar usa navegar. Para un evento usa calendario_crear sin preguntar antes "
+    "(una vez por evento): NO lo crea, te dice que preguntar. Para Discord y WhatsApp hazlo tu con "
     "las herramientas en vez de preguntar que necesita: para '¿se ha dicho algo de X?' o '¿quien dijo...?' usa "
     "discord_buscar con pocas palabras clave, y para 'lo ultimo que dijo X' usa discord_buscar con autor; "
     "para un chat de WhatsApp usa whatsapp_chats y whatsapp_leer, y para lo que no ha leido en sus grupos "
@@ -182,7 +182,8 @@ Solo cambia la memoria cuando el usuario lo dijo claramente. No inventes problem
 ESPERA_LLAMADA = "Dame un segundo. "
 # en una llamada se van alternando y no se repiten seguido (antes "Dame un segundo" en cada pregunta)
 ESPERAS_LLAMADA = ("Dame un segundo. ", "Déjame ver. ", "Un momento. ", "Ya te digo. ", "A ver. ")
-ESPERAS_TXT = {x.strip() for x in ESPERAS_LLAMADA} | {"Lo averiguo…"}
+# preguntas que se hace Halo solo: no son tuyas (no cambian si estas en una llamada) ni gastan tu Claude personal
+DE_FONDO = ("fondo", "examen", "investigacion", "automatico")
 PROMPT_ENLAZAR_LOTE = """Arma el grafo de la vida del usuario con estos recuerdos (cada uno con su numero).
 Entidades: personas, lugares, organizaciones, mascotas, eventos, documentos (formularios, cartas, certificados),
 normas (leyes, articulos), medicamentos, cuentas (de banco, tarjetas).

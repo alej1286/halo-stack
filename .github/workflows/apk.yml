@@ -74,6 +74,10 @@ jobs:
         working-directory: app
         run: flutter analyze
 
+      - name: Pruebas de la app
+        working-directory: app
+        run: flutter test
+
       - name: Compilar
         working-directory: app
         env:
@@ -129,6 +133,11 @@ jobs:
       - name: Compilar web
         working-directory: app
         run: flutter build web --release --base-href /web/ --no-web-resources-cdn --pwa-strategy=none
+
+      # la web abierta compara este archivo para recargarse sola. El que escribe Flutter depende de las opciones de
+      # compilacion, no del codigo: era el mismo en todas las versiones y nunca se recargaba
+      - name: Marca de version de la web
+        run: echo "${{ github.run_number }}" > app/build/web/.last_build_id
 
       - name: Empaquetar web
         run: cd app/build/web && zip -qr "$GITHUB_WORKSPACE/HaloStack-web-${{ github.run_number }}.zip" .

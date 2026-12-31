@@ -89,6 +89,7 @@ class Triaje:
     def __init__(self, carpeta: Path):
         self.ruta = Path(carpeta) / "triaje.json"
         self.datos = self._leer()
+        self.marcado: str | None = None  # el ultimo asunto anotado, por si no se llega a juzgar
 
     def _leer(self) -> dict:
         try:
@@ -323,9 +324,16 @@ class Triaje:
         clave = f"{hoy}|{addr}|{asunto_base(asunto)}"
         h = {k: t for k, t in self.datos["hechos"].items() if k.startswith(hoy)}
         ya = clave in h
+        self.marcado = None if ya else clave
         h[clave] = time.time()
         self.datos["hechos"] = h
         return ya
+
+    def desmarcar(self):
+        """El ultimo asunto anotado no se llego a juzgar: que no cuente como ya visto."""
+        if self.marcado:
+            self.datos["hechos"].pop(self.marcado, None)
+            self.marcado = None
 
     def al_resumen(self, origen: str, titulo: str, texto: str, quien: str = ""):
         self.datos["resumen"].append({"t": time.time(), "origen": origen, "titulo": titulo[:200],

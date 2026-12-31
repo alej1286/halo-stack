@@ -135,6 +135,9 @@ class ErrorDiscord(Exception):
     pass
 
 
+ESPERA_API = 20  # s
+
+
 class DiscordWeb:
     def __init__(self, cfg, whatsapp):
         self.cfg = cfg
@@ -163,9 +166,15 @@ class DiscordWeb:
         if self.pagina is not None and not self.pagina.is_closed():
             return
         ctx = await self.wa.contexto()
-        self.pagina = await ctx.new_page()
-        self.pagina.on("request", self._ver_peticion)
-        await self.pagina.goto(INICIO, wait_until="domcontentloaded", timeout=60000)
+        pagina = await ctx.new_page()
+        pagina.on("request", self._ver_peticion)
+        try:
+            await pagina.goto(INICIO, wait_until="domcontentloaded", timeout=60000)
+        except BaseException:  # sin internet: la pestana en blanco no pasa por buena, el proximo intento abre otra
+            with contextlib.suppress(Exception):
+                await pagina.close()
+            raise
+        self.pagina = pagina
         log.info("[discord] pestana lista en el navegador oculto")
 
     def _ver_peticion(self, req):
@@ -425,7 +434,11 @@ class DiscordWeb:
         if not self._cab.get("authorization"):
             return None
         for _ in range(intentos):
-            r = await p.evaluate(JS_API, [API + ruta, self._cab]) or {}
+            try:
+                r = await asyncio.wait_for(p.evaluate(JS_API, [API + ruta, self._cab]), ESPERA_API) or {}
+            except asyncio.TimeoutError:  # sin tope, un pedido colgado dejaba a Discord esperando para siempre
+                log.info("[discord] %s no contesto en %d s", ruta.split("?")[0], ESPERA_API)
+                return None
             est, datos = r.get("estado"), r.get("datos")
             if est == 200:
                 return datos

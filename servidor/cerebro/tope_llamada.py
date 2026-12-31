@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import time
 
-from .charla.textos import ESPERAS_TXT
+from .charla.textos import ESPERAS_LLAMADA
 
 # en una llamada, si a los 22 s no hay respuesta, Halo lo dice y la manda por mensaje al terminar
 TOPE_LLAMADA = 22.0
 _TAREAS_LLAMADA: set = set()
+_ESPERAS = {x.strip() for x in ESPERAS_LLAMADA}
+log = logging.getLogger("cerebro")
 
 
 async def con_tope_de_llamada(eventos, pregunta: str, avisar, tope: float | None = None):
@@ -39,8 +42,8 @@ async def con_tope_de_llamada(eventos, pregunta: str, avisar, tope: float | None
                     continue
                 if e is None:
                     return
-                # "dame un segundo" (frase de espera) no cuenta como respuesta
-                if e.get("t") == "delta" and e.get("texto", "").strip() not in ESPERAS_TXT:
+                # "dame un segundo", "reviso tu WhatsApp" (frases de espera) no cuentan como respuesta
+                if e.get("t") == "delta" and not e.get("espera") and e.get("texto", "").strip() not in ("", *_ESPERAS):
                     respondio = True
                 yield e
                 continue
@@ -53,13 +56,15 @@ async def con_tope_de_llamada(eventos, pregunta: str, avisar, tope: float | None
                 while (e := await cola_ev.get()) is not None:
                     if e.get("t") == "fin":
                         texto = e.get("texto") or texto
-                    elif e.get("t") == "delta":
+                    elif e.get("t") == "delta" and not e.get("espera"):
                         texto += e.get("texto", "")
-                texto = texto.strip()
-                if texto:
-                    with contextlib.suppress(Exception):
-                        await avisar(f"{pregunta[:120]}\n\n{texto}", "📞 Lo que me preguntaste en la llamada",
-                                     urgente=True)
+                    elif e.get("t") == "error":
+                        log.warning("[llamada] la respuesta prometida fallo: %s", str(e.get("mensaje"))[:200])
+                # se prometio un mensaje: si no se consiguio, tambien se dice
+                texto = texto.strip() or "Esto no lo pude conseguir. Pregúntamelo otra vez en un rato."
+                with contextlib.suppress(Exception):
+                    await avisar(f"{pregunta[:120]}\n\n{texto}", "📞 Lo que me preguntaste en la llamada",
+                                 urgente=True)
             t = asyncio.create_task(terminar())
             _TAREAS_LLAMADA.add(t)
             t.add_done_callback(_TAREAS_LLAMADA.discard)

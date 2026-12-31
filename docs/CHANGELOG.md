@@ -5,6 +5,51 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-31
 
+- **Second review: failures that only showed up at bad moments.** Every fix of the server has a test that
+  fails without it. In the app only the connection and the updater have tests; the call screen and the glasses are checked by the compiler and by hand.
+  - **WhatsApp and Discord come back by themselves.** If the PC started without internet, the blank page passed for a good one and WhatsApp stayed
+    dead until a restart. If the hidden browser closed, the next reading waited for itself forever.
+  - **It never opens the chat of someone else.** Asking for "Ana" opened "Mariana" if she was first in the list, and marked it as read. Now it looks for
+    the same name, then the whole word, and if several chats fit it asks which one.
+  - A question about WhatsApp gets in between two voice notes, instead of waiting for all the notes of a group. The list no longer stays filtered on
+    groups when the time runs out.
+  - **An important email or message is no longer lost because the model was busy.** Mail, WhatsApp, groups and Discord were marked as seen before being
+    judged, so a call or low memory at that moment meant no alert, ever. Now they wait for the next check (one day at most, counted
+    for each message), and one email that always makes the model fail does not hold back the others. The attachments are
+    not saved twice. The same for the matters it follows from your mail, and one you close while it is thinking stays closed.
+  - **Calls:** "Reviso tu WhatsApp…" and similar phrases no longer count as the answer, so the 22 second limit works again. What Halo promises to send as a
+    message always arrives, also to say that it could not get it. A background task no longer takes the call out of its fast mode.
+  - **Phone app, calls:** touching the screen silences Halo at once (it kept talking until the end of what had already arrived, and could hear itself). If the
+    network changes just when you finish speaking, what you said is sent again by itself. If the network drops while Halo is answering, the answer
+    continues where it was, by text and by voice, instead of asking you to repeat, and what is sent again is not done twice. After 45 seconds
+    without network it stops waiting and says that it may already be done. With a weak signal the app waits longer for a long sentence to go up.
+    A real phone call pauses Halo, which continues when it ends.
+    The first call is also protected with the screen off.
+  - **Phone app:** an update never closes the app during a call or with the virtual glasses on: it waits and installs later. The connection no longer stays in
+    "Conectando", **Parar** always ends the question, and reading aloud continues with the phone locked after a call.
+  - **Web:** an open page reloads itself when the PC installs a new version. The mark it compared was the same in every version.
+  - **Glasses:** if they disconnect in the middle of a question they are prepared again when they come back, and that question no longer
+    cuts off the next one.
+  - The tests of the app now run in every build.
+  - Closing the large local model no longer freezes the whole server for some seconds (it happened when a call started).
+  - **Security:** a link prepared by another website could run code inside the Google page of the PC and take the access token. What comes in the address is
+    now shown as text, and no other site can put a page of Halo inside its own.
+  - **Security:** an email or a page with hidden instructions could make Halo send a value of the vault to a stranger inside a web address. Now that
+    never happens, and outside government sites Halo asks before typing one, naming it; the "sí" is only for that value on that site, and if the page
+    moved meanwhile it says that nothing was typed. The "sí" for a calendar event is checked by the code, and several events need only one.
+  - **Restoring a backup restores everything.** The databases of the camera, the papers and the house could keep the newer data on top of the restored one.
+    Now everything that is going to change is saved first (`respaldos/antes-de-restaurar-*.zip`), and an error halfway never leaves Halo without memory.
+    A damaged small database no longer stops the rest from being restored.
+    The backup also includes the matters it follows for you and your group topics.
+  - **Memory:** repeating a fact that was marked as past makes it current again (only when you say it), and what had
+    replaced it becomes past. Combining a memory file no longer revives what was hidden
+    or past, and a past fact no longer appears as a contradiction, where choosing it left no current version.
+  - **Money:** a monthly pay or bill that arrives some days early or late (the salary of the 1st paid on December 31) is counted in its own month, so the free
+    budget is right at the end of the month and of the year. If one bank asks you to sign in again, the others are still updated, the answer says which
+    data is old, and Halo tells you.
+  - Halo does not open addresses of your other Tailscale devices, and a Discord request that never answers no longer blocks the rest.
+  - A second disconnection of Google or WhatsApp months later is reported again.
+  - Questions that Halo asks itself (looking for gaps in the memory, the automatic case check) never use the personal Claude account.
 - **Full review of the code, the database and the repository:**
   - A website opened in the PC browser can no longer call the pages that work without a token or watch the virtual glasses.
   - The small databases use the same safe mode as the memory, are copied while in use without losing the last changes, and give back free space.

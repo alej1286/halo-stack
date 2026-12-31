@@ -12,7 +12,7 @@ import logging
 import re
 import urllib.parse
 
-from .navegador import _MIRAR_JS, AVISO, DINERO, PERMISO, RIESGO, formatear
+from .navegador import _MIRAR_JS, AVISO, DINERO, PERMISO, PERMISO_DATO, RIESGO, con_datos, datos_de, formatear, lleva_dato
 
 log = logging.getLogger("cerebro")
 
@@ -43,7 +43,7 @@ async (ACC) => {
         let ch = String(a.escribir_digitos[1]).replace(/[^0-9a-z]/gi, '').split('');
         const refs = a.escribir_digitos[0];
         if (ch.length > refs.length) ch = ch.filter(c => /\d/.test(c));
-        refs.forEach((n, i) => { const e = el(n); if (e && ch[i] !== undefined) poner(e, ch[i]); });
+        refs.forEach((n, i) => { const e = el(n); if (ch[i] === undefined) return; if (!e) throw 'no existe la casilla ' + n; poner(e, ch[i]); });
         await espera(300);
       } else if (a.elegir) {
         const e = el(a.elegir[0]); if (!e) throw 'no existe ' + a.elegir[0];
@@ -83,6 +83,10 @@ class NavegadorCelular:
         self.siempre: set[str] = set()
         self.aceptar_avisos = True
         self.aceptados: list[str] = []
+        self.errores: list[str] = []        # lo que no se pudo hacer en la ultima pagina
+        self.escritos: set[str] = set()     # aqui no se sabe cual si: la pagina solo cuenta lo que fallo
+        self.confia = lambda host, datos: False  # ¿se puede escribir ahi un dato protegido sin preguntar? (herramientas)
+        self.revelar = lambda texto: texto  # marcador -> valor real, solo al escribirlo en la pagina
 
     @property
     def disponible(self) -> bool:
@@ -99,8 +103,9 @@ class NavegadorCelular:
         self.url = d.get("url") or self.url
         self.items = {int(it["n"]): it for it in d.get("items") or [] if "n" in it}
         texto = formatear(d)
-        if d.get("errores"):
-            texto += "\nNo se pudo: " + "; ".join(str(e) for e in d["errores"][:4])
+        self.errores = [str(e) for e in d.get("errores") or []][:4]
+        if self.errores:
+            texto += "\nNo se pudo: " + "; ".join(self.errores)
         if self.aceptados:
             texto = (f"(El usuario autorizo aceptar avisos legales por el: acepte {', '.join(self.aceptados)}. "
                      "Diselo en una linea.)\n" + texto)
@@ -109,6 +114,7 @@ class NavegadorCelular:
 
     async def navegar(self, url: str = "", acciones: list | None = None, permitidos: set[int] | None = None) -> str:
         permitidos = permitidos or set()
+        self.errores = []
         if url:
             p = urllib.parse.urlparse(url)
             if p.scheme not in ("http", "https") or not p.hostname:
@@ -117,9 +123,24 @@ class NavegadorCelular:
         elif not self.url:
             return "No hay ninguna pagina abierta en el celular: pasa la direccion en url."
         hechas = []
-        for a in (acciones or [])[:24]:
-            if not isinstance(a, dict):
-                continue
+        pasos = [a for a in (acciones or [])[:24] if isinstance(a, dict)]
+        for i, a in enumerate(pasos):
+            if lleva_dato(a):
+                if url or any("clic" in x or "tecla" in x for x in hechas):
+                    # primero lo de antes, para saber en que sitio quedo la pagina de verdad
+                    r = await self._correr(url, hechas)
+                    if self.errores or not r.startswith("(Navegador del celular)"):
+                        return r
+                    url, hechas = "", []
+                host = (urllib.parse.urlparse(self.url).hostname or "").lower()
+                if not self.confia(host, datos_de([a])):
+                    if hechas:
+                        r = await self._correr("", hechas)
+                        if self.errores or not r.startswith("(Navegador del celular)"):
+                            return r
+                    self.pendiente = {"url": self.url, "host": host, "faltan": pasos[i:]}
+                    return PERMISO_DATO + host
+                a = con_datos(a, self.revelar)
             if "escribir" in a:
                 n = int((list(a["escribir"]) + [0])[0])
                 if (self.items.get(n) or {}).get("tipo", "").lower() == "password":
@@ -137,7 +158,9 @@ class NavegadorCelular:
                     log.info("[celular-web] acepte por el usuario el aviso «%s» en %s", texto.strip()[:40], host)
                 if RIESGO.search(texto) and n not in permitidos and not ya:
                     if hechas:  # lo de antes si se hace (llenar), el boton espera su si
-                        await self._correr(url, hechas)
+                        r = await self._correr(url, hechas)
+                        if self.errores or not r.startswith("(Navegador del celular)"):
+                            return r  # no se lleno: no se le pregunta por el boton como si estuviera listo
                         url = ""
                     self.pendiente = {"url": self.url, "ref": n, "texto": texto.strip()[:60]}
                     return PERMISO + texto.strip()[:60]
@@ -159,6 +182,8 @@ class NavegadorCelular:
                     if " ".join(str(it.get("texto", "")).lower().split()) == " ".join(p["texto"].lower().split())),
                    p["ref"])
         r = await self.navegar("", [{"clic": ref}], permitidos={ref})
+        if self.errores or not r.startswith("(Navegador del celular)"):
+            return f"No lo pude hacer: {('; '.join(self.errores) or r)[:300]}"
         texto = r.split("Texto:\n", 1)[-1].split("\nElementos", 1)[0].strip()
         texto = re.sub(r"\s+", " ", texto)[:700]
         return f"Listo, pulse «{p['texto']}». Ahora la pagina dice: {texto}"

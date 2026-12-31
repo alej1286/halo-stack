@@ -28,7 +28,7 @@ import threading
 import time
 from pathlib import Path
 
-from .base import abrir
+from .base import abrir, guardar_json
 
 log = logging.getLogger("cerebro")
 
@@ -177,8 +177,10 @@ class Aprender:
         self._ajustes = self.raiz / "ajustes.json"
         try:
             a = json.loads(self._ajustes.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError:  # la primera vez no hay archivo
             a = {}
+        except ValueError:  # danado: no se le manda nada a Claude hasta que el usuario lo vuelva a encender
+            a = {"claude": False}
         self.activa, self.claude = bool(a.get("activa")), bool(a.get("claude", True))
         self._hojas = a.get("hojas") or {}
         self.organizar_pendiente = bool(a.get("organizar"))  # lo pidio el usuario y aun no termina
@@ -242,8 +244,7 @@ class Aprender:
                 quedan = otras
 
     def _guardar_ajustes(self):
-        self.raiz.mkdir(parents=True, exist_ok=True)
-        self._ajustes.write_text(json.dumps({"activa": self.activa, "claude": self.claude, "hojas": self._hojas, "organizar": self.organizar_pendiente}), encoding="utf-8")
+        guardar_json(self._ajustes, {"activa": self.activa, "claude": self.claude, "hojas": self._hojas, "organizar": self.organizar_pendiente})
 
     def poner(self, activa=None, claude=None) -> dict:
         if activa is not None:

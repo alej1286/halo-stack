@@ -9,6 +9,7 @@ from .. import proveedores, selector
 from ..config import entrena_con_datos
 from ..memoria import SIN_PERSONAL
 from .cupos import cuentas_claude_en_orden
+from .textos import DE_FONDO
 
 
 class Modelos:
@@ -137,7 +138,7 @@ class Modelos:
             lista = [k for k in lista if k not in cuentas and k != "claude_pro"]
             lista[pos:pos] = cuentas
         claude = [k for k in lista if k in cuentas]
-        if SIN_PERSONAL.get():
+        if SIN_PERSONAL.get() or origen in DE_FONDO:
             lista = [k for k in lista if activos.get(k, {}).get("rol") != "personal"]
             claude = [k for k in claude if activos.get(k, {}).get("rol") != "personal"]
         if not claude or origen == "llamada":
@@ -145,9 +146,7 @@ class Modelos:
         resto = [k for k in lista if k not in claude]
         if origen in ("fondo", "examen"):
             # el trabajo de fondo (archivero, grafo, memoria, el examen nocturno) va primero con los gratis: tu
-            # Claude queda para ti;
-            # tu cuenta personal nunca se gasta en trabajo de fondo
-            claude = [k for k in claude if activos.get(k, {}).get("rol") != "personal"]
+            # Claude queda para ti
             locales = [i for i, k in enumerate(resto) if activos.get(k, {}).get("tipo") == "ollama"]
             pos = locales[0] if locales else len(resto)
             return resto[:pos] + claude + resto[pos:]

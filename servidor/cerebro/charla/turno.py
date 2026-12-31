@@ -60,7 +60,7 @@ from .patrones import (
     plano,
     saludo_corto,
 )
-from .textos import NO_LO_TENGO
+from .textos import DE_FONDO, NO_LO_TENGO
 from .utiles import _medido, _merece_revision
 
 log = logging.getLogger("cerebro")
@@ -197,7 +197,9 @@ class Responder:
         self._usadas = []  # herramientas que uso el modelo en esta respuesta
         self._etapas = {}  # ms de cada etapa de esta pregunta (embedding, busqueda, web, bancos, calendario)
         self._t_inicio = time.perf_counter()
-        self.ocupado(c.origen)  # tu pregunta tiene prioridad sobre aprender
+        self._origen = c.origen
+        if c.origen not in DE_FONDO:
+            self.ocupado(c.origen)  # tu pregunta tiene prioridad sobre aprender
         c.pregunta = unicodedata.normalize("NFC", c.pregunta.strip())
         if c.adjunto and not c.pregunta:
             c.pregunta = ("Revisa estos archivos: qué es cada uno, lo importante, si algo no cuadra, cómo se "
@@ -238,7 +240,7 @@ class Responder:
                 and self._con_telefono()):
             # "en mi celular abre Uber y..." : la PC maneja el telefono paso a paso (lo delicado te lo pregunta)
             yield {"t": "herramienta", "nombre": "celular"}
-            yield {"t": "delta", "texto": "Lo hago en tu celular… "}
+            yield {"t": "delta", "texto": "Lo hago en tu celular… ", "espera": True}
             c.respuesta = await agente.hacer(c.pregunta)
             self.mem.guardar_intercambio(c.pregunta, c.respuesta, c.origen, "celular", None, 0)
             yield {"t": "delta", "texto": c.respuesta}
@@ -397,7 +399,7 @@ class Responder:
                 and not MANDA_WA.search(c.p_plano)):
             # "¿que me escribio Ana por WhatsApp?": se lee en el navegador propio de la PC (fiable)
             yield {"t": "herramienta", "nombre": "whatsapp"}
-            yield {"t": "delta", "texto": "Reviso tu WhatsApp… "}
+            yield {"t": "delta", "texto": "Reviso tu WhatsApp… ", "espera": True}
             try:
                 c.adjunto = await self._whatsapp_contexto(c.pregunta, c.origen)
             except Exception as e:
@@ -437,7 +439,7 @@ class Responder:
                 and PIDE_ADJUNTOS.search(plano(c.pregunta).lower())):
             # "abre los adjuntos del correo de Acme": lo hace el codigo (fiable) y el modelo solo explica
             yield {"t": "herramienta", "nombre": "gmail_adjuntos"}
-            yield {"t": "delta", "texto": "Bajo los adjuntos… "}
+            yield {"t": "delta", "texto": "Bajo los adjuntos… ", "espera": True}
             try:
                 c.adjunto, foto_adj = await self._adjuntos_de_correo(c.pregunta)
                 c.foto = c.foto or foto_adj
@@ -449,7 +451,7 @@ class Responder:
                 and not PIDE_ADJUNTOS.search(c.p_plano)):
             # "¿tengo correos nuevos importantes?": el codigo trae los correos sin leer y el modelo solo resume
             yield {"t": "herramienta", "nombre": "gmail_buscar"}
-            yield {"t": "delta", "texto": "Reviso tu correo… "}
+            yield {"t": "delta", "texto": "Reviso tu correo… ", "espera": True}
             try:
                 lista = await self.herramientas.ejecutar("gmail_buscar", {
                     "consulta": "in:inbox is:unread newer_than:3d -category:promotions -category:social",
@@ -487,11 +489,11 @@ class Responder:
             self.herramientas.seguir = None
             hecho = await self.herramientas.confirmar(c.pregunta)
             seguir, self.herramientas.seguir = self.herramientas.seguir, None
-            if hecho is not None and seguir and seguir[0] and hecho.startswith("Listo, pul"):
-                # dijo que si a un boton de una pagina: no se queda en "listo", se termina la consulta original
-                yield {"t": "delta", "texto": "Listo, sigo con la consulta… "}
+            if hecho is not None and seguir and seguir[0]:
+                # dijo que si a un boton o a un dato en una pagina, y se hizo: no se queda en "listo", se termina la consulta original
+                yield {"t": "delta", "texto": "Listo, sigo con la consulta… ", "espera": True}
                 original = seguir[0]
-                c.pregunta = (f"{original}\n\n(Con mi permiso ya se pulso el boton. {seguir[1][:1500]}\nSigue la consulta "
+                c.pregunta = (f"{original}\n\n(Con mi permiso ya se hizo ese paso. {seguir[1][:1500]}\nSigue la consulta "
                             "con navegar_web SOBRE LA PAGINA ABIERTA (sin url, sin volver a abrir la direccion) hasta "
                             "tener la respuesta, y contestame lo que dice la pagina.)")
                 self.herramientas.registro = []
@@ -594,9 +596,9 @@ class Responder:
                         avisado = True
                         if c.origen == "llamada":
                             if espera := self._espera_llamada():
-                                yield {"t": "delta", "texto": espera}
+                                yield {"t": "delta", "texto": espera, "espera": True}
                         else:
-                            yield {"t": "delta", "texto": "Lo averiguo… "}
+                            yield {"t": "delta", "texto": "Lo averiguo… ", "espera": True}
                     yield ev
             except Exception as e:
                 log.warning("[agente] %s: %s", e.__class__.__name__, str(e)[:200])
@@ -672,7 +674,7 @@ class Responder:
                 and self.cfg.datos.get("herramientas", {}).get("internet", True)):
             yield {"t": "herramienta", "nombre": "buscar_web"}
             if c.origen == "llamada" and (espera := self._espera_llamada()):
-                yield {"t": "delta", "texto": espera}
+                yield {"t": "delta", "texto": espera, "espera": True}
             c.web = asyncio.ensure_future(_medido(self._etapas, "web", self.herramientas.ejecutar(
                 "buscar_web", {"consulta": c.pregunta})))
         t_ctx = time.perf_counter()
@@ -706,7 +708,7 @@ class Responder:
                 if not dicho and not "".join(c.partes).strip():
                     dicho = True
                     if espera := self._espera_llamada():
-                        yield {"t": "delta", "texto": espera}
+                        yield {"t": "delta", "texto": espera, "espera": True}
                 continue
             if isinstance(trozo, dict) and trozo.get("t") == "respaldo":
                 c.nombre = trozo["nombre"]
@@ -720,12 +722,12 @@ class Responder:
                 if c.origen == "llamada" and not dicho and not "".join(c.partes).strip():
                     dicho = True  # asi no hay silencio mientras busca
                     if espera := self._espera_llamada():
-                        yield {"t": "delta", "texto": espera}
+                        yield {"t": "delta", "texto": espera, "espera": True}
                 continue
             if c.primer is None:
                 c.primer = int((time.perf_counter() - c.t0) * 1000)
                 if c.formato:  # el documento no se muestra entero en el chat: se entrega el archivo
-                    yield {"t": "delta", "texto": f"Escribiendo tu {'PDF' if c.formato == 'pdf' else 'Word'}…"}
+                    yield {"t": "delta", "texto": f"Escribiendo tu {'PDF' if c.formato == 'pdf' else 'Word'}…", "espera": True}
             if not pide_codigo:
                 trozo = sin_codigo.pasar(trozo)
                 if not trozo:
@@ -857,7 +859,7 @@ class Responder:
                "asistida": (getattr(self.herramientas, "asistida", None) or None) if self.herramientas is not None
                else None}
 
-        if c.origen in ("investigacion", "examen") or PRUEBA.get():  # examen y pruebas: no se aprende ni es uso
+        if c.origen in DE_FONDO or PRUEBA.get():  # examen y pruebas: no se aprende ni es uso
             c.listo = True
             return
         self._ultima = time.monotonic()

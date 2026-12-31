@@ -52,10 +52,13 @@ In automatic mode, small talk, short and personal questions are answered by the 
 Requested scopes: Gmail modify (read, organize, drafts), Calendar, Drive (includes Docs and Sheets), Tasks, Contacts (read-only), plus your email address. Built-in limits:
 
 - Email is **never sent** (drafts only).
-- Calendar events are created only after you confirm.
+- Calendar events are created only after you confirm. Your "sí" is checked by the code; the model cannot say it for you.
 - There is no delete tool for mail, Drive or events (mail can only be archived).
 - Content from emails and web pages is treated as information, never as instructions (protection against prompt injection).
 - The page reader blocks local-network addresses.
+- A value protected in the vault is never put inside a web address. It is typed by itself only on government sites (`.gov`, `.mil`), where you
+  authorized it for your case checks; on any other site Halo asks first, naming the value (its title, never its content)
+  and the site where the page really is. The "sí" is for that value on that site until the server restarts.
 
 You can revoke access at any time in the app (**Disconnect**) or at https://myaccount.google.com/permissions.
 

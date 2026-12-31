@@ -23,6 +23,7 @@ from pathlib import Path
 import httpx
 
 log = logging.getLogger("cerebro")
+REINTENTO_BANCO = 600  # s sin volver a probar un banco que acaba de fallar
 URLS = {"production": "https://production.plaid.com", "sandbox": "https://sandbox.plaid.com"}
 
 # categorias de Plaid (personal_finance_category.primary) dichas como persona
@@ -97,7 +98,7 @@ class Finanzas:
                 "bancos": [{"id": k, "banco": b.get("banco", "?"),
                             "cuentas": [f"{c.get('nombre')} ...{c.get('mask') or ''}" for c in b.get("cuentas", [])],
                             "movimientos": len(b.get("movimientos", {})),
-                            "actualizado": b.get("actualizado")} for k, b in self.datos["bancos"].items()]}
+                            "actualizado": b.get("actualizado"), "fallo": b.get("fallo") or ""} for k, b in self.datos["bancos"].items()]}
 
     # ------------------------------------------------------------------ Plaid
     async def _post(self, ruta: str, cuerpo: dict) -> dict:
@@ -147,38 +148,55 @@ class Finanzas:
             self._guardar()
 
     async def actualizar(self, si_mas_viejo_que: float = 0) -> None:
-        """Trae saldos y movimientos nuevos de cada banco (transactions/sync: solo lo que cambio)."""
+        """Trae saldos y movimientos nuevos de cada banco (transactions/sync: solo lo que cambio). Si uno falla (pide volver a
+        iniciar sesion), los demas se actualizan igual y de ese se dice de cuando son sus datos."""
+        fallos, bien = [], 0
         async with self._lock:
-            for item_id, b in list(self.datos["bancos"].items()):
+            for b in list(self.datos["bancos"].values()):
                 if si_mas_viejo_que and time.time() - float(b.get("actualizado_ts", 0)) < si_mas_viejo_que:
                     continue
-                cuentas = (await self._post("/accounts/get", {"access_token": b["access_token"]}))["accounts"]
-                b["cuentas"] = [{"id": c["account_id"], "nombre": c.get("official_name") or c.get("name"),
-                                 "mask": c.get("mask"), "tipo": c.get("type"), "subtipo": c.get("subtype"),
-                                 "saldo": (c.get("balances") or {}).get("current"),
-                                 "disponible": (c.get("balances") or {}).get("available"),
-                                 "limite": (c.get("balances") or {}).get("limit"),
-                                 "moneda": (c.get("balances") or {}).get("iso_currency_code") or "USD"}
-                                for c in cuentas]
-                cursor = b.get("cursor", "")
-                for _ in range(40):
-                    d = await self._post("/transactions/sync", {"access_token": b["access_token"],
-                                                                "cursor": cursor, "count": 500})
-                    for t in d.get("added", []) + d.get("modified", []):
-                        b["movimientos"][t["transaction_id"]] = {
-                            "cuenta": t.get("account_id"), "fecha": t.get("date"), "monto": t.get("amount"),
-                            "nombre": t.get("merchant_name") or t.get("name"),
-                            "categoria": ((t.get("personal_finance_category") or {}).get("primary") or "OTHER"),
-                            "pendiente": bool(t.get("pending"))}
-                    for t in d.get("removed", []):
-                        b["movimientos"].pop(t.get("transaction_id"), None)
-                    cursor = d.get("next_cursor", cursor)
-                    if not d.get("has_more"):
-                        break
-                b["cursor"] = cursor
-                b["actualizado_ts"] = time.time()
-                b["actualizado"] = datetime.now().strftime("%d/%m %H:%M")
-            self._guardar()
+                if si_mas_viejo_que and time.time() - float(b.get("fallo_ts", 0)) < REINTENTO_BANCO:
+                    continue  # acaba de fallar: no se hace esperar cada pregunta por el
+                try:
+                    await self._actualizar_banco(b)
+                    b.pop("fallo", None)
+                    b.pop("fallo_ts", None)
+                    bien += 1
+                except (ErrorPlaid, httpx.HTTPError, KeyError, ValueError) as e:
+                    b["fallo"], b["fallo_ts"] = str(e)[:200] or e.__class__.__name__, time.time()
+                    log.warning("[finanzas] un banco no se pudo actualizar: %s", b["fallo"])
+                    fallos.append(e)
+                self._guardar()
+        if fallos and not bien:
+            raise fallos[0]
+
+    async def _actualizar_banco(self, b: dict):
+        cuentas = (await self._post("/accounts/get", {"access_token": b["access_token"]}))["accounts"]
+        b["cuentas"] = [{"id": c["account_id"], "nombre": c.get("official_name") or c.get("name"),
+                         "mask": c.get("mask"), "tipo": c.get("type"), "subtipo": c.get("subtype"),
+                         "saldo": (c.get("balances") or {}).get("current"),
+                         "disponible": (c.get("balances") or {}).get("available"),
+                         "limite": (c.get("balances") or {}).get("limit"),
+                         "moneda": (c.get("balances") or {}).get("iso_currency_code") or "USD"}
+                        for c in cuentas]
+        cursor = b.get("cursor", "")
+        for _ in range(40):
+            d = await self._post("/transactions/sync", {"access_token": b["access_token"],
+                                                        "cursor": cursor, "count": 500})
+            for t in d.get("added", []) + d.get("modified", []):
+                b["movimientos"][t["transaction_id"]] = {
+                    "cuenta": t.get("account_id"), "fecha": t.get("date"), "monto": t.get("amount"),
+                    "nombre": t.get("merchant_name") or t.get("name"),
+                    "categoria": ((t.get("personal_finance_category") or {}).get("primary") or "OTHER"),
+                    "pendiente": bool(t.get("pending"))}
+            for t in d.get("removed", []):
+                b["movimientos"].pop(t.get("transaction_id"), None)
+            cursor = d.get("next_cursor", cursor)
+            if not d.get("has_more"):
+                break
+        b["cursor"] = cursor
+        b["actualizado_ts"] = time.time()
+        b["actualizado"] = datetime.now().strftime("%d/%m %H:%M")
 
     # ------------------------------------------------------------------ lo que se le cuenta al usuario
     def _cuentas(self) -> list[dict]:
@@ -208,7 +226,11 @@ class Finanzas:
                 extra = f" (disponible {c['disponible']:,.2f})"
             lineas.append(f"- {c['banco']} {c['nombre']} ...{c.get('mask') or ''} [{c.get('subtipo') or c.get('tipo')}]: "
                           + (f"{saldo:,.2f} {c.get('moneda')}" if saldo is not None else "sin saldo") + extra)
-        hora = max((b.get("actualizado") or "" for b in self.datos["bancos"].values()), default="")
+        hora = max(self.datos["bancos"].values(), key=lambda b: b.get("actualizado_ts") or 0).get("actualizado") or ""
+        for b in self.datos["bancos"].values():
+            if b.get("fallo"):
+                lineas.append(f"OJO: {b.get('banco', 'un banco')} no se pudo actualizar; lo suyo es de "
+                              f"{b.get('actualizado') or 'antes'}: dilo. Motivo: {b['fallo']}")
         return f"Saldos (actualizados {hora}):\n" + "\n".join(lineas)
 
     def texto_movimientos(self, desde: str = "", hasta: str = "", buscar: str = "", categoria: str = "",

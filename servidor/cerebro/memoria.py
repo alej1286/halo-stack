@@ -15,6 +15,7 @@ import contextvars
 import io
 import json
 import contextlib
+import os
 import re
 import shutil
 import sqlite3
@@ -313,6 +314,8 @@ class Memoria:
         with self._lock:
             igual = self.db.execute("SELECT id FROM recuerdos WHERE lower(texto)=lower(?) AND coalesce(clase,'')!='oculto'",
                                     (texto,)).fetchone()
+            if igual and origen == "usuario":
+                self._vuelve(igual["id"])
             if not igual:  # igual salvo acentos o mayusculas ("José" = "Jose")
                 plano = _plano(texto)
                 igual = next((f for f in self.db.execute(
@@ -323,6 +326,7 @@ class Memoria:
                     self.db.execute("UPDATE recuerdos SET texto=?, origen='usuario', confianza='confirmado', "
                                     "usado=?, peso=peso+1 WHERE id=?", (texto, ahora, igual["id"]))
                     self._motivo(igual["id"], "actualizado", "el usuario lo escribe asi")
+                    self._vuelve(igual["id"])
                     return igual["id"]
             if igual:
                 self.db.execute("UPDATE recuerdos SET peso=peso+1, usado=?, fijo=max(fijo, ?) WHERE id=?",
@@ -354,15 +358,17 @@ class Memoria:
                 parecidos = self._similares(m[0], 1)
                 if parecidos and parecidos[0][1] >= DUPLICADO:
                     pid = parecidos[0][0]
-                    previo = self.db.execute("SELECT texto FROM recuerdos WHERE id=?", (pid,)).fetchone()
+                    previo = self.db.execute("SELECT texto, vigente_hasta FROM recuerdos WHERE id=?", (pid,)).fetchone()
                     viejas, nuevas = _clave(previo["texto"]) if previo else set(), _clave(texto)
                     from . import anclas as _an
                     # "02/10" y "10/02" tienen las mismas palabras pero son otra fecha: eso no es repetido
                     misma_fecha = _an.fechas(texto) <= _an.fechas(previo["texto"]) if previo else True
                     if nuevas <= viejas and misma_fecha:  # no aporta nada nuevo: solo lo refuerza
                         self.db.execute("UPDATE recuerdos SET peso=peso+1, usado=? WHERE id=?", (ahora, pid))
+                        if origen == "usuario":
+                            self._vuelve(pid)
                         return None
-                    if origen == "usuario":
+                    if origen == "usuario" and not previo["vigente_hasta"]:  # la historia no se reescribe: va aparte
                         # lo que dice el usuario corrige la version anterior
                         self.db.execute(
                             "UPDATE recuerdos SET texto=?, origen='usuario', usado=?, peso=peso+1, vec=? WHERE id=?",
@@ -370,7 +376,7 @@ class Memoria:
                         self._indice_quitar(pid)
                         self._indice_agregar(pid, vec8)
                         return pid
-                    if viejas <= nuevas and misma_fecha:  # mismo recuerdo con mas detalle: la version completa
+                    if origen != "usuario" and viejas <= nuevas and misma_fecha:  # mismo recuerdo con mas detalle: la version completa
                         self.db.execute("UPDATE recuerdos SET texto=?, usado=?, peso=peso+1, vec=? WHERE id=?",
                                         (texto, ahora, vec8, pid))
                         self._indice_quitar(pid)
@@ -399,7 +405,7 @@ class Memoria:
             if cierra:
                 self.db.execute("UPDATE recuerdos SET vigente_hasta=? WHERE id=? AND vigente_hasta IS NULL",
                                 (ahora, cierra))
-                self._motivo(cierra, "actualizado", f"ya no vigente: lo reemplaza el recuerdo {cur.lastrowid}")
+                self._reemplazado(cierra, cur.lastrowid)
             if duda or motivo:
                 self._motivo(cur.lastrowid, "creado", duda or motivo)
             return cur.lastrowid
@@ -633,6 +639,31 @@ class Memoria:
         if n:
             self._cargar_indice()
         return n > 0
+
+    REEMPLAZA = "ya no vigente: lo reemplaza el recuerdo "
+
+    def _reemplazado(self, id_: int, por: int):
+        self.db.execute("INSERT INTO bitacora (ts, accion, recuerdo, origen, motivo) VALUES (?,?,?,?,?)",
+                        (time.time(), "retirado", id_, "limpieza", f"{self.REEMPLAZA}{por}"))
+
+    def _vuelve(self, id_: int):
+        """El usuario repite algo que estaba como ya no vigente: vuelve a ser lo actual. Solo si lo dice el; un correo viejo
+        que lo repite no lo revive."""
+        if self.db.execute("UPDATE recuerdos SET vigente_hasta=NULL, vigente_desde=?, confianza='confirmado' "
+                           "WHERE id=? AND vigente_hasta IS NOT NULL", (time.time(), id_)).rowcount:
+            self.db.execute("INSERT INTO bitacora (ts, accion, recuerdo, origen, motivo) VALUES (?,?,?,?,?)",
+                            (time.time(), "vigente", id_, "usuario", "lo volviste a decir"))
+            # y lo que lo habia reemplazado deja de ser lo actual: si no, quedaban dos trabajos o dos direcciones
+            actual, vistos = id_, {id_}
+            while (f := self.db.execute("SELECT motivo FROM bitacora WHERE recuerdo=? AND motivo LIKE ? ORDER BY id DESC LIMIT 1",
+                                        (actual, self.REEMPLAZA + "%")).fetchone()):
+                actual = int(f["motivo"][len(self.REEMPLAZA):])
+                if actual in vistos:
+                    break
+                vistos.add(actual)
+                if self.db.execute("UPDATE recuerdos SET vigente_hasta=? WHERE id=? AND vigente_hasta IS NULL",
+                                   (time.time(), actual)).rowcount:
+                    self._reemplazado(actual, id_)
 
     def restaurar_desde_respaldo(self, zip_ruta: Path, ids: list[int], motivo: str, como_estaban: bool = False) -> dict:
         """Vuelve a poner recuerdos que se borraron (por id), copiados tal cual del respaldo .zip. Por defecto quedan
@@ -1351,21 +1382,26 @@ class Memoria:
                 respaldos = self.carpeta / "respaldos"
                 respaldos.mkdir(exist_ok=True)
                 copia = self.exportar(respaldos / f"antes-de-importar-{datetime.now():%Y%m%d-%H%M%S}.zip")
+                nueva = self.carpeta / "memoria.db.nueva"
+                shutil.copyfile(db, nueva)  # antes de cerrar nada: si no hay sitio, la memoria sigue como estaba
                 with self._lock, self._lock_lectura:
                     self.db.close()
                     self.db_lectura.close()
-                    for extra in ("memoria.db-wal", "memoria.db-shm"):
-                        (self.carpeta / extra).unlink(missing_ok=True)
-                    shutil.copyfile(db, self.carpeta / "memoria.db")
-                    for f in self.fotos.glob("*"):
-                        f.unlink(missing_ok=True)
-                    for f in fotos.glob("*"):
-                        shutil.copyfile(f, self.fotos / f.name)
-                    for f in biblio.glob("*.txt.gz"):
-                        f.unlink(missing_ok=True)
-                    for f in (Path(t) / "biblioteca").glob("*.txt.gz"):
-                        shutil.copyfile(f, biblio / f.name)
-                    self._abrir()
+                    try:
+                        for extra in ("memoria.db-wal", "memoria.db-shm"):
+                            (self.carpeta / extra).unlink(missing_ok=True)
+                        os.replace(nueva, self.carpeta / "memoria.db")
+                        for f in [*self.fotos.glob("*"), *biblio.glob("*.txt.gz")]:
+                            with contextlib.suppress(OSError):  # una foto abierta en otro programa no detiene lo demas
+                                f.unlink(missing_ok=True)
+                        for f in fotos.glob("*"):
+                            shutil.copyfile(f, self.fotos / f.name)
+                        for f in (Path(t) / "biblioteca").glob("*.txt.gz"):
+                            shutil.copyfile(f, biblio / f.name)
+                    finally:
+                        self._abrir()  # pase lo que pase, Halo no se queda sin memoria hasta reiniciar
+                        with contextlib.suppress(OSError):  # el antivirus puede tenerla abierta: la proxima la reemplaza
+                            nueva.unlink(missing_ok=True)
                     if self.fts:
                         self.db.execute("INSERT INTO recuerdos_fts(recuerdos_fts) VALUES('rebuild')")
                 rep = {"modo": modo, "copia_anterior": copia.name}
@@ -1389,6 +1425,7 @@ class Memoria:
             with self._lock:
                 self.db.execute("BEGIN")
                 try:
+                    # si estaba oculto o ya no era vigente, llega igual: combinar no revive una direccion vieja
                     for f in otra.execute("SELECT * FROM recuerdos"):
                         f = dict(f)
                         if self.db.execute("SELECT 1 FROM recuerdos WHERE lower(texto)=lower(?)",
@@ -1396,13 +1433,14 @@ class Memoria:
                             continue
                         vec = f.get("vec") if f.get("modelo_vec") == self.emb.nombre else None
                         cur = self.db.execute(
-                            "INSERT INTO recuerdos (creado, usado, texto, tipo, origen, peso, fijo, modelo_vec, vec, confianza) "
-                            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                            "INSERT INTO recuerdos (creado, usado, texto, tipo, origen, peso, fijo, modelo_vec, vec, confianza, "
+                            "ref, cita, clase, vigente_desde, vigente_hasta) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (f.get("creado") or time.time(), f.get("usado") or time.time(), f["texto"],
                              f.get("tipo") or "hecho", f.get("origen") or "auto", f.get("peso") or 1,
                              f.get("fijo") or 0, self.emb.nombre if vec else None, vec,
-                             f.get("confianza") or "confirmado"))
-                        if vec:
+                             f.get("confianza") or "confirmado", *(f.get(k) for k in (
+                                 "ref", "cita", "clase", "vigente_desde", "vigente_hasta"))))
+                        if vec and f.get("clase") != "oculto":
                             self._indice_agregar(cur.lastrowid, vec)
                         rep["recuerdos_nuevos"] += 1
                     if "conversaciones" in tablas:

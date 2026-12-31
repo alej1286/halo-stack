@@ -116,13 +116,12 @@ GOOGLE = [
     _f("calendario_ver", "Muestra los eventos del calendario del usuario entre dos fechas.",
        {"desde": {"type": "string", "description": "fecha AAAA-MM-DD (por defecto hoy)"},
         "dias": {"type": "integer", "description": "cuantos dias mirar (por defecto 1)"}}, []),
-    _f("calendario_crear", "Crea un evento en el calendario del usuario. ANTES pregunta al usuario y crea el "
-       "evento solo si dijo que si; entonces pasa confirmado=true.",
+    _f("calendario_crear", "Crea un evento en el calendario del usuario. Halo le pregunta al usuario y lo crea "
+       "solo cuando el dice que si: llamala una vez con todos los datos.",
        {"titulo": {"type": "string"}, "inicio": {"type": "string", "description": "AAAA-MM-DDTHH:MM hora local"},
         "fin": {"type": "string", "description": "AAAA-MM-DDTHH:MM (por defecto una hora despues)"},
-        "lugar": {"type": "string"}, "descripcion": {"type": "string"},
-        "confirmado": {"type": "boolean", "description": "true solo si el usuario ya dijo que si"}},
-       ["titulo", "inicio", "confirmado"]),
+        "lugar": {"type": "string"}, "descripcion": {"type": "string"}},
+       ["titulo", "inicio"]),
     _f("drive_buscar", "Busca archivos en el Google Drive del usuario por nombre o contenido.",
        {"consulta": {"type": "string"}}, ["consulta"]),
     _f("drive_leer", "Lee el texto de un archivo de Drive por su id: documentos, hojas, textos, PDF (tambien "
@@ -360,7 +359,7 @@ def _privada(host: str) -> bool:
     try:
         for info in socket.getaddrinfo(host, None):
             ip = ipaddress.ip_address(info[4][0])
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            if not ip.is_global or ip.is_multicast:  # la casa, esta PC y tambien tus otros aparatos de Tailscale
                 return True
     except (socket.gaierror, ValueError):
         return True
@@ -423,6 +422,7 @@ class Herramientas:
         self.importar_keep = None  # lo pone el servidor
         self.seguir: tuple[str, str] | None = None
         self.asistida: list[str] = []  # consultas oficiales que el celular hace solo (corte, USCIS) en esta respuesta
+        self._sitios_datos: set[tuple[str, str]] = set()  # (sitio, dato protegido) que aprobo escribir ahi (hasta reiniciar)
         self.boveda = None  # datos confidenciales cifrados (los modelos solo ven marcadores)
         self.composio = None  # lo pone el servidor (mas apps por tu cuenta de Composio; solo las que agregues)
         self._http = httpx.AsyncClient(timeout=10, follow_redirects=True, headers=_UA)
@@ -523,7 +523,9 @@ class Herramientas:
                     self.navegador_cel.siempre = set(nav["siempre"])
             try:
                 hecho = await asyncio.wait_for(p["hacer"](), p.get("plazo", 25))
-                if p.get("seguir"):
+                if (b := getattr(self, "boveda", None)) is not None and isinstance(hecho, str):
+                    hecho = b.tapar(hecho)  # lo que diga la pagina vuelve al modelo: sin los valores protegidos
+                if p.get("seguir") and str(hecho).startswith("Listo, "):  # si no se pudo, se cuenta y ahi queda
                     self.seguir = (p["seguir"], hecho)  # el asistente termina la consulta original
                 return hecho
             except asyncio.TimeoutError:
@@ -542,11 +544,13 @@ class Herramientas:
     async def ejecutar(self, nombre: str, args: dict) -> str:
         args = args if isinstance(args, dict) else {}
         b = getattr(self, "boveda", None)
-        if b is not None and nombre in ("navegar_web", "gmail_borrador", "gmail_enviar") and \
+        if b is not None and nombre in ("gmail_borrador", "gmail_enviar") and \
                 "‹B" in json.dumps(args, ensure_ascii=False):
-            # solo aqui se pone el valor real: lo escribe Halo en la pagina o en el correo que pediste; el modelo no
-            # lo ve (antes un borrador podia quedar con el marcador en vez del numero)
+            # solo aqui se pone el valor real: lo escribe Halo en el correo que pediste; el modelo no lo ve (antes un
+            # borrador podia quedar con el marcador en vez del numero). En una pagina lo pone el navegador: _sitio_de_datos
             args = json.loads(b.destapar(json.dumps(args, ensure_ascii=False)))
+        if nombre == "calendario_crear":
+            args = {k: v for k, v in args.items() if k != "confirmado"}  # el "si" lo da el usuario y lo comprueba el codigo, no el modelo
         resultado = await self._ejecutar(nombre, args)
         if b is not None and isinstance(resultado, str):
             resultado = b.tapar(resultado)  # lo que vuelve de paginas, correos o chats: los valores protegidos tapados
@@ -804,9 +808,48 @@ class Herramientas:
             return f"La pagina respondio {codigo}." if codigo else "No pude abrir esa pagina."
         return EXTERNO + f"Texto de {p.hostname}:\n{texto[:3000]}"
 
+    def _nombres_de_datos(self, datos: set[str]) -> str:
+        """Como se llaman en su boveda (nunca el valor), para que sepa a que le dice que si."""
+        titulos = {str(d["id"]): d["titulo"] for d in self.boveda.lista()} if self.boveda is not None else {}
+        return ", ".join(f"«{titulos.get(n) or 'dato ' + n}»" for n in sorted(datos, key=int))
+
+    def _sitio_de_datos(self, host: str, datos: set[str]) -> bool:
+        """Donde se escribe un dato protegido sin preguntar: sitios del gobierno (lo autorizo para sus consultas) y los que ya
+        aprobo, dato por dato. En cualquier otro se le pregunta: un correo o una pagina podria pedirle a Halo que lo mande a un extraño."""
+        from . import consultas
+        return host.endswith((".gov", ".mil")) or consultas.para_host(host) is not None \
+            or all((host, d) in self._sitios_datos for d in datos)
+
+    async def _escribir_datos(self, nav, host: str, faltan: list[dict], datos: set[str]) -> str:
+        """Con su si: escribe esos datos en ese sitio y cuenta lo que de verdad paso. "Listo, " solo si se hizo (con eso sigue la consulta)."""
+        from .navegador import PERMISO, PERMISO_DATO, datos_de
+        self._sitios_datos.update((host, d) for d in datos)
+        sale = await nav.navegar("", faltan)
+        if sale.startswith(PERMISO_DATO):  # la pagina paso a otro sitio: ahi no dijo que si
+            ahora = nav.pendiente["host"] or "otra página"
+            if len(nav.pendiente["faltan"]) == len(faltan):
+                return f"No escribí nada: la página ya no está en {host}, ahora está en {ahora}. Si quieres, pídemelo otra vez."
+            return f"Escribí solo una parte: la página pasó de {host} a {ahora} y ahí no escribo tus datos sin preguntarte."
+        if sale.startswith(PERMISO):  # un boton que cambia algo: ese lleva su propia pregunta
+            boton = nav.pendiente
+            corte = next((i for i, a in enumerate(faltan) if str(a.get("clic")) == str(boton["ref"])), len(faltan))
+            if not (escritos := datos_de(faltan[:corte])):
+                return f"No escribí nada: antes hay que pulsar «{boton['texto']}» en {host}, y eso cambia algo. Dime si lo hago."
+            return (f"Listo, escribí {self._nombres_de_datos(escritos)} en {host}. Falta pulsar «{boton['texto']}», "
+                    "que cambia algo, y lo que va después.")
+        if nav.errores:
+            si = f" Sí escribí {self._nombres_de_datos(nav.escritos)}." if nav.escritos else ""
+            return f"No pude terminar en {host}: {'; '.join(nav.errores)[:300]}.{si}"
+        if "Texto:" not in sale:  # no quedo en una pagina: se cuenta tal cual, no se da por hecho
+            return f"No pude terminar en {host}: {sale[:300]}"
+        return f"Listo, escribí {self._nombres_de_datos(datos)} en {host}. Ahora la página dice: {' '.join(sale.split('Texto:', 1)[-1].split())[:1200]}"
+
     async def _navegar_web(self, url: str = "", acciones: list | None = None, **_) -> str:
         from . import consultas
-        from .navegador import PERMISO
+        from .navegador import PERMISO, PERMISO_DATO, datos_de
+        if "‹B" in url or "%E2%80%B9B" in url.upper():
+            return ("No se abre: un dato protegido nunca va dentro de una direccion. Abre la pagina sin el y escribelo en su "
+                    "campo con acciones.")
         acciones = acciones if isinstance(acciones, list) else None
         host0 = (urllib.parse.urlparse(url or "").hostname or "").lower()
         if (getattr(self, "pregunta", "") or "").startswith("Resultado de la consulta") and consultas.para_host(host0):
@@ -827,7 +870,19 @@ class Herramientas:
                         "celular no esta conectado ahora. La consulta la hara el celular automaticamente en cuanto se "
                         "conecte; dilo en una frase. No digas que no hay resultado ni supongas nada.")
         nav = cel if usar_cel else self.navegador
+        nav.confia = self._sitio_de_datos
+        if self.boveda is not None:
+            nav.revelar = self.boveda.destapar
         r = await nav.navegar(url, acciones)
+        if r.startswith(PERMISO_DATO):
+            host, faltan = nav.pendiente["host"], nav.pendiente["faltan"]
+            datos = {d for d in datos_de(faltan) if not self._sitio_de_datos(host, {d})}
+            nombres = self._nombres_de_datos(datos)
+
+            aviso = self._pedir_confirmacion(f"Escribo {nombres} en {host or 'esa página'}",
+                                             lambda: self._escribir_datos(nav, host, faltan, datos))
+            self.pendiente.update(plazo=90, hasta=time.time() + 900, seguir=getattr(self, "pregunta", "") or "")
+            return aviso
         if r.startswith(PERMISO):
             # un boton que cambia algo: se le pregunta al usuario; con su "si" se pulsa y se le cuenta el resultado
             boton = r[len(PERMISO):]
@@ -1115,7 +1170,22 @@ class Herramientas:
         fn = fn.astimezone() if fn.tzinfo is None else fn
         resumen = f"\"{titulo}\" el {ini:%d/%m/%Y} de {ini:%H:%M} a {fn:%H:%M}" + (f" en {lugar}" if lugar else "")
         if confirmado is not True:
-            return f"Todavia no se creo. Pregunta al usuario si confirma: {resumen}."
+            # varios de una vez ("agendame estas tres citas"): una sola pregunta para todos
+            varios = {**((self.pendiente or {}).get("eventos") or {}),
+                      resumen: lambda: self._calendario_crear(titulo, inicio, confirmado=True, fin=fin, lugar=lugar, descripcion=descripcion)}
+
+            async def crear():
+                hechos = []
+                for que, hacer in varios.items():
+                    try:
+                        hechos.append(await hacer())
+                    except Exception as e:  # noqa: BLE001 - se cuenta cual fallo; los demas se crean igual
+                        log.warning("[calendario] %s", str(e)[:200])
+                        hechos.append(f"No pude crear {que}.")
+                return "\n".join(hechos)
+            aviso = self._pedir_confirmacion("Creo en tu calendario " + "; ".join(varios), crear)
+            self.pendiente.update(eventos=varios, plazo=min(25 * len(varios), 120))
+            return aviso
         cuerpo = {"summary": titulo, "start": {"dateTime": ini.isoformat()}, "end": {"dateTime": fn.isoformat()}}
         if lugar:
             cuerpo["location"] = lugar

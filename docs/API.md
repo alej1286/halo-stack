@@ -74,6 +74,11 @@ JSON text messages, plus binary frames for microphone audio.
 | `{"t":"emu_cuadro","jpeg"}`, `{"t":"emu_mic","pcm"}`, `{"t":"emu_hud","texto"}`, `{"t":"emu_estado","modo","estado"}`, `{"t":"emu_salir"}` | Virtual glasses: camera image (base64 JPEG), microphone (base64 16 kHz PCM), display text, mode and state, closed |
 | `{"t":"ping","id"}` | Keep-alive |
 
+After a dropped connection, a question the brain already confirmed with `recibido` continues with `{"t":"retomar","id","desde"}`, where `desde` is how
+many events of that question arrived (`recibido` and `pensando` do not count). If it does not have it, it answers an `error` with `"perdida": true`. A
+question without `recibido` is sent again with the same `id` and content, and is not done twice. An answer nobody comes back for is cancelled
+after 60 s; a finished one is kept for 3 minutes. `cancelar` also works from the new connection.
+
 ### Brain → client
 | Message | Meaning |
 |---|---|

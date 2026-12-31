@@ -52,6 +52,8 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 return JSONResponse({"error": "token invalido"}, status_code=401)
         respuesta = await call_next(request)
         respuesta.headers["x-ms"] = f"{(time.perf_counter() - t_inicio) * 1000:.1f}"  # tiempo en el servidor
+        respuesta.headers["x-content-type-options"] = "nosniff"
+        respuesta.headers["x-frame-options"] = "SAMEORIGIN"  # otra web no puede esconder una pagina de Halo dentro de la suya
         if request.method in ("POST", "PUT", "PATCH", "DELETE") and respuesta.status_code < 400:
             ruta = request.url.path
             que = ("memoria" if ruta.startswith(("/memorias", "/memoria", "/grafo")) else

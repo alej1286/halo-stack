@@ -122,7 +122,7 @@ Available to Ollama models and to tool-capable cloud models (Gemini). Up to 3 to
 | `gmail_borrador` | Create a draft | **Never sends** |
 | `gmail_archivar`, `gmail_marcar` | Archive; mark read/unread/starred | Nothing is deleted |
 | `calendario_ver` | List events | |
-| `calendario_crear` | Create an event | Only after the user confirms (`confirmado=true`) |
+| `calendario_crear` | Create an event | Only after the user says "sí", checked by the code |
 | `drive_buscar`, `drive_leer` | Search and read Drive files (Docs, Sheets, text) | |
 | `drive_crear_documento`, `drive_agregar_texto` | Create a Google Doc / append text | |
 | `drive_crear_hoja`, `drive_agregar_filas` | Create a Google Sheet / append rows | |

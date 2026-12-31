@@ -31,6 +31,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+from . import base
 from .base import copiar
 
 log = logging.getLogger("cerebro")
@@ -42,7 +43,7 @@ CARPETA_DRIVE = "Halo Stack - Copias"
 
 # lo que viaja (relativo a la carpeta de Halo); carpetas completas o archivos sueltos
 INCLUIR_CARPETAS = ("adjuntos", "biblioteca", "documentos", "fotos", "auditorias", "apps", "vistas", "vision/mias", "vision/aprender", "vision/casa")
-INCLUIR_ARCHIVOS = ("adjuntos_archivados.json", "habitos.json", "proactivo.json", "triaje.json", "grupos_hoy.json",
+INCLUIR_ARCHIVOS = ("adjuntos_archivados.json", "habitos.json", "proactivo.json", "triaje.json", "seguimiento.json", "intereses_grupos.json", "grupos_hoy.json",
                     "catalogo_modelos.json", "uso_modelos.json", "cuota_claude.json", "discord_visto.json", "objetos.json", "objetos.db", "papeles.json", "papeles.db")
 # nunca viajan: sesiones y accesos (google/, whatsapp/, plaid.json, claude-pro*, mcp-halo.json)
 NO_CONFIG = (("discord", "token"), ("composio", "api_key"))
@@ -150,7 +151,13 @@ def _quieta(f: Path, tmp: str) -> Path:
     if f.suffix != ".db":
         return f
     copia = Path(tmp) / f"copia-{f.name}"
-    copiar(f, copia)
+    try:
+        copiar(f, copia)
+    except sqlite3.OperationalError:
+        raise
+    except sqlite3.DatabaseError as e:  # dañada: se guarda tal cual y lo demas sigue (es cuando mas falta hace una copia)
+        log.warning("[copias] %s esta dañada; va en la copia como esta: %s", f.name, e)
+        return f
     return copia
 
 
@@ -161,6 +168,7 @@ def armar_paquete(estado, destino_zip: Path):
         copia_db = Path(tmp) / "memoria.db"
         with mem._lock:
             mem.db.execute("VACUUM INTO ?", (str(copia_db),))
+            cuenta = mem.estadisticas()  # de ese mismo momento: un recuerdo que llegue ahora no esta en la copia
         import tomli_w
         with zipfile.ZipFile(destino_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             z.write(copia_db, "memoria.db")
@@ -182,13 +190,25 @@ def armar_paquete(estado, destino_zip: Path):
                                 else zipfile.ZIP_DEFLATED)
             z.writestr("manifest.json", json.dumps({
                 "creado": datetime.now().isoformat(timespec="seconds"),
-                **{k: v for k, v in mem.estadisticas().items() if k in ("recuerdos", "conversaciones", "fotos")},
+                **{k: v for k, v in cuenta.items() if k in ("recuerdos", "conversaciones", "fotos")},
                 "boveda": len(estado.boveda.lista()) if estado.boveda else 0}, ensure_ascii=False))
 
 
 def _ruta_segura(nombre: str) -> bool:
     p = Path(nombre)
     return not p.is_absolute() and ".." not in p.parts and not nombre.startswith(("/", "\\"))
+
+
+def _poner(f: Path, destino: Path):
+    if f.suffix == ".db":
+        if not base.sana(f):  # se guardo ya dañada: se queda la de ahora
+            log.warning("[copias] %s esta dañada en la copia; no se cambia", f.name)
+            return
+        return base.restaurar(f, destino)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    tmp = destino.with_name(destino.name + ".tmp")
+    shutil.copyfile(f, tmp)
+    os.replace(tmp, destino)
 
 
 async def restaurar_paquete(estado, zip_ruta: Path) -> dict:
@@ -209,9 +229,19 @@ async def restaurar_paquete(estado, zip_ruta: Path) -> dict:
                 raise ErrorCopia("la base de la copia está dañada")
         finally:
             con.close()
+        # todo lo que se va a cambiar, no solo la memoria: lo aprendido por la camara, los papeles, los habitos...
+        (raiz / "respaldos").mkdir(parents=True, exist_ok=True)
+        antes = raiz / "respaldos" / f"antes-de-restaurar-{datetime.now():%Y%m%d-%H%M%S}.zip"
+        try:
+            await asyncio.to_thread(armar_paquete, estado, antes)
+        except BaseException:
+            antes.unlink(missing_ok=True)  # a medias no sirve y parece una copia buena
+            raise
         rep = await mem.importar(t / "memoria.db", "reemplazar")
-        if getattr(estado, "aprender", None) is not None:
-            estado.aprender.cerrar()  # su base se reemplaza
+        rep["todo_lo_anterior"] = antes.name
+        for quien in ("aprender", "objetos", "papeles", "casa"):
+            if getattr(estado, quien, None) is not None:
+                getattr(estado, quien).cerrar()  # su base se reemplaza; se abre sola la proxima vez
         docs = getattr(estado.asistente, "carpeta_documentos", None)
         for carpeta in INCLUIR_CARPETAS:
             src = t / carpeta
@@ -220,16 +250,10 @@ async def restaurar_paquete(estado, zip_ruta: Path) -> dict:
             dst = Path(docs) if carpeta == "documentos" and docs else raiz / carpeta
             for f in src.rglob("*"):
                 if f.is_file():
-                    destino = dst / f.relative_to(src)
-                    destino.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(f, destino)
-        if getattr(estado, "objetos", None) is not None:
-            estado.objetos.cerrar()
-            estado.papeles.cerrar()
-            estado.casa.cerrar()
+                    _poner(f, dst / f.relative_to(src))
         for nombre in INCLUIR_ARCHIVOS:
             if (t / nombre).is_file():
-                shutil.copyfile(t / nombre, raiz / nombre)
+                _poner(t / nombre, raiz / nombre)
         if (t / "config.toml").is_file():  # ajustes: se respetan las sesiones y accesos de esta PC
             import tomllib
             with open(t / "config.toml", "rb") as f:

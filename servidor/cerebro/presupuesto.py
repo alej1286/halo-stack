@@ -36,6 +36,13 @@ def _siguiente(d: date, cada: int, dia: int | None = None) -> date:
     return _dia_en_mes(anio, mes, dia or d.day)
 
 
+def _vencimiento(d: date, dia: int) -> date:
+    """A que mes corresponde un pago mensual: al dia fijo mas cercano. El sueldo del 1 que entra el 31 (feriado) es el del 1, y
+    la renta del 30 que se cobra el 1 es la del mes anterior."""
+    meses = [((d.year * 12 + d.month - 1) + n) for n in (-1, 0, 1)]
+    return min((_dia_en_mes(m // 12, m % 12 + 1, dia) for m in meses), key=lambda x: abs((x - d).days))
+
+
 def con_ritmo(movs: list[dict], entradas: bool, hoy: date | None = None, dias: int = 100) -> list[dict]:
     """Movimientos del mismo origen que se repiten con ritmo (cada 7, 14, 15 o ~30 dias) por un monto parecido.
     entradas=True: lo que entra (sueldo...); False: lo que sale fijo (prestamo, renta, seguro, envio de dinero).
@@ -76,7 +83,7 @@ def con_ritmo(movs: list[dict], entradas: bool, hoy: date | None = None, dias: i
         if (hoy - ultima).days > ritmo * 2 + 3:
             continue  # ya no pasa
         dia = sorted(int(f[8:10]) for f in fechas)[len(fechas) // 2]
-        proxima = _siguiente(ultima, ritmo, dia)
+        proxima = _siguiente(_vencimiento(ultima, dia) if ritmo == 30 else ultima, ritmo, dia)
         while proxima < hoy:
             proxima = _siguiente(proxima, ritmo, dia)
         out.append({"nombre": nombre_humano(lista[-1].get("nombre") or k), "cada": ritmo, "monto": round(monto, 2),
