@@ -143,6 +143,7 @@ class ServicioLocal:
         """Arranca (o reutiliza) el servicio en segundo plano; mientras carga, habla el respaldo."""
         if self.listo or (self._tarea and not self._tarea.done()) or time.monotonic() < self._pausa:
             return
+        self.usado = time.monotonic()  # recien pedida: si no, la vigilancia la soltaba antes de terminar de cargar (~80 s)
         self._tarea = asyncio.create_task(self._arrancar())
 
     async def _arrancar(self):

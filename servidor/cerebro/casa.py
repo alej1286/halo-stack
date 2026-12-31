@@ -236,6 +236,12 @@ class Casa:
             f = self._base().execute("select nombre from zonas where id=?", (id_,)).fetchone()
         return f["nombre"] if f else ""
 
+    def partes(self) -> set[str]:
+        if not self._hay():
+            return set()
+        with self._candado:
+            return {f"en {z['nombre']}" for z in self._base().execute("select nombre from zonas")}
+
     def actual(self) -> str:
         """ "en la cocina", o vacio si no esta claro."""
         n = self.nombre(self.id_actual())

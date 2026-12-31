@@ -21,12 +21,14 @@ import time
 from pathlib import Path
 
 import httpx
+import numpy as np
 
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import asistente as asistente_mod
 from . import catalogo, cuentas, documentos, mantenimiento, proveedores, uso_modelos, version_app
+from .subtitulos import es_ingles
 from .asistente import Asistente
 from .guardian import Guardian
 from . import local_moe
@@ -150,6 +152,7 @@ class Estado:
         from .aprender import Aprender
         self.aprender = self.objetos.aprender = Aprender(cfg.carpeta, self.emulador)  # modo entrenamiento
         self.aprender.preguntar_claude = self._claude_mira
+        self.aprender.puede_claude = lambda: bool(self._cuentas_de_trabajo())
         from .casa import Casa
         self.casa = self.objetos.casa = Casa(cfg.carpeta, self.emulador)  # las partes de su casa
         self.casa.aprendidas = self.aprender.por_zona
@@ -161,6 +164,9 @@ class Estado:
         self.papeles.mandar = self._al_celular
         self.papeles.al_leer = lambda p: self.objetos.era_papel(p["tipo"], p["ts"] - 90)
         self.emulador.al_foto = self.papeles.llego_foto
+        from .subtitulos import Subtitulos  # lo que se habla en ingles, escrito en la pantalla de los lentes
+        self.subtitulos = Subtitulos(cfg.carpeta, lambda *a: self.whisper.oir_ingles(*a), self.emulador.difundir,
+                                     lambda t: self._al_celular({"t": "emu_aviso", "texto": t}), lambda: self.whisper.precargar())
         self.emulador.al_cuadro, self.emulador.al_mic = self._cuadro_de_lentes, self._sonido_de_lentes
         self._cam_app = 0.0
         self._ens = None
@@ -235,8 +241,12 @@ class Estado:
 
     async def _orden_camara(self, pregunta: str) -> str | None:
         """Lo que se dice mientras la camara mira: "empieza el recorrido", "esto es la cocina", "esto es el termostato"."""
-        from . import casa as c
+        from . import casa as c, subtitulos as sub
         q = c.plano(pregunta)
+        if len(q.split()) <= 10 and (sub.APAGAR.search(q) or sub.PRENDER.search(q)):
+            prender = not sub.APAGAR.search(q)
+            await self.subtitulos.poner(prender)
+            return ("Listo: cuando alguien hable en inglés, lo verás escrito en los lentes." if prender else "Apagué los subtítulos.")
         conectada = self.emulador.celular["conectado"] and self.emulador.ultimo_cuadro
         if self.casa.recorrido and c.TERMINA.search(q):
             return await self._fin_recorrido()
@@ -297,10 +307,13 @@ class Estado:
             with contextlib.suppress(Exception):
                 await mandar(orden)
 
+    def _cuentas_de_trabajo(self) -> list[str]:
+        """Las cuentas de Claude de trabajo que se pueden usar ahora (en su horario y con cupo)."""
+        return [n for n, p in self.asistente._activos_sin_pausa().items() if p.get("tipo") == "claude_code" and p.get("rol") == "trabajo"]
+
     async def _claude_mira(self, texto: str, jpeg: bytes, maximo: int = 1500) -> str:
         """Una hoja de recortes a la cuenta de Claude de TRABAJO. La personal nunca se usa para esto."""
-        activos = self.asistente._activos_sin_pausa()
-        cuentas_t = [n for n, p in activos.items() if p.get("tipo") == "claude_code" and p.get("rol") == "trabajo"]
+        cuentas_t = self._cuentas_de_trabajo()
         if not cuentas_t:
             raise RuntimeError("no hay una cuenta de Claude de trabajo disponible (la personal no se usa para esto)")
         _, p = self.asistente.proveedor(cuentas_t[0])
@@ -341,6 +354,8 @@ class Estado:
             self._a_la_app({"t": "cam", "jpeg": jpeg_b64})
 
     def _sonido_de_lentes(self, pcm_b64: str):
+        if self.subtitulos.activa:
+            self.subtitulos.llego(base64.b64decode(pcm_b64))
         if self.apps.corriendo:
             self._a_la_app({"t": "mic", "pcm": pcm_b64})
 
@@ -605,6 +620,9 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                 """Una vez al dia, de madrugada o cuando la PC este libre: sin llamadas, con RAM y sin que le estes hablando."""
                 while True:
                     await asyncio.sleep(1200)
+                    with contextlib.suppress(Exception):
+                        if estado.asistente._hay_ram_para_fondo():
+                            await estado.aprender.ponerse_al_dia()
                     with contextlib.suppress(Exception):
                         a = estado.asistente
                         if a._hay_ram_para_fondo() and time.monotonic() - a._ultima > 300 \
@@ -4028,6 +4046,8 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
                 await asyncio.to_thread(p.borrar, int(d.get("id") or 0))
             await enviar({"t": "pap_lista", "papeles": await asyncio.to_thread(p.lista)})
             await p._decir()
+        elif t == "sub_poner":
+            await estado.subtitulos.poner(bool(d.get("activa")))
         elif str(t).startswith("casa_"):
             c = estado.casa
             try:
@@ -4066,6 +4086,10 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
                     await asyncio.to_thread(a.descartar, int(d["id"]))
                 elif t == "apr_borrar":
                     await asyncio.to_thread(a.borrar, int(d["id"]))
+                elif t == "apr_rebuscar":
+                    await enviar({"t": "apr_dicho", "texto": (await a.rebuscar(int(d["id"])))["texto"]})
+                elif t == "apr_completo":
+                    await asyncio.to_thread(a.marcar_completo, int(d["id"]))
                 elif t == "apr_preguntar":
                     await a.identificar(todas=True)
                 elif t == "apr_entrenar":
@@ -4075,9 +4099,9 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
             cual = d.get("lista") if d.get("lista") in ("pendientes", "identificada") else "pendientes"
             if t != "apr_poner":
                 def armar():
-                    r = a.lista(cual)
+                    r = a.lista(cual, min(300, max(24, int(d.get("tope") or 24))))
                     for g in r:
-                        g["fotos"] = [base64.b64encode(a.recorte(x)).decode() for x in g.pop("archivos")[:2]]
+                        g["fotos"] = [base64.b64encode(a.recorte(x)).decode() for x in g.pop("archivos")]
                     return r
                 await enviar({"t": "apr_lista", "lista": cual, "cosas": await asyncio.to_thread(armar), "nombres": await asyncio.to_thread(a.nombres)})
             await a._decir()
@@ -4260,6 +4284,45 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
             o.cerrar()
         return salida
 
+    @app.post("/interno/subtitulos/medir")
+    async def interno_subtitulos_medir(request: Request, d: dict):
+        """Mide los subtitulos con frases inventadas dichas por una voz de Microsoft (inglesa o la que se pida), a la velocidad real
+        de una conversacion. No toca lo que esta en la pantalla ni guarda nada."""
+        _solo_esta_pc(request)
+        import tempfile
+
+        import edge_tts
+        import miniaudio
+
+        from .subtitulos import Subtitulos
+        salida = []
+        for voz, frase in (d.get("frases") or [])[:12]:
+            mp3 = bytearray()
+            async for c in edge_tts.Communicate(str(frase)[:400], str(voz)).stream():
+                if c.get("type") == "audio":
+                    mp3.extend(c["data"])
+            a = await asyncio.to_thread(miniaudio.decode, bytes(mp3), output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=16000)
+            pcm = (np.frombuffer(a.samples.tobytes(), np.int16) * float(d.get("volumen") or 1)).astype(np.int16)
+            pcm = np.concatenate([pcm, np.zeros(24000, np.int16)])
+            pcm = (pcm + np.random.default_rng(1).normal(0, float(d.get("ruido") or 20), len(pcm))).clip(-32768, 32767).astype(np.int16).tobytes()
+            visto, t0 = [], time.perf_counter()
+
+            async def anotar(x, visto=visto, t0=t0):
+                if x["t"] == "sub_texto" and x["texto"]:
+                    visto.append([round(time.perf_counter() - t0, 2), x["final"], x["texto"], x["ms"]])
+            s = Subtitulos(Path(tempfile.mkdtemp()), estado.whisper.oir_ingles, anotar)
+            s.activa = True
+            await estado.whisper.precargar()
+            for i in range(0, len(pcm), 3200):
+                await asyncio.sleep(max(0, i / 32000 - (time.perf_counter() - t0)))
+                s.llego(pcm[i:i + 3200])
+            await asyncio.sleep(1.5)
+            s.activa = False
+            salida.append({"dijo": frase, "segundos": round(len(pcm) / 32000 - 1.5, 1), "primero_s": visto[0][0] if visto else None,
+                           "quedo": visto[-1][2] if visto else "", "pasos": visto if d.get("pasos") else len(visto),
+                           "ms": round(sum(v[3] for v in visto) / len(visto)) if visto else None})
+        return {"frases": salida, "modelo": estado.whisper.descripcion}
+
     @app.post("/interno/papeles/leer")
     async def interno_papeles_leer(request: Request, d: dict):
         """Lee una foto de vision/medir como si la mostraran a la camara, en una carpeta temporal. claude: con la cuenta de trabajo."""
@@ -4436,6 +4499,7 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
             await enviar({"t": "obj_estado", **estado.objetos.estado()})
             await enviar({"t": "app_estado", **estado.apps.estado()})
             await enviar({"t": "ens_estado", **await asyncio.to_thread(estado.ensenar.estado)})
+            await enviar({"t": "sub_estado", **estado.subtitulos.estado()})
             await enviar({"t": "casa_estado", **await asyncio.to_thread(estado.casa.estado)})
             await enviar({"t": "pap_estado", **await asyncio.to_thread(estado.papeles.estado)})
             await enviar({"t": "apr_estado", **await asyncio.to_thread(estado.aprender.estado)})
@@ -4620,6 +4684,8 @@ del telefono a este codigo y toca el enlace que aparece: la app se abre ya vincu
                 incompleta = bool(texto) and origen == "llamada" and bool(INCOMPLETA.search(texto))
                 await env({"t": "transcripcion", "id": id_, "texto": texto, "incompleta": incompleta,
                               "ms": int((time.perf_counter() - t0) * 1000)})
+                if virtual and not foto and estado.subtitulos.activa and es_ingles(texto) and not re.search(r"\bhalo\b", texto, re.I):
+                    texto = ""  # es otra persona hablando en ingles: se subtitula, no se le contesta
                 if not texto and not foto:
                     await env({"t": "fin", "id": id_, "texto": "", "proveedor": "", "ms": 0})
                     if voz:

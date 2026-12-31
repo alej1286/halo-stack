@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import time
 
 import numpy as np
 import pytest
@@ -216,6 +217,8 @@ def test_lo_conocido_no_guarda_imagen_y_lo_lleno_se_renueva(apr, monkeypatch):
     apr.mirar(_foto(), VISTOS, ob.nombre_es)
     for g in apr.lista("pendientes"):
         apr.ensenar(g["id"], f"cosa {g['id']}")
+    for g in apr.lista("identificada"):
+        apr.marcar_completo(g["id"])
     apr.entrenar()
     assert not list((apr.raiz / "recortes").iterdir()) and not (apr.raiz / "imagenes").exists()
     antes = apr._base().execute("select count(*) from vistas").fetchone()[0]
@@ -253,3 +256,96 @@ def test_cuando_toca_entrenar(apr):
     assert apr.toca_entrenar(hoy4 + 86400) and apr.toca_entrenar(time.time() + 40 * 3600)
     apr.entrenar()
     assert not apr.toca_entrenar(time.time() + 40 * 3600)  # nada nuevo
+
+
+def test_claude_sin_cuenta_no_gasta_las_hojas_y_luego_se_pone_al_dia(apr):
+    llamadas = []
+
+    async def claude(texto, jpeg):
+        llamadas.append(1)
+        if len(llamadas) == 1:
+            raise RuntimeError("ocupada")
+        return '{"1": {"nombre": "cargador", "seguro": true}, "2": {"nombre": "x", "seguro": false}, "3": {"nombre": "plato hondo", "seguro": true}}'
+    apr.preguntar_claude, apr.puede_claude = claude, lambda: False
+    apr.mirar(_foto(), VISTOS, ob.nombre_es)
+    assert asyncio.run(apr.identificar(todas=True))["hechas"] == 0 and not llamadas and "horario" in apr.aviso
+    assert asyncio.run(apr.ponerse_al_dia()) == 0 and apr.hojas_hoy() == 0
+    apr.puede_claude = lambda: True
+    asyncio.run(apr.identificar(todas=True))
+    assert len(llamadas) == 1 and apr.hojas_hoy() == 0  # fallo: no cuenta
+    asyncio.run(apr.ponerse_al_dia())
+    assert len(llamadas) == 1  # y no insiste enseguida
+    apr._claude_no_antes = 0
+    assert asyncio.run(apr.ponerse_al_dia()) == 3 and apr.hojas_hoy() == 1
+    e = apr.estado()
+    assert e["tuyas"] == 1 and "1 cosa que nadie supo" in e["consejo"] and "cargador" in e["pocas"]
+    apr.ensenar(apr.lista("pendientes")[0]["id"], "llavero")
+    assert "faltan ángulos" in apr.estado()["consejo"]
+    for g in apr.lista("identificada"):
+        apr.marcar_completo(g["id"])
+    assert "Ya puedes entrenar: hay 3 perfiles completos" in apr.estado()["consejo"]
+    apr.entrenar()
+    assert "al día" in apr.estado()["consejo"]
+
+
+def _vista(a, nombre, quien, h, estado="identificada", solo=0, grupo=None):
+    """Una vista con foto. Devuelve (grupo, vista)."""
+    from PIL import Image
+    bd = a._base()
+    g = grupo or bd.execute("insert into grupos (estado, nombre, idea, quien, veces, primera, ultima, visto_claude) values (?,?,'',?,2,1,?,1)",
+                            (estado, nombre, quien, time.time())).lastrowid
+    h = np.asarray(h, np.float32)
+    v = bd.execute("insert into vistas (grupo, archivo, caja, huella, ts, solo) values (?,'','[0,0,1,1]',?,1,?)", (g, (h / np.linalg.norm(h)).tobytes(), solo)).lastrowid
+    Image.new("RGB", (60, 60), (10 * v % 255, 90, 90)).save(a.raiz / "recortes" / f"{v}.jpg")
+    bd.execute("update vistas set archivo=? where id=?", (f"{v}.jpg", v))
+    bd.commit()
+    a._memo = None
+    return g, v
+
+
+def test_claude_une_los_angulos_en_un_perfil_y_solo_completo_entrena_y_borra(apr):
+    apr._base()
+    (apr.raiz / "recortes").mkdir(parents=True, exist_ok=True)
+    g, _ = _vista(apr, "control", "claude", [1, 0, 0])
+    _vista(apr, "", "", [.8, .6, 0], "nueva")               # 1: el mismo, de lado
+    _vista(apr, "control", "claude", [0, 1, 0])               # 2: se llama igual y es el mismo, por detras
+    otro, _ = _vista(apr, "libro", "claude", [.7, 0, .7])   # otro objeto
+    mio, _ = _vista(apr, "mi agenda", "tu", [.9, 0, .4])    # lo dijo el usuario: no se toca
+    _vista(apr, "control", "claude", [.75, .1, .65], solo=1, grupo=g)  # la agrego Halo solo, y no era
+    hojas = []
+
+    async def claude(texto, jpeg):
+        hojas.append(texto)
+        orden = [c["grupo"] for c in apr._candidatas_a(apr._bd, g)]
+        assert mio not in orden and "R1, R2" in texto
+        r = {str(i + 1): "otro" if x in (g, otro) else "mismo" for i, x in enumerate(orden)}
+        return json.dumps({"objeto": {"nombre": "control remoto", "seguro": True}, **r})
+    apr.preguntar_claude = claude
+    assert not apr._completo(apr._bd, g) and apr.entrenar()["borradas"] == 0  # a medias: guarda sus fotos
+    r = asyncio.run(apr.rebuscar(g))
+    c = next(x for x in apr.lista("identificada") if x["id"] == g)
+    assert r["unidas"] == 2 and c["nombre"] == "control remoto" and c["angulos"] == 3 and not c["completo"] and "3 de 4" in r["texto"]
+    assert apr._base().execute("select count(*) from grupos where id in (?,?)", (otro, mio)).fetchone()[0] == 2
+    # lo que dijo que era otra cosa no se vuelve a preguntar
+    r = asyncio.run(apr.rebuscar(g))
+    assert r["miradas"] == 0 and "otros lados" in r["texto"] and len(hojas) == 1 and apr.hojas_hoy() == 1
+    # aparece el cuarto angulo: se completa solo cuando toca ponerse al dia
+    _vista(apr, "", "", [.6, .6, .5], "tuya")
+    asyncio.run(apr.ponerse_al_dia())
+    c = next(x for x in apr.lista("identificada") if x["id"] == g)
+    assert c["completo"] and c["angulos"] == 4 and not c["entrenado"]
+    antes = len(list((apr.raiz / "recortes").iterdir()))
+    assert apr.entrenar()["borradas"] == 4 and len(list((apr.raiz / "recortes").iterdir())) == antes - 4
+    c = next(x for x in apr.lista("identificada") if x["id"] == g)
+    assert c["entrenado"] and not c["archivos"] and apr._base().execute("select count(*) from vistas where grupo=?", (g,)).fetchone()[0] == 4  # quedan los numeros
+
+
+def test_el_mismo_nombre_dicho_por_el_usuario_es_un_solo_perfil(apr):
+    apr._base()
+    (apr.raiz / "recortes").mkdir(parents=True, exist_ok=True)
+    a, _ = _vista(apr, "", "", [1, 0, 0], "tuya")
+    b, _ = _vista(apr, "", "", [0, 1, 0], "tuya")
+    apr.ensenar(a, "mi termo")
+    apr.ensenar(b, "Mi termo")
+    c = apr.lista("identificada")
+    assert len(c) == 1 and c[0]["angulos"] == 2 and c[0]["veces"] == 4

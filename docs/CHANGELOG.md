@@ -5,6 +5,12 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-30
 
+- **Live subtitles**: when someone speaks English, it appears in writing on the glasses display while they speak. Local, nothing is saved.
+- **Profiles**: Claude joins the views of one object from different angles under one name (**Rebuscar con Claude**, or by itself). Only
+  complete profiles have their pictures deleted after the training.
+- It only says a room that you introduced. Guessing it from the furniture gave answers such as "on the sofa, in the bathroom".
+- Training mode no longer spends the daily Claude sheets when the work account is out of hours: it waits and catches up by itself. The
+  page says what to do now: name things, train, or show something from more sides.
 - **Introduce your house** walking from the front door ("te presento mi casa", "ahora pasamos a la sala", "aquí está el termostato"): it
   remembers what you say is in each part and which parts are next to each other, and answers where each thing is.
 - **Tour of the house**: say "empieza el recorrido", name each part ("esto es la cocina") and show it. Halo then knows which part

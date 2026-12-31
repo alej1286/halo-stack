@@ -888,7 +888,6 @@ class Objetos:
         self._vecinos = {v["n"]: ahora for v in vistos}
         forma = self._forma(jpeg)
         parte = self.casa.actual() if self.casa is not None else ""
-        conoce_casa = self.casa is not None and self.casa.lista_para_usar()
         mejores: dict[str, dict] = {}
         for v in vistos:
             if es_cosa(v["n"]) and v["p"] >= RECORDAR.get(v["n"], RECORDAR[""]) and v.get("nueva", True) and v["p"] > mejores.get(v["n"], {"p": 0})["p"]:
@@ -897,8 +896,8 @@ class Objetos:
         self._antes = {**{n: t for n, t in self._antes.items() if ahora - t < 25}, **{n: ahora for n in mejores}}
         for n, v in seguros.items():
             sitio, cuarto, cerca = ubicar(v, vistos, forma)
-            if parte or conoce_casa:
-                cuarto = parte  # ya conoce la casa: lo que aprendio, y si no esta claro no adivina por los muebles
+            if self.casa is not None:
+                cuarto = parte  # solo lo que aprendio en el recorrido: adivinar por los muebles daba "en el sofa, en el baño"
             with self._candado:
                 bd = self._base()
                 ult = bd.execute("select * from vistos where cosa=? order by ultima desc limit 1", (n,)).fetchone()
@@ -984,9 +983,10 @@ class Objetos:
         return [{"id": f["id"], "nombre": nombre_es(f["cosa"]), "donde": self._donde(f), "cuando": cuando(f["ultima"]),
                  "foto": bool(f["foto"])} for f in filas]
 
-    @staticmethod
-    def _donde(f) -> str:
-        t = ", ".join(x for x in (f["sitio"], f["cuarto"]) if x)
+    def _donde(self, f) -> str:
+        # un cuarto anotado antes del recorrido era una suposicion: solo se dice si es una parte que el usuario presento
+        cuarto = f["cuarto"] if self.casa is None or f["cuarto"] in self.casa.partes() else ""
+        t = ", ".join(x for x in (f["sitio"], cuarto) if x)
         cerca = json.loads(f["cerca"] or "[]")
         if cerca:
             t += (", al lado de " if t else "cerca de ") + " y ".join(cerca)

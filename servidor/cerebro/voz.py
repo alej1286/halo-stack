@@ -26,6 +26,9 @@ ALUCINACIONES = re.compile(
     r"(subt[ií]tulo|amara\.org|gracias por ver|suscr[ií]bete|dale like|gracias por su atenci[oó]n|"
     r"m[uú]sica de fondo|♪|\[m[uú]sica\]|transcripci[oó]n)", re.I)
 
+# lo que Whisper "oye" en ingles cuando nadie habla
+ALUCINACIONES_EN = re.compile(r"(?:thank you\.?|thanks for watching[.!]?|you|bye\.?|\.|subtitles by .*|\[.*\]|\(.*\))$", re.I)
+
 
 # medidos con tus grabaciones reales: en silencio el sonido mas fuerte (percentil 90 de ventanas de 30 ms) queda
 # por debajo de ~250; al hablar pasa de 500. Una o dos palabras con menos de 0.3 s de voz son ruido.
@@ -196,6 +199,29 @@ class Whisper:
                 from . import entrenar_voz
                 entrenar_voz.guardar_de_llamada(self.carpeta, pcm16, texto, seguridad)
         return texto
+
+    async def oir_ingles(self, audio, seguro: bool = False, seguido: bool = False) -> tuple[bool, str]:
+        """Para los subtitulos en vivo: (se habla en ingles, lo que dice). seguro: ya se sabe que es ingles; seguido: hubo
+        ingles hace poco. No guarda nada ni usa tus palabras: puede ser la voz de otra persona."""
+        def hacer():
+            m = self._cargar()
+            pico = float(np.abs(audio).max()) or 1.
+            a = np.clip(audio * min(8., .6 / pico), -1, 1).astype(np.float32)  # quien habla puede estar lejos
+            if not seguro:
+                p = dict(m.detect_language(a)[2])
+                en = p.get("en", 0)
+                if not (en > .35 if seguido else en > .6) or en < 1.5 * p.get("es", 0):
+                    return False, ""
+            segs, _ = m.transcribe(a, language="en", beam_size=1, temperature=0.0, condition_on_previous_text=False,
+                                   without_timestamps=True, vad_filter=False)
+            t = " ".join(s.text.strip() for s in segs if not (s.no_speech_prob > .6 and s.avg_logprob < -1) and s.compression_ratio < 2.4)
+            t = re.sub(r"\s+", " ", t).strip()
+            if ALUCINACIONES_EN.match(t):
+                t = ""
+            return True, t
+        async with self._lock:
+            await self.precargar()
+            return await asyncio.to_thread(hacer)
 
     def _guardar_muestra(self, pcm16: bytes, texto: str):
         """Guarda las ultimas 40 frases (audio y lo que entendio Whisper), solo en esta PC y por 7 dias, para

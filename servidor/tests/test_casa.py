@@ -80,6 +80,19 @@ def test_lo_que_ve_queda_en_su_parte_y_contesta(tmp_path):
     assert clara and "el baño (al lado: la sala): " in t and "espejo" in t
 
 
+def test_sin_recorrido_no_inventa_el_cuarto(tmp_path):
+    o = ob.Objetos(tmp_path, detector=Falso([]))
+    cosas = [_v("key", [.5, .5, .05, .05]), _v("refrigerator", [0, 0, .2, .8]), _v("oven", [.3, .1, .2, .3])]
+    o._anotar(cosas, b"", True)
+    assert "en la cocina" in o.responder("¿dónde están mis llaves?")  # lo anotado antes, por los muebles
+    o.casa = cs.Casa(tmp_path)
+    assert "cocina" not in o.responder("¿dónde están mis llaves?")
+    o._anotar(cosas, b"", True)
+    assert "cocina" not in o.responder("¿dónde están mis llaves?")
+    o.casa.entrar("cocina")
+    assert "en la cocina" in o.responder("¿dónde están mis llaves?")
+
+
 def test_senalar_corrige_al_reconocedor(tmp_path):
     a = Aprender(tmp_path, huellas=PorColor())
     a.poner(activa=True)
@@ -171,7 +184,7 @@ def test_lo_que_nadie_reviso_no_entrena_y_sin_foto_se_aparta(tmp_path):
     assert b.lista("identificada") == [] and b._base().execute("select count(*) from vistas").fetchone()[0] == 1
     # y si Claude esta apagado, vale lo del reconocedor y se limpia
     b.mirar(_foto(), [_v("clock", LUGARES["b"], .95)], ob.nombre_es)
-    assert b.entrenar()["borradas"] == 2  # la suya y la que quedo suelta
+    assert b.entrenar()["borradas"] == 1 and b.lista("identificada")[0]["archivos"]  # la suelta; la suya espera otros angulos
 
 
 def test_por_el_camino_de_verdad(entorno):

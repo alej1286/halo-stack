@@ -18,13 +18,13 @@
 
 - Memories, conversations, photos, the knowledge graph and backups.
 - API keys and the Google OAuth client and refresh token (`%USERPROFILE%\HaloStack\google`). The phone only sends Google a one-time authorization code that the PC exchanges.
-- Speech-to-text and text-to-speech run locally.
+- Speech-to-text and text-to-speech run locally. Live subtitles are off by default and keep neither the audio nor the text, which may be of other people.
 
 The tour of the house keeps numbers that describe how each part looks (`vision/casa`), never pictures, and they do not leave the PC. The tour turns training mode on until it ends, with what the next lines say about it.
 Camera images used to recognize objects are processed and kept on the PC (`objetos.db`, `vistas/`); the option is off by
 default. The names, places and times of what was seen (never the picture) join the context of a question about where things
 are, like your memories do, so the model that answers receives them. Training mode is off by default too; while it is on,
-crops of things nobody has named, and one of each thing the detector named by itself (never the whole image, nor crops of detected people) go to Claude through an account marked as work,
+crops of things nobody has named, and of named things while their profile is being completed or checked (never the whole image, nor crops of detected people) go to Claude through an account marked as work,
 at most 30 sheets of 9 crops a day. A crop can show private things such as a label or a paper: turn off **Que Claude
 identifique** and nothing leaves the PC. The daily training runs on the PC and deletes the images it used; a backup made before that may still contain them. Photos taken to teach it your things (`vision/mias`) are saved without location data and stay on the PC, unless you
 ask an outside assistant to look at them and mark them. Apps for the glasses made by others run isolated: see [APPS.md](APPS.md#isolation).
@@ -36,7 +36,7 @@ ask an outside assistant to look at them and mark them. Apps for the glasses mad
 | Google Gemini | When Gemini answers (automatic mode: email/Drive tasks, current events, hard questions, photos) | The question, the relevant memories and recent conversation, tool results. **On the free tier Google may use this data to improve its products** |
 | Groq | When Groq answers (automatic mode: normal questions, fallback) | Same as above |
 | Anthropic (Claude Pro / API) | When Claude answers (automatic mode: complex and heavy questions) | Same as above |
-| Anthropic (Claude, work account only) | Training mode with **Que Claude identifique** on | Sheets of up to 9 crops of things without a name or named only by the detector |
+| Anthropic (Claude, work account only) | Training mode with **Que Claude identifique** on | Sheets of up to 12 crops of things without a name, named only by the detector, or whose profile is being completed |
 | Anthropic (Claude, work account only) | A paper is shown to the camera, with **Leer solo cuando vea una hoja** and **Que Claude identifique** on | A photo of that paper, cropped, and its text |
 | Discord | When you ask about Discord | Server and channel names and the messages the assistant reads; your Discord session stays in the PC's hidden browser |
 | Microsoft (Edge neural voices) | In calls, when a Microsoft voice is selected (the default) | The text the assistant speaks. Choose a Kokoro voice to keep it on the PC |

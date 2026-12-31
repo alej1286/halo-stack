@@ -58,7 +58,7 @@
   #ensRevisa { display:none; margin-top:10px; } #ensRevisa canvas { width:auto; height:auto; max-width:min(100%,560px); border-radius:8px; box-shadow:none; display:block; margin-bottom:8px; }
   .tarjetas { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:12px; margin-top:12px; }
   .tarjeta { background:#0f1218; border:1px solid var(--borde); border-radius:10px; padding:8px; display:flex; flex-direction:column; gap:6px; font-size:13px; }
-  .tarjeta .par { display:flex; gap:6px; height:130px; } .tarjeta img { flex:1; min-width:0; height:130px; object-fit:contain; background:#000; border-radius:6px; }
+  .tarjeta .par { display:grid; grid-template-columns:repeat(auto-fit,minmax(62px,1fr)); gap:6px; } .tarjeta .par:has(img:only-child) img { height:130px; } .tarjeta.completa { border-color:var(--ok); } .tarjeta img { width:100%; min-width:0; height:88px; object-fit:contain; background:#000; border-radius:6px; }
   .tarjeta input { background:#171a21; color:var(--texto); border:1px solid #333a4a; border-radius:6px; padding:7px; font-size:13px; width:100%; }
   .tarjeta button { padding:6px 9px; font-size:12px; } .tarjeta.tuya { border-color:#e0b020; }
   #avisoApp { min-height:18px; font-size:12px; color:#ffcf6b; margin-top:6px; }
@@ -122,6 +122,8 @@
       <label><input type="checkbox" id="oirVoz" checked> Oír la voz de Halo</label>
     </div>
     <small>Atajos: espacio = toque, F = toque largo, M = silenciar el micrófono.</small>
+    <div class="fila"><label><input type="checkbox" id="subActiva"> Subtítulos: si alguien habla en inglés, sale escrito aquí</label></div>
+    <small id="subAviso"></small>
     <div class="fila">
       <label>En los lentes
         <select id="app"><option value="">Halo (asistente)</option></select>
@@ -164,13 +166,14 @@
   </section>
   <section class="ancha">
     <h2>Modo entrenamiento</h2>
-    <small>Encendido, recoge cada cosa que ve la cámara. Lo que conoce no molesta, Claude identifica lo que puede y lo que nadie sepa queda abajo para que tú digas qué es. Una vez al día entrena con lo aprendido y borra las imágenes que ya usó.</small>
+    <small>Encendido, recoge cada cosa que ve la cámara. Lo que conoce no molesta, Claude identifica lo que puede y lo que nadie sepa queda abajo para que tú digas qué es. Cada cosa tiene un perfil con varios ángulos: Claude los junta y los confirma. Con 4 ángulos queda completo, entra en el entrenamiento del día y entonces se borran sus fotos.</small>
     <div class="fila">
       <label><input type="checkbox" id="aprActiva"> Modo entrenamiento</label>
       <label><input type="checkbox" id="aprClaude"> Que Claude identifique (le llegan solo los recortes, por tu cuenta de trabajo)</label>
       <button id="aprPregunta">Preguntarle ahora</button> <button id="aprEntrena">Entrenar ahora</button>
     </div>
     <div class="fila"><button id="aprPend" class="primario">Por identificar</button><button id="aprIden">Ya identificadas</button></div>
+    <div id="aprConsejo" style="margin:10px 0;padding:10px;border-left:4px solid #e0b020;background:#0f1218;border-radius:6px;font-size:14px"></div>
     <small id="aprAviso"></small>
     <small id="aprEntreno"></small>
     <datalist id="aprNombres"></datalist>
@@ -404,17 +407,18 @@ function pintarVistos(cosas) {
 }
 
 // ---------- modo entrenamiento ----------
-let aprLista = "", aprFirma = "";
+let aprLista = "", aprFirma = "", aprTope = 24;
 function estadoApr(d) {
   $("aprActiva").checked = d.activa; $("aprClaude").checked = d.claude; $("aprClaude").disabled = !d.hay_claude;
-  $("aprPend").textContent = "Por identificar (" + (d.nuevas + d.tuyas) + ")"; $("aprIden").textContent = "Ya identificadas (" + d.identificadas + ")";
+  $("aprPend").textContent = "Por identificar (" + (d.nuevas + d.tuyas) + ")"; $("aprIden").textContent = "Ya identificadas (" + d.identificadas + (d.completos != null ? ", " + d.completos + " completas" : "") + ")";
   $("aprPregunta").disabled = !d.claude || !d.hay_claude || !d.nuevas;
   $("aprAviso").textContent = d.aviso || (d.activa ? "Recogiendo. " : "Apagado. ") + (d.tuyas ? d.tuyas + " no las supo ni Claude: enséñamelas tú. " : "") +
     (d.nuevas ? d.nuevas + " esperan a Claude. " : "") + "Hoy: " + d.hojas_hoy + " de " + d.hojas_tope + " consultas a Claude.";
+  $("aprConsejo").textContent = "Qué hacer ahora: " + (d.consejo || "") + (d.pocas?.length ? " Le faltan vistas de: " + d.pocas.join(", ") + "; muéstraselas desde varios lados." : "");
   const e = d.entreno, pc = (x) => Math.round(x * 100) + "%";
   $("aprEntrena").disabled = d.entrenando || !d.identificadas; $("aprEntrena").textContent = d.entrenando ? "Entrenando…" : "Entrenar ahora";
   $("aprEntreno").textContent = !e ? "" : "Último entrenamiento: " + new Date(e.ts * 1000).toLocaleString("es", { dateStyle: "medium", timeStyle: "short" }) + ", con " + e.ejemplos +
-    " ejemplos de " + e.cosas + " cosas. " + (e.acierto == null ? "Aún son pocos para examinarlo. " : "En el examen reconoció el " + pc(e.acierto) + " y confundió el " + pc(e.falsos) + ". ") + "Imágenes borradas: " + e.borradas + ".";
+    " ejemplos de " + e.cosas + " cosas. " + (e.acierto == null ? "Aún son pocos para examinarlo. " : "En el examen reconoció el " + pc(e.acierto) + " y confundió el " + pc(e.falsos) + (d.nota === "buena" ? ": bien. " : ": todavía flojo, le faltan ejemplos (lo bueno es 80% o más y confundir 5% o menos). ")) + "Imágenes borradas: " + e.borradas + ".";
   const f = [d.nuevas, d.tuyas, d.identificadas, e?.ts].join();
   // no se redibuja mientras escribes un nombre
   if (aprLista && f !== aprFirma && document.activeElement?.closest?.("#aprCosas") == null) mandar({ t: "apr_lista", lista: aprLista });
@@ -430,16 +434,22 @@ function pintarApr(d) {
     t.className = "tarjeta" + (c.tuya ? " tuya" : ""); par.className = "par"; b.className = "botones";
     for (const f of c.fotos) { const im = new Image(); im.src = "data:image/jpeg;base64," + f; par.append(im); }
     const quien = { claude: "Lo dijo Claude", tu: "Me lo enseñaste tú", reconocedor: "Lo reconoció solo" }[c.quien] || "";
-    s.textContent = d.lista === "identificada" ? quien + " · visto " + c.veces + " veces" + (c.fotos.length ? "" : " · ya entrenada, imagen borrada") : (c.tuya ? "¿Qué es esto?" + (c.idea ? " Quizás: " + c.idea : "") : "Espera a Claude" + (c.idea ? ". Quizás: " + c.idea : ""));
+    s.textContent = d.lista === "identificada" ? quien + " · visto " + c.veces + " veces" + (c.entrenado ? " · ya entrenada, fotos borradas" : c.completo ? " · perfil completo (" + c.angulos + " ángulos): entra en el próximo entrenamiento" : " · perfil a medias: " + c.angulos + " de " + c.meta + " ángulos") : (c.tuya ? "¿Qué es esto?" + (c.idea ? " Quizás: " + c.idea : "") : "Espera a Claude" + (c.idea ? ". Quizás: " + c.idea : ""));
     i.maxLength = 40; i.setAttribute("list", "aprNombres"); i.value = c.nombre || c.idea || ""; i.placeholder = "Qué es";
     const boton = (txt, f, cl) => { const x = document.createElement("button"); x.textContent = txt; if (cl) x.className = cl; x.onclick = f; b.append(x); };
     const guardar = () => { if (i.value.trim()) { i.blur(); mandar({ t: "apr_ensenar", id: c.id, nombre: i.value, lista: d.lista }); } else i.focus(); };
     i.onkeydown = (e) => { if (e.key === "Enter") guardar(); };
     boton(d.lista === "identificada" ? "Corregir" : "Es esto", guardar, "primario");
     if (d.lista !== "identificada") boton("No importa", () => mandar({ t: "apr_descartar", id: c.id, lista: d.lista }));
+    if (d.lista === "identificada" && !c.completo) {
+      t.className = "tarjeta tuya";
+      if (c.fotos.length) boton("Rebuscar con Claude", (e) => { e.target.disabled = true; e.target.textContent = "Buscando…"; mandar({ t: "apr_rebuscar", id: c.id, lista: d.lista }); });
+      boton("Con esto basta", () => mandar({ t: "apr_completo", id: c.id, lista: d.lista }));
+    } else if (d.lista === "identificada") t.className = "tarjeta completa";
     boton("Borrar", () => mandar({ t: "apr_borrar", id: c.id, lista: d.lista }));
     t.append(par, s, i, b); return t;
   }));
+  if (d.cosas.length >= aprTope) { const m = document.createElement("button"); m.textContent = "Ver más"; m.onclick = () => { aprTope += 48; mandar({ t: "apr_lista", lista: d.lista }); }; $("aprCosas").append(m); }
 }
 
 // ---------- papeles ----------
@@ -514,7 +524,7 @@ function pintarApps(apps) {
 // ---------- pantalla de los Halo: 256 x 256, caja de texto (37,67,182,120) como sus scripts ----------
 const hud = $("hud").getContext("2d"), E = 2;
 const SIN_CELULAR = "Enciende Lentes virtuales en el celular";
-let textoHud = "", cabecera = "";
+let textoHud = "", cabecera = "", textoSub = "";
 function envolver(texto, ancho) {
   const palabras = texto.split(/\s+/), lineas = []; let l = "";
   for (const p of palabras) {
@@ -530,8 +540,9 @@ function pintarHud() {
   hud.fillStyle = "#000"; hud.fillRect(0, 0, 512, 512);
   hud.setTransform(E, 0, 0, E, 0, 0);
   hud.fillStyle = "#00B4DC"; hud.font = "600 11px system-ui"; hud.textAlign = "center";
-  hud.fillText(cabecera, 128, 44);
+  hud.fillText(textoSub ? "Inglés" : cabecera, 128, 44);
   hud.textAlign = "left"; hud.fillStyle = "#D8D8D8"; hud.font = "13px system-ui";
+  if (textoSub) { hud.fillStyle = "#fff"; hud.font = "600 15px system-ui"; envolver(textoSub, 190).slice(-7).forEach((l, i) => hud.fillText(l, 33, 82 + i * 18)); return; }
   const lineas = envolver(textoHud, 182);
   lineas.slice(0, 8).forEach((l, i) => hud.fillText(l, 37, 67 + 13 + i * 15));
 }
@@ -572,6 +583,8 @@ function conectar() {
       case "obj_estado": estadoObjetos(d); break;
       case "obj_vistos": pintarObjetos(d); break;
       case "obj_aprendido": $("objAviso").textContent = "Aprendido: " + d.nombre + ". Enséñaselo también desde otro lado para que no falle."; break;
+      case "sub_estado": $("subActiva").checked = d.activa; $("subAviso").textContent = d.error ? "Los subtítulos no funcionan ahora: " + d.error : d.activa ? "Escuchando. El audio se queda en esta PC y no se guarda." : ""; break;
+      case "sub_texto": textoSub = d.texto; pintarHud(); break;
       case "casa_estado": estadoCasa(d); break;
       case "obj_lista": pintarVistos(d.cosas); break;
       case "obj_foto": {
@@ -582,6 +595,7 @@ function conectar() {
       case "pap_estado": estadoPap(d); break;
       case "pap_lista": pintarPap(d); break;
       case "apr_estado": estadoApr(d); break;
+      case "apr_dicho": $("aprAviso").textContent = d.texto; break;
       case "apr_lista": pintarApr(d); break;
       case "ens_estado": estadoEns(d); break;
       case "ens_revisar": pintarRevision(d); break;
@@ -622,7 +636,7 @@ function conectar() {
 conectar();
 
 // ---------- boton y modo (viajan al celular) ----------
-function mandar(d) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(d)); }
+function mandar(d) { if (String(d.t).startsWith("apr_")) d.tope = aprTope; if (ws && ws.readyState === 1) ws.send(JSON.stringify(d)); }
 function tocar(tipo) {
   activarSonido();
   if (appCorre) { mandar({ t: "app_evento", tipo: tipo === 3 ? "largo" : "toque" }); return; }
@@ -682,6 +696,7 @@ $("queEsOk").onclick = ensenarSenalado; $("queEsNo").onclick = () => congelar(fa
 $("queEsN").onkeydown = (e) => { if (e.key === "Enter") ensenarSenalado(); };
 $("objMuebles").onchange = () => { pintarCajas(); pintarChips(); };
 const entrarCasa = () => { if ($("casaNombre").value.trim()) { mandar({ t: "casa_empezar", nombre: $("casaNombre").value }); $("casaNombre").value = ""; } else $("casaNombre").focus(); };
+$("subActiva").onchange = () => mandar({ t: "sub_poner", activa: $("subActiva").checked });
 $("casaEntrar").onclick = entrarCasa; $("casaNombre").onkeydown = (e) => { if (e.key === "Enter") entrarCasa(); };
 $("casaFin").onclick = () => mandar({ t: "casa_terminar" });
 $("objActiva").onchange = () => mandar({ t: "obj_poner", activa: $("objActiva").checked });

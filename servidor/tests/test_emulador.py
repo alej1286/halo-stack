@@ -2,6 +2,7 @@ import base64
 import json
 import struct
 
+from anyio.from_thread import start_blocking_portal
 from test_cerebro import entorno, recibir_hasta_fin  # noqa: F401
 
 
@@ -22,9 +23,9 @@ def test_pagina_solo_en_esta_pc(entorno):
 def test_celular_y_pagina_se_ven(entorno):
     cfg, est, c, whisper = entorno
     tok = cfg["servidor"]["token"]
-    with c.websocket_connect("/emulador/ws") as pag, c.websocket_connect(f"/ws?token={tok}") as cel:
+    # un solo bucle para las dos conexiones, como en el servidor de verdad (el cliente de pruebas usa uno por conexion)
+    with start_blocking_portal() as c.portal, c.websocket_connect("/emulador/ws") as pag, c.websocket_connect(f"/ws?token={tok}") as cel:
         assert _hasta(pag, "emu_estado")["conectado"] is False
-        _hasta(pag, "apr_estado")  # lo ultimo al abrir: el cliente de pruebas usa un bucle por conexion y no se deben cruzar
         cel.receive_text()  # hola
         cel.send_text(json.dumps({"t": "emu_estado", "modo": "siempre", "estado": "Te escucho..."}))
         d = _hasta(pag, "emu_estado")
@@ -48,6 +49,7 @@ def test_celular_y_pagina_se_ven(entorno):
         assert _hasta(cel, "emu_detener")
         cel.send_text(json.dumps({"t": "emu_estado", "oir": False}))
         assert _hasta(pag, "emu_estado")["oir"] is False
+    c.portal = None
     assert not est.emulador.paginas  # al cerrar la pagina se saca
 
 

@@ -151,9 +151,15 @@ parts are next to it, from the order of the tour). During the tour training mode
 you name them; afterwards it goes back to how you had it.
 
 It needs at least two parts. You can also write the name and press **Estoy aquí: aprender**. Repeating a part adds to what it
-knows; if you change the furniture, show it again. After that the place of your things comes from the tour ("en el cuarto") and
-you can ask "¿qué hay en la cocina?". When it is not sure where it is, it does not say a room. Two rooms that look alike can be
+knows; if you change the furniture, show it again. After that the place of your things comes from the tour ("en el cuarto"); before it, no room is said, only what the thing is on. You
+can also ask "¿qué hay en la cocina?". When it is not sure where it is, it does not say a room. Two rooms that look alike can be
 confused: show what makes them different. No pictures of the house are kept, only numbers.
+
+**Subtitles** (**Subtítulos** under the simulated display, or say "activa los subtítulos"): when someone nearby speaks English, what
+they say appears in writing on the display while they speak, and stays a few seconds after they stop. Spanish and other languages are ignored.
+Say "apaga los subtítulos" to stop. The sound is transcribed on your PC; neither the audio nor the text is saved or sent anywhere. While it is
+on, Halo does not answer English speech unless it hears its name. It needs the microphone of the virtual glasses, so it does not work if you muted it on
+the page. During a phone call Android silences the microphone for other apps, so calls are not subtitled yet.
 
 **Papers you show it** (**Papeles que le muestras**): hold an invoice, receipt, letter or form in front of the camera, close,
 straight and still for a couple of seconds. Halo takes one large photo, reads it and says what it understood ("Leí: factura
@@ -171,7 +177,15 @@ most). Claude also checks once what the detector was sure of, because it can be 
 esto**, or **No importa** to stop seeing it. **Ya identificadas** shows everything it learned and who named it, with
 **Corregir** and **Borrar**. A name works from then on, also to ask where the thing is. Once a
 day, at night or when the PC is free, it trains with everything learned and deletes the images it used, so they do not pile up; **Entrenar ahora**
-does it at once. Below you see the date, the exam result and how many images were deleted. After that a thing has no picture,
+does it at once. Each thing has a **profile** with several angles under one name. When the camera sees it from another side, Claude compares that view
+with the ones already confirmed and joins them if it is the same object. With 4 different angles the profile is complete: it enters the next
+training and its pictures are deleted. A profile that is not complete keeps its pictures, because they are needed to
+find the other angles. In **Ya identificadas**, **Rebuscar con Claude** looks for more angles of that thing right away (one sheet) and
+**Con esto basta** marks it as complete, for flat things or things seen from one side only. Two things you give the same name become one profile.
+
+**Qué hacer ahora** on the page tells you if there is something
+to name, if it is already worth training and which things need more views. Claude only helps during the hours of your work account; what
+is seen outside them waits and is asked later, even with the camera off. Below you see the date, the exam result (good: it recognizes 80% or more and confuses 5% or less) and how many images were deleted. After that a thing has no picture,
 but it can still be corrected or deleted by name, so review what Claude named the same day. A crop can show a paper or a label;
 turn off **Que Claude identifique** if you do not want them to leave the PC.
 

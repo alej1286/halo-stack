@@ -225,13 +225,18 @@ one name. The words added to OWLv2 are not stated below 0.6 (it called colorful 
 them to be confirmed. Recognition stops for 10 s after each question, so the answer has the GPU. Compare
 models with `objetos_medir.py`. `ensenar_objetos.py` keeps the user's own photos and marks in `HaloStack/vision/mias`
 until the daily training uses them. A thing is noted when it appears in two consecutive images; the place comes from fixed rules (the
-furniture under it, what is close to it in the same image, the room learned in the tour or, without a tour, the one its surroundings suggest), never from a language model. When the camera moves, the boxes OWLv2 found before are discarded and it searches again. Sightings go to `objetos.db` and a
+furniture under it, what is close to it in the same image, the room learned in the tour), never from a language model. When the camera moves, the boxes OWLv2 found before are discarded and it searches again. Sightings go to `objetos.db` and a
 cropped picture to `HaloStack/vistas`, apart from the memory. It pauses during calls (and frees the
 GPU) or with little free RAM.
 
 A direct question ("¿dónde están mis llaves?") is answered at once from `objetos.db`, without a model. For a loosely worded
 one, `Objetos.contexto` gives the model up to 25 of the latest sightings, the closest to the words of the question first.
 When the question clearly points at something seen, the web search and the agent are skipped, and the answer is not cached.
+
+`subtitulos.py` writes on the display what is said in English. The microphone stream is cut by voice level (300 ms kept from before the voice, a
+phrase ends after 0.6 s of silence or, if it reaches 9 s, at its quietest moment). The phrase in progress is transcribed again every 0.5 s with the
+local Whisper; the language is detected once per phrase and other languages are skipped until the next pause. In silence it does not use the GPU.
+`/interno/subtitulos/medir` measures the delay with made-up phrases at real speed.
 
 `papeles.py` reads what the user shows. When a sheet covers at least 5% of two images in a row, it asks the phone for one photo
 of about 5 megapixels (`emu_foto`; the video is 640x480), reads it on the PC with RapidOCR in the orientation that reads best, and
@@ -251,7 +256,11 @@ answers where a presented thing or a part is, without a model. Spoken orders go 
 `Estado._orden_camara`, before any model.
 
 `aprender.py` is the training mode. A name from the detector is only shared by crops that look alike, and Claude checks each of
-those groups once; until then the training does not use them nor delete their pictures. What the user points at (`ensenar_caja`) wins: similar views filed under another name are removed from it. It crops what the detectors propose (never people, nor what covers a face or torso) and
+those groups once, only while the work account is in its hours (`ponerse_al_dia` asks every 20 minutes for what is waiting; a call
+that fails is not counted in the daily limit and is not repeated for 10 minutes); until then the training does not use them nor delete their pictures. A group is the profile of one object. `rebuscar` sends Claude up to 3 confirmed views and up to 9 candidates (views added by similarity and
+the closest crops of other groups, same name first) and joins only the ones it says are the same object; the rest are noted in `comparadas` and not
+asked again. A profile is complete with 4 confirmed views whose similarity is below 0.93, or when the user says so; the training deletes only
+the pictures of complete profiles and keeps their fingerprints. What the user points at (`ensenar_caja`) wins: similar views filed under another name are removed from it. It crops what the detectors propose (never people, nor what covers a face or torso) and
 compares each crop with what it already knows using DINOv2 small (Apache 2.0). On 106 crops of 24 public photos, the same thing
 moved, turned, darker and blurred was recognized 9 times in 10, and crops of different photos matched only for the same cup and for
 keys with other keys; CLIP could not tell them apart. `/interno/aprender/huellas` repeats the measurement:
