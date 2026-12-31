@@ -5,6 +5,17 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-30
 
+- **The emulator opens inside the app on the phone.** In the phone browser the app went to the background, and a few seconds later the camera
+  stopped sending images. The app also tells the server whether it is on screen and what failed, for the log.
+- **The emulator no longer freezes the phone.** Opening its page on the same phone stopped everything, because each message waited for the
+  page. Now each page has its own queue, keeps only the newest image and gets no video in the background. On a phone it does not play the microphone (echo).
+- With a slow network the images no longer pile up: the page asks for the next one when it has drawn the last. While the virtual glasses are on,
+  the log says every 10 seconds how many images arrived, how many were drawn and the longest stop.
+- Object recognition is loaded when the server starts, instead of the first time the camera is used.
+- **The tour starts by itself** when you talk with the glasses on: "en la sala", "acá está la cama", "por acá se accede al cuarto".
+  What is not a question is no longer answered with something from the internet, and nothing about your house is made up.
+- Teaching the same thing twice makes one profile, not two.
+- **Apps de los lentes** also lists what comes with Halo: the subtitles and introducing your house, each with its switch.
 - **Live subtitles**: when someone speaks English, it appears in writing on the glasses display while they speak. Local, nothing is saved.
 - **Profiles**: Claude joins the views of one object from different angles under one name (**Rebuscar con Claude**, or by itself). Only
   complete profiles have their pictures deleted after the training.

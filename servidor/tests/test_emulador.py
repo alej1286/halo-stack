@@ -151,3 +151,99 @@ def test_detener_se_repite_hasta_que_el_celular_lo_confirma(entorno):
         cel.send_text(json.dumps({"t": "emu_estado", "inicio": True}))
         cel.send_text(json.dumps({"t": "ping", "id": "y"}))
         assert json.loads(cel.receive_text())["t"] == "pong"
+
+
+def test_una_pagina_lenta_no_frena_al_celular():
+    """Con la pagina abierta en el mismo celular se quedaba todo parado: cada mensaje esperaba hasta 5 s por ella."""
+    import asyncio
+    import time as _t
+
+    from cerebro.emulador import Emulador
+
+    async def caso():
+        e, lento, rapido, suelta = Emulador(), [], [], asyncio.Event()
+
+        async def lenta(d):
+            lento.append(d)
+            await suelta.wait()
+
+        async def buena(d):
+            rapido.append(d)
+        e.agregar_pagina(lenta)
+        e.agregar_pagina(buena)
+        t0 = _t.monotonic()
+        for i in range(30):
+            await e.difundir({"t": "emu_cuadro", "jpeg": str(i)})
+        await e.difundir({"t": "respuesta", "texto": "hola"})
+        assert _t.monotonic() - t0 < .5
+        suelta.set()
+        await asyncio.sleep(.05)
+        assert [d.get("jpeg") for d in lento] == ["0", "29", None] and lenta in e.paginas  # solo la ultima imagen; no se pierde texto
+        assert rapido[-1]["t"] == "respuesta"
+        e.ocultas.add(buena)  # en segundo plano: ni un cuadro
+        antes = len(rapido)
+        await e.difundir({"t": "emu_cuadro", "jpeg": "x"})
+        await e.difundir({"t": "respuesta", "texto": "si"})
+        await asyncio.sleep(.02)
+        assert len(rapido) == antes + 1
+    asyncio.run(caso())
+
+
+def test_una_pagina_que_falla_se_cierra_para_que_se_reconecte():
+    import asyncio
+
+    from cerebro.emulador import Emulador
+
+    async def caso():
+        e, cerrada = Emulador(), []
+
+        async def rota(d):
+            raise RuntimeError("cerrada")
+
+        async def cerrar():
+            cerrada.append(1)
+        rota.cerrar = cerrar
+        e.agregar_pagina(rota)
+        await e.difundir({"t": "respuesta"})
+        await asyncio.sleep(.02)
+        assert cerrada and rota not in e.paginas and not e._colas
+    asyncio.run(caso())
+
+
+def test_no_hacen_fila_las_imagenes_con_la_red_floja():
+    import asyncio
+
+    from cerebro.emulador import Emulador
+
+    async def caso():
+        e, llego = Emulador(), []
+
+        async def pagina(d):
+            llego.append(d["jpeg"])
+        e.agregar_pagina(pagina)
+        await e.pinto(pagina)  # avisa cada vez que pinta
+        for i in range(10):
+            await e.difundir({"t": "emu_cuadro", "jpeg": i})
+            await asyncio.sleep(0)
+        assert llego == [0]  # todavia no la pinto
+        await e.pinto(pagina)
+        await asyncio.sleep(.01)
+        assert llego == [0, 9]  # la siguiente es la mas nueva, no la segunda
+        e._cargando[pagina] = 1e-9  # si nunca avisa, a los 4 s sigue igual
+        await e.difundir({"t": "emu_cuadro", "jpeg": 11})
+        await asyncio.sleep(.01)
+        assert llego[-1] == 11
+    asyncio.run(caso())
+
+
+def test_el_registro_dice_como_esta_la_app_del_celular(caplog):
+    import asyncio
+    import logging
+
+    from cerebro.emulador import Emulador
+    e = Emulador()
+    with caplog.at_level(logging.INFO, "cerebro"):
+        for app, error in (("resumed", ""), ("resumed", ""), ("paused", "Camara: otra app la esta usando")):
+            asyncio.run(e.del_celular({"t": "emu_estado", "app": app, "error": error}))
+    lineas = [r.getMessage() for r in caplog.records if "app del celular" in r.getMessage()]
+    assert len(lineas) == 2 and "paused, Camara: otra app" in lineas[1]

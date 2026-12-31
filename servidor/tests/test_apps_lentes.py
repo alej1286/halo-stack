@@ -137,3 +137,24 @@ def test_api_y_correr(entorno, monkeypatch, tmp_path):
     r = c.get("/lentes/apps/prueba/exportar", params={"token": cfg["servidor"]["token"]})
     assert r.status_code == 200 and "prueba-1.0.0.haloapp" in r.headers["content-disposition"]
     assert c.request("DELETE", "/lentes/apps/prueba", headers=h).json()["quitada"].startswith("prueba--")
+
+
+def test_las_apps_que_vienen_con_halo(entorno):
+    import base64
+    cfg, est, c, _ = entorno
+    h = {"Authorization": f"Bearer {cfg['servidor']['token']}"}
+    lista = c.get("/lentes/apps", headers=h).json()["apps"]
+    assert [a["id"] for a in lista[:2]] == ["halo.subtitulos", "halo.casa"] and not lista[0]["activa"]
+    propia = c.post("/lentes/apps/nueva", headers=h, json={"nombre": "Prueba"}).json()
+    assert set(propia) <= set(lista[0])  # los mismos campos: la app del celular las pinta igual
+    assert c.post("/lentes/apps/halo.subtitulos", headers=h, json={"activa": True}).json()["activa"] and est.subtitulos.activa
+    assert not c.post("/lentes/apps/halo.subtitulos", headers=h, json={"activa": False}).json()["activa"]
+    assert c.post("/lentes/apps/halo.subtitulos/correr", headers=h).json()["activa"]
+    r = c.post("/lentes/apps/halo.casa", headers=h, json={"activa": True})
+    assert r.status_code == 400 and "lentes virtuales" in r.text
+    est.emulador.celular["conectado"], est.emulador.ultimo_cuadro = True, base64.b64encode(b"x").decode()
+    assert c.post("/lentes/apps/halo.casa", headers=h, json={"activa": True}).json()["activa"] and est.casa.recorrido
+    assert not c.post("/lentes/apps/halo.casa", headers=h, json={"activa": False}).json()["activa"]
+    for r in (c.request("DELETE", "/lentes/apps/halo.casa", headers=h), c.get("/lentes/apps/halo.casa/codigo", headers=h),
+              c.post("/lentes/apps/halo.nada", headers=h, json={"activa": True})):
+        assert r.status_code == 400

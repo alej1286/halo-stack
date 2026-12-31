@@ -48,6 +48,38 @@ PREGUNTA_SITIO = re.compile(r"(?:donde (?:esta|estan|queda|quedan|tengo|hay)|en 
                             r" (?:esta|estan|queda|quedan|tengo|hay)) (?:(?:el|la|los|las|mi|mis|un|una|unos|unas) )?(.{3,40})$")
 
 
+# con los lentes puestos se habla natural: "en la sala", "todo esto esta en la cocina", "aca esta la cama", "por aca se accede al cuarto"
+RELLENO = re.compile(r"^(?:(?:oye|halo|mira|ok|bueno|bien|si|entonces|y|ahora|pues|aja|listo|ven|vamos) )+")
+PARTE_SUELTA = re.compile(r"^(?:(?:todo )?(?:esto|esta|este|eso|aqui|aca|ahi)(?: todo)?(?: ya)? )?(?:(?:es|esta|estamos|estoy|queda|seguimos)(?: aqui| aca| ya)? )?"
+                          r"(?:(?:en|dentro de) )?(.{3,40})$")
+POR_AQUI = re.compile(r"^(?:por (?:aqui|aca|ahi|alli|esta puerta|este pasillo)|esta puerta|este pasillo|esa puerta)\b.*?\b(?:acced|entra|pasa|va|llega|sale|da|lleva|conduc|sigue|sube|baja)\w*"
+                      r"(?: \w+)? (?:a|al|hacia|para|en) (.{3,40})$")
+SENALA = re.compile(r"^(?:aqui|aca|ahi|alli|esto|este|esta|eso|ese|esa)\b")
+ES_PREGUNTA = re.compile(r"^(?:que|quien|cual|cuales|donde|cuando|como|cuanto|cuanta|cuantos|cuantas|por que|para que|puedo|puedes|sabes|hay|tengo|dime|busca|ves|viste|recuerdas)\b")
+DE_PAPEL = re.compile(r"\b(?:factura|recibo|carta|papel|documento|formulario|cuenta|contrato)\b")
+MIRA = 90.0            # segundos que aprende una parte desde lo ultimo que dijo: despues podria estar ya en otra
+
+
+def lo_que_dice_con_lentes(texto: str) -> list[tuple[str, str]]:
+    """Como lo_que_presenta, para quien habla sin formulas y con la camara encendida: ("parte"|"cosa"|"paso", nombre)."""
+    salida = []
+    for trozo in CORTE.split(" ".join((texto or "").split())):
+        q = RELLENO.sub("", plano(trozo))
+        if not q or ES_PREGUNTA.match(q) or len(q.split()) > 12:
+            continue
+        palabras = re.sub(r"[^\w\s]", " ", trozo).split()
+
+        def dicho(g: str, palabras=palabras) -> str:
+            return " ".join(palabras[-len(g.split()):])
+        if (m := POR_AQUI.match(q)) and es_parte(m.group(1)):
+            salida.append(("paso", dicho(m.group(1))))
+        elif (m := PARTE_SUELTA.match(q)) and es_parte(m.group(1)) and len(m.group(1).split()) <= 5:
+            salida.append(("parte", dicho(m.group(1))))
+        elif SENALA.match(q) and not DE_PAPEL.search(q):
+            salida += [x for x in lo_que_presenta(trozo, True) if x[0] == "cosa"]
+    return salida
+
+
 def _raices(t: str) -> set[str]:
     return {re.sub(r"(?:es|s)$", "", w) for w in plano(t).split() if len(w) > 2 and w not in ("los", "las", "del", "mis", "una", "uno", "unos", "unas", "que", "con", "para", "tus")}
 
@@ -110,6 +142,7 @@ class Casa:
         self._notas: dict[int, float] | None = None
         self._ultimas: deque = deque(maxlen=12)
         self.apagar_despues = False
+        self._sin_parte: list = []      # cosas que enseno sin haber dicho en que parte estaba
         self.aprendidas = lambda: []  # (parte, nombre) de lo que se vio en el recorrido y ya tiene nombre
         self.recorrido: dict | None = None  # {zona: id o None, van, aviso, desde}
 
@@ -151,7 +184,7 @@ class Casa:
 
     # ------------------------------------------------------------------ recorrido
     def empezar(self) -> dict:
-        self.recorrido = {"zona": None, "nombre": "", "van": 0, "aviso": "Dime en qué parte estás", "ts": time.monotonic(), "visto": time.monotonic()}
+        self.recorrido = {"zona": None, "nombre": "", "van": 0, "aviso": "Dime en qué parte estás", "ts": time.monotonic(), "visto": time.monotonic(), "dicho": time.monotonic()}
         return self.estado()
 
     def entrar(self, nombre: str) -> str:
@@ -168,7 +201,10 @@ class Casa:
                 bd.execute("insert or ignore into pasos values (?,?)", (min(id_, antes["zona"]), max(id_, antes["zona"])))
             bd.commit()
             van = bd.execute("select count(*) from huellas where zona=?", (id_,)).fetchone()[0]
-        self.recorrido = {"zona": id_, "nombre": n, "van": van, "aviso": "", "ts": time.monotonic(), "visto": time.monotonic()}
+        self.recorrido = {"zona": id_, "nombre": n, "van": van, "aviso": "", "ts": time.monotonic(), "visto": time.monotonic(), "dicho": time.monotonic()}
+        for x in [n for t, n in self._sin_parte if time.monotonic() - t < 180]:
+            self.anotar_dicha(x)  # lo enseno antes de decir donde estaba
+        self._sin_parte.clear()
         self._ultimas.clear()
         return n
 
@@ -183,8 +219,14 @@ class Casa:
         import numpy as np
         h, ahora = np.asarray(huella, np.float32), time.monotonic()
         r = self.recorrido
+        if r and ahora - r["dicho"] > 300:
+            self.terminar()  # se fue sin decir "eso es todo"
+            r = None
         if r and r["zona"]:
             r["visto"] = ahora
+            if ahora - r["dicho"] > MIRA:
+                r["aviso"] = "Dime en qué parte estás para seguir aprendiendo"
+                return
             if ahora - r["ts"] < 1.5:
                 return  # todavia esta entrando
             if not nitida:
@@ -221,7 +263,8 @@ class Casa:
 
     def id_actual(self) -> int:
         if self.recorrido:
-            return self.recorrido["zona"] or 0
+            r = self.recorrido
+            return (r["zona"] or 0) if time.monotonic() - r["dicho"] <= MIRA else 0
         ahora = time.monotonic()
         v = [z for t, z in self._ultimas if ahora - t < VENTANA]
         if len(v) < 3:
@@ -257,9 +300,28 @@ class Casa:
                                      "set veces=veces+1, ts=excluded.ts", [(z, n, time.time()) for n in nombres])
             self._bd.commit()
 
+    def hay_paso(self, nombre: str) -> str:
+        """ "Por aca se accede al cuarto": esa parte existe y esta al lado de esta. No entra en ella."""
+        n = limpio(re.sub(r"^(?:al|a la|a los|a las) ", "", nombre, flags=re.I))
+        z = self.id_actual()
+        with self._candado:
+            bd = self._base()
+            f = next((x for x in bd.execute("select * from zonas") if plano(x["nombre"]) == plano(n)), None)
+            id_ = f["id"] if f else bd.execute("insert into zonas (nombre, ts) values (?,?)", (n, time.time())).lastrowid
+            if z and z != id_:
+                bd.execute("insert or ignore into pasos values (?,?)", (min(id_, z), max(id_, z)))
+            bd.commit()
+        if self.recorrido:
+            self.recorrido["dicho"] = time.monotonic()
+        return n
+
     def anotar_dicha(self, nombre: str) -> str:
         """El usuario dijo que esta cosa esta en la parte donde esta ahora. Devuelve la parte, o vacio si no se sabe cual es."""
+        if self.recorrido:
+            self.recorrido["dicho"] = time.monotonic()  # sigue ahi, ensenando
         z, n = self.id_actual(), " ".join(plano_con_acentos(nombre).split())
+        if n and not z:
+            self._sin_parte.append((time.monotonic(), nombre))
         if not z or not n:
             return ""
         with self._candado:

@@ -222,13 +222,23 @@ function pintarCelular() {
 }
 function llego() { celular = true; ultimo = Date.now(); pintarCelular(); }
 setInterval(pintarCelular, 2000);
+// abierta en un celular (casi siempre el mismo que hace de lentes): sin eco del microfono y con menos dibujo
+const MOVIL = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+let cuadroPuesto = 0, cuadroEspera = null, pintadas = 0, bloqueo = 0, tic = performance.now();
+setInterval(() => { const a = performance.now(); if (!document.hidden) bloqueo = Math.max(bloqueo, a - tic - 200); tic = a; }, 200);
+setInterval(() => { if (celular && !document.hidden) mandar({ t: "pag_salud", movil: MOVIL, pintadas, bloqueo: Math.round(bloqueo), edad: ultimaImagen ? Date.now() - ultimaImagen : 99999 }); pintadas = 0; bloqueo = 0; }, 10000);
+function ponerCuadro(jpeg) { // solo el ultimo: si el anterior sigue cargando, este espera y reemplaza al que esperaba
+  if (cuadroPuesto && Date.now() - cuadroPuesto < 3000) { cuadroEspera = jpeg; return; }
+  cuadroPuesto = Date.now(); cuadroEspera = null; $("cam").src = "data:image/jpeg;base64," + jpeg;
+}
+function cuadroListo() { cuadroPuesto = 0; pintadas++; mandar({ t: "pag_pinto" }); if (cuadroEspera && !congelada) ponerCuadro(cuadroEspera); else cuadroEspera = null; }
 let ws = null, ctx = null, siguiente = 0, respuestaId = "";
 let oirMic = true;
 try { oirMic = localStorage.getItem("emu_oir_mic") !== "no"; } catch (_) {}
 function pintarSilencio() {
   $("silencio").textContent = oirMic ? "Silenciar micrófono" : "Micrófono silenciado";
   $("silencio").className = oirMic ? "" : "mudo";
-  $("estadoMic").textContent = oirMic ? "Micrófono: se oye en la PC." :
+  $("estadoMic").textContent = oirMic && MOVIL ? "Micrófono: llega bien. En un celular no se reproduce, para que no haga eco." : oirMic ? "Micrófono: se oye en la PC." :
     "Micrófono silenciado: la PC no recibe lo que oye el celular (tus preguntas sí llegan).";
 }
 function ponerSilencio(oir, avisar) {
@@ -291,7 +301,7 @@ function pintarMedidor() {
   const t = !oirMic ? "silen- ciado" : !llega ? "sin sonido" : habla ? "voz" : "oyendo";
   if (v.textContent !== t) v.textContent = t;
   v.className = habla && oirMic ? "habla" : "";
-  requestAnimationFrame(pintarMedidor);
+  if (MOVIL) setTimeout(pintarMedidor, 120); else requestAnimationFrame(pintarMedidor);
 }
 
 // ---------- objetos que reconoce ----------
@@ -563,7 +573,7 @@ function chip(id, texto, clase) { const c = $(id); c.textContent = texto; c.clas
 function conectar() {
   ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/emulador/ws" +
     (TOKEN ? "?token=" + encodeURIComponent(TOKEN) : ""));
-  ws.onopen = () => { chip("chipPc", "PC: conectada", "ok"); pedirApps(); if ($("vistos").open) mandar({ t: "obj_lista" }); };
+  ws.onopen = () => { cuadroPuesto = 0; mandar({ t: "pag_pinto" }); if (document.hidden) mandar({ t: "pag_ver", ver: false }); chip("chipPc", "PC: conectada", "ok"); pedirApps(); if ($("vistos").open) mandar({ t: "obj_lista" }); };
   ws.onclose = () => { chip("chipPc", "PC: sin conexión, reintento…", "mal"); setTimeout(conectar, 2000); };
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
@@ -579,7 +589,7 @@ function conectar() {
         if (d.hud || textoHud === SIN_CELULAR) { textoHud = d.hud || ""; pintarHud(); }
         break;
       case "emu_cuadro":
-        if (!congelada) $("cam").src = "data:image/jpeg;base64," + d.jpeg; ultimaImagen = Date.now(); llego(); break;
+        if (!congelada) ponerCuadro(d.jpeg); else mandar({ t: "pag_pinto" }); ultimaImagen = Date.now(); llego(); break;
       case "obj_estado": estadoObjetos(d); break;
       case "obj_vistos": pintarObjetos(d); break;
       case "obj_aprendido": $("objAviso").textContent = "Aprendido: " + d.nombre + ". Enséñaselo también desde otro lado para que no falle."; break;
@@ -607,7 +617,7 @@ function conectar() {
       case "emu_mic":
         llego();
         medir(d.pcm);
-        if (oirMic) reproducir(d.pcm, d.tasa || 16000);
+        if (oirMic && !MOVIL) reproducir(d.pcm, d.tasa || 16000);
         break;
       case "emu_hud": textoHud = d.texto || ""; pintarHud(); break;
       case "emu_pregunta":
@@ -703,7 +713,9 @@ $("objActiva").onchange = () => mandar({ t: "obj_poner", activa: $("objActiva").
 $("objRecordar").onchange = () => mandar({ t: "obj_poner", recordar: $("objRecordar").checked });
 $("vistos").ontoggle = () => { if ($("vistos").open) mandar({ t: "obj_lista" }); };
 setInterval(() => { if ($("vistos").open && !document.querySelector("#listaVistos img")) mandar({ t: "obj_lista" }); }, 10000);
-$("cam").onload = () => { const c = $("cam"), f = c.naturalWidth + " / " + c.naturalHeight; if (c.style.aspectRatio !== f) c.style.aspectRatio = f; pintarCajas(); }; window.addEventListener("resize", pintarCajas);
+$("cam").onerror = cuadroListo;
+$("cam").onload = () => { cuadroListo(); const c = $("cam"), f = c.naturalWidth + " / " + c.naturalHeight; if (c.style.aspectRatio !== f) c.style.aspectRatio = f; pintarCajas(); }; window.addEventListener("resize", pintarCajas);
+document.addEventListener("visibilitychange", () => mandar({ t: "pag_ver", ver: !document.hidden }));
 requestAnimationFrame(pintarMedidor);
 $("modo").onchange = () => mandar({ t: "emu_modo", modo: $("modo").value });
 $("silencio").onclick = () => ponerSilencio(!oirMic, true);

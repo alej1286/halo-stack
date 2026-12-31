@@ -835,7 +835,8 @@ class Aprender:
                         self._borrar_recorte(q["archivo"])
                         bd.execute("delete from vistas where id=?", (q["id"],))
                     elif q["estado"] in ("nueva", "tuya") and p >= IGUAL:
-                        bd.execute("update grupos set estado='identificada', nombre=?, quien='tu', visto_claude=1 where id=?", (nombre, q["grupo"]))
+                        if bd.execute("select 1 from grupos where id=?", (q["grupo"],)).fetchone():
+                            self._unir(bd, g, q["grupo"])  # es la misma cosa: un solo perfil
             for i, v in enumerate(hu):
                 id_ = bd.execute("insert into vistas (grupo, archivo, caja, huella, ts, solo) values (?,'',?,?,?,0)",
                                  (g, json.dumps([float(c) for c in caja]), v.astype(np.float32).tobytes(), ahora)).lastrowid

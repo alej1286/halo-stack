@@ -1397,11 +1397,12 @@ class Asistente:
                     yield {"t": "fin", "texto": visto, "proveedor": "objetos vistos",
                            "ms": int((time.perf_counter() - t0) * 1000)}
                     return
+            self._con_lentes = origen == "halo" and bool((getattr(getattr(self, "objetos", None), "emulador", None) or type("", (), {"celular": {}})).celular.get("conectado"))
             # con la camara encendida: "esto es la cocina", "esto es el termostato", "empieza el recorrido"
             if (oc := getattr(self, "orden_camara", None)) is not None:
                 hecho_ = None
                 try:
-                    hecho_ = await oc(pregunta)
+                    hecho_ = await oc(pregunta, origen)
                 except Exception as e:  # noqa: BLE001
                     log.warning("[camara] %s", str(e)[:200])
                 if hecho_:
@@ -3629,6 +3630,10 @@ class Asistente:
                 with contextlib.suppress(Exception):
                     visto = (pregunta, *await asyncio.to_thread(obj.contexto, pregunta))
             contexto += visto[1]
+        if getattr(self, "_con_lentes", False):
+            contexto += ("\nLlega por el microfono de sus lentes, siempre abierto: puede estar describiendo lo que ve o hablando con otra persona. "
+                         "NUNCA inventes como es su casa ni donde estan sus cosas (tampoco con datos de internet): solo lo que diga este contexto. Si no "
+                         "es claramente una pregunta o un encargo para ti, contesta solo: Te escucho. Si no lo sabes, dilo en una frase.")
         if (pap := getattr(self, "_papel", None)) and pap[0] == pregunta and not general:
             contexto += self.mem.boveda.tapar(pap[1]) if getattr(self.mem, "boveda", None) is not None else pap[1]
         if (b := getattr(self, "boveda", None)) is not None and not general:

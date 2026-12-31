@@ -206,3 +206,52 @@ def test_por_el_camino_de_verdad(entorno):
     assert "empecemos" in r[0] and r[1].startswith("Bien, la entrada") and "termostato, en la entrada" in r[2] and r[3].startswith("Bien, la cocina")
     assert "cafetera, en la cocina" in r[4] and "ya conozco 2 partes" in r[5]
     assert r[6:] == ["Termostato: en la entrada.", "Cafetera: en la cocina.", "La cocina está al lado de la entrada."]
+
+
+def test_su_recorrido_de_verdad_sin_formulas(entorno):
+    """Las frases que dijo recorriendo la casa y que Halo no entendio (o contesto inventando)."""
+    _, est, _, _ = entorno
+    est.aprender.huellas = PorColor()
+    est.objetos.detector = Falso([])
+    est.objetos.detector.mirar = lambda _, piso=.35: []
+    est.objetos.buscador = None
+    f = lambda t: asyncio.run(est._orden_camara(t, "halo"))  # noqa: E731
+    assert f("en la sala") is None  # sin los lentes encendidos es conversacion
+    est.emulador.celular["conectado"], est.emulador.ultimo_cuadro = True, base64.b64encode(_foto()).decode()
+    assert f("Esto es un Echo Dot de Alexa.") == "Anotado: Echo Dot de Alexa. ¿En qué parte de la casa estamos?"
+    assert f("en la sala").startswith("Bien, la sala.") and est.casa.recorrido
+    assert f("¿Todo esto está en la cocina?").startswith("Bien, la cocina.")  # Whisper le puso signos de pregunta
+    assert "por aquí se va al cuarto" in f("Y por acá se accede al cuarto.")
+    assert est.casa.recorrido["nombre"] == "la cocina"  # aun no ha entrado
+    assert f("Vamos a hacer una cosa.") == "Te sigo."
+    assert f("ahora en el cuarto").startswith("Bien, el cuarto.")
+    assert "cama, en el cuarto" in f("Acá está la cama.")
+    z = {x["nombre"]: x for x in est.casa.zonas()}
+    assert z["la sala"]["dichas"] == ["echo dot de alexa"] and z["el cuarto"]["dichas"] == ["cama"]
+    assert set(z["la cocina"]["junto"]) == {"la sala", "el cuarto"}
+    assert f("¿dónde está mi pasaporte?") is None  # una pregunta de verdad sigue su camino
+    assert "ya conozco 3 partes" in f("eso es todo")
+    for q in ("recuérdame comprar leche en la cocina mañana", "aquí está la factura", "mándale un mensaje a Ana", "¿qué hay en la cocina?", "Toma esa con silla."):
+        assert f(q) is None, q
+
+
+def test_no_aprende_otra_parte_si_se_fue_sin_decirlo(tmp_path):
+    c = cs.Casa(tmp_path)
+    vista = _llena(c)
+    c.entrar("la sala")
+    c.recorrido.update(ts=0, dicho=c.recorrido["dicho"] - cs.MIRA - 1)
+    antes = c.recorrido["van"]
+    c.mirar(vista("cocina"))
+    assert c.recorrido["van"] == antes and "Dime en qué parte" in c.recorrido["aviso"] and c.id_actual() == 0
+    c.recorrido["dicho"] -= 300
+    c.mirar(vista("cocina"))
+    assert c.recorrido is None
+
+
+def test_senalar_dos_veces_lo_mismo_es_un_perfil(tmp_path):
+    a = Aprender(tmp_path, huellas=PorColor())
+    a.poner(activa=True)
+    a.mirar(_foto(), [VISTOS[1]], ob.nombre_es)  # pendiente
+    a.ensenar_caja(_foto(), LUGARES["b"], "Echo Dot")
+    a.ensenar_caja(_foto(), LUGARES["b"], "Echo Dot")
+    assert [g["nombre"] for g in a.lista("identificada")] == ["Echo Dot"] and a.lista("pendientes") == []

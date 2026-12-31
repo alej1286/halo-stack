@@ -97,6 +97,9 @@ To develop and test without the Halo glasses, the phone can play their part. It 
 separate one: open **Ajustes > Lentes Halo > Lentes virtuales (emulador)** on the phone, and on the server PC open
 <http://127.0.0.1:8765/emulador>. The option is shown only while no real Halo glasses have been paired with the app.
 
+On the phone the emulator opens inside the app, so that the camera keeps sending images. Uploading files (**Subir fotos**, **Foto del papel**)
+is done from the PC or a browser.
+
 **Ver el emulador de los lentes** (in **Ajustes > Lentes Halo**, on the phone and in the web version) opens the
 emulator page for you. It detects where you are using the app from and tells you before you tap:
 
@@ -146,6 +149,10 @@ three times from different sides. **Congelar imagen** stops the image so you can
    name several at once ("aquí tengo la cafetera y aquí está la tostadora") it notes the place, not how they look.
 4. Say "eso es todo". The list shows how often it recognizes each part, what is in it and what is next to it; repeat the parts below 80%.
 
+You can also just talk with the virtual glasses on: "en la sala" starts the tour, "acá está la cama" is noted in that part, and "por acá se
+accede al cuarto" notes that both are next to each other. If you show something before saying where you are, it asks. It answers "Te sigo" to
+what is not a question; to ask during the tour, say "Halo" or ask normally. If you say nothing for 90 seconds it stops learning that part, and after 5 minutes the tour ends.
+
 Then ask "¿dónde está el termostato?", "¿en qué parte está la cafetera?", "¿qué hay en la cocina?" or "¿dónde queda el baño?" (it answers which
 parts are next to it, from the order of the tour). During the tour training mode is on, so other things it saw join their room when Claude or
 you name them; afterwards it goes back to how you had it.
@@ -155,7 +162,7 @@ knows; if you change the furniture, show it again. After that the place of your 
 can also ask "¿qué hay en la cocina?". When it is not sure where it is, it does not say a room. Two rooms that look alike can be
 confused: show what makes them different. No pictures of the house are kept, only numbers.
 
-**Subtitles** (**Subtítulos** under the simulated display, or say "activa los subtítulos"): when someone nearby speaks English, what
+**Subtitles** (**Subtítulos** under the simulated display, its switch in **Ajustes > Lentes Halo > Apps de los lentes**, or say "activa los subtítulos"): when someone nearby speaks English, what
 they say appears in writing on the display while they speak, and stays a few seconds after they stop. Spanish and other languages are ignored.
 Say "apaga los subtítulos" to stop. The sound is transcribed on your PC; neither the audio nor the text is saved or sent anywhere. While it is
 on, Halo does not answer English speech unless it hears its name. It needs the microphone of the virtual glasses, so it does not work if you muted it on

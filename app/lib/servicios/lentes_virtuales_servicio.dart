@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 import '../main.dart';
 import 'conexion.dart';
@@ -371,6 +372,9 @@ class LentesVirtuales extends ChangeNotifier {
     _avisarEstado();
   }
 
-  void _avisarEstado() =>
-      _c.enviarEmulador({'t': 'emu_estado', 'modo': modo, 'estado': estado, 'oir': oirEnPc});
+  // 'app' (a la vista o en el fondo) y 'error' van al registro de la PC: sin eso no se sabia por que se paraba la camara
+  void _avisarEstado() => _c.enviarEmulador({
+        't': 'emu_estado', 'modo': modo, 'estado': estado, 'oir': oirEnPc, 'error': error,
+        'app': WidgetsBinding.instance.lifecycleState?.name ?? '',
+      });
 }

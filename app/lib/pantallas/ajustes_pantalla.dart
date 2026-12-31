@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
 import 'aviso_dialogo.dart';
@@ -18,6 +17,7 @@ import 'entrenar_voz_pantalla.dart';
 import 'reloj_tarjeta.dart';
 import 'lentes_virtuales.dart';
 import 'apps_lentes_pantalla.dart';
+import 'emulador_dentro.dart';
 import 'objetos_tarjeta.dart';
 import 'vincular_sesion.dart';
 import 'recursos_tarjeta.dart';
@@ -1794,10 +1794,10 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
             : '${e.local ? 'Servidor local (esta PC)' : 'Servidor a distancia (por Tailscale)'}: abre ${e.mostrar}'
                 '${kIsWeb ? '\nLa camara y el microfono los pone el celular: Ajustes > Lentes Halo > Lentes virtuales.' : ''}'),
         isThreeLine: kIsWeb,
-        trailing: const Icon(Icons.open_in_new),
+        trailing: const Icon(kIsWeb ? Icons.open_in_new : Icons.chevron_right),
         onTap: e.url.isEmpty
             ? null
-            : () => launchUrl(Uri.parse(e.url), mode: LaunchMode.externalApplication, webOnlyWindowName: '_blank'),
+            : () => unawaited(abrirEmulador(context, e.url)),
       ),
     );
   }

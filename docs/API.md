@@ -87,6 +87,8 @@ JSON text messages, plus binary frames for microphone audio.
 | `{"t":"cancelado","id"}`, `{"t":"error","id","mensaje"}`, `{"t":"pong","id"}` | |
 | `{"t":"sync","que":"chat"\|"memoria"\|"config", ...}` | Something changed on another device. `config` includes the public provider list |
 | `{"t":"emu_boton","tipo"}`, `{"t":"emu_modo","modo"}`, `{"t":"emu_oir","activo"}` | From the emulator page: tap (`1`) or long press (`3`), mode `boton` or `siempre`, stop (`false`) or resume sending the microphone |
+| `{"t":"pag_ver","ver"}` | From the emulator page: whether it is visible. A hidden page gets no images |
+| `{"t":"pag_pinto"}`, `{"t":"pag_salud"}` | From the emulator page: the last image is drawn (the next one can be sent), and how the page is doing every 10 s (for the log) |
 | `{"t":"emu_detener"}` | From the emulator page: turn the virtual glasses off. Repeated until the phone answers `emu_salir` |
 
 ## Apps for the glasses and objects

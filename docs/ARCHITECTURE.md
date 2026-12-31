@@ -208,7 +208,8 @@ locked screen under a camera and microphone foreground service) and the PC page 
 its questions go through the normal glasses path (`origen: halo`, flag `virtual`), and every answer event is also
 copied to the page, plus the brain's own activity log lines. The page's buttons travel back to the phone. The app
 (web and phone) shows a **Ver el emulador de los lentes** link that detects whether it talks to the server on the
-same PC (opens `http://127.0.0.1:8765/emulador`) or from a distance (opens the server's address with the token). See the
+same PC (opens `http://127.0.0.1:8765/emulador`) or from a distance (opens the server's address with the token). `Emulador.difundir` never waits for a page: each one has a queue
+and a task, and only the newest image stays in it, sent when the page says that it drew the previous one. See the
 [User guide](USER_GUIDE.md#virtual-glasses-emulator-no-hardware-needed).
 
 ### Apps and objects
@@ -253,7 +254,8 @@ of the other side of the same scene were placed right 99% of the time and none w
 the furniture and appliances seen in each part, for questions such as "what is in the kitchen". What the user says is in a part (`dichas`) and which parts are walked one after the other (`pasos`) are kept too, and crops seen
 during the tour remember their part (`grupos.zona`), so they join its list once they have a verified name. `Casa.responder`
 answers where a presented thing or a part is, without a model. Spoken orders go through
-`Estado._orden_camara`, before any model.
+`Estado._orden_camara`, before any model. With the glasses on, `lo_que_dice_con_lentes` also accepts free speech, and the prompt tells the
+model that the microphone is always open and that it must not invent anything about the house.
 
 `aprender.py` is the training mode. A name from the detector is only shared by crops that look alike, and Claude checks each of
 those groups once, only while the work account is in its hours (`ponerse_al_dia` asks every 20 minutes for what is waiting; a call

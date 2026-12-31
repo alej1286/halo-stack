@@ -20,6 +20,11 @@ flowchart LR
     A --> Q
 ```
 
+## Apps that come with Halo
+
+**Subtítulos en inglés** and **Presentar mi casa** are always in the list, first. They run on the PC instead of being Lua packages, so they are
+turned on and off with their switch but cannot be edited, exported or removed. **Probar** turns them on and opens the emulator.
+
 ## Add an app
 
 | Way | How |

@@ -239,7 +239,7 @@ class Estado:
         self.inicio = time.time()
         self.clientes: set = set()  # telefono, web... (funcion para mandarle mensajes a cada uno)
 
-    async def _orden_camara(self, pregunta: str) -> str | None:
+    async def _orden_camara(self, pregunta: str, origen: str = "") -> str | None:
         """Lo que se dice mientras la camara mira: "empieza el recorrido", "esto es la cocina", "esto es el termostato"."""
         from . import casa as c, subtitulos as sub
         q = c.plano(pregunta)
@@ -259,9 +259,17 @@ class Estado:
         if not conectada:
             return None
         dicho = c.lo_que_presenta(pregunta, bool(self.casa.recorrido))
+        libre = origen == "halo" or bool(self.casa.recorrido)  # habla con los lentes puestos: sin formulas
+        if libre and not dicho:
+            dicho = c.lo_que_dice_con_lentes(pregunta)
         partes, cosas = [n for t, n in dicho if t == "parte"], [n for t, n in dicho if t == "cosa"]
+        pasos = [n for t, n in dicho if t == "paso"]
         if not dicho:
+            if self.casa.recorrido and not c.ES_PREGUNTA.match(c.RELLENO.sub("", q)) and "?" not in pregunta and not re.search(r"\bhalo\b", q):
+                return "Te sigo."  # habla mientras recorre la casa: no es una pregunta, no se busca ni se inventa nada
             return None
+        if libre and not self.casa.recorrido and partes:
+            await self._recorrido()
         texto = ""
         if partes:  # si nombra varias de paso, esta en la ultima
             n = await asyncio.to_thread(self.casa.entrar, partes[-1])
@@ -271,10 +279,41 @@ class Estado:
         if len(cosas) == 1:  # lo que apunta: tambien aprende como se ve
             n = await self.objetos.ensenar_aqui(cosas[0], base64.b64decode(self.emulador.ultimo_cuadro))
             texto += f" Anotado: {n}" + (f", en {en[0]}." if en[0] else ". Muéstramelo desde otro lado y repítelo si quieres que lo aprenda mejor.")
+            if libre and not en[0]:
+                texto = f"Anotado: {n}. ¿En qué parte de la casa estamos?"
         elif cosas:
-            texto += f" Anotado, en {en[0]}: {', '.join(c.plano_con_acentos(x) for x in cosas)}." if en[0] else ""
+            lista = ", ".join(c.plano_con_acentos(x) for x in cosas)
+            texto += f" Anotado, en {en[0]}: {lista}." if en[0] else f" Anotado: {lista}. ¿En qué parte de la casa estamos?"
+        for x in pasos:
+            n = await asyncio.to_thread(self.casa.hay_paso, x)
+            texto += f" Anotado: por aquí se va {'al ' + n[3:] if n.startswith('el ') else 'a ' + n}. Cuando entres, dímelo."
         await self.casa.decir()
         return texto.strip() or None
+
+    def apps_de_halo(self) -> list[dict]:
+        """Las que vienen con Halo, en la misma lista que las instaladas."""
+        from .apps_lentes import ficha_de_halo
+        mic, cam = ("microfono", "Oír por el micrófono (el audio se queda en tu PC y no se guarda)"), ("camara", "Usar la cámara")
+        return [
+            ficha_de_halo("subtitulos", "Subtítulos en inglés", "Si alguien habla en inglés, lo que dice sale escrito en la pantalla mientras habla. "
+                          "También por voz: \"activa los subtítulos\". La primera vez tarda unos 15 segundos en estar lista.", [mic], self.subtitulos.activa),
+            ficha_de_halo("casa", "Presentar mi casa", "Recorre la casa y dile dónde están: \"esta es la cocina\", \"aquí está el termostato\". Al final di "
+                          "\"eso es todo\". Enciende primero los lentes virtuales, en modo Siempre escuchando.", [cam, mic], bool(self.casa.recorrido))]
+
+    async def poner_app_de_halo(self, id_: str, activa: bool) -> dict:
+        from .apps_lentes import ErrorApp
+        if id_ == "halo.subtitulos":
+            await self.subtitulos.poner(activa)
+        elif id_ == "halo.casa":
+            if activa and not (self.emulador.celular["conectado"] and self.emulador.ultimo_cuadro):
+                raise ErrorApp("Enciende primero los lentes virtuales en el celular (Ajustes > Lentes Halo)")
+            if activa and not self.casa.recorrido:
+                await self._recorrido()
+            elif not activa and self.casa.recorrido:
+                await self._fin_recorrido()
+        else:
+            raise ErrorApp("esa app no está instalada")
+        return next(a for a in self.apps_de_halo() if a["id"] == id_)
 
     async def _recorrido(self, nuevo: bool = True):
         """Presentar la casa necesita todo encendido: reconocer, recordar y aprender. Al terminar, aprender queda como estaba."""
@@ -616,6 +655,23 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                                                             solo=salud_modelos.pasajeros(d))
                     await asyncio.sleep(salud_modelos.proxima(d) if d else 1800)
 
+            async def _calentar_vision():
+                """La primera vez que se usa la tarjeta para reconocer objetos, Windows carga ~1.5 GB de librerias y todo lo demas se queda
+                parado (11 s medidos): justo cuando encendias los lentes y abrias la pagina. Se hace al arrancar."""
+                await asyncio.sleep(20)
+                modelo = cfg.carpeta / "vision" / "dinov2-small.onnx"
+                if not estado.objetos.activa or not modelo.is_file():
+                    return
+
+                def hacer():
+                    from .aprender import Huellas
+                    h = Huellas(modelo.parent)
+                    h.gpu = True
+                    h._cargar()
+                    h.soltar()
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(hacer)
+
             async def _entrenar_ojos():
                 """Una vez al dia, de madrugada o cuando la PC este libre: sin llamadas, con RAM y sin que le estes hablando."""
                 while True:
@@ -761,6 +817,7 @@ def crear_app(estado: Estado, tareas_fondo: bool = True) -> FastAPI:
                       asyncio.create_task(_precalentar_recursos()),
                       asyncio.create_task(_revisar_modelos()),
                       asyncio.create_task(_armonia_nocturna()),
+                      asyncio.create_task(_calentar_vision()),
                       asyncio.create_task(_entrenar_ojos()),
                       asyncio.create_task(_revisar_catalogo()),  # el mejor modelo gratis de cada servicio
                       asyncio.create_task(_correcciones()),
@@ -4140,7 +4197,8 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
 
     @app.get("/lentes/apps")
     async def apps_lista():
-        return await asyncio.to_thread(estado.apps.lista)
+        r = await asyncio.to_thread(estado.apps.lista)
+        return {**r, "apps": estado.apps_de_halo() + r["apps"]}
 
     @app.post("/lentes/apps/importar")
     async def apps_importar(request: Request, nombre: str = "app.haloapp", ruta: str = ""):
@@ -4186,10 +4244,14 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
 
     @app.post("/lentes/apps/{id_}/correr")
     async def apps_correr(id_: str):
+        if id_.startswith("halo."):
+            return await _app(estado.poner_app_de_halo, id_, True)
         return await _app(estado.apps.correr, id_)
 
     @app.post("/lentes/apps/{id_}")
     async def apps_cambiar(id_: str, d: dict):
+        if id_.startswith("halo.") and "activa" in d:
+            return await _app(estado.poner_app_de_halo, id_, bool(d["activa"]))
         if d.get("activa") is False and estado.apps.corriendo == id_:
             await estado.apps.parar()
         return await _app(lambda: asyncio.to_thread(estado.apps.cambiar, id_, d))
@@ -4489,6 +4551,7 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
                 await sock.send_text(json.dumps(d, ensure_ascii=False))
 
         emu = estado.emulador
+        enviar.cerrar = sock.close
         emu.agregar_pagina(enviar)
         try:
             await enviar(emu.resumen())
@@ -4507,6 +4570,17 @@ border:0;text-decoration:none;font-size:16px;cursor:pointer}}</style>
                 await enviar({"t": "app_cuadro", "png": estado.apps.ultimo_png})
             while True:
                 d = json.loads(await sock.receive_text() or "{}")
+                if d.get("t") == "pag_pinto":
+                    await emu.pinto(enviar)
+                    continue
+                if d.get("t") == "pag_salud":  # como va la pagina en ese aparato: sirve para saber donde se traba
+                    n = [min(99999, max(0, int(d.get(k) or 0))) for k in ("pintadas", "bloqueo", "edad")]
+                    log.info("[lentes] pagina %s: %d imagenes pintadas en 10 s, bloqueo mayor %d ms, la ultima hace %d ms",
+                             "en celular" if d.get("movil") else "en PC", *n)
+                    continue
+                if d.get("t") == "pag_ver":  # la pagina paso al fondo o volvio
+                    (emu.ocultas.discard if d.get("ver") else emu.ocultas.add)(enviar)
+                    continue
                 if d.get("t") in ("emu_boton", "emu_modo", "emu_oir", "emu_detener"):  # boton, modo, silenciar, apagar
                     orden = {"t": d["t"], "tipo": int(d.get("tipo") or 1), "modo": str(d.get("modo") or "")[:20],
                              "activo": bool(d.get("activo", True))}

@@ -46,6 +46,17 @@ PERMISOS = {
 }
 # acceso a frame.* con el nombre armado en partes: no se puede saber que usa, asi que se piden todos
 DISIMULADO = re.compile(r"\bframe\s*\[|=\s*frame\s*(?:$|[\n;,)])|\b(?:load|loadstring)\s*\(|_G\s*\[|_ENV", re.M)
+DE_HALO = "halo."  # las apps que vienen con Halo Stack: corren en la PC, no son un paquete Lua (el punto no cabe en un id instalado)
+
+
+def ficha_de_halo(id_: str, nombre: str, descripcion: str, permisos: list[tuple[str, str]], activa: bool) -> dict:
+    """Una app de Halo con los mismos campos que una instalada, para que salga en la misma lista."""
+    return {"id": DE_HALO + id_, "nombre": nombre, "version": "1.0", "autor": "Halo Stack", "descripcion": descripcion, "licencia": "",
+            "origen": "", "entrada": "", "archivos": [], "permisos": [{"id": i, "texto": t, "nuevo": False} for i, t in permisos],
+            "activa": activa, "cambio_permisos": False, "error": "", "libs": [], "faltan": [], "disimula": False, "espera_programa": False,
+            "bytes_lua": 0, "cabe": True, "corriendo": False, "agregada": 0, "de_halo": True}
+
+
 REQUIERE = re.compile(r"require\s*\(?\s*['\"]([\w./-]+)['\"]")
 # librerias del SDK oficial: las pone quien corre la app, no hace falta que vengan en el paquete
 LIBS_SDK = {"audio", "battery", "camera", "code", "data", "image_sprite_block", "imu", "plain_text", "sprite",
@@ -198,6 +209,8 @@ class AppsLentes:
             tmp.replace(self.archivo_estado)
 
     def _dir(self, id_: str) -> Path:
+        if str(id_ or "").startswith(DE_HALO):
+            raise ErrorApp("esta app viene con Halo: se enciende y se apaga con su interruptor, no se edita ni se quita")
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,48}", id_ or "") or not (self.raiz / id_).is_dir():
             raise ErrorApp("esa app no está instalada")
         return self.raiz / id_

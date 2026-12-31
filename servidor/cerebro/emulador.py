@@ -19,6 +19,7 @@ import contextlib
 import json
 import logging
 import time
+from collections import deque
 
 log = logging.getLogger("cerebro")
 
@@ -29,9 +30,20 @@ EVENTOS_ESPEJO = {"transcripcion", "delta", "fin", "herramienta", "audio", "audi
                   "respaldo", "tarda"}
 
 
+PESADOS = {"emu_cuadro", "app_cuadro", "obj_vistos"}  # no viajan a una pagina que esta en segundo plano
+SOLO_EL_ULTIMO = {"emu_cuadro", "app_cuadro", "obj_vistos", "sub_texto", "casa_estado", "apr_estado"}
+
+
 class Emulador:
     def __init__(self):
         self.paginas: set = set()       # funciones async enviar(dict) de cada pagina abierta
+        self._colas: dict = {}          # lo que espera cada pagina: una lenta no frena al celular ni a las demas
+        self._tareas: dict = {}
+        self._como = ("", "")           # la app a la vista o en el fondo, y su error
+        self._cargando: dict = {}       # pagina -> hasta cuando se espera que diga que ya pinto la ultima imagen
+        self._guardado: dict = {}       # la imagen mas nueva que espera a que termine esa
+        self._cuenta = {"n": 0, "hueco": 0.0, "ult": 0.0, "desde": 0.0}
+        self.ocultas: set = set()       # paginas en segundo plano: no necesitan video
         self.celular = {"conectado": False, "modo": "boton", "estado": "", "oir": True, "visto": 0.0}
         self.ultimo_cuadro: str | None = None  # JPEG en base64
         self.hud = ""
@@ -45,14 +57,64 @@ class Emulador:
         return bool(self.paginas)
 
     async def difundir(self, d: dict):
-        """Manda algo a todas las paginas abiertas; una pagina que no contesta se saca."""
-        if not self.paginas:
-            return
+        """Manda algo a todas las paginas abiertas, sin esperar por ellas. Antes el celular se quedaba hasta 5 s parado por cada
+        pagina lenta, y al vencerse esa espera la pagina seguia abierta pero congelada."""
+        t = d.get("t")
         for enviar in list(self.paginas):
+            if t in PESADOS and enviar in self.ocultas:
+                continue
+            if t == "emu_cuadro" and enviar in self._cargando:
+                if time.monotonic() < self._cargando[enviar]:
+                    self._guardado[enviar] = d  # con la red floja las imagenes hacian fila y se veian cada vez mas tarde
+                    continue
+                self._cargando[enviar] = time.monotonic() + 4
+                self._guardado.pop(enviar, None)
+            cola = self._colas.setdefault(enviar, deque())
+            if t in SOLO_EL_ULTIMO:
+                for x in [x for x in cola if x.get("t") == t]:
+                    cola.remove(x)  # una imagen vieja ya no sirve
+            elif t == "emu_mic" and sum(x.get("t") == t for x in cola) >= 10:
+                cola.remove(next(x for x in cola if x.get("t") == t))
+            elif len(cola) > 500:
+                cola.popleft()
+            cola.append(d)
+            tarea = self._tareas.get(enviar)
+            if tarea is None or tarea.done():
+                self._tareas[enviar] = asyncio.get_running_loop().create_task(self._vaciar(enviar, cola))
+        await asyncio.sleep(0)
+
+    async def pinto(self, enviar):
+        """La pagina ya pinto la ultima imagen: puede recibir la siguiente. Solo lo hacen las paginas que avisan."""
+        self._cargando[enviar] = 0.0
+        if (d := self._guardado.pop(enviar, None)) is not None and enviar not in self.ocultas:
+            self._cargando[enviar] = time.monotonic() + 4
+            self._colas.setdefault(enviar, deque()).append(d)
+            tarea = self._tareas.get(enviar)
+            if tarea is None or tarea.done():
+                self._tareas[enviar] = asyncio.get_running_loop().create_task(self._vaciar(enviar, self._colas[enviar]))
+
+    def _medir_llegada(self):
+        """Cada 10 s, cuantas imagenes manda el celular y el hueco mas largo: si algo se traba, el registro dice donde."""
+        ahora, c = time.monotonic(), self._cuenta
+        if ahora - c["ult"] > 30:  # se acaba de encender
+            c.update(n=0, hueco=0.0, desde=ahora, ult=ahora)
+        c["hueco"] = max(c["hueco"], ahora - c["ult"])
+        c["ult"], c["n"] = ahora, c["n"] + 1
+        if ahora - c["desde"] >= 10:
+            log.info("[lentes] el celular mando %d imagenes en %.0f s, hueco mayor %.1f s, paginas %d (%d en segundo plano)",
+                     c["n"], ahora - c["desde"], c["hueco"], len(self.paginas), len(self.ocultas))
+            c.update(n=0, hueco=0.0, desde=ahora)
+
+    async def _vaciar(self, enviar, cola: deque):
+        while cola and enviar in self.paginas:
             try:
-                await asyncio.wait_for(enviar(d), timeout=5)
+                await asyncio.wait_for(enviar(cola.popleft()), timeout=20)
             except Exception:  # noqa: BLE001 - pagina cerrada o colgada
-                self.paginas.discard(enviar)
+                self.quitar_pagina(enviar)
+                if (cerrar := getattr(enviar, "cerrar", None)) is not None:
+                    with contextlib.suppress(Exception):
+                        await cerrar()  # asi la pagina se da cuenta y vuelve a conectarse
+                return
 
     def agregar_pagina(self, enviar):
         self.paginas.add(enviar)
@@ -61,6 +123,11 @@ class Emulador:
 
     def quitar_pagina(self, enviar):
         self.paginas.discard(enviar)
+        self.ocultas.discard(enviar)
+        self._colas.pop(enviar, None)
+        self._tareas.pop(enviar, None)
+        self._cargando.pop(enviar, None)
+        self._guardado.pop(enviar, None)
         if not self.paginas:
             log.removeHandler(self._registro)
 
@@ -79,6 +146,7 @@ class Emulador:
             jpeg = str(d.get("jpeg") or "")
             if jpeg and len(jpeg) < 600_000:  # una imagen chica de camara; nada enorme
                 self.ultimo_cuadro = jpeg
+                self._medir_llegada()
                 if self.al_cuadro:
                     self.al_cuadro(jpeg)
                 await self.difundir({"t": "emu_cuadro", "jpeg": jpeg})
@@ -98,6 +166,10 @@ class Emulador:
             for k in ("modo", "estado"):
                 if k in d:
                     self.celular[k] = str(d[k])[:40]
+            como = (str(d.get("app") or "")[:20], str(d.get("error") or "")[:150])
+            if "app" in d and como != self._como:
+                self._como = como
+                log.info("[lentes] app del celular: %s%s", como[0] or "?", f", {como[1]}" if como[1] else "")
             if "oir" in d:
                 self.celular["oir"] = bool(d["oir"])
             await self.difundir(self.resumen())

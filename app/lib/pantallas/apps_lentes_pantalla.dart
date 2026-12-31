@@ -188,9 +188,8 @@ class _AppsLentesState extends State<AppsLentesPantalla> {
 
   Future<void> _probar(Map<String, dynamic> a) async {
     final r = await _hacer(() => _c.post('/lentes/apps/${a['id']}/correr', {}));
-    if (r == null || widget.enlaceEmulador.isEmpty) return;
-    await launchUrl(Uri.parse(widget.enlaceEmulador),
-        mode: LaunchMode.externalApplication, webOnlyWindowName: 'halo-emulador');
+    if (r == null || widget.enlaceEmulador.isEmpty || !mounted) return;
+    await abrirEmulador(context, widget.enlaceEmulador);
   }
 
   Future<void> _exportar(Map<String, dynamic> a) =>
