@@ -231,6 +231,20 @@ def montar(estado) -> APIRouter:
             return {"cuando": 0, "checks": []}
         return await armonia.revisar(estado, _sesiones)
 
+    @r.get("/interno/chequeo")
+    async def interno_chequeo(request: Request):
+        """El ultimo chequeo de uso (pantallas, camara, voz, WhatsApp y una pregunta)."""
+        solo_esta_pc(request)
+        from .. import chequeo
+        return chequeo.leer(cfg.carpeta)
+
+    @r.post("/interno/chequeo")
+    async def interno_chequeo_ya(request: Request):
+        """Lo corre ahora, sin avisar nada (unos minutos)."""
+        solo_esta_pc(request)
+        from .. import chequeo
+        return await chequeo.revisar(estado, obligado=True)
+
     @r.post("/interno/pagos-fijos")
     async def interno_pagos_fijos(request: Request):
         """Revisa ya (sin esperar al mantenimiento de la noche) los pagos fijos de tus movimientos del banco y los

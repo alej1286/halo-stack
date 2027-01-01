@@ -257,7 +257,7 @@ def _plano(t: str) -> str:
     return " ".join("".join(c for c in t if not unicodedata.combining(c)).split())
 
 
-SOBRE_HALO = re.compile(r"entrenamiento de tu voz|entren[eé] a whisper|copia de seguridad|actualizaci[oó]n de halo|"
+SOBRE_HALO = re.compile(r"algo de halo (?:no funciona|sin comprobar)|revision de la noche|entrenamiento de tu voz|entren[eé] a whisper|copia de seguridad|actualizaci[oó]n de halo|"
                         r"nueva versi[oó]n|mantenimiento|tu memoria desde|frases que salen mal|modelo grande|"
                         # avisos que Halo arma con tu propia memoria (volver a aprenderlos los repetiria)
                         r"⏳ plazo|examen nocturno|examen del buscador|modelos en pausa|modelos: todos|acceso caduc|"
@@ -607,15 +607,17 @@ class Proactivo:
         return len(self.datos["entregas"])
 
     async def avisar(self, texto: str, titulo: str = "🔔 Aviso", urgente: bool = False,
-                     clave: str | None = None, remitente: str = "", juzgado: bool = False) -> bool:
+                     clave: str | None = None, remitente: str = "", juzgado: bool = False,
+                     sin_filtro: bool = False) -> bool:
         """Entrega un aviso como lo haria una persona atenta: sin repetir, sin pasar de unos pocos por hora
         y sin molestar en las horas tranquilas (lo urgente si pasa). Lo que espera sale junto despues.
-        Devuelve True si se entrego ahora."""
+        Devuelve True si se entrego ahora. sin_filtro: quien avisa ya decidio que es nuevo (el parecido de palabras tomaba
+        "Grafo se quedó sin mostrar lo suyo" por lo ya dicho de otra pantalla)."""
         clave = clave or _plano(f"{titulo} {texto}")[:160]
         if self._ya_avisado(clave):
             return False
         self.datos["avisados"][clave] = time.time()
-        if not await self._pasa_el_filtro(titulo, texto, urgente or juzgado):
+        if not sin_filtro and not await self._pasa_el_filtro(titulo, texto, urgente or juzgado):
             self._guardar()
             return False
         if not urgente and (self.en_horas_tranquilas()

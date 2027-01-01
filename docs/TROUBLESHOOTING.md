@@ -110,6 +110,14 @@ late tick, asks the PC again and waits 15 seconds before treating the connection
 - Logs: `HaloStack/voz-local/servicio.log` and `servicio-uv.log`.
 
 
+## "Algo de Halo no funciona"
+
+That notice comes from the check of use. The detail is in `HaloStack\chequeo.json` and in the log (`[chequeo]`). To run it again on the PC, with the token:
+`POST /interno/chequeo` (a few minutes, sends no notice); `GET /interno/chequeo` shows the last one.
+
+- "no lo puedo comprobar" means that the check could not run (for example, no browser to open), not that the part is broken.
+- It uses the voice that answers while the local voice is not loaded; the local voice and the phone are not covered.
+
 ## The camera stops recognizing things, or a voice note of a group is not heard
 
 - **Camera:** look for `[objetos]` in `logs/cerebro.log`. After a failure of the graphics card (usually no free memory) the recognizer loads again by itself,

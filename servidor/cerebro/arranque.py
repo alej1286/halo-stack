@@ -219,6 +219,9 @@ async def _armonia_nocturna(estado):
     while True:
         await asyncio.sleep(_fx.hasta_la_madrugada(hora=5) + 1800)
         with contextlib.suppress(Exception):
+            anoche = None
+            with contextlib.suppress(Exception):  # revisar() escribe encima
+                anoche = json.loads((cfg.carpeta / "armonia.json").read_text(encoding="utf-8"))
             r = await armonia.revisar(estado, partial(sesiones_de, estado))
             # y la rapidez real de cada tipo de pregunta (sin guardar nada), contra la noche anterior
             anterior = None
@@ -231,9 +234,9 @@ async def _armonia_nocturna(estado):
                 r["total"] = len(r["checks"])
                 (cfg.carpeta / "armonia.json").write_text(json.dumps(r, ensure_ascii=False, indent=1),
                                                           encoding="utf-8")
-            if not r["ok"]:
-                titulo, texto = armonia.aviso(r)
-                await estado.proactivo.avisar(texto, titulo)
+            if (a := armonia.aviso(r, anoche)) is not None:
+                # juzgado: el filtro lo tomaba por "datos tecnicos" y lo callaba (30/12 y 01/01)
+                await estado.proactivo.avisar(a[1], a[0], juzgado=True)
 
 
 async def _precalentar_recursos(estado):
@@ -355,7 +358,7 @@ def ciclo_de(estado, tareas_fondo: bool):
                 if n := await asyncio.to_thread(_limpiar_huerfanos):
                     log.info("[cerebro] cerre %d proceso(s) huerfano(s) de un arranque anterior", n)
 
-            from . import copias
+            from . import chequeo, copias
             from . import preparar_llamada as _pl
             tareas = [asyncio.create_task(calentar(estado)),
                       asyncio.create_task(mantenimiento.programar(cfg, estado.mem, estado.asistente)),
@@ -379,6 +382,7 @@ def ciclo_de(estado, tareas_fondo: bool):
                       asyncio.create_task(_precalentar_recursos(estado)),
                       asyncio.create_task(_revisar_modelos(estado)),
                       asyncio.create_task(_armonia_nocturna(estado)),
+                      asyncio.create_task(chequeo.programar(estado)),  # tras cada version y cada dia: ¿de verdad funciona?
                       asyncio.create_task(_calentar_vision(estado)),
                       asyncio.create_task(_entrenar_ojos(estado)),
                       asyncio.create_task(_revisar_catalogo(estado)),  # el mejor modelo gratis de cada servicio

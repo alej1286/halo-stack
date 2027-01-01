@@ -53,9 +53,11 @@ class Aprender:
 
     def ocupado(self, origen: str | None = None):
         """Empiezas a hablar o preguntar: se pausa el aprendizaje de fondo (la GPU queda para ti)."""
-        self._ultima = time.monotonic()
-        if origen:
-            self._ultimo_origen = origen
+        from ..memoria import PRUEBA
+        if not PRUEBA.get():  # una pregunta de prueba de la PC no eres tu hablando
+            self._ultima = time.monotonic()
+            if origen:
+                self._ultimo_origen = origen
         if self._aprendiendo and not self._aprendiendo.done():
             self._aprendiendo.cancel()
 

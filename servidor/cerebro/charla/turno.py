@@ -26,6 +26,7 @@ from ..herramientas import (
     PREGUNTA_POR_ALGUIEN,
     SOBRE_SUS_DOCUMENTOS,
 )
+from ..memoria import SIN_DATOS
 from ..tareas import lanzar
 from ..verdad import sin_respaldo
 from .filtros import SinCodigo, SinNegritas, SinRelleno, _con_respaldo_propio, aviso_si_tarda
@@ -466,7 +467,7 @@ class Responder:
                 c.adjunto = {"nombre": "correo", "origen": "correo", "texto": f"(No pude revisar el correo: {e})"}
         # el documento que te acabo de leer sigue "en la mesa": "revisalo completo", "¿que dice de la audiencia?"
         # se contestan con el documento, no de memoria
-        activo = getattr(self, "_doc_activo", None)
+        activo = getattr(self, "_doc_activo", None) if not SIN_DATOS.get() else None
         if c.adjunto is not None and c.adjunto.get("origen") not in ("whatsapp", "correo", "biblioteca"):
             self._doc_activo = {"adjunto": c.adjunto, "t": time.time()}
         elif (c.adjunto is None and not c.foto and not papel_claro and activo and time.time() - activo["t"] < 1800
@@ -488,8 +489,10 @@ class Responder:
 
     async def _pendiente_o_comando(self, c: Turno) -> AsyncIterator[dict]:
         """Un si o un no a algo que espera permiso, o una orden sobre la memoria."""
+        from ..memoria import PRUEBA
         # "si" / "no" a algo que quedo pendiente (enviar un mensaje, llamar...): lo resuelve el codigo, al instante
-        if self.herramientas is not None and self.herramientas.pendiente:
+        # una pregunta de prueba de la PC no es tu respuesta: no puede contestar ni cancelar lo que espera tu "si"
+        if self.herramientas is not None and self.herramientas.pendiente and not PRUEBA.get():
             self.herramientas.seguir = None
             hecho = await self.herramientas.confirmar(c.pregunta)
             seguir, self.herramientas.seguir = self.herramientas.seguir, None
@@ -824,7 +827,7 @@ class Responder:
                          or (c.tipo in ("actual", "general") and bool(c.web or c.leido.strip()))) and not raros
         if con_datos and not c.formato and c.origen not in ("llamada", "voz", "halo", "investigacion", "automatico") \
                 and len(c.respuesta) > 160 and self.cfg.datos.get("asistente", {}).get("revisar_respuestas", True) \
-                and _merece_revision(c.respuesta) and not confiable:
+                and _merece_revision(c.respuesta) and not confiable and not SIN_DATOS.get():
             revisada = await self._revisar_respuesta(c.pregunta, c.respuesta, c.leido)
             if revisada:
                 c.respuesta = revisada  # la app cambia la burbuja por la corregida al llegar "fin"

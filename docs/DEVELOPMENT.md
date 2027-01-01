@@ -35,6 +35,9 @@ servidor/                 PC brain (Python 3.12, managed with uv)
     embeddings.py         fastembed (CPU)
     voz.py                Whisper speech-to-text
     guardian.py           Restarts Ollama if it stops answering
+    armonia.py            Nightly check of data, privacy, speed and agreements
+    chequeo.py            Check of use after each version and every day: screens, camera, voice, WhatsApp, a question
+    pantallas.py          Opens every screen of the compiled web app in a hidden browser
     habla.py              Text-to-speech: Microsoft neural voices, Kokoro fallback (worker process)
     mantenimiento.py      Nightly maintenance
     config.py             Defaults, migrations, provider activation
@@ -74,7 +77,12 @@ cd .. && pip install halo-emulator==3.1.0 brilliant-msg==7.3.1 && python tools/p
 
 `tools/probar_lentes.py` starts the glasses app in the official Halo emulator with the exact list of scripts of the phone app and sends it the
 same messages (text, volume, microphone, speaker, photo, button). It checks our side without the hardware; Bluetooth itself is not covered.
-`pruebas.yml` runs the three commands on every push that changes the server or the glasses files.
+`pruebas.yml` runs the three commands on every push that changes the server, the screens or the glasses files.
+
+`tools/probar_pantallas.py <compiled web folder>` starts a brain with made-up data and opens every screen in headless Chrome, through the accessibility tree of
+Flutter. `apk.yml` runs it before publishing; it also works with the `HaloStack-web-N.zip` of any release. A new screen or Settings section goes in `RECORRIDO`
+(`servidor/cerebro/pantallas.py`) with a text that must be on it, or in `SIN_RECORRER` with the reason; `test_pantallas.py` fails if it is in neither.
+Anything that is not a read is answered inside the browser, so opening a screen never changes data.
 
 The suite (about 650 tests, 5 minutes) uses fake model servers and hash embeddings, so it needs no GPU. Claude Code is replaced by a fake `claude` executable created inside the test's temporary folder, so nothing outside the repository is needed. It covers pairing and auth, providers and fallback, tool calling (Ollama and OpenAI-compatible), automatic routing, memory dedupe/merge/corrections/continuous learning, the graph, calls, voice events, the Kokoro worker process, Google flows, the web app and cross-device sync.
 
@@ -102,7 +110,7 @@ flowchart TD
 2. It commits and pushes to `main`. Commit messages are in English and describe what the change is for.
 3. **`apk.yml`** creates the Flutter project files, patches Android (`tools/parchar_android.py`), runs
    `flutter analyze` (any notice stops the build; the Flutter version is pinned) and `flutter test` (`app/test`), builds the release APK, the watch app (`gradle -p reloj assembleRelease`) and the web app
-   (`flutter build web --release --base-href /web/ --no-web-resources-cdn`), and publishes a GitHub Release
+   (`flutter build web --release --base-href /web/ --no-web-resources-cdn`), opens every screen (if one breaks, nothing is released), and publishes a GitHub Release
    `app-N` with `HaloStack-N.apk`, `HaloReloj-N.apk` and `HaloStack-web-N.zip`.
 4. If the app changed, the script waits for the release and downloads it; then it runs
    `instalar\actualizar.ps1`, which installs everything on the PC and restarts the brain.

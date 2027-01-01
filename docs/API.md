@@ -124,6 +124,8 @@ The emulator WebSocket also carries `apps_lista`, `app_correr`, `app_parar`, `ap
 From the PC itself, `POST /interno/objetos/examen`, `POST /interno/objetos/pregunta` (loose questions over made-up sightings, nothing is saved), `POST /interno/aprender/huellas` and `POST /interno/aprender/examen`
 measure recognition with the photos in `vision/medir`; the last one asks Claude only with `{"claude": true}`.
 
+`GET /interno/chequeo` shows the last check of use and `POST /interno/chequeo` runs it now, without sending a notice.
+
 ## Emulator page
 
 `GET /emulador` serves the page and `WebSocket /emulador/ws` feeds it. From the server PC itself (127.0.0.1) they

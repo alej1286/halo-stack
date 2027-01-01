@@ -5,6 +5,15 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2027-01-01
 
+- **Halo checks that it really works, and tells you if something does not.** A few minutes after each new version, and once a day after 6:00, the PC uses Halo as you would: it opens
+  the 29 screens of the web (the same code as the phone app), looks at a known picture with the camera models, says a sentence and listens to it, reads the WhatsApp
+  list and asks an easy question. What fails is tried twice, and then you get one notice in plain words; the same failure is not repeated for three days, a different one is told at once. It waits until you are not using Halo, changes nothing,
+  and never uses your personal Claude account (`chequeo.py`, `pantallas.py`).
+  - What could not be checked is written as such, never as good. Not covered: the phone itself (calls, virtual glasses, background), the watch and a voice note of a real group.
+  - Run against version 130, it finds the gray Watch card that took a day to be noticed.
+- **The nightly check was mute.** It failed on 2026-12-30 and 2027-01-01 and the filter of notices dropped it as "technical data". Now it reaches you: at once if it is the memory file,
+  privacy, a service or a question without answer; for the rest (a weak exam, a slow night), only after two nights in a row.
+- **A screen that breaks stops the release.** GitHub opens every screen with made-up data before publishing (`tools/probar_pantallas.py`), and a test fails if a new screen is not in the list.
 - **Settings > Watch no longer shows an endless gray box.** Flutter remembers by the same key whether a section is open and the position of each
   text field inside it: the fields of the watch card read "open: yes" as their position and broke. Now what is inside each section has its own storage
   (`seccion_ajustes.dart`). The list "Cosas que he visto" opened by itself for the same reason.

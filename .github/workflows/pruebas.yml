@@ -3,7 +3,7 @@ name: Pruebas
 on:
   push:
     branches: [main]
-    paths: ["servidor/**", "app/assets/**", "app/lib/servicios/halo_movil.dart", "tools/probar_lentes.py", ".github/workflows/pruebas.yml"]
+    paths: ["servidor/**", "app/assets/**", "app/lib/servicios/halo_movil.dart", "app/lib/pantallas/**", "tools/probar_lentes.py", ".github/workflows/pruebas.yml"]
   workflow_dispatch:
 
 permissions:

@@ -117,3 +117,4 @@ received).
 
 Personal project. No license granted for redistribution unless stated otherwise. The Halo glasses scripts under
 `app/assets/halo/` are Brilliant Labs' Apache-2.0 code (see `NOTICE.txt`).
+The test picture `servidor/cerebro/prueba_taza.jpg` is by Rachel Michetti (CC0, from scikit-image).

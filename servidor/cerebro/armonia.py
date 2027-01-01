@@ -285,10 +285,28 @@ async def revisar(estado, sesiones=None) -> dict:
     return res
 
 
-def aviso(res: dict) -> tuple[str, str]:
-    malos = [c for c in res["checks"] if not c["ok"] and c["grave"]]
-    texto = "Esto no cumple lo acordado:\n" + "\n".join(f"• {c['nombre']}: {c['detalle']}" for c in malos[:8])
-    return "🛠️ Chequeo general", texto
+# lo que se dice la misma noche; lo demas (un examen flojo, una noche lenta), solo si falla dos seguidas
+_YA = re.compile(r"^(bd: integridad|privacidad|servicio|rapidez real: todas contestan)")
+# el modelo local llena la tarjeta a proposito: se anota, pero no es algo que tengas que saber
+_CALLAR = re.compile(r"^PC: tarjeta de video")
+_LLANO = (("calidad: examen de respuestas", "Contesta peor de lo acordado"), ("calidad: examen del buscador", "Encuentra peor tus datos"),
+          ("rapidez real: todas contestan", "Hay preguntas que no contesta"), ("rapidez real: sabe", "No supo algo que debe saber"),
+          ("rapidez real: respuestas coherentes", "Se contradice"), ("rapidez", "Está más lento"), ("privacidad", "Privacidad"), ("PC", "La PC va justa"), ("registro", "Hubo errores internos"),
+          ("bd", "Tu memoria tiene algo por arreglar"))
+
+
+def aviso(res: dict, anterior: dict | None = None) -> tuple[str, str] | None:
+    """(titulo, texto), o None si nada de lo que falla merece avisarte."""
+    antes = {c["nombre"] for c in (anterior or {}).get("checks") or [] if not c["ok"]}
+    malos = [c for c in res["checks"] if not c["ok"] and c["grave"] and not _CALLAR.search(c["nombre"])
+             and (_YA.search(c["nombre"]) or c["nombre"] in antes)]
+    if not malos:
+        return None
+
+    def llano(c):
+        que = next((t for p, t in _LLANO if c["nombre"].startswith(p)), "No cumple: " + c["nombre"].split(": ", 1)[-1])
+        return f"- {que}: {c['detalle']}"
+    return "🛠️ Revisión de la noche", "Esto no cumple lo acordado:\n" + "\n".join(llano(c) for c in malos[:8])
 
 
 # ---------------------------------------------------------------------------------------------- rapidez real

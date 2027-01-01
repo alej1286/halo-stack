@@ -167,6 +167,8 @@ def _titular_en_silencio(b):
 PRUEBA: contextvars.ContextVar[bool] = contextvars.ContextVar("halo_prueba", default=False)
 # la medicion nocturna es trabajo de fondo: nunca gasta tu cuenta personal de Claude (acuerdo)
 SIN_PERSONAL: contextvars.ContextVar[bool] = contextvars.ContextVar("halo_sin_personal", default=False)
+# una pregunta que hace la PC sola: al modelo le llega sin tu memoria ni lo que venias hablando
+SIN_DATOS: contextvars.ContextVar[bool] = contextvars.ContextVar("halo_sin_datos", default=False)
 
 
 

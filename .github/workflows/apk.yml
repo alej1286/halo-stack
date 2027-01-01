@@ -142,6 +142,15 @@ jobs:
       - name: Empaquetar web
         run: cd app/build/web && zip -qr "$GITHUB_WORKSPACE/HaloStack-web-${{ github.run_number }}.zip" .
 
+      # cada pantalla, abierta de verdad con datos inventados: si una se rompe, esta version no se publica
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - name: Pasar por todas las pantallas
+        working-directory: servidor
+        timeout-minutes: 12
+        run: uv run --frozen python ../tools/probar_pantallas.py ../app/build/web
+
       - uses: actions/upload-artifact@v6
         with:
           name: HaloStack-apk

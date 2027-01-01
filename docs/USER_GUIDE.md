@@ -396,6 +396,11 @@ Group chats often mention news, rules, deadlines or prices. Halo picks out only 
 
 If WhatsApp or Discord gets logged out of the assistant, you get an alert. To link it again, open `http://127.0.0.1:8765/whatsapp` (or `/discord`) on the PC and scan the code.
 
+## Halo checks itself
+
+After each new version and once a day, when you are not using it, the PC tries the screens, the camera, the voice, WhatsApp and a question. You only hear about it if something does
+not work. It does not check the phone itself, the watch or the real glasses.
+
 ## Reliable memory
 
 - **Every fact has a source and a confidence level.** "Confirmed" means you said it, it came from one of your documents, or it came from a direct email or chat. "To confirm" means it came from a group or the system inferred it. Answers say where a fact comes from, and anything "to confirm" is never presented as certain.

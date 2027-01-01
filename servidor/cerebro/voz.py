@@ -110,6 +110,15 @@ class Whisper:
             self._carga = None
             raise
 
+    @property
+    def cargado(self) -> bool:
+        return self._m is not None
+
+    def soltar(self):
+        """Suelta el modelo de la memoria; la proxima frase lo vuelve a cargar."""
+        self._m = self._carga = None
+        self.descripcion = "sin cargar"
+
     def _prompt(self) -> str:
         # en Miami se mezclan nombres y frases en ingles: el ejemplo le ensena a Whisper a escribirlos en ingles
         # (antes los nombres en ingles salian como palabras inventadas). Tus nombres y las palabras de tramites

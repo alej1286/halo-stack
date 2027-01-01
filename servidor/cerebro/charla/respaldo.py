@@ -11,6 +11,7 @@ from datetime import datetime
 from .. import catalogo, composio, proveedores, selector
 from ..config import entrena_con_datos
 from ..herramientas import PIDE_LEER, SOBRE_SUS_DOCUMENTOS
+from ..memoria import SIN_DATOS
 from ..verdad import nombres_sin_respaldo
 from .filtros import SoloMemoria
 from .patrones import DIAS, FIN_DE_FRASE, LOCAL_ESTRICTO, PIDE_CONSEJO
@@ -126,6 +127,12 @@ class Respaldo:
         activos = self.cfg.proveedores_activos()
         locales = [k for k, v in activos.items() if v["tipo"] == "ollama"]
         siguientes = [x for x in (getattr(self, "_alternativas", None) or []) if x != nombre]
+        if SIN_DATOS.get():
+            # sin herramientas, que leen tus cuentas; y sin Claude, que las tiene aunque no se le den
+            sirven = [x for x in [nombre, *siguientes] if x in activos and activos[x]["tipo"] != "claude_code"] or locales
+            if sirven:
+                nombre, siguientes = sirven[0], sirven[1:]
+                p = activos[nombre]
         doc = getattr(self, "_doc", None) or {}
         if doc.get("adjunto") or doc.get("formato"):
             # un documento, tus chats o lo que investigo en tus cuentas: nunca a un plan que entrena con eso
@@ -187,7 +194,8 @@ class Respaldo:
                         log.info("[asistente] %s no esta listo: contesta %s", actual, otro)
                         actual, prov = otro, self.cfg.proveedores_activos()[otro]
             try:
-                herr = self.herramientas if (usa_herr or prov["tipo"] == "ollama" or prov.get("usa_herramientas")) else None
+                con = usa_herr or prov["tipo"] == "ollama" or prov.get("usa_herramientas")
+                herr = self.herramientas if con and not SIN_DATOS.get() else None
                 if getattr(self, "_saber_general", False) or getattr(self, "_memoria_basta", False):
                     if prov.get("motor") == "llamacpp" and herr is not None and getattr(self, "_memoria_basta", False):
                         # al modelo grande de la PC se le dan LAS MISMAS herramientas: quitarlas cambia el comienzo de
@@ -227,7 +235,7 @@ class Respaldo:
                         raise
                     self._metrica(actual, prov, tipo_m, True, t_intento, primera)
                     return
-                privado = self._entrena(actual)
+                privado = self._entrena(actual) or SIN_DATOS.get()
                 # Claude tiene las herramientas de Halo aunque aqui no se le den: se le pide que avise cuando las usa
                 avisos = self.herramientas if prov["tipo"] == "claude_code" else herr
                 async for trozo in proveedores.responder(prov, self._sin_datos_personales(mensajes) if privado
