@@ -89,6 +89,8 @@ def _motor_ocr():
             from rapidocr_onnxruntime import RapidOCR
             _OCR_POR_FALLO = sys.platform == "win32" and tarjeta.en_reposo()
             _OCR_EN_GPU = sys.platform == "win32" and not _OCR_POR_FALLO
+            if _OCR_EN_GPU:
+                tarjeta.preparar()
             try:  # en la PC con tarjeta NVIDIA, en la GPU (mucho mas rapido con cientos de paginas)
                 _OCR = RapidOCR(det_use_cuda=True, cls_use_cuda=True, rec_use_cuda=True) if _OCR_EN_GPU else RapidOCR()
             except Exception:

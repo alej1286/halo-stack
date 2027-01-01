@@ -114,6 +114,8 @@ late tick, asks the PC again and waits 15 seconds before treating the connection
 
 - **Camera:** look for `[objetos]` in `logs/cerebro.log`. After a failure of the graphics card (usually no free memory) the recognizer loads again by itself,
   on the processor for 15 minutes, so it is slower for a while. The first time it may download the processor models.
+  `[objetos] listos` says whether each model is on the card or on the processor. `Failed to initialize CUDNN Frontend` means two versions of cuDNN were
+  mixed: Halo loads its own first (`tarjeta.preparar`), so call it before anything new that uses the card.
 - **Voice notes in groups:** `no pude escuchar una nota de voz` says why: the row was not found, it has no play button, the click did not go in, or no audio
   arrived. The note is not tried again for 6 hours, and the summary says that it could not be heard.
 

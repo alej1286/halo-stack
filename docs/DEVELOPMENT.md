@@ -22,7 +22,7 @@ servidor/                 PC brain (Python 3.12, managed with uv)
       aprender.py, investigar.py, ordenar.py, auditar.py     Learning, completing the graph, tidying, checking
       patrones.py, textos.py, filtros.py, utiles.py          Phrases it recognizes, prompts, answer clean-up, helpers
     por_pregunta.py       Values that belong to one question (contextvars), so two at once never mix
-    tarjeta.py            What the ONNX models do after a graphics card failure (CPU for a while)
+    tarjeta.py            Loads the cuDNN of Halo before any other, and what the ONNX models do after a card failure (CPU for a while)
     vueltas.py            A question repeated after the network drops continues instead of being done twice
     tareas.py, base.py    Background tasks that cannot get lost; how the small databases are opened and copied
     selector.py           Automatic model routing

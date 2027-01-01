@@ -308,7 +308,7 @@ function pintarMedidor() {
 }
 
 // ---------- objetos que reconoce ----------
-let cajas = [], cajasHasta = 0, congelada = false, senalado = null;
+let cajas = [], cajasHasta = 0, tardaron = [], congelada = false, senalado = null;
 // colores muy distintos entre si; cada nombre conserva el suyo, y los que salen juntos no lo repiten mientras alcancen
 const COLORES = ["#ffd400", "#00d0ff", "#ff5a5f", "#4cd964", "#c77dff", "#ff9500", "#5ac8a8", "#ff7ac6", "#7aa2ff", "#c6f24e", "#e0a070", "#f4f4f4"];
 const colorDe = new Map();
@@ -361,7 +361,10 @@ function pintarCajas() {
 }
 function pintarObjetos(d) {
   if (congelada) return;
-  cajas = d.objetos; cajasHasta = Date.now() + 5000;
+  // en el procesador unas miradas tardan mucho mas que otras: las cajas duran segun la mas lenta de hace poco, para que no se borren entre una y otra
+  const ahora = Date.now(), ms = d.ms || 0;
+  tardaron = [...tardaron.filter((x) => ahora - x.t < 20000), { t: ahora, ms }];
+  cajas = d.objetos; cajasHasta = ahora + Math.max(5000, 2 * Math.max(...tardaron.map((x) => x.ms)) + 3000);
   repartirColores();
   cajas.sort((a, b) => (b.cosa - a.cosa) || (a.nombre < b.nombre ? -1 : 1)).forEach((o, i) => { o.num = i + 1; });
   pintarCajas(); pintarChips();

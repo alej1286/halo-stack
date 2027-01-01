@@ -247,3 +247,34 @@ def test_el_registro_dice_como_esta_la_app_del_celular(caplog):
             asyncio.run(e.del_celular({"t": "emu_estado", "app": app, "error": error}))
     lineas = [r.getMessage() for r in caplog.records if "app del celular" in r.getMessage()]
     assert len(lineas) == 2 and "paused, Camara: otra app" in lineas[1]
+
+
+def test_las_cajas_duran_hasta_la_proxima_mirada_lenta():
+    """En el procesador una mirada larga cae entre varias cortas: las cajas se borraban mientras tanto."""
+    import asyncio
+    import re
+    from pathlib import Path
+
+    import cerebro
+    html = (Path(cerebro.__file__).parent / "emulador.html").read_text(encoding="utf-8")
+    datos = re.search(r"^let cajas = .*$", html, re.MULTILINE).group(0)
+    pintar = re.search(r"^function pintarObjetos\(d\) \{.*?^\}", html, re.MULTILINE | re.DOTALL).group(0)
+    prueba = """() => {
+      let t = 1e6; const Date = { now: () => t }, $ = () => ({});
+      const repartirColores = () => {}, pintarCajas = () => {}, pintarChips = () => {};
+      %s
+      %s
+      const dura = (pasan, ms) => { t += pasan; pintarObjetos({ objetos: [], ms }); return cajasHasta - t; };
+      return [dura(0, 50), dura(1000, 5000), dura(1000, 200), dura(9000, 4000), dura(12000, 200), dura(20000, 200), dura(1000, undefined)];
+    }""" % (datos, pintar)
+
+    async def correr():
+        from playwright.async_api import async_playwright
+        async with async_playwright() as pw:
+            chrome = await pw.chromium.launch(channel="chrome", headless=True)
+            try:
+                return await (await chrome.new_page()).evaluate(prueba)
+            finally:
+                await chrome.close()
+    # tarjeta; una larga; la corta que le sigue dura igual; otra larga algo menor toma el relevo; pasado un rato vuelve a lo normal; sin dato no se queda para siempre
+    assert asyncio.run(correr()) == [5000, 13000, 13000, 13000, 11000, 5000, 5000]

@@ -10,11 +10,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 import contextlib
-import glob
 import logging
-import os
 import re
-import sys
 import time
 
 import numpy as np
@@ -50,20 +47,6 @@ def energia(audio) -> tuple[float, float]:
     return nivel, con_voz
 
 
-def _preparar_cuda():
-    """En Windows las DLL de CUDA vienen en los paquetes nvidia-* de pip: se agregan a la busqueda."""
-    if sys.platform != "win32":
-        return
-    for base in list(sys.path):
-        for carpeta in glob.glob(os.path.join(base, "nvidia", "*", "bin")):
-            try:
-                os.add_dll_directory(carpeta)
-            except (OSError, AttributeError):
-                pass
-            if carpeta not in os.environ.get("PATH", ""):
-                os.environ["PATH"] = carpeta + os.pathsep + os.environ.get("PATH", "")
-
-
 class Whisper:
     def __init__(self, cfg: dict, nombres=None, vocabulario=None, carpeta=None):
         self.cfg = cfg
@@ -88,9 +71,10 @@ class Whisper:
     def _cargar(self):
         if self._m is not None:
             return self._m
+        from . import cargas, tarjeta
+        tarjeta.preparar()  # antes de importar el oido, que trae otra cuDNN
         from faster_whisper import WhisperModel
 
-        from . import cargas
         cargas.empezar("whisper")
         try:
             return self._cargar_de_verdad(WhisperModel)
@@ -102,7 +86,6 @@ class Whisper:
         for nombre, disp, tipo in self._intentos():
             try:
                 if disp == "cuda":
-                    _preparar_cuda()
                     import ctranslate2
 
                     if ctranslate2.get_cuda_device_count() == 0:

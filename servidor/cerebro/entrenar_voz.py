@@ -848,9 +848,9 @@ def _gana(res: dict) -> bool:
 
 
 def _comparar(e, salida: Path, prueba: list[dict], prompt: str, dificiles: list[dict] | None = None) -> dict:
-    from faster_whisper import WhisperModel
     w = e.whisper
-    actual = w._cargar()
+    actual = w._cargar()  # primero: deja lista la tarjeta antes de importar el oido (ver tarjeta.preparar)
+    from faster_whisper import WhisperModel
     a = evaluar(actual, prueba, prompt)
     ad = evaluar(actual, dificiles, prompt) if dificiles else {"filas": []}
     nuevo = WhisperModel(str(salida), device="cuda", compute_type="int8_float16")

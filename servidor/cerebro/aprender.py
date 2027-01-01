@@ -131,6 +131,7 @@ class Huellas:
         prov = ["CPUExecutionProvider"]
         self._por_fallo = self.gpu and tarjeta.en_reposo()
         if self.gpu and not self._por_fallo and "CUDAExecutionProvider" in ort.get_available_providers():  # 10 veces mas rapido
+            tarjeta.preparar()
             prov = [("CUDAExecutionProvider", {"arena_extend_strategy": "kSameAsRequested", "gpu_mem_limit": 400 * 2**20}), *prov]
         s = ort.InferenceSession(str(f), sess_options=o, providers=prov)
         s.disable_fallback()  # ver tarjeta.py

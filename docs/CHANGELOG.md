@@ -3,6 +3,17 @@
 What changed in the system, newest first. Every change adds a line here and updates the guides it affects
 (see [Development > Conventions](DEVELOPMENT.md#conventions)).
 
+## 2027-01-01
+
+- **The glasses and the emulator mark things again.** Opening the app starts the camera and the speech recognizer at the same time. If the PC has another
+  copy of NVIDIA cuDNN in its PATH (from another program), the camera took that one, and then the speech recognizer pointed Windows to the copy of Halo in the
+  middle of the loading: two versions mixed, and recognition failed or hung. Now Halo always loads its own copy first. Tried on the graphics card of
+  the PC: the mixed order hung for 4 minutes; the three possible orders with the fix recognize in about 46 ms.
+  - If the card fails anyway, all the models leave it at once and the same image is looked at on the processor. Before, they fell one by one and
+    more than a minute went by without any box. The same when a model does not fit on the card while loading.
+  - The boxes stay on the screen according to the slowest recent look: on the processor they were erased in between.
+  - The log says where each model was loaded (`[objetos] listos`).
+
 ## 2026-12-31
 
 - **Third round: seen in the log of the PC.** Every fix has a test that fails without it; none of it was tried yet with a real

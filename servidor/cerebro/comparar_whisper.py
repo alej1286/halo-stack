@@ -102,8 +102,8 @@ def main(carpeta: str) -> None:  # argv[2] opcional: "dina" o "actual,turbo_es" 
         import wave
         from faster_whisper import WhisperModel
 
-        from cerebro.voz import _preparar_cuda
-        _preparar_cuda()
+        from cerebro import tarjeta
+        tarjeta.preparar()
         refs = json.loads((base / "voces-muestra" / "referencias.json").read_text("utf-8"))
         prompt = (base / "voz_muestras" / "prompt.txt").read_text("utf-8") if (base / "voz_muestras" / "prompt.txt").exists() else None
         audios = {}

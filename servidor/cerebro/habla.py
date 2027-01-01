@@ -383,14 +383,12 @@ class Habla:
         import onnxruntime as ort
         from kokoro_onnx import Kokoro
 
-        from .voz import _preparar_cuda
-
         m, v = self.archivos
         proveedores = ["CPUExecutionProvider"]
         self._por_fallo, self._k_en_gpu = tarjeta.en_reposo(), False
         if self.cfg.get("habla_gpu", True) and not self._por_fallo \
                 and "CUDAExecutionProvider" in ort.get_available_providers():
-            _preparar_cuda()
+            tarjeta.preparar()
             try:
                 ort.preload_dlls()  # usa las DLL de CUDA que vienen con pip
             except Exception:

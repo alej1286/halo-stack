@@ -228,7 +228,7 @@ Videos never say where something is now.
 `HaloStack/vision`): the extra-large model on the GPU at most every 0.4 s when 2.9 GB are free, otherwise the medium one on
 the CPU every 1.5 s (if it had to load on the CPU, it moves to the GPU when there is room). An image that barely changed is not looked at again for 3 s. OWLv2 (also Apache 2.0) searches by words
 for about 60 everyday things; it runs on the GPU every 0.9 s when at least 2 GB are free, otherwise on the CPU every 9 s. After a failure of the
-card (`tarjeta.py`) the ONNX models are dropped and loaded again, on the CPU for 15 minutes, the time the local model keeps the card. Its
+card (`tarjeta.py`) all the ONNX models of the camera are dropped and the same image is looked at on the CPU, for 15 minutes, the time the local model keeps the card. Its
 result replaces D-FINE's for keys, wallet, glasses, remote, earbuds and watch; for the rest, two boxes on the same spot keep
 one name. The words added to OWLv2 are not stated below 0.6 (it called colorful key rings lighters); training mode collects
 them to be confirmed. Recognition stops for 10 s after each question, so the answer has the GPU. Compare
