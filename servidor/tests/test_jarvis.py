@@ -1,3 +1,4 @@
+import json
 import asyncio
 from datetime import date
 
@@ -121,3 +122,18 @@ def test_decidir_contradiccion_por_la_api(entorno):
     cid = est.mem.db.execute("SELECT id FROM contradicciones").fetchone()[0]
     r = c.post(f"/memoria/contradicciones/{cid}?token={tok}", json={"eleccion": "ambos"})
     assert r.status_code == 200 and r.json()["ok"]
+
+
+def test_la_app_cuenta_que_se_rompio_una_pantalla(entorno, caplog):
+    """Un cuadro gris en el telefono no dejaba rastro en ningun lado."""
+    cfg, _, c, _ = entorno
+    d = {"que": "type 'bool' is not\na subtype" + "x" * 900, "donde": "pantalla.dart:5 \ud83d", "al": ["raro"], "web": False}
+    assert c.post("/sistema/fallo-app", content=json.dumps(d),
+                  headers={"Content-Type": "application/json"}).status_code == 401
+    with caplog.at_level("WARNING", logger="cerebro"):
+        assert c.post(f"/sistema/fallo-app?token={cfg['servidor']['token']}", content=json.dumps(d),
+                  headers={"Content-Type": "application/json"}).json()["ok"]
+    dicho = next(r.getMessage() for r in caplog.records if "[app]" in r.getMessage())
+    assert "(celular)" in dicho and "is not a subtype" in dicho and "pantalla.dart:5" in dicho
+    assert "\n" not in dicho and len(dicho) < 1500
+    dicho.encode("utf-8")  # medio emoji no impide escribirlo

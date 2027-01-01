@@ -501,3 +501,170 @@ def test_pide_la_foto_grande_al_celular_y_no_insiste_si_no_puede(entorno):
     dar[0], a.quiere_foto = False, True
     asyncio.run(o._con_foto_grande(a))
     assert o._otra_foto - time.monotonic() > 50
+
+
+def _movida(oscura=False):
+    """La misma imagen con la camara en movimiento, o casi sin luz."""
+    from PIL import Image, ImageFilter
+    im = Image.open(io.BytesIO(_foto()))
+    im = im.point(lambda v: v // 8) if oscura else im.filter(ImageFilter.BoxBlur(40))
+    b = io.BytesIO()
+    im.save(b, "JPEG", quality=95)
+    return b.getvalue()
+
+
+@pytest.mark.parametrize("oscura", [False, True])
+def test_lo_movido_o_a_oscuras_ni_se_guarda_ni_recibe_nombre(apr, oscura):
+    r = apr.mirar(_movida(oscura), VISTOS, ob.nombre_es)
+    # si es por falta de luz no se pide una foto grande tras otra: saldria igual
+    assert (r["nuevas"], r["solas"], r["borrosas"]) == (0, 0, 0 if oscura else 3) and not apr.lista("pendientes")
+    apr.mirar(_foto(), VISTOS, ob.nombre_es)
+    for g in apr.lista("pendientes"):
+        apr.ensenar(g["id"], f"cosa {g['id']}")
+    antes = apr._base().execute("select count(*) from vistas").fetchone()[0]
+    assert len(apr.nombrar(_foto(), VISTOS)) == 3 and not apr.nombrar(_movida(oscura), VISTOS)
+    assert not apr.mirar(_movida(oscura), VISTOS, ob.nombre_es)["mias"]
+    assert apr._base().execute("select count(*) from vistas").fetchone()[0] == antes
+
+
+def test_las_fotos_viejas_que_no_se_entienden_dejan_de_preguntarse_hasta_verla_mejor(tmp_path):
+    a = Aprender(tmp_path, huellas=PorColor())
+    a.poner(activa=True)
+    a.mirar(_foto(), VISTOS, ob.nombre_es)
+    ids = [g["id"] for g in a.lista("pendientes")]
+    for g in ids:  # asi quedaron guardadas antes de este cambio
+        f = a._base().execute("select archivo from vistas where grupo=?", (g,)).fetchone()[0]
+        (a.raiz / "recortes" / f).write_bytes(_movida())
+    a._bd.execute("update grupos set estado='tuya', organizada=1")
+    a._bd.execute("pragma user_version=0")
+    a._bd.commit()
+    a.cerrar()
+    b = Aprender(tmp_path, huellas=PorColor())
+    assert len(ids) == 2 and not [g for g in b.lista("pendientes") if g["id"] in ids]
+    assert b._base().execute("select count(*) from grupos").fetchone()[0] == 3 and b.borrosas() == 2  # no se borro nada
+    b.poner(activa=True)
+    b.mirar(_foto(), VISTOS, ob.nombre_es)
+    assert {g["id"] for g in b.lista("pendientes")} >= set(ids) and b.borrosas() == 0
+    assert b.por_organizar() >= 2  # y Claude las vuelve a mirar
+
+
+def test_el_color_fuerte_no_es_oscuridad():
+    from PIL import Image, ImageDraw
+
+    from cerebro.aprender import se_distingue
+    for color in ((0, 0, 200), (180, 0, 0), (230, 230, 230)):
+        im = Image.new("RGB", (300, 200), color)
+        ImageDraw.Draw(im).rectangle([90, 50, 200, 150], fill=(10, 10, 10))
+        assert se_distingue(im)
+    assert not se_distingue(Image.new("RGB", (300, 200), (30, 30, 30)))
+
+
+class Puestas:
+    """Huellas puestas a mano, para decidir cuanto se parece cada cosa."""
+    que = (1., 0., 0.)
+
+    def calcular(self, recortes):
+        return np.array([self.que] * len(recortes), np.float32)
+
+
+UNA = [_v("toy", LUGARES["c"], .15)]
+
+
+def _grupo(a, estado="tuya", fotos=(1,), huella=(1., 0., 0.), hace=0., quien=""):
+    """Un grupo como los de antes: una vista por cada lado (None: sin foto)."""
+    bd, t = a._base(), time.time() - hace
+    g = bd.execute("insert into grupos (estado, nombre, idea, quien, veces, primera, ultima, visto_claude, organizada) values (?,?,'',?,1,?,?,1,1)",
+                   (estado, "taza" if quien else "", quien, t, t)).lastrowid
+    for lado in fotos:
+        v = bd.execute("insert into vistas (grupo, archivo, caja, huella, ts, lado) values (?,'','[0,0,1,1]',?,?,?)",
+                       (g, np.array(huella, np.float32).tobytes(), t, lado or 0)).lastrowid
+        if lado:
+            (a.raiz / "recortes" / f"{v}.jpg").write_bytes(_movida())
+            bd.execute("update vistas set archivo=? where id=?", (f"{v}.jpg", v))
+    bd.commit()
+    return g
+
+
+@pytest.mark.parametrize("fotos", [(1, 1, 1, 1), (None,) * 4, (None,), (1,), (90, 149, 149, 149)])
+def test_un_grupo_lleno_de_fotos_malas_revive_con_una_buena(tmp_path, fotos):
+    """Se parecia lo justo para entrar en el grupo y no para mejorar su foto: se tiraba, y nunca volvia a salir."""
+    a = Aprender(tmp_path, huellas=Puestas())
+    a.poner(activa=True)
+    g = _grupo(a, fotos=fotos)
+    assert not a.lista("pendientes") and a.por_organizar() == 0
+    a.huellas.que = (.78, .6258, 0.)
+    a.mirar(_foto(), UNA, ob.nombre_es)
+    assert [x["id"] for x in a.lista("pendientes")] == [g] and a.por_organizar() == 1
+
+
+def test_lo_que_espera_verse_mejor_no_llena_el_tope(tmp_path, monkeypatch):
+    """Con 306 pendientes que nadie podia contestar, Halo llevaba un dia sin recoger nada nuevo."""
+    monkeypatch.setattr("cerebro.aprender.TOPE_GRUPOS", 2)
+    a = Aprender(tmp_path, huellas=Puestas())
+    a.poner(activa=True)
+    for _ in range(3):
+        _grupo(a)
+    a.huellas.que = (0., 1., 0.)
+    assert a.mirar(_foto(), UNA, ob.nombre_es)["nuevas"] == 1 and not a.aviso
+
+
+def test_lo_que_ensena_el_usuario_con_una_foto_movida_vale_pero_no_se_le_manda_a_claude(tmp_path):
+    a = Aprender(tmp_path, huellas=Puestas())
+    g = a.ensenar_caja(_movida(), LUGARES["c"], "mi taza")
+    assert [x["nombre"] for x in a.lista("identificada")] == ["mi taza"]
+    assert a._base().execute("select lado from vistas where grupo=? and archivo!=''", (g,)).fetchone()[0] == 1 and a.por_organizar() == 0
+
+
+def test_la_foto_buena_no_se_cambia_por_una_que_no_se_entiende(tmp_path, monkeypatch):
+    """Se juzgaba un recorte y se guardaba otro con mas fondo: la buena se perdia en cada imagen."""
+    a = Aprender(tmp_path, huellas=Puestas())
+    a.poner(activa=True)
+    g = _grupo(a, fotos=(200,))
+    monkeypatch.setattr("cerebro.aprender.se_distingue", lambda im: im.width < 300)  # el recorte justo si; con mas fondo no
+    a.mirar(_foto(), UNA, ob.nombre_es)
+    assert a._base().execute("select max(lado) from vistas where grupo=?", (g,)).fetchone()[0] > 200
+
+
+def test_la_revision_diaria_no_borra_lo_que_solo_tiene_fotos_movidas(tmp_path):
+    from types import SimpleNamespace
+
+    from cerebro.revision import Revision
+    a = Aprender(tmp_path, huellas=Puestas())
+    a.poner(activa=True)
+    movida, chica = _grupo(a, hace=9 * 86400), _grupo(a, fotos=(90,), hace=9 * 86400)
+    de_claude = _grupo(a, "identificada", quien="claude")
+    r = Revision(tmp_path, a, SimpleNamespace(), SimpleNamespace())
+    r._perfiles(False)
+    quedan = {x["id"] for x in a._base().execute("select id from grupos")}
+    assert movida in quedan and chica not in quedan
+    r._perfiles(True)  # la que pide el usuario si quita lo que nadie confirmo, nunca lo que Claude confirmo
+    assert {x["id"] for x in a._base().execute("select id from grupos")} == {de_claude}
+
+
+def test_verla_chica_muchas_veces_no_llena_el_grupo(tmp_path):
+    a = Aprender(tmp_path, huellas=Puestas())
+    a.poner(activa=True)
+    g = _grupo(a, fotos=(90,))
+    for _ in range(5):
+        a.mirar(_foto(escala=1), UNA, ob.nombre_es)
+    assert a._base().execute("select count(*) from vistas where grupo=?", (g,)).fetchone()[0] == 1
+
+
+def test_una_vista_parecida_no_cambia_la_que_confirmo_el_usuario(tmp_path):
+    a = Aprender(tmp_path, huellas=Puestas())
+    a.poner(activa=True)
+    g = a.ensenar_caja(_movida(), LUGARES["c"], "mi taza")
+    a.huellas.que = (.76, .6499, 0.)
+    a.mirar(_foto(), UNA, ob.nombre_es)
+    f = a._base().execute("select huella, solo from vistas where grupo=?", (g,)).fetchall()
+    assert all(x["solo"] for x in f if np.frombuffer(x["huella"], np.float32)[0] < .9) and len(f) == 6
+
+
+def test_una_foto_apenas_mas_grande_ya_sirve_si_la_de_antes_no_se_entendia(tmp_path):
+    from PIL import Image
+    a = Aprender(tmp_path, huellas=Puestas())
+    a.poner(activa=True)
+    g = _grupo(a, fotos=(149,) * 4)
+    im = Image.open(io.BytesIO(_foto()))
+    assert a._mejorar(a._base(), g, np.array([.78, .6258, 0.], np.float32), im, LUGARES["c"], 200)
+    assert [x["id"] for x in a.lista("pendientes")] == [g]

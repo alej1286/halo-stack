@@ -183,7 +183,8 @@ the phone; older ones only send the small video image.
 Halo collects the things it sees. What it already knows is not collected again, what the detector is sure of is saved by
 itself, and the rest goes to Claude in sheets of 9 crops (**Que Claude identifique**; your work account, 30 sheets a day at
 most). Claude also checks once what the detector was sure of, because it can be wrong with confidence (a lock named as a mirror). **Por identificar** has what is waiting, first what Claude did not know either: write what it is and press **Es
-esto**, or **No importa** to stop seeing it. **Ya identificadas** shows everything it learned and who named it, with
+esto**, or **No importa** to stop seeing it. Nothing there is mandatory: name only what matters to you (keys, wallet); Claude looks again at the rest when the camera sees it
+better. Move the camera slowly and with light: blurred or dark pictures are ignored. **Ya identificadas** shows everything it learned and who named it, with
 **Corregir** and **Borrar**. A name works from then on, also to ask where the thing is. Once a
 day, at night or when the PC is free, it trains with everything learned and deletes the images it used, so they do not pile up; **Entrenar ahora**
 does it at once. Each thing has a **profile** with several angles under one name. When the camera sees it from another side, Claude compares that view

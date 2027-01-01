@@ -15,6 +15,7 @@ import '../servicios/halo.dart';
 import 'celular_tarjeta.dart';
 import 'entrenar_voz_pantalla.dart';
 import 'reloj_tarjeta.dart';
+import 'seccion_ajustes.dart';
 import 'lentes_virtuales.dart';
 import 'apps_lentes_pantalla.dart';
 import 'emulador_dentro.dart';
@@ -1726,25 +1727,20 @@ class _AjustesPantallaState extends State<AjustesPantalla> {
             color: color.withAlpha(const [20, 70, 22, 0][nivel]),
             border: Border(left: derecha ? BorderSide.none : franja, right: derecha ? franja : BorderSide.none),
           ),
-          child: ExpansionTile(
+          child: SeccionAjustes(
             // buscando, la seccion encontrada se abre sola
-            key: PageStorageKey('ajustes-$titulo${buscando ? '-buscando' : ''}'),
-            initiallyExpanded: buscando,
-            controlAffinity: derecha ? ListTileControlAffinity.leading : ListTileControlAffinity.trailing,
-            leading: derecha ? null : icono_,
-            trailing: derecha ? icono_ : null,
-            title: Text(titulo,
+            clave: 'ajustes-$titulo${buscando ? '-buscando' : ''}',
+            abierta: buscando,
+            flechaDelante: derecha,
+            icono: derecha ? null : icono_,
+            iconoFinal: derecha ? icono_ : null,
+            titulo: Text(titulo,
                 textAlign: lado,
                 style: (nivel == 1 ? texto.titleLarge : texto.titleMedium)
                     ?.copyWith(color: color, fontWeight: nivel == 3 ? FontWeight.w500 : FontWeight.w700)),
-            subtitle: resumen.isEmpty ? null : Text(resumen, textAlign: lado, style: texto.bodySmall),
-            iconColor: color,
-            collapsedIconColor: color,
-            shape: const Border(),
-            collapsedShape: const Border(),
-            childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-            children: hijos,
+            resumen: resumen.isEmpty ? null : Text(resumen, textAlign: lado, style: texto.bodySmall),
+            color: color,
+            hijos: hijos,
           ),
         ),
       ),

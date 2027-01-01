@@ -126,6 +126,16 @@ def montar(estado) -> APIRouter:
         log.warning("[sistema] pidieron volver a la version anterior")
         return {"ok": True}
 
+    @r.post("/sistema/fallo-app")
+    async def sistema_fallo_app(datos: dict):
+        """Una parte de la app o de la web no se pudo dibujar: queda en el registro, que es donde se busca al corregir."""
+        def corto(clave: str, n: int) -> str:
+            # medio emoji (cortado en la app) no se puede escribir en el registro y se perdia la linea
+            return " ".join(str(datos.get(clave) or "").split())[:n].encode("utf-8", "replace").decode("utf-8")
+        log.warning("[app] fallo una pantalla (%s): %s · %s · %s", "web" if datos.get("web") is True else "celular",
+                    corto("que", 300), corto("al", 120), corto("donde", 900))
+        return {"ok": True}
+
     @r.get("/plazos")
     async def ver_plazos(dias: int = 60):
         """Plazos y citas de los proximos dias y pagos de hoy o manana, sacados de tu memoria comprobada."""

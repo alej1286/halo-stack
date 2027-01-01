@@ -269,6 +269,17 @@ JS_FILA_SIN_ID = r"""
 }
 """
 
+# centra el mensaje (si no lo esta ya) y dice si su fila ya trae uno de esos botones
+JS_AL_CENTRO = r"""
+([ident, botones]) => {
+  const e = [...document.querySelectorAll('#main [data-id]')].find(x => x.getAttribute('data-id') === ident);
+  if (!e) return false;
+  const f = e.closest('[role="row"]') || e, r = f.getBoundingClientRect();
+  if (r.top < 0 || r.bottom > innerHeight || !r.height) f.scrollIntoView({block: 'center'});
+  return !!f.querySelector(botones);
+}
+"""
+
 # que mensajes estan dibujados y donde: si no cambia al desplazar, se llego al tope
 JS_DIBUJADOS = """
 () => [...document.querySelectorAll('#main [data-id]')].map(e => [e.getAttribute('data-id'), Math.round(e.getBoundingClientRect().top)])
@@ -603,6 +614,20 @@ class WhatsApp:
                 antes = ahora
         return False
 
+    # WhatsApp en ingles ("Play") o en espanol ("Reproducir"), y los iconos de sus versiones
+    PLAY = ("button[aria-label*='play' i], button[aria-label*='reproducir' i], [aria-label*='reproducir' i][role='button'], "
+            "[data-icon*='audio-play'], [data-icon*='ptt-play'], [data-icon*='play']")
+    DESCARGAR = "button[aria-label*='download' i], button[aria-label*='descargar' i], [data-icon*='audio-download']"
+
+    async def _a_la_vista(self, p, ident: str):
+        """Lleva el mensaje al centro y espera (hasta 4 s) a que tenga el boton de play o el de descargar: lejos de la vista,
+        WhatsApp deja la fila en su sitio pero vacia por dentro, y se daba por encontrada sin boton."""
+        fin = time.monotonic() + 4
+        while time.monotonic() < fin:
+            if await p.evaluate(JS_AL_CENTRO, [ident, f"{self.PLAY}, {self.DESCARGAR}"]):
+                return
+            await p.wait_for_timeout(250)
+
     async def _tocar(self, p, boton, antes: dict | None = None) -> str:
         """Clic en un boton de la nota. Si no entra, se le manda el clic al boton mismo: forzarlo por posicion
         podia caer en la nota de otra persona. Devuelve "" o por que no entro el clic normal."""
@@ -628,15 +653,15 @@ class WhatsApp:
         """Da play (en silencio) a la nota de voz y devuelve su audio descifrado (PCM). La nota se reconoce por su
         id de WhatsApp (o, sin id, por su hora y autor si no hay otra igual): nunca por la posicion, que cambia al
         redibujar."""
-        # WhatsApp en ingles ("Play") o en espanol ("Reproducir"), y los iconos de sus versiones
-        play = ("button[aria-label*='play' i], button[aria-label*='reproducir' i], [aria-label*='reproducir' i][role='button'], "
-                "[data-icon*='audio-play'], [data-icon*='ptt-play'], [data-icon*='play']")
+        play = self.PLAY
         inicio = await p.evaluate(JS_AUDIO_MARCA)
         await p.evaluate(JS_CALLAR)
         pre, esta = "", True
         self._paso = "buscando la fila"
         if ident:
             esta = await self._buscar_fila(p, ident)
+            if esta:
+                await self._a_la_vista(p, ident)
             fila = p.locator(f"#main [data-id='{ident}']").first
             boton = fila.locator(play).first
             # segun la version, el id esta en un pedazo del mensaje y el boton en otro de la misma fila. Un
@@ -651,7 +676,7 @@ class WhatsApp:
             boton = fila.locator(play).first
         if not await boton.count():
             # todavia no se bajo: el boton es "Descargar"; se pide y se espera el de play
-            bajar = fila.locator("button[aria-label*='download' i], button[aria-label*='descargar' i], [data-icon*='audio-download']").first
+            bajar = fila.locator(self.DESCARGAR).first
             if await bajar.count():
                 self._paso = "descargando"
                 await self._tocar(p, bajar)

@@ -1,6 +1,7 @@
 """Notas de voz en grupos grandes: WhatsApp quita y vuelve a dibujar las filas, y nunca se oye la de otro."""
 import asyncio
 import base64
+import time
 
 import pytest
 from test_cerebro import _ogg_de_prueba
@@ -42,6 +43,36 @@ def _falla(tmp_path, cuerpo, script, **k) -> str:
 @pytest.mark.parametrize("posicion", [0, 3400])
 def test_vuelve_a_la_fila_que_salio_de_la_pagina(tmp_path, posicion):
     assert _oir(tmp_path, LISTA[0], LISTA[1].replace("POS", str(posicion))) == "hola"
+
+
+# como el WhatsApp de verdad en un grupo con muchos mensajes: todas las filas estan, pero solo las cercanas tienen algo dentro
+VACIAS = LISTA[1].replace(LISTA[1][LISTA[1].index("const pintar"):LISTA[1].index("caja.onscroll")], """
+alto.innerHTML=Array.from({length:40},(_,n)=>`<div role=row style="position:absolute;top:${n*100}px;height:100px"><div data-id="${n==20?'ID':'x'+n}"></div></div>`).join('');
+const pintar=()=>setTimeout(()=>document.querySelectorAll('[data-id]').forEach((e,n)=>{const cerca=Math.abs(n*100-caja.scrollTop-250)<500;
+ if(cerca&&!e.innerHTML){e.innerHTML=n==20?'<button aria-label="Play voice message" id=b>p</button>':'texto'; if(n==20) b.onclick=()=>SUENA;}
+ if(!cerca) e.innerHTML='';}),300);
+""".replace("SUENA", SUENA))
+
+
+@pytest.mark.parametrize("posicion", [0, 3400])
+def test_una_fila_vacia_por_dentro_se_trae_a_la_vista(tmp_path, posicion):
+    assert _oir(tmp_path, LISTA[0], VACIAS.replace("POS", str(posicion))) == "hola"
+
+
+def test_espera_el_play_aunque_la_fila_ya_tenga_otro_icono(tmp_path):
+    tarde = f"""const v=b.outerHTML, c=b.parentElement; b.outerHTML='<span data-icon=reenviar id=b></span>';
+        setTimeout(()=>{{b.outerHTML=v; b.onclick=()=>{SUENA}}}, 1500);"""
+    assert _oir(tmp_path, FILA % (VOZ, ""), tarde) == "hola"
+
+
+def test_si_la_fila_se_va_mientras_se_espera_no_se_alarga(tmp_path):
+    """Cada consulta esperaba un segundo a que volviera: 19 s en vez de 4, y la nota se quedaba sin segundo intento."""
+    async def hacer(wa, p):
+        t = time.monotonic()
+        await wa._a_la_vista(p, "ID")
+        return time.monotonic() - t
+    se_va = "b.remove(); setTimeout(()=>document.querySelector('#main [data-id]').remove(), 300);"
+    assert asyncio.run(_con_pagina(tmp_path, FILA % (VOZ, ""), se_va, hacer)) < 6
 
 
 def test_si_la_fila_no_aparece_lo_dice_con_tope_de_tiempo(tmp_path, monkeypatch):

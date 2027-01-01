@@ -16,7 +16,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from .aprender import CON_FOTO_BUENA, IGUAL, SIN_REVISAR
+from .aprender import CON_FOTO_BUENA, CON_FOTO_MALA, IGUAL, SIN_REVISAR
 from .base import compactar, copiar
 
 log = logging.getLogger("cerebro")
@@ -96,11 +96,13 @@ class Revision:
             # un nombre que Claude le puso a una foto que no se entiende vale lo mismo que una suposicion
             if a_fondo:
                 bd.execute("update grupos set estado='tuya', idea=nombre, nombre='', quien='', completo=0 where estado='identificada' and quien='claude' "
-                           f"and entrenado=0 and exists (select 1 from vistas v where v.grupo=grupos.id and v.archivo!='') and not {CON_FOTO_BUENA}")
+                           f"and entrenado=0 and exists (select 1 from vistas v where v.grupo=grupos.id and v.archivo!='') and not {CON_FOTO_BUENA} and not {CON_FOTO_MALA}")
+            # sola, la revision no borra lo que tiene una foto grande pero movida: espera a verse mejor (y caduca al mes, como lo demas)
+            esperan = "0" if a_fondo else f"(estado in ('nueva','tuya') and {CON_FOTO_MALA})"
             limite = time.time() - (0 if a_fondo else ESPERA_NOMBRE)
             malos = [g["id"] for g in bd.execute(f"select id from grupos where quien!='tu' and (estado='apartada' or not exists (select 1 from vistas v where v.grupo=grupos.id) "
                                                  "or (estado='nueva' and not exists (select 1 from vistas v where v.grupo=grupos.id and v.archivo!='')) "
-                                                 f"or ((estado in ('nueva','tuya') or (estado='identificada' and {SIN_REVISAR})) and ultima<=? and not {CON_FOTO_BUENA}))", (limite,))]
+                                                 f"or ((estado in ('nueva','tuya') or (estado='identificada' and {SIN_REVISAR})) and ultima<=? and not {CON_FOTO_BUENA} and not {esperan}))", (limite,))]
             for g in malos:
                 self._quitar(bd, g)
             r["sin_foto_clara"] = len(malos)
@@ -116,7 +118,7 @@ class Revision:
                         a._borrar_recorte(f[i]["archivo"])
                         bd.execute("delete from vistas where id=?", (f[i]["id"],))
                         r["vistas_ajenas"] += 1
-            r["por_verificar"] = bd.execute(f"select count(*) from grupos where estado in ('nueva','tuya') or (estado='identificada' and {SIN_REVISAR})").fetchone()[0]
+            r["por_verificar"] = bd.execute(f"select count(*) from grupos where (estado in ('nueva','tuya') and {CON_FOTO_BUENA}) or (estado='identificada' and {SIN_REVISAR})").fetchone()[0]
             r["confirmadas"] = bd.execute(f"select count(*) from grupos where estado='identificada' and not {SIN_REVISAR}").fetchone()[0]
             bd.commit()
             a._memo = None

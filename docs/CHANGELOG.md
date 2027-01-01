@@ -5,6 +5,22 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2027-01-01
 
+- **Settings > Watch no longer shows an endless gray box.** Flutter remembers by the same key whether a section is open and the position of each
+  text field inside it: the fields of the watch card read "open: yes" as their position and broke. Now what is inside each section has its own storage
+  (`seccion_ajustes.dart`). The list "Cosas que he visto" opened by itself for the same reason.
+  - If any other part of a screen breaks, the app shows a short notice in that place instead of gray, and tells the PC, which writes it in the log
+    (`[app] fallo una pantalla`, `POST /sistema/fallo-app`).
+- **Training mode learns again, and asks far less.** It stops collecting at 300 things waiting for a name; with the real data of a house there were 306, and 267 of them had
+  no picture that could be used: none at all, tiny, blurred by movement or taken in the dark. So nothing new was learned. Now:
+  - Blurred and dark crops of what the camera sees are not compared, named nor stored. Something dark is no longer called "ropa negra".
+  - What only has pictures like that is not asked about and does not count for the limit. With the first good picture it comes back by itself and Claude looks at it again. Blurred and
+    dark ones wait 30 days and tiny ones a week, as before; **Limpiar y revisar** removes them at once, after making a copy.
+  - The advice of the page no longer asks to name everything: only what matters to you.
+  - Of 110 crops classified by eye, 43 of the 49 good ones pass, and 14 of the 61 bad ones. The exam changes little (77% to 79%); what improves it is joining the same
+    thing saved under two names, which Claude does in the hours of the work account.
+- **Voice notes in busy WhatsApp groups, again.** The log of the PC showed why they still failed: away from the view, WhatsApp keeps the row of the message in its
+  place but empty inside, so Halo found the row without its play button. Now it brings the message to the center and waits up to 4 seconds for its buttons.
+  A test page that behaves like that gives the same error as the real one without the fix; not tried yet with a real group.
 - **The glasses and the emulator mark things again.** Opening the app starts the camera and the speech recognizer at the same time. If the PC has another
   copy of NVIDIA cuDNN in its PATH (from another program), the camera took that one, and then the speech recognizer pointed Windows to the copy of Halo in the
   middle of the loading: two versions mixed, and recognition failed or hung. Now Halo always loads its own copy first. Tried on the graphics card of

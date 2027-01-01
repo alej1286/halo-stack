@@ -18,6 +18,7 @@ import 'pantallas/vincular_sesion.dart';
 import 'servicios/actualizador.dart';
 import 'servicios/ajustes.dart';
 import 'servicios/conexion.dart';
+import 'servicios/fallos.dart';
 import 'servicios/lector.dart';
 import 'servicios/recargar_web.dart';
 import 'servicios/halo.dart';
@@ -54,6 +55,7 @@ Future<void> main() async {
   final ajustes = Ajustes();
   await ajustes.cargar();
   final conexion = Conexion(ajustes);
+  Fallos((d) => conexion.post('/sistema/fallo-app', d)).vigilar();
   final voz = Voz(ajustes);
   final halo = Halo(ajustes, conexion, voz);
   SegundoPlano.preparar();

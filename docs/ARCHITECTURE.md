@@ -220,7 +220,7 @@ its own process (JSON lines over stdin and stdout). See [APPS.md](APPS.md).
 **What is true and what is only an idea.** The name that the detector gives is an idea: until Claude or the user confirms it, it is "to be confirmed", it
 does not train and answers say "me pareció ver". The name lives in one place, the profile (`aprender.db`); `objetos.db` keeps only where a thing was seen and
 takes its name from the profile (`tomar_nombres`). `revision.py` runs every day when no camera is connected: it makes a copy, removes what nobody confirmed in
-a week without a clear picture, views that look more like another profile, loose files and rooms that the user never showed. What the user named is never touched.
+a week without a clear picture (a month if it has a large one, blurred or dark), views that look more like another profile, loose files and rooms that the user never showed. What the user named is never touched.
 `videos.py` learns from recorded videos: the sharpest frame of every 0.7 s that differs from the last one, plus the timed transcript (rooms and names).
 Videos never say where something is now.
 
@@ -273,12 +273,14 @@ asked again. A profile is complete with 4 confirmed views whose similarity is be
 the pictures of complete profiles and keeps their fingerprints. What the user points at (`ensenar_caja`) wins: similar views filed under another name are removed from it. It crops what the detectors propose (never people, nor what covers a face or torso) and
 compares each crop with what it already knows using DINOv2 small (Apache 2.0). On 106 crops of 24 public photos, the same thing
 moved, turned, darker and blurred was recognized 9 times in 10, and crops of different photos matched only for the same cup and for
-keys with other keys; CLIP could not tell them apart. `/interno/aprender/huellas` repeats the measurement:
+keys with other keys; CLIP could not tell them apart. A crop that is blurred by movement or taken in the dark (`se_distingue`: strongest edge against the
+contrast, and the brightest part) is not compared, named nor asked about; a stored one counts as a tiny picture (`lado` = 1), so it waits for a better look. `/interno/aprender/huellas` repeats the measurement:
 
 ```mermaid
 flowchart LR
     I[Camera image] --> D[D-FINE + OWLv2<br/>low threshold]
     D --> C[Crops, no people]
+    C -- blurred or dark --> X[Ignored until<br/>a better look]
     C --> S{Similar to<br/>something known?}
     S -- yes --> K[Uses that name]
     S -- no, detector sure --> A[Identified by the detector]

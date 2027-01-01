@@ -63,8 +63,12 @@ Contesta SOLO un JSON: {{"objeto": {{"nombre": "control remoto", "seguro": true}
 LADO_MIN = 160           # menos que esto no se le ensena a Claude (ni empieza una cosa nueva): espera una foto mejor
 LADO_BIEN = 320          # desde aqui se distingue bien: ya no se pide la foto grande
 LADO_GUARDA = 640
+NO_SE_VE = 1             # el "lado" de una foto movida o a oscuras, del tamano que sea: vale como si fuera diminuta
+# Medido el 1/1/2027 con 110 recortes de la casa clasificados a ojo: con esto pasan 43 de las 49 fotos buenas y 14 de las 61 malas
+FILO, LUZ = 0.30, 70     # borde mas fuerte frente al contraste; y lo mas claro de la foto (0 a 255)
 SE_VE = f"(v.lado=0 or v.lado>={LADO_MIN})"  # 0: no se sabe
 CON_FOTO_BUENA = f"exists (select 1 from vistas v where v.grupo=grupos.id and v.archivo!='' and {SE_VE})"
+CON_FOTO_MALA = "exists (select 1 from vistas v where v.grupo=grupos.id and v.archivo!='' and v.lado=1)"  # movida o a oscuras (NO_SE_VE)
 POR_HOJA_GRANDE = 16
 HOJAS_ORGANIZAR = 60     # tope del dia cuando se organiza todo
 ORGANIZAR = """La foto es una hoja con {n} recortes numerados (el numero esta arriba a la izquierda de cada uno), tomados con la camara de
@@ -239,6 +243,9 @@ class Aprender:
                             b.execute("update vistas set lado=? where id=?", (max(im.size), v["id"]))
                     except OSError:
                         pass
+            if b.execute("pragma user_version").fetchone()[0] < 1:
+                self._marcar_las_que_no_se_ven(b)
+                b.execute("pragma user_version=1")
             b.execute("create table if not exists mudanzas (de integer primary key, a integer)")  # un perfil que se unio a otro
             b.execute("create table if not exists comparadas (a integer, b integer, dijo text, primary key (a, b))")
             if "zona" not in {c[1] for c in b.execute("pragma table_info(grupos)")}:
@@ -249,6 +256,17 @@ class Aprender:
             b.commit()
             self._bd = b
         return self._bd
+
+    def _marcar_las_que_no_se_ven(self, b):
+        """Una vez, las fotos de antes: las movidas o a oscuras dejan de preguntarse hasta que la camara vea esa cosa mejor."""
+        from PIL import Image
+        for v in b.execute("select id, archivo from vistas where archivo!=''").fetchall():
+            try:
+                with Image.open(self.raiz / "recortes" / v["archivo"]) as im:
+                    if not se_distingue(im):
+                        b.execute("update vistas set lado=? where id=?", (NO_SE_VE, v["id"]))
+            except OSError:
+                pass  # ya no esta: la revision de cada dia la quita de la lista
 
     @staticmethod
     def _separar_mezcladas(b):
@@ -336,14 +354,22 @@ class Aprender:
         return im.crop((int(max(0, x - m)), int(max(0, y - m)), int(min(W, x + w + m)), int(min(H, y + h + m))))
 
     def nombrar(self, jpeg: bytes, vistos: list[dict]) -> list[dict]:
-        """Pone a cada cosa el nombre aprendido, si se parece a una. Devuelve [{**visto, "mia": nombre, "grupo": id}]."""
+        """Pone a cada cosa el nombre aprendido, si se ve bien y se parece a una. Devuelve [{**visto, "mia": nombre, "grupo": id}]."""
         from PIL import Image
         ids = self._conocidas()[0]
         cand = self.candidatas(vistos)
         if not len(ids) or not cand:
             return []
         im = Image.open(io.BytesIO(jpeg)).convert("RGB")
-        return self._parecidas(cand, self.huellas.calcular([self._recortar(im, c["caja"]) for c in cand]))
+        cand, recortes, _ = self._las_que_se_ven(im, cand)
+        return self._parecidas(cand, self.huellas.calcular(recortes)) if cand else []
+
+    def _las_que_se_ven(self, im, cand: list[dict]) -> tuple[list, list, int]:
+        """(cosas, sus recortes, cuantas salieron movidas). Lo movido o a oscuras no se compara ni se guarda: nadie podria decir que es, y
+        a oscuras todo parecia "ropa negra". Lo oscuro no cuenta como movido: otra foto sin luz no ayuda."""
+        todas = [(c, self._recortar(im, c["caja"])) for c in cand]
+        bien = [(c, x) for c, x in todas if se_distingue(x)]
+        return [c for c, _ in bien], [x for _, x in bien], sum(not a_oscuras(x) for _, x in todas) - len(bien)
 
     def _parecidas(self, cand, hu) -> list[dict]:
         ids, m, ma = self._conocidas()
@@ -370,7 +396,9 @@ class Aprender:
         if not cand:
             return r
         im = Image.open(io.BytesIO(jpeg)).convert("RGB")
-        recortes = [self._recortar(im, c["caja"]) for c in cand]
+        cand, recortes, r["borrosas"] = self._las_que_se_ven(im, cand)
+        if not cand:
+            return r
         hu = self.huellas.calcular(recortes)
         r["mias"] = self._parecidas(cand, hu)
         ya = {id(m["caja"]): m for m in r["mias"]}
@@ -426,11 +454,8 @@ class Aprender:
                             if s[i] > .93:
                                 continue
                     if g is None:
-                        if lado < LADO_MIN:
+                        if lado < LADO_MIN or self._lleno(bd):
                             continue  # de lejos no se entiende: se espera la foto grande
-                        if bd.execute("select count(*) from grupos where estado in ('nueva','tuya')").fetchone()[0] >= TOPE_GRUPOS:
-                            self.aviso = "Hay muchas cosas por identificar: revisa algunas para seguir recogiendo"
-                            continue
                         g = bd.execute("insert into grupos (estado, nombre, idea, quien, veces, primera, ultima) values "
                                        "('nueva','',?,'',1,?,?)", (nombre_es(c["n"]) if c["p"] >= .3 else "", ahora, ahora)).lastrowid
                         r["nuevas"] += 1
@@ -445,6 +470,7 @@ class Aprender:
                 v = bd.execute("insert into vistas (grupo, archivo, caja, huella, ts, solo) values (?,?,?,?,?,?)",
                                (g, "", json.dumps(c["caja"]), h.astype(np.float32).tobytes(), ahora, solo)).lastrowid
                 if van < con_foto:
+                    self._primera_buena(bd, g)
                     self._guardar_recorte(bd, v, im, c["caja"], lado)
                 self._memo = None
             bd.commit()
@@ -455,19 +481,47 @@ class Aprender:
         rec = self._recortar(im, caja, .2)
         rec.thumbnail((LADO_GUARDA, LADO_GUARDA))
         rec.save(self.raiz / "recortes" / f"{vista}.jpg", "JPEG", quality=88)
-        bd.execute("update vistas set archivo=?, lado=? where id=?", (f"{vista}.jpg", min(lado, LADO_GUARDA), vista))
+        bd.execute("update vistas set archivo=?, lado=? where id=?",
+                   (f"{vista}.jpg", min(lado, LADO_GUARDA) if se_distingue(self._recortar(im, caja)) else NO_SE_VE, vista))
+
+    @staticmethod
+    def _con_foto_buena(bd, g: int) -> bool:
+        return any(v["lado"] == 0 or v["lado"] >= LADO_MIN for v in bd.execute("select lado from vistas where grupo=? and archivo!=''", (g,)))
+
+    def _primera_buena(self, bd, g: int):
+        """Lo que no tenia una foto que se entendiera va a recibir una: Claude lo mira otra vez."""
+        if not self._con_foto_buena(bd, g):
+            bd.execute("update grupos set organizada=0 where id=? and estado!='identificada'", (g,))
+
+    def _lleno(self, bd) -> bool:
+        """Solo cuentan las que se pueden contestar: las que esperan verse mejor llenaban el tope y no entraba nada nuevo."""
+        if sum(1 for x in self._cuentas(bd) if x["estado"] in ("nueva", "tuya") and x["buena"]) < TOPE_GRUPOS:
+            return False
+        self.aviso = "Hay muchas cosas por identificar: revisa algunas para seguir recogiendo"
+        return True
+
+    @staticmethod
+    def _cuentas(bd) -> list:
+        """Cada grupo con lo que hace falta para contar: si tiene foto y si en alguna se entiende."""
+        return bd.execute("select estado, quien, visto_claude, organizada, exists (select 1 from vistas v where v.grupo=grupos.id and v.archivo!='') foto, "
+                          f"{CON_FOTO_BUENA} buena from grupos").fetchall()
 
     def _mejorar(self, bd, g: int, h, im, caja, lado: int) -> bool:
         """La misma vista, ahora mas nitida: reemplaza la foto borrosa. Nunca agrega ni cambia nombres."""
         import numpy as np
         if lado < LADO_MIN:
             return False
-        f = bd.execute("select id, lado, huella from vistas where grupo=? and archivo!='' and lado>0 and lado<?", (g, lado * .7)).fetchall()
+        # en lo que nadie nombro basta con que sea la misma cosa, si la foto de antes no servia (o no habia): asi vuelve a salir.
+        # En lo que ya tiene nombre no: la vista quedaria como confirmada sin que nadie la viera
+        sin_nombre = bd.execute("select estado from grupos where id=?", (g,)).fetchone()["estado"] in ("nueva", "tuya")
+        f = [x for x in bd.execute("select id, lado, huella, archivo from vistas where grupo=?", (g,))
+             if (0 < x["lado"] < max(lado * .7, LADO_MIN * sin_nombre) if x["archivo"] else sin_nombre)]
         if not f:
             return False
         s = np.array([np.frombuffer(x["huella"], np.float32) for x in f], np.float32) @ h
+        s = np.array([p if p >= (MISMO_GRUPO if sin_nombre and x["lado"] < LADO_MIN else .85) else -1. for x, p in zip(f, s, strict=True)])
         i = int(s.argmax())
-        if s[i] < .85:
+        if s[i] < 0:
             return False
         self._guardar_recorte(bd, f[i]["id"], im, caja, lado)
         bd.execute("update vistas set huella=? where id=?", (h.astype(np.float32).tobytes(), f[i]["id"]))
@@ -729,16 +783,15 @@ class Aprender:
         if not (self.raiz / "aprender.db").exists():
             return 0
         with self._candado:
-            return self._base().execute(f"select count(*) from grupos where estado in ('nueva','tuya','identificada') and organizada=0 and {self.CON_FOTO}").fetchone()[0]
+            return sum(1 for x in self._cuentas(self._base()) if x["estado"] in ("nueva", "tuya", "identificada") and not x["organizada"] and x["buena"])
 
     def borrosas(self) -> int:
-        """Cosas sin nombre seguro cuya mejor foto es muy chica: se completan solas cuando la camara las vuelva a ver de cerca."""
+        """Cosas sin nombre seguro cuya mejor foto es muy chica, movida u oscura: se completan solas cuando la camara las vuelva a ver de cerca."""
         if not (self.raiz / "aprender.db").exists():
             return 0
         with self._candado:
-            return self._base().execute("select count(*) from grupos where (estado in ('nueva','tuya') or (estado='identificada' and quien='reconocedor' and visto_claude=0)) "
-                                        "and exists (select 1 from vistas v where v.grupo=grupos.id and v.archivo!='') "
-                                        f"and not {self.CON_FOTO}").fetchone()[0]
+            return sum(1 for x in self._cuentas(self._base()) if x["foto"] and not x["buena"] and (
+                x["estado"] in ("nueva", "tuya") or (x["estado"] == "identificada" and x["quien"] == "reconocedor" and not x["visto_claude"])))
 
     def _hoja_por_organizar(self) -> list[dict]:
         """Una cosa sin organizar y las que mas se le parecen (o se llaman igual): si son la misma pieza, salen en la misma hoja."""
@@ -941,7 +994,7 @@ class Aprender:
         if yo is None or not mias:
             return []
         m = np.array([np.frombuffer(v["huella"], np.float32) for v in mias], np.float32)
-        salida = [{**dict(v), "nota": 2.} for v in mias if v["solo"] and v["archivo"]][:4]
+        salida = [{**dict(v), "nota": 2.} for v in mias if v["solo"] and v["archivo"] and v["lado"] != NO_SE_VE][:4]
         nombre, mejores = " ".join(yo["nombre"].lower().split()), {}
         otras = {x[0] for x in bd.execute("select b from comparadas where a=? union select a from comparadas where b=?", (g, g))}
         for v in bd.execute("select v.*, g.nombre, g.quien from vistas v join grupos g on g.id=v.grupo where v.archivo!='' and g.id!=? and (v.lado=0 or v.lado>=160) "
@@ -957,7 +1010,7 @@ class Aprender:
     def _perfil_por_armar(self) -> int | None:
         with self._candado:
             bd = self._base()
-            for f in bd.execute("select id from grupos g where estado='identificada' and exists (select 1 from vistas v where v.grupo=g.id and v.archivo!='') "
+            for f in bd.execute("select id from grupos g where estado='identificada' and exists (select 1 from vistas v where v.grupo=g.id and v.archivo!='' and v.lado!=1) "
                                 f"and not {SIN_REVISAR} order by quien='tu' desc, veces desc").fetchall():
                 if not self._completo(bd, f["id"]) and self._candidatas_a(bd, f["id"]):
                     return f["id"]
@@ -979,7 +1032,7 @@ class Aprender:
         with self._candado:
             bd = self._base()
             yo = bd.execute("select * from grupos where id=?", (id_,)).fetchone()
-            refs = [dict(v) for v in bd.execute("select * from vistas where grupo=? and archivo!='' order by solo, id limit 3", (id_,))]
+            refs = [dict(v) for v in bd.execute("select * from vistas where grupo=? and archivo!='' and lado!=1 order by solo, id limit 3", (id_,))]
             refs = [r for r in refs if not r["solo"]] or refs[:1]  # de referencia, solo lo confirmado
             cand = [c for c in self._candidatas_a(bd, id_) if c["id"] not in {r["id"] for r in refs}] if yo else []
         if not yo or not refs:
@@ -1157,9 +1210,10 @@ class Aprender:
         if not (self.raiz / "aprender.db").exists():
             return []
         cuales = ("nueva", "tuya") if estado == "pendientes" else (estado,)
+        con_foto = f"and {CON_FOTO_BUENA} " if estado == "pendientes" else ""  # sin una foto que se entienda no hay que preguntar
         with self._candado:
             bd = self._base()
-            gs = bd.execute(f"select * from grupos where estado in ({','.join('?' * len(cuales))}) order by estado desc, quien='tu' desc, veces desc, "
+            gs = bd.execute(f"select * from grupos where estado in ({','.join('?' * len(cuales))}) {con_foto}order by estado desc, quien='tu' desc, veces desc, "
                             "ultima desc limit ?", (*cuales, limite)).fetchall()
             return [{"id": g["id"], "nombre": g["nombre"], "idea": g["idea"], "quien": g["quien"], "veces": g["veces"], "tuya": g["estado"] == "tuya",
                      "archivos": [v["archivo"] for v in bd.execute("select archivo from vistas where grupo=? and archivo!='' order by solo, id desc limit 6",
@@ -1205,7 +1259,8 @@ class Aprender:
         if (self.raiz / "aprender.db").exists():
             with self._candado:
                 e = self._base().execute("select * from entrenos order by id desc limit 1").fetchone()
-                c = dict(self._base().execute("select estado, count(*) from grupos group by estado").fetchall())
+                for x in self._cuentas(self._base()):
+                    c[x["estado"]] = c.get(x["estado"], 0) + (x["estado"] not in ("nueva", "tuya") or x["buena"])
                 usables = self._base().execute("select g.id, g.nombre, sum(v.archivo!='') fotos, max(g.veces) veces from vistas v join grupos g on "
                                                f"g.id=v.grupo where g.estado='identificada' and not {SIN_REVISAR} group by g.id order by veces desc").fetchall()
                 usables = [{**dict(u), "listo": self._completo(self._bd, u["id"])} for u in usables]
@@ -1224,8 +1279,8 @@ class Aprender:
     def _consejo(tuyas: int, listas: int, conocidas: int, completos: int) -> str:
         """Que conviene hacer ahora, en una frase."""
         if tuyas:
-            return f"1) Abajo hay {tuyas} {'cosa' if tuyas == 1 else 'cosas'} que nadie supo: escribe qué son (empieza por las primeras, son las que más se repiten). " + (
-                f"2) Después pulsa Entrenar ahora: hay {listas} {'perfil completo' if listas == 1 else 'perfiles completos'} sin entrenar." if listas else "2) Después pulsa Entrenar ahora.")
+            return (f"Nada es obligatorio. Abajo hay {tuyas} {'cosa' if tuyas == 1 else 'cosas'} que nadie supo: escribe solo las que te importen, como tus llaves "
+                    "o tu cartera. Las demás las vuelve a mirar Claude cuando la cámara las vea mejor, y el entrenamiento se hace solo de madrugada.")
         if listas:
             return f"Ya puedes entrenar: hay {listas} {'perfil completo' if listas == 1 else 'perfiles completos'}. Si no pulsas nada, lo hago solo esta madrugada."
         if completos < conocidas:
@@ -1298,6 +1353,27 @@ def _nitidez(im) -> float:
     import numpy as np
     g = np.asarray(im.convert("L").resize((128, 128)), dtype=np.float32)
     return float((4 * g[1:-1, 1:-1] - g[:-2, 1:-1] - g[2:, 1:-1] - g[1:-1, :-2] - g[1:-1, 2:]).var())
+
+
+def a_oscuras(im) -> bool:
+    """Por el color mas fuerte: algo azul o rojo no es algo a oscuras."""
+    import numpy as np
+    return float(np.percentile(np.asarray(_chica(im)).max(2), 90)) < LUZ
+
+
+def _chica(im):
+    e = 256 / max(im.size)
+    return im.convert("RGB").resize((max(8, int(im.width * e)), max(8, int(im.height * e))))
+
+
+def se_distingue(im) -> bool:
+    """Si en el recorte se entiende algo: que no este movido (un borde de verdad cambia de golpe; movido, poco a poco) ni a oscuras."""
+    import numpy as np
+    if a_oscuras(im):
+        return False
+    g = np.asarray(_chica(im).convert("L"), np.float32)
+    bordes = np.hypot(np.diff(g, axis=1)[:-1], np.diff(g, axis=0)[:, :-1])
+    return float(np.percentile(bordes, 99)) >= FILO * max(8., float(np.percentile(g, 95) - np.percentile(g, 5)))
 
 
 def _encima(a, b) -> float:

@@ -62,12 +62,12 @@ class _RelojTarjetaState extends State<RelojTarjeta> {
         padding: const EdgeInsets.all(14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text(
-            'Para oir en el reloj las notas de voz de WhatsApp ya escritas. En el reloj: Ajustes > Opciones de '
-            'desarrollador > Depuracion por Wi-Fi (mismo Wi-Fi que la PC) > Emparejar dispositivo nuevo.',
+            'Para oír en el reloj las notas de voz de WhatsApp ya escritas. En el reloj: Ajustes > Opciones de '
+            'desarrollador > Depuración por Wi-Fi (mismo Wi-Fi que la PC) > Emparejar dispositivo nuevo.',
             style: TextStyle(fontSize: 12, color: Colors.white70),
           ),
           _campo(_emparejar, 'Emparejar: IP y puerto', '192.168.1.50:41235'),
-          _campo(_codigo, 'Codigo de emparejamiento', '6 numeros', numeros: true),
+          _campo(_codigo, 'Código de emparejamiento', '6 números', numeros: true),
           _campo(_conectar, 'Conectar: IP y puerto (pantalla anterior)', '192.168.1.50:37891'),
           const SizedBox(height: 8),
           FilledButton.icon(

@@ -56,6 +56,7 @@ Every endpoint requires the access token, either as `Authorization: Bearer <toke
 | `POST /google/codigo` | `{"codigo", "correo"?}` server auth code from the phone's Google Sign-In |
 | `POST /google/desconectar_app` | Disconnect the Google account |
 | `GET /app/version` | Version of the APK the PC serves |
+| `POST /sistema/fallo-app` | The app reports a part of a screen that broke: `{"que", "donde", "al", "web"}`; only written to the log |
 
 Every successful `POST/PUT/PATCH/DELETE` on memory, config or Google paths sends a `sync` message to all connected clients.
 

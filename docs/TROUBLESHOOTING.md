@@ -119,6 +119,12 @@ late tick, asks the PC again and waits 15 seconds before treating the connection
 - **Voice notes in groups:** `no pude escuchar una nota de voz` says why: the row was not found, it has no play button, the click did not go in, or no audio
   arrived. The note is not tried again for 6 hours, and the summary says that it could not be heard.
 
+## A part of a screen does not show
+
+The app puts a short notice in that place and the PC writes the reason in `logs/cerebro.log`: look for `[app] fallo una pantalla`. Before 2027-01-01 it was
+a gray box and nothing was written. Anything that scrolls or has a text field inside something that opens and closes needs its own `PageStorage`, as in
+`seccion_ajustes.dart`.
+
 ## WhatsApp voice notes on the phone and watch
 
 - Personal (non-group) WhatsApp voice notes: when the notification arrives, the app reads the file WhatsApp already saved on the phone (no chat is opened, so nothing is marked as read), the PC transcribes it with Whisper and sends back a notification with the text and an "Escuchar" button. Needs "Leer y responder mensajes" and "Notas de voz de WhatsApp" (All files access) in the app settings.
