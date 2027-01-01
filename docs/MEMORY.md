@@ -105,7 +105,7 @@ just by size. Page vectors are built once, in the background, only when the PC i
 | Source audit (`auditar_memoria.py`) | Traces each memory to messages, notices, Keep notes, documents and mail; unbacked ones go to "to confirm", never deleted | local search, no model |
 | Split (`dividir.py`) | Long mixed memories (600+ letters) become single facts; verified that no name, date or number is lost or added, else untouched | local model |
 | Consolidate (`consolidar.py`) | Merges repeats; refuses merges over 500 letters; originals hidden | local model |
-| Facts exam (`examen.py`) | Asks questions with known answers | local model |
+| Facts exam (`examen.py`) | Asks questions with known answers, only about current facts, and writes down which model answered each one | free cloud models and the local one, never your personal Claude account: it measures the backup models, not what Claude answers by day |
 | Common sense exam (`sentido.py`) | Checks behavior: answers what was asked, no invention, no narration, no unrequested data, clarifies ambiguity | local model as judge |
 
 Your own exam cases live only on the PC (`examen_sentido.json`), never in the repository.

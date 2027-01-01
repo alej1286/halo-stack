@@ -112,16 +112,25 @@ class Modelos:
             out[i] = k
         return out
 
-    def _orden_con_cuota(self, tipo: str, origen: str) -> list[str]:
+    def _orden_con_cuota(self, tipo: str, origen: str, de_ti: bool = False) -> list[str]:
         """El orden de abajo, y si el usuario eligio su propio orden en Ajustes (a mano, por credito o por
         inteligencia), ese manda. Solo cambia el orden: los que no sirven para esta pregunta (tus datos no van a
-        los que entrenan con lo que reciben), los que estan sin cupo o en pausa siguen fuera."""
+        los que entrenan con lo que reciben), los que estan sin cupo o en pausa siguen fuera.
+        de_ti: la respuesta esta en tu memoria. Un modelo que entrena con lo que recibe no la ve (se le quita) y contestaba "no
+        tengo información" de algo que si sabes: se salta, aunque la pregunta sea de las dificiles."""
         lista = self._mas_rapidos_primero(self._orden_base(tipo, origen), origen)
         suyo = self.cfg["modelo"].get("orden_usuario") or []
         if suyo:
             pos = {n: i for i, n in enumerate(suyo)}
             lista = sorted(lista, key=lambda n: (pos.get(n, len(pos)), lista.index(n)))
+        if de_ti:
+            lista = [k for k in lista if not self._entrena(k)] or lista
         return lista
+
+    def _orden_privado(self, tipo: str, origen: str) -> list[str]:
+        """Para mandar recuerdos tal cual (corregir, auditar, escribir por ti): nunca un modelo que entrena con ellos, ni aunque
+        no quede otro. Quien arma su propio mensaje usa esta lista; _sin_datos_personales solo protege las respuestas."""
+        return [k for k in self._orden_con_cuota(tipo, origen) if not self._entrena(k)]
 
     def _orden_base(self, tipo: str, origen: str) -> list[str]:
         """Los modelos para este tipo de pregunta, con tu Claude Pro donde lo pone el modo de cuota:

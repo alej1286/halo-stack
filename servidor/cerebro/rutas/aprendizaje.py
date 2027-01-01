@@ -132,9 +132,7 @@ def montar(estado) -> APIRouter:
                 # quita las preguntas mal hechas o de datos borrados; las que falten se arman de madrugada
                 await examen.generar(estado.mem, None, cfg.carpeta, cuantas=0)
                 r = await examen.tomar(estado.asistente, cfg.carpeta)
-                if examen.empeoro(examen.historial(cfg.carpeta)):
-                    titulo, texto = examen.aviso(r)
-                    await estado.proactivo.avisar(texto, titulo)
+                await examen.avisar_si_toca(examen, r, cfg.carpeta, estado.proactivo.avisar)
             except Exception as e:  # noqa: BLE001
                 _EXAMEN["error"] = str(e)[:200]
                 log.warning("[examen] fallo: %s", e)

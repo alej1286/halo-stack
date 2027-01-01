@@ -636,7 +636,7 @@ class Responder:
                 c.tipo = "complejo"  # leer un documento o escribir uno: el modelo mas capaz
             c.proveedor, c.tipo = selector.elegir(c.pregunta, self._activos_sin_pausa(), c.origen, bool(c.foto), google,
                                               self.cfg["modelo"].get("local_preferido", "local"), c.tipo)
-            orden = self._orden_con_cuota(c.tipo, c.origen)
+            orden = self._orden_con_cuota(c.tipo, c.origen, bool(c.sobre_ti))
             if orden:
                 c.proveedor = orden[0]
         # el tipo tambien cuando eliges el modelo a mano (el local elegido a mano tampoco debe inventar)
@@ -650,7 +650,7 @@ class Responder:
             if modelo:
                 c.p = {**c.p, "modelo": modelo}
         # si este falla antes de responder (cuota gratis agotada...), los siguientes mejores en orden
-        self._alternativas = ([k for k in self._orden_con_cuota(c.tipo, c.origen) if k != c.nombre] if c.tipo else [])
+        self._alternativas = ([k for k in self._orden_con_cuota(c.tipo, c.origen, bool(c.sobre_ti)) if k != c.nombre] if c.tipo else [])
         if self.herramientas is not None:
             self.herramientas.pregunta = c.pregunta  # por si un modelo olvida decir que buscar
         sabe_herr = c.p["tipo"] == "ollama" or bool(c.p.get("usa_herramientas"))

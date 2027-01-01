@@ -50,7 +50,7 @@ class Respaldo:
         mensajes = [{"role": "user", "content": prompt}]
         from .. import tope_fondo
         tope = int(self.cfg["modelo"].get("tope_fondo_dia", tope_fondo.TOPE))
-        orden = [n for n in self._orden_con_cuota("complejo", "fondo") if not self._entrena(n)]
+        orden = self._orden_privado("complejo", "fondo")
         if claude_primero:
             activos = self.cfg.proveedores_activos()
             claude = [n for n in orden if activos.get(n, {}).get("tipo") == "claude_code"
@@ -414,7 +414,11 @@ class Respaldo:
         if p is None:
             if solo_local:  # datos de sus cuentas: si el modelo local no esta, no se mandan a la nube
                 raise RuntimeError("El modelo local no está disponible")
-            _, p = self.proveedor(None)
+            # mensajes, resumenes y habitos en crudo: nunca a uno que entrena, aunque no quede otro
+            orden = self._orden_privado("resumen", "fondo")
+            if not orden:
+                raise RuntimeError("No hay un modelo que pueda ver tus datos")
+            _, p = self.proveedor(orden[0])
         elif formato:
             p = {**p, "_formato": formato}
         partes = [t async for t in proveedores.responder(p, [{"role": "user", "content": prompt}], None,
@@ -426,8 +430,7 @@ class Respaldo:
         mejor), luego los que no entrenan con sus datos y el local. Lo pidio el usuario: no es trabajo de fondo."""
         activos = self._activos_sin_pausa()
         claude = [n for n, p in activos.items() if p.get("tipo") == "claude_code"]
-        resto = [n for n in self._orden_con_cuota("complejo", "telefono") if n not in claude
-                 and not self._entrena(n)]
+        resto = [n for n in self._orden_privado("complejo", "telefono") if n not in claude]
         for nombre in (claude + resto)[:5]:
             try:
                 _, p = self.proveedor(nombre)

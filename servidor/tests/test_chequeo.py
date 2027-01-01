@@ -12,10 +12,12 @@ from cerebro import armonia, chequeo
 
 
 @pytest.fixture
-def est(tmp_path):
+def est(tmp_path, monkeypatch):
+    from cerebro.preparar_llamada import LLAMADA
+    monkeypatch.setitem(LLAMADA, "activa", False)  # otra prueba pudo dejar una llamada a medias
     return SimpleNamespace(
         cfg=SimpleNamespace(carpeta=tmp_path),
-        asistente=SimpleNamespace(_hay_ram_para_fondo=lambda: True, _ultima=0.0),
+        asistente=SimpleNamespace(_hay_ram_para_fondo=lambda: True, _ultima=time.monotonic() - 1000),
         emulador=SimpleNamespace(celular={"conectado": False}))
 
 
@@ -325,4 +327,7 @@ def test_la_revision_de_la_noche_avisa_lo_que_importa():
     assert armonia.aviso(r(examen, tarjeta), r(tarjeta)) is None  # una mala noche, y lo de la tarjeta nunca
     assert "Contesta peor" in armonia.aviso(r(examen), r(examen))[1]
     assert "memoria" in armonia.aviso(r(bd), None)[1]
+    aparte = r(examen)
+    aparte["checks"][0]["aparte"] = True  # el examen ya aviso el mismo, con las que fallo: no se dice dos veces
+    assert armonia.aviso(aparte, r(examen)) is None
     assert armonia.aviso({"checks": [{"nombre": bd, "ok": True, "detalle": "", "grave": True}]}, None) is None

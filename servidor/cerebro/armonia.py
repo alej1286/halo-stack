@@ -109,8 +109,10 @@ def revisar_calidad(carpeta) -> list[dict]:
             out.append(_c(nombre, False, "todavía no se ha hecho", grave=False))
             continue
         horas = (time.time() - float(ult.get("cuando", 0))) / 3600
-        out.append(_c(nombre, ult["pct"] >= minimo and horas < 36,
-                      f"{ult['pct']}% ({ult.get('bien')}/{ult.get('total')}), hace {horas:.0f} h; mínimo {minimo}%"))
+        c = _c(nombre, ult["pct"] >= minimo and horas < 36,
+               f"{ult['pct']}% ({ult.get('bien')}/{ult.get('total')}), hace {horas:.0f} h; mínimo {minimo}%")
+        c["aparte"] = horas < 36 and examen.avisado_hace_poco(hist)  # el examen ya aviso el mismo, con las que fallo
+        out.append(c)
     return out
 
 
@@ -298,7 +300,7 @@ _LLANO = (("calidad: examen de respuestas", "Contesta peor de lo acordado"), ("c
 def aviso(res: dict, anterior: dict | None = None) -> tuple[str, str] | None:
     """(titulo, texto), o None si nada de lo que falla merece avisarte."""
     antes = {c["nombre"] for c in (anterior or {}).get("checks") or [] if not c["ok"]}
-    malos = [c for c in res["checks"] if not c["ok"] and c["grave"] and not _CALLAR.search(c["nombre"])
+    malos = [c for c in res["checks"] if not c["ok"] and c["grave"] and not _CALLAR.search(c["nombre"]) and not c.get("aparte")
              and (_YA.search(c["nombre"]) or c["nombre"] in antes)]
     if not malos:
         return None

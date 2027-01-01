@@ -16,6 +16,7 @@ import re
 import time
 
 from . import proveedores
+from .config import entrena_con_datos
 
 log = logging.getLogger("cerebro")
 MAX_PASOS = 15
@@ -72,7 +73,8 @@ class AgenteCelular:
     async def _pensar(self, prompt: str) -> dict:
         """Claude Pro decide (es el que mejor entiende pantallas); si no esta, el modelo local."""
         activos = self.e.cfg.proveedores_activos()
-        nombre = next((n for n in ("claude_pro", "gemini") if n in activos), None)
+        # la pantalla puede mostrar un chat o una cuenta: no va a uno que entrena con ella (Gemini sin facturacion)
+        nombre = next((n for n in ("claude_pro", "gemini") if n in activos and not entrena_con_datos(n, activos)), None)
         if nombre:
             try:
                 texto = "".join([t async for t in proveedores.responder(

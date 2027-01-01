@@ -161,8 +161,7 @@ class Investigar:
         if not filas:
             return por_reglas
         # el resto necesita un modelo de fondo: si hoy estan todos en pausa, no se espera (queda para la proxima)
-        libres = [n for n in self._orden_con_cuota("complejo", "fondo") if not self._entrena(n)
-                  and not proveedores.en_pausa(n)]
+        libres = [n for n in self._orden_privado("complejo", "fondo") if not proveedores.en_pausa(n)]
         if not libres:
             log.info("[grafo] precisar: ningun modelo de fondo libre ahora; queda para la proxima")
             return por_reglas

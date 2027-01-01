@@ -316,7 +316,7 @@ class Aprender:
         prompt = PROMPT_CORREGIR.format(pregunta=pregunta, conocidos="\n".join(
             f"[{r['id']}] {r['texto']}" for r in conocidos) or "(nada)")
         salida = ""
-        for nombre in self._orden_con_cuota("complejo", origen)[:4]:  # el mejor disponible (tu Claude primero)
+        for nombre in self._orden_privado("complejo", origen)[:4]:  # el mejor disponible (tu Claude primero)
             _, p = self.proveedor(nombre)
             try:
                 salida = "".join([t async for t in proveedores.responder(

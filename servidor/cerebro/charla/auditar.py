@@ -62,7 +62,7 @@ class Auditar:
                 f"[{f['id']}] ({_reglas.etiqueta(f['origen'], f['confianza'], f['texto'])}) {f['texto']}" for f in lote))
             salida = ""
             if buen_modelo:  # la auditoria completa con el mejor modelo disponible
-                for nombre in self._orden_con_cuota("complejo", "telefono")[:3]:
+                for nombre in self._orden_privado("complejo", "telefono")[:3]:
                     _, p = self.proveedor(nombre)
                     try:
                         salida = "".join([t async for t in proveedores.responder(

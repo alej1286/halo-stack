@@ -5,6 +5,14 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2027-01-01
 
+- **A question about you no longer goes to a model that cannot see your data.** With Claude out of quota, a hard question whose answer was in the memory could go to a free model that gets
+  the question without your data, and it said "no tengo información". Now those models are skipped, in the first choice and in the fallback.
+  - Correcting a memory and the memory audit could also reach one of those models, **with your memories as they are**, if all the others failed. The logs kept (three days) show no case
+    in the nightly audits. Now they never do, even if no other model is left.
+  - The same for the background work when the local model is not available, and for the screen of the phone when Halo uses it for you (Gemini without confirmed billing).
+- **The nightly exam is fair, and its notice reaches you.** It counted right answers as wrong (the short name instead of the full one, a name with a hyphen, or not repeating a
+  name already in the question) and asked about facts that the memory had retired. Now it does not, it writes down which model answered each question, and the notice says that
+  these are the free models: by day Claude answers most questions. The filter of notices also dropped this one. If the score stays low it is repeated every three days, not every night.
 - **Halo checks that it really works, and tells you if something does not.** A few minutes after each new version, and once a day after 6:00, the PC uses Halo as you would: it opens
   the 29 screens of the web (the same code as the phone app), looks at a known picture with the camera models, says a sentence and listens to it, reads the WhatsApp
   list and asks an easy question. What fails is tried twice, and then you get one notice in plain words; the same failure is not repeated for three days, a different one is told at once. It waits until you are not using Halo, changes nothing,
