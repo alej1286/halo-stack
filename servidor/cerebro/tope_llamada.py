@@ -45,6 +45,8 @@ async def con_tope_de_llamada(eventos, pregunta: str, avisar, tope: float | None
                 # "dame un segundo", "reviso tu WhatsApp" (frases de espera) no cuentan como respuesta
                 if e.get("t") == "delta" and not e.get("espera") and e.get("texto", "").strip() not in ("", *_ESPERAS):
                     respondio = True
+                elif e.get("t") == "reinicia":  # lo contestado no vale: otro modelo empieza, con su plazo
+                    respondio, limite = False, time.monotonic() + tope
                 yield e
                 continue
             aviso = "Eso me va a tomar un poco más. Te lo mando por mensaje apenas lo tenga."
@@ -56,6 +58,8 @@ async def con_tope_de_llamada(eventos, pregunta: str, avisar, tope: float | None
                 while (e := await cola_ev.get()) is not None:
                     if e.get("t") == "fin":
                         texto = e.get("texto") or texto
+                    elif e.get("t") == "reinicia":
+                        texto = ""
                     elif e.get("t") == "delta" and not e.get("espera"):
                         texto += e.get("texto", "")
                     elif e.get("t") == "error":

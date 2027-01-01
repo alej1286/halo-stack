@@ -28,6 +28,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import tarjeta
 from .base import abrir, guardar_json
 
 log = logging.getLogger("cerebro")
@@ -105,6 +106,7 @@ class Huellas:
         self.carpeta, self.modelo = carpeta, modelo
         self.gpu = False
         self._s = None
+        self._por_fallo = False  # cargada en el procesador porque la tarjeta fallo
 
     def _cargar(self):
         import onnxruntime as ort
@@ -127,15 +129,17 @@ class Huellas:
         o = ort.SessionOptions()
         o.intra_op_num_threads = 4
         prov = ["CPUExecutionProvider"]
-        if self.gpu and "CUDAExecutionProvider" in ort.get_available_providers():  # 10 veces mas rapido
+        self._por_fallo = self.gpu and tarjeta.en_reposo()
+        if self.gpu and not self._por_fallo and "CUDAExecutionProvider" in ort.get_available_providers():  # 10 veces mas rapido
             prov = [("CUDAExecutionProvider", {"arena_extend_strategy": "kSameAsRequested", "gpu_mem_limit": 400 * 2**20}), *prov]
-        self._s = ort.InferenceSession(str(f), sess_options=o, providers=prov)
+        s = ort.InferenceSession(str(f), sess_options=o, providers=prov)
+        s.disable_fallback()  # ver tarjeta.py
+        self._s = s
+        return s
 
     def calcular(self, recortes: list):
         import numpy as np
         from PIL import Image
-        if self._s is None:
-            self._cargar()
         lote = np.zeros((len(recortes), 3, 224, 224), np.float32)
         for i, r in enumerate(recortes):
             # entero y sin deformar: una llave larga no es igual a una cuadrada
@@ -146,12 +150,31 @@ class Huellas:
             c.paste(r, ((224 - r.width) // 2, (224 - r.height) // 2))
             a = np.asarray(c, np.float32) / 255
             lote[i] = ((a - (0.485, 0.456, 0.406)) / (0.229, 0.224, 0.225)).transpose(2, 0, 1)
-        h = self._s.run(None, {self._s.get_inputs()[0].name: lote})[0].astype(np.float32)
+        h = self._correr(lote).astype(np.float32)
 
         def uno(v):
             return v / np.maximum(1e-9, np.linalg.norm(v, axis=1, keepdims=True))
         cls, resto = uno(h[:, 0]), uno(h[:, 1:].mean(1))
         return np.concatenate([cls, resto], 1) / 2 ** .5
+
+    def _correr(self, lote):
+        """Si la sesion se cae se suelta y se repite con otra: este modelo es chico y en el procesador sirve."""
+        if self._por_fallo and not tarjeta.en_reposo():
+            self._s = None  # paso el reposo: de vuelta a la tarjeta
+        for intento in (1, 2):
+            s = self._s  # referencia propia: si otro hilo la suelta, sigue viva hasta terminar
+            if s is None:
+                s = self._cargar()
+            try:
+                return s.run(None, {s.get_inputs()[0].name: lote})[0]
+            except Exception as e:
+                if self._s is s:
+                    self._s = None
+                if "CUDAExecutionProvider" in s.get_providers():
+                    tarjeta.fallo()
+                if intento == 2:
+                    raise tarjeta.FalloSesion(str(e)) from e
+                log.warning("[aprender] huellas: %s: lo cargo de nuevo", str(e)[:200])
 
     def soltar(self):
         self._s = None

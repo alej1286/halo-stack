@@ -181,7 +181,7 @@ class Videos:
                 await asyncio.sleep(.1)
             o._ocupado = True
             try:
-                q = await asyncio.to_thread(o.mirar_para_aprender, b.getvalue(), zona, t - desde > 1.5)
+                q = await o.con_sesion(o.mirar_para_aprender, b.getvalue(), zona, t - desde > 1.5)
                 for n in nombrar:
                     await o.ensenar_aqui(n, b.getvalue())
                     self.casa.poner_dicha(zona, n)

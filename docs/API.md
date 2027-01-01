@@ -86,6 +86,7 @@ after 60 s; a finished one is kept for 3 minutes. `cancelar` also works from the
 | `{"t":"transcripcion","id","texto","incompleta"}` | What Whisper heard |
 | `{"t":"herramienta","id","nombre","args"}` | A tool is being used (e.g. web search) |
 | `{"t":"delta","id","texto"}` | Streaming answer text |
+| `{"t":"reinicia","id"}` | The model failed half way: what was said does not count and the answer starts again. `fin` brings only the good one |
 | `{"t":"audio","id","n","tasa":24000,"texto","pcm"}` | One synthesized phrase (base64 16-bit PCM) |
 | `{"t":"audio_fin","id","n"}` | No more audio for this answer |
 | `{"t":"fin","id","texto","proveedor","auto","ms","ms_primer","ms_contexto","ms_busqueda"}` | Answer complete. `auto` = question type when automatic routing was used |

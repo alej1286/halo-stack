@@ -352,6 +352,7 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
         sin_repetir = _SinRepetir(ya_dicho)
         llamadas: list[dict] = []
         texto = []
+        terminado = False
         async with _http.stream("POST", f"{p['url'].rstrip('/')}/api/chat", json=cuerpo) as r:
             if r.status_code >= 400:
                 raise ErrorProveedor(f"Ollama {r.status_code}: {(await r.aread()).decode()[:200]}")
@@ -361,6 +362,7 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
                 d = json.loads(linea)
                 if d.get("error"):
                     raise ErrorProveedor(d["error"])
+                terminado = terminado or bool(d.get("done"))
                 msg = d.get("message", {})
                 if msg.get("tool_calls"):
                     llamadas += msg["tool_calls"]
@@ -368,6 +370,8 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
                 if t:
                     texto.append(t)
                     yield t
+        if not terminado:
+            raise ErrorProveedor("Ollama se corto a media respuesta")
         if r2 := sin_repetir(limpiar.resto()) + sin_repetir.resto():
             texto.append(r2)
             yield r2
@@ -450,6 +454,7 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
         marcas = _SinMarcas()
         texto: list[str] = []
         llamadas: dict[int, dict] = {}
+        terminado = False  # llego [DONE] o un finish_reason: sin eso la respuesta esta a medias
         firma_suelta = None  # Gemini a veces manda la firma en el trozo de texto, no en la llamada
         try:
             uso_modelos.intentar(p["url"], p["modelo"], p.get("tope_tokens_dia"), _tokens_aprox(cuerpo))
@@ -469,17 +474,25 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
                     continue
                 dato = linea[5:].strip()
                 if dato == "[DONE]":
+                    terminado = True
                     break
                 try:
                     d = json.loads(dato)
                 except json.JSONDecodeError:
                     continue
+                if d.get("error"):  # fallo a media respuesta (OpenRouter y otros lo mandan como un trozo mas)
+                    e = d["error"]
+                    raise ErrorProveedor(f"{p.get('nombre', 'API')}: "
+                                         f"{str(e.get('message') if isinstance(e, dict) else e)[:300]}")
                 if isinstance(d.get("usage"), dict):  # el proveedor dice cuanto se gasto (llega al final)
                     u = d["usage"]
                     uso_modelos.sumar_tokens(p["url"], p["modelo"], int(u.get("total_tokens") or 0) or
                                              int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0),
                                              int(u.get("completion_tokens") or 0))
                 for ch in d.get("choices") or []:
+                    if ch.get("finish_reason") == "error":
+                        raise ErrorProveedor(f"{p.get('nombre', 'API')}: error a media respuesta")
+                    terminado = terminado or bool(ch.get("finish_reason"))
                     delta = ch.get("delta") or {}
                     if delta.get("extra_content"):
                         firma_suelta = delta["extra_content"]
@@ -496,6 +509,8 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
                     if t:
                         texto.append(t)
                         yield t
+        if not terminado:
+            raise ErrorProveedor(f"{p.get('nombre', 'API')}: se corto a media respuesta")
         if rr := marcas(limpiar.resto()) + marcas.resto():
             texto.append(rr)
             yield rr
@@ -541,6 +556,7 @@ async def _anthropic(p, mensajes, foto, max_tokens, temperatura):
                             timeout=_plazo(p)) as r:
         if r.status_code >= 400:
             raise ErrorProveedor(f"Anthropic {r.status_code}: {(await r.aread()).decode()[:300]}")
+        terminado = False
         async for linea in r.aiter_lines():
             if not linea.startswith("data:"):
                 continue
@@ -549,6 +565,10 @@ async def _anthropic(p, mensajes, foto, max_tokens, temperatura):
                 yield d["delta"]["text"]
             elif d.get("type") == "error":
                 raise ErrorProveedor(d["error"].get("message", "error"))
+            elif d.get("type") == "message_stop":
+                terminado = True
+        if not terminado:
+            raise ErrorProveedor("Anthropic: se corto a media respuesta")
 
 
 # Variables que desvian Claude Code a otra cuenta o a otro proveedor (por ejemplo GLM de z.ai)
@@ -872,6 +892,7 @@ async def _leer_claude(proc, timeout: float = 60, avisar: bool = False, cuenta: 
     primera: segundos para la primera palabra (en una llamada): si no llega, se corta y contesta otro modelo
     (antes una pregunta en la llamada podia quedarse esperando a Claude hasta 60 s sin decir nada)."""
     dio_texto = False
+    terminado = False  # llego el "result" de Claude Code
     final = ""
     usando = False  # mientras corre una herramienta no sale nada por stdout: se le da mas tiempo
     usada = False   # ya uso una herramienta (la llamada ya dijo "Déjame ver"): sin plazo de primera palabra
@@ -918,13 +939,16 @@ async def _leer_claude(proc, timeout: float = 60, avisar: bool = False, cuenta: 
                     AL_LIMITE_DEL_PLAN(d.get("rate_limit_info") or {}, cuenta)
             elif d.get("type") == "result":
                 final = d.get("result") or ""
-                if d.get("is_error") and not dio_texto:
+                if d.get("is_error"):  # tambien con texto ya dado: la respuesta quedo a medias
                     raise ErrorProveedor(f"Claude: {final or d.get('subtype')}")
+                terminado = True
                 break
     except asyncio.TimeoutError:
         proc.kill()
         raise ErrorProveedor(f"Claude Code no respondio en {110 if usando else int(timeout)} s "
                              "(revisa la sesion con conectar-claude-pro.bat)")
+    if dio_texto and not terminado:
+        raise ErrorProveedor("Claude Code se corto a media respuesta")
     if not dio_texto:
         if final:
             yield final.strip()

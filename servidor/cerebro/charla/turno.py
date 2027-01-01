@@ -60,7 +60,7 @@ from .patrones import (
     plano,
     saludo_corto,
 )
-from .textos import DE_FONDO, NO_LO_TENGO
+from .textos import DE_FONDO, NO_LO_TENGO, SE_CORTO
 from .utiles import _medido, _merece_revision
 
 log = logging.getLogger("cerebro")
@@ -88,6 +88,8 @@ class Turno:
     p_plano: Any = None
     partes: Any = None
     primer: Any = None
+    a_medias: bool = False  # actuo y se corto: lo que se entrega es el aviso de que lo revise
+    primer_sin_cortes: bool = True  # False: la respuesta no es del modelo que empezo (no sirve para medirlo)
     respuesta: Any = None
     ruta_foto: Any = None
     sobre_ti: Any = None
@@ -126,6 +128,8 @@ class Responder:
             log.warning("[boveda] no pude proteger la pregunta: %s", e.__class__.__name__)
         destapar = boveda_mod.Destapador(b)
         async for ev in self._responder(pregunta, foto, origen, proveedor, adjunto):
+            if ev.get("t") == "reinicia":
+                destapar = boveda_mod.Destapador(b)  # lo que guardaba era de la respuesta cortada
             if ev.get("t") == "delta":
                 ev = {**ev, "texto": destapar(ev.get("texto", ""))}
                 if not ev["texto"]:
@@ -701,7 +705,28 @@ class Responder:
         if c.origen in ("llamada", "voz", "halo") and not dicho:
             # 4 s (llamada) o 6 s (voz, lentes) sin nada: una frase corta, asi sabes que te oyo y que sigue en eso
             fuente = aviso_si_tarda(fuente, 4.0 if c.origen == "llamada" else 6.0)
+        cortada = False
         async for trozo in fuente:
+            if isinstance(trozo, dict) and trozo.get("t") == "reinicia":
+                # el modelo fallo a media respuesta y otro la hace de nuevo. La burbuja se corrige con el "fin"; lo
+                # que ya se oyo no se puede desdecir, asi que se avisa
+                visto = bool("".join(c.partes).strip()) and not c.formato
+                c.partes.clear()
+                sin_codigo = SinCodigo()
+                sin_relleno = SinRelleno() if not c.formato else None
+                sin_negritas = SinNegritas() if not c.formato else None
+                cortada = True
+                yield {"t": "reinicia"}
+                if visto:
+                    yield {"t": "delta", "texto": SE_CORTO, "espera": True}
+                continue
+            if isinstance(trozo, dict) and trozo.get("t") == "a_medias":
+                c.a_medias = True  # lo que sigue es el aviso de respaldo.py: no se revisa, ni se guarda como respuesta
+                # el corte pudo caer dentro de un bloque de codigo abierto: sin filtros nuevos, el aviso se perderia
+                sin_codigo = SinCodigo()
+                sin_relleno = SinRelleno() if not c.formato else None
+                sin_negritas = SinNegritas() if not c.formato else None
+                continue
             if isinstance(trozo, dict) and trozo.get("t") == "herramienta":
                 self._usadas.append(str(trozo.get("nombre") or ""))
             if isinstance(trozo, dict) and trozo.get("t") == "tarda":
@@ -741,7 +766,7 @@ class Responder:
                 if not trozo:
                     continue
             c.partes.append(trozo)
-            if not c.formato:
+            if not c.formato or c.a_medias:
                 yield {"t": "delta", "texto": trozo}
         if not pide_codigo and sin_codigo.cola and not sin_codigo.dentro:
             cola = sin_relleno.pasar(sin_codigo.cola) if sin_relleno else sin_codigo.cola
@@ -752,6 +777,10 @@ class Responder:
         if sin_relleno and (cola := sin_relleno.fin().replace("**", "")):
             c.partes.append(cola)
             yield {"t": "delta", "texto": cola}
+        if cortada or c.a_medias:
+            c.primer_sin_cortes = False
+        if c.a_medias and c.formato:  # sin documento a medias: solo el aviso
+            c.partes[:] = c.partes[-1:]
         c.respuesta = "".join(c.partes).strip() or (
             "Perdona, se me fue la idea. ¿Me lo repites?")
 
@@ -765,7 +794,7 @@ class Responder:
         # cultura general (sin nada suyo): no se revisa contra su memoria, alli nunca esta "Canberra"
         con_datos = c.tipo != "general" and (c.tipo in ("personal", "resumen", "google", "actual") or bool(c.adjunto)
                                            or bool(c.leido))
-        if PIDE_CONSEJO.search(c.pregunta) and not c.adjunto and not c.leido:
+        if c.a_medias or (PIDE_CONSEJO.search(c.pregunta) and not c.adjunto and not c.leido):
             con_datos = False  # un consejo general nombra cosas que no estan en su memoria: no es un dato inventado
         raros: list[str] = []
         if con_datos and getattr(self, "_ultimo_contexto", "") and c.respuesta.strip() != NO_LO_TENGO:
@@ -800,7 +829,7 @@ class Responder:
             if revisada:
                 c.respuesta = revisada  # la app cambia la burbuja por la corregida al llegar "fin"
         c.archivos = []
-        if c.formato and len(c.respuesta) > 40:
+        if c.formato and len(c.respuesta) > 40 and not c.a_medias:
             tipo_doc = "PDF" if c.formato == "pdf" else "Word"
             try:
                 ruta = await asyncio.to_thread(documentos.crear, c.respuesta, c.formato, self.carpeta_documentos)
@@ -840,10 +869,10 @@ class Responder:
                     and not c.foto and not self._usadas and not c.ensenado and c.origen in ORIGENES_CACHE
                     and c.respuesta.strip() != NO_LO_TENGO and self.cfg["memoria"].get("cache_respuestas", True)):
                 automejora.guardar_cache(self.mem, c.pregunta, c.respuesta, fuentes_ids, self._vec_pregunta, c.nombre)
-        if c.primer is not None and not c.leido.strip() and not c.adjunto and not c.formato:
+        if c.primer is not None and c.primer_sin_cortes and not c.leido.strip() and not c.adjunto and not c.formato:
             self._anotar_rapidez(c.nombre, c.primer - c.ms_contexto)  # solo el modelo (sin buscar ni leer)
         # lo que costo revisar en sus cuentas se recuerda 12 h (si vuelve a preguntar lo mismo, sale al instante)
-        if (c.leido.strip() and not c.adjunto and not c.formato and not c.foto and c.respuesta.strip() != NO_LO_TENGO
+        if (c.leido.strip() and not c.a_medias and not c.adjunto and not c.formato and not c.foto and c.respuesta.strip() != NO_LO_TENGO
                 and c.origen in ("telefono", "voz", "llamada", "halo", "reloj") and not PRUEBA.get()
                 and not ((self.herramientas.pendiente or {}) if self.herramientas is not None else {})):
             with contextlib.suppress(Exception):

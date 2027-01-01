@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import numeros
+from . import numeros, tarjeta
 from .tareas import lanzar
 
 log = logging.getLogger("cerebro")
@@ -304,6 +304,8 @@ class Habla:
         self.cfg = cfg
         self.carpeta = Path(carpeta) / "kokoro"
         self._k = None
+        self._por_fallo = False  # Kokoro cargado en el procesador porque la tarjeta fallo
+        self._k_en_gpu = False
         self.dispositivo = "sin cargar"
         self._error: str | None = None
         self.tiempos: list[str] = []  # ultimas sintesis: "ms/segundos de audio" (diagnostico)
@@ -312,6 +314,7 @@ class Habla:
         # librerias de CUDA/ONNX (Whisper, embeddings) y Kokoro terminaba en la CPU (lento).
         self.usar_proceso = bool(cfg.get("habla_proceso", sys.platform == "win32"))
         self._proc: subprocess.Popen | None = None
+        self._proc_no_antes = 0.0  # el proceso de voz fallo: se vuelve a probar pasado este momento
         self._plock = threading.Lock()
         self._ms_fallos = 0
         self._ms_pausa = 0.0  # hasta cuando no se intenta Microsoft (tras varios fallos seguidos)
@@ -362,37 +365,59 @@ class Habla:
             tmp.replace(destino)
 
     def _cargar(self):
+        if self._por_fallo and not tarjeta.en_reposo():
+            self._k = None  # paso el reposo: de vuelta a la tarjeta
         if self._k is None:
-            import onnxruntime as ort
-            from kokoro_onnx import Kokoro
-
-            from .voz import _preparar_cuda
-
-            m, v = self.archivos
-            proveedores = ["CPUExecutionProvider"]
-            if self.cfg.get("habla_gpu", True) and "CUDAExecutionProvider" in ort.get_available_providers():
-                _preparar_cuda()
-                try:
-                    ort.preload_dlls()  # usa las DLL de CUDA que vienen con pip
-                except Exception:
-                    pass
-                # HEURISTIC: sin esto CUDA vuelve a probar algoritmos con cada largo de frase nuevo
-                # (rapido en la prueba con la misma frase, lentisimo en una llamada real)
-                proveedores.insert(0, ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "HEURISTIC",
-                                                                 "do_copy_in_default_stream": "1"}))
-            opciones = ort.SessionOptions()
-            opciones.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             try:
-                sesion = ort.InferenceSession(str(m), sess_options=opciones, providers=proveedores)
-            except Exception as e:  # sin CUDA: CPU
-                log.warning("[habla] GPU no disponible para Kokoro (%s); uso la CPU", e)
-                sesion = ort.InferenceSession(str(m), sess_options=opciones, providers=["CPUExecutionProvider"])
-            self._k = Kokoro.from_session(sesion, str(v))
-            self.dispositivo = "GPU" if "CUDAExecutionProvider" in sesion.get_providers() else "CPU"
-            for frase in ("Hola.", "Hola, ¿cómo estás?", "Claro, ahora mismo lo reviso y te cuento lo que encuentre."):
-                self._k.create(frase, voice=self.voz_kokoro, speed=1.0, lang="es")  # calienta con largos distintos
-            log.info("[habla] Kokoro listo (%s, %s)", self.voz_kokoro, self.dispositivo)
+                self._k = self._abrir()
+            except Exception as e:
+                if not (tarjeta.es_de_onnx(e) and self._k_en_gpu):
+                    raise
+                tarjeta.fallo()  # fallo al cargar o al calentar en la tarjeta: en esta misma llamada, al procesador
+                log.warning("[habla] Kokoro no cargo en la tarjeta (%s): uso el procesador", str(e)[:200])
+                self._k = self._abrir()
         return self._k
+
+    def _abrir(self):
+        """Un Kokoro nuevo y caliente: en la tarjeta si se puede."""
+        import onnxruntime as ort
+        from kokoro_onnx import Kokoro
+
+        from .voz import _preparar_cuda
+
+        m, v = self.archivos
+        proveedores = ["CPUExecutionProvider"]
+        self._por_fallo, self._k_en_gpu = tarjeta.en_reposo(), False
+        if self.cfg.get("habla_gpu", True) and not self._por_fallo \
+                and "CUDAExecutionProvider" in ort.get_available_providers():
+            _preparar_cuda()
+            try:
+                ort.preload_dlls()  # usa las DLL de CUDA que vienen con pip
+            except Exception:
+                pass
+            # HEURISTIC: sin esto CUDA vuelve a probar algoritmos con cada largo de frase nuevo
+            # (rapido en la prueba con la misma frase, lentisimo en una llamada real)
+            proveedores.insert(0, ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "HEURISTIC",
+                                                             "do_copy_in_default_stream": "1"}))
+            self._k_en_gpu = True
+        opciones = ort.SessionOptions()
+        opciones.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        try:
+            sesion = ort.InferenceSession(str(m), sess_options=opciones, providers=proveedores)
+        except Exception as e:  # sin CUDA: CPU
+            log.warning("[habla] GPU no disponible para Kokoro (%s); uso la CPU", e)
+            if self._k_en_gpu and tarjeta.es_de_onnx(e):
+                tarjeta.fallo()
+                self._por_fallo = True
+            sesion = ort.InferenceSession(str(m), sess_options=opciones, providers=["CPUExecutionProvider"])
+        sesion.disable_fallback()  # ver tarjeta.py
+        k = Kokoro.from_session(sesion, str(v))
+        self._k_en_gpu = "CUDAExecutionProvider" in sesion.get_providers()
+        self.dispositivo = "GPU" if self._k_en_gpu else "CPU"
+        for frase in ("Hola.", "Hola, ¿cómo estás?", "Claro, ahora mismo lo reviso y te cuento lo que encuentre."):
+            k.create(frase, voice=self.voz_kokoro, speed=1.0, lang="es")  # calienta con largos distintos
+        log.info("[habla] Kokoro listo (%s, %s)", self.voz_kokoro, self.dispositivo)
+        return k
 
     @property
     def voz_elegida(self) -> str:
@@ -689,7 +714,7 @@ class Habla:
                 return
             except Exception as e:
                 log.warning("[habla] proceso de voz no disponible (%s); Kokoro va dentro del servidor", e)
-                self.usar_proceso = False
+                self._dejar_proceso()
         try:
             await asyncio.to_thread(self._cargar)
         except Exception as e:
@@ -697,19 +722,24 @@ class Habla:
             log.warning("[habla] Kokoro no pudo cargar, se usa la voz del telefono: %s", e)
 
     def _sintetizar(self, texto: str) -> bytes:
-        if self.usar_proceso:
+        if self.usar_proceso and time.monotonic() >= self._proc_no_antes:
             t0 = time.perf_counter()
             try:
                 if not (self._proc and self._proc.poll() is None):
                     self._iniciar_proceso()  # se cerro: vuelve a arrancar
                 pcm = self._pedir_al_proceso(texto)
+                self._k = None  # si hubo que cargarlo aqui mientras tanto, ya no hace falta
                 self._anotar(t0, len(pcm) / 2, texto)
                 return pcm
             except Exception as e:
                 log.warning("[habla] proceso de voz fallo (%s); sigo dentro del servidor", e)
                 self.cerrar()
-                self.usar_proceso = False
+                self._dejar_proceso()
         return self._sintetizar_aqui(texto)
+
+    def _dejar_proceso(self):
+        """Sin el proceso de voz un rato (Kokoro va dentro del servidor); despues se vuelve a probar."""
+        self._proc_no_antes = time.monotonic() + tarjeta.REPOSO
 
     def _anotar(self, t0: float, muestras: float, texto: str):
         ms, seg = (time.perf_counter() - t0) * 1000, muestras / TASA
@@ -720,8 +750,22 @@ class Habla:
         t0 = time.perf_counter()
         if os.environ.get("HALO_HABLA_FALSA"):  # pruebas: silencio del largo del texto
             return b"\0\0" * (len(texto) * 100)
-        muestras, tasa = self._cargar().create(texto, voice=voz or self.voz_kokoro,
-                                               speed=velocidad or float(self.cfg.get("velocidad", 1.05)), lang="es")
+        for intento in (1, 2):
+            k = self._cargar()
+            try:
+                muestras, tasa = k.create(texto, voice=voz or self.voz_kokoro,
+                                          speed=velocidad or float(self.cfg.get("velocidad", 1.05)), lang="es")
+                break
+            except Exception as e:
+                if not tarjeta.es_de_onnx(e):
+                    raise
+                if self._k is k:
+                    self._k = None
+                if self._k_en_gpu:
+                    tarjeta.fallo()
+                if intento == 2:
+                    raise
+                log.warning("[habla] Kokoro fallo (%s): lo cargo de nuevo", str(e)[:200])
         muestras = np.asarray(muestras, dtype=np.float32)
         if tasa != TASA:  # por si cambia el modelo
             idx = np.linspace(0, len(muestras) - 1, int(len(muestras) * TASA / tasa))

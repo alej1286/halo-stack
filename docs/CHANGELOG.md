@@ -5,6 +5,27 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2026-12-31
 
+- **Third round: seen in the log of the PC.** Every fix has a test that fails without it; none of it was tried yet with a real
+  graphics card failure or a real group.
+  - **The camera recovers by itself.** When the graphics card failed, the object recognizer stayed half dead and failed once a minute until a restart. Now
+    the model is loaded again, on the processor for 15 minutes (slower, but it sees), and then the card is tried again. The same for the local backup
+    voice, the text reader of papers and pictures, and the videos of your things, which lost the whole video. The local voice no longer loses a sentence.
+  - **Voice notes in busy WhatsApp groups.** WhatsApp only draws the messages in view: with many new ones, the row of the note was gone when Halo went to
+    play it. Now it scrolls back to it and only takes audio that really played after pressing that note, never a file that WhatsApp downloaded by
+    itself (it could be the note of another person): if it is not sure, it says that it could not hear it. Each note keeps WhatsApp busy 30 seconds at
+    most, and the log tells the causes apart, without names or phone numbers.
+  - **An answer is never left half said.** If a model fails in the middle, the next one answers from the beginning and Halo says so, instead of showing a
+    technical error. It also notices an answer that stops without an error. During a call the notice is spoken at once and the new answer gets its own
+    22 seconds.
+  - **An action is not done twice.** If a model fails after doing something (an event, a reminder), no other one repeats it: Halo says that it may already be
+    done and asks you to check. After tools that only look, the next model answers as always.
+  - **Security, buttons that move money:** in the browser of the phone, a button whose name was only in its label or value, or at the end of a long text,
+    could be pressed without asking, and so could one pressed in the same step that opened the page. On the PC, the Enter key did the same. Now both browsers
+    share one rule: every name a button has is read, Enter is judged like a click, nothing is pressed on a page that asks for a card, and a button without
+    a name asks first. What is typed never lands in another field if the page changes.
+  - What it cannot see is listed in [Security](SECURITY.md#buttons-in-web-pages).
+  - Halo says that it pressed a button only when it did. With several buttons of the same name (one "Delete" per row) it presses the one you approved,
+    and none if the page changed and it cannot tell them apart.
 - **Second review: failures that only showed up at bad moments.** Every fix of the server has a test that
   fails without it. In the app only the connection and the updater have tests; the call screen and the glasses are checked by the compiler and by hand.
   - **WhatsApp and Discord come back by themselves.** If the PC started without internet, the blank page passed for a good one and WhatsApp stayed

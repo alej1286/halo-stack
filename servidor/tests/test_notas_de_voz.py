@@ -15,7 +15,8 @@ CASOS = {
     "bajado antes": (FILA % (VOZ, ""), "const a=new Audio(crear('audio/ogg')); b.onclick=()=>a.play().catch(()=>{});"),
     "sin decir que es audio": (FILA % (VOZ, ""), "b.onclick=()=>new Audio(crear('')).play().catch(()=>{});"),
     "se crea al dar play": (FILA % (VOZ, ""), "b.onclick=()=>new Audio(crear('audio/ogg')).play().catch(()=>{});"),
-    "sin etiqueta de audio": (FILA % (VOZ, ""), "b.onclick=()=>new AudioContext().decodeAudioData(OGG.slice().buffer).catch(()=>{});"),
+    "sin etiqueta de audio": (FILA % (VOZ, ""), "b.onclick=async()=>{const c=new AudioContext(), s=c.createBufferSource();"
+                                      "s.buffer=await c.decodeAudioData(OGG.slice().buffer); s.connect(c.destination); s.start()};"),
     "boton en otra parte de la fila": (FILA % ("", VOZ), "const a=new Audio(crear('audio/ogg')); b.onclick=()=>a.play().catch(()=>{});"),
     "hay que bajarla": (FILA % ('<button aria-label="Download voice message" id="d">d</button>', ""),
                         "d.onclick=()=>setTimeout(()=>{d.outerHTML=`" + VOZ + "`; const a=new Audio(crear('audio/ogg'));"
@@ -50,14 +51,14 @@ def test_se_oye_como_sea_que_la_pagina_la_guarde(tmp_path, caso):
         async def transcribir(pcm):
             assert 30000 < len(pcm) < 34000
             return "hola"
-        return await wa._escuchar(p, 0, transcribir, "ID")
+        return await transcribir(await wa._escuchar(p, "ID"))
     assert asyncio.run(_con_pagina(tmp_path, *CASOS[caso], hacer)) == "hola"
 
 
 def test_si_no_llega_dice_por_que_sin_datos_personales(tmp_path):
     async def hacer(wa, p):
         with pytest.raises(ErrorWhatsApp) as e:
-            await wa._escuchar(p, 0, None, "ID")
+            await wa._escuchar(p, "ID")
         return str(e.value)
     porque = asyncio.run(_con_pagina(tmp_path, FILA % (VOZ, ""), "crear('image/jpeg')", hacer))
     assert "no llego a descargarse" in porque and '"sono":0' in porque and '"image/jpeg":1' in porque and "Luis" not in porque

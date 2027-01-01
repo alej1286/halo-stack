@@ -8,16 +8,36 @@ import re
 import time
 from datetime import datetime
 
-from .. import catalogo, proveedores, selector
+from .. import catalogo, composio, proveedores, selector
 from ..config import entrena_con_datos
 from ..herramientas import PIDE_LEER, SOBRE_SUS_DOCUMENTOS
 from ..verdad import nombres_sin_respaldo
 from .filtros import SoloMemoria
 from .patrones import DIAS, FIN_DE_FRASE, LOCAL_ESTRICTO, PIDE_CONSEJO
-from .textos import ESPERAS_LLAMADA, ESTILO, NO_LO_TENGO, NOTA_SOLO_MEMORIA, REGLA_CONSEJO, REGLA_LOCAL
+from .textos import ACCION_A_MEDIAS, ESPERAS_LLAMADA, ESTILO, NO_LO_TENGO, NOTA_SOLO_MEMORIA, REGLA_CONSEJO, REGLA_LOCAL
 from .utiles import con_nota
 
 log = logging.getLogger("cerebro")
+
+# herramientas que solo miran: despues de estas otro modelo puede empezar la respuesta de nuevo. Despues de las que
+# cambian algo (crear, mandar, mover...) no: la haria dos veces. Toda herramienta de herramientas.py va en uno de los
+# tres grupos; la que falte cuenta como que cambia algo
+SOLO_MIRAN = frozenset((
+    "buscar_web", "leer_pagina", "investigar", "consulta_oficial", "keep_buscar", "gmail_buscar", "gmail_leer",
+    "gmail_adjuntos",  # de paso deja una copia en Halo Temporal, que se borra sola
+    "calendario_ver", "drive_buscar", "drive_leer", "tareas_ver", "contactos_buscar", "discord_servidores",
+    "discord_buscar", "discord_leer", "finanzas_saldos", "finanzas_movimientos", "finanzas_resumen",
+    "whatsapp_chats", "whatsapp_leer", "whatsapp_grupos", "mensajes_leer", "composio_buscar"))
+CAMBIAN = frozenset((
+    "keep_revisar", "correo_redactar", "gmail_borrador", "gmail_enviar", "gmail_archivar", "gmail_marcar",
+    "calendario_crear", "recordatorio_crear", "drive_crear_documento", "drive_agregar_texto", "drive_crear_hoja",
+    "drive_agregar_filas", "drive_crear_carpeta", "drive_mover", "tareas_crear", "tareas_completar",
+    "completar_ficha", "discord_publicar", "avisos_ajustar", "mensaje_enviar", "llamar", "navegar"))
+# miran o cambian segun lo que se les pida: sin saberlo (Claude no manda los args) cuentan como que cambian
+SEGUN_ARGS = {
+    "navegar_web": lambda args: not args.get("acciones"),
+    "composio_usar": lambda args: composio.solo_lee(str(args.get("herramienta") or "").strip()),
+}
 
 
 class Respaldo:
@@ -97,8 +117,11 @@ class Respaldo:
                 {"role": "user", "content": f"[contexto]\n{ctx}\n[/contexto]\n\n{pregunta}"}]
 
     async def _con_respaldo(self, nombre: str, p: dict, mensajes, foto, usa_herr: bool):
-        """Si un modelo falla antes de decir algo — por ejemplo se acabo la cuota gratis del dia (429) —
-        responde el siguiente mejor de la lista y, al final, el modelo local: la conversacion nunca se corta."""
+        """Si un modelo falla — por ejemplo se acabo la cuota gratis del dia (429) — responde el siguiente mejor de la
+        lista y, al final, el modelo local: la conversacion nunca se corta. Si ya habia empezado a contestar, antes
+        produce {"t": "reinicia"}: lo dicho no vale y lo que sigue es la respuesta desde el principio.
+        Si ya uso una herramienta que cambia algo no contesta nadie mas (la haria dos veces): produce {"t": "a_medias"}
+        y un texto que lo dice."""
         m = self.cfg["modelo"]
         activos = self.cfg.proveedores_activos()
         locales = [k for k, v in activos.items() if v["tipo"] == "ollama"]
@@ -141,6 +164,7 @@ class Respaldo:
         # (Gemini gratis a veces se queda pensando 20 s); en llamada aun menos, para que la voz no se calle
         en_llamada = self._origen_de_esta() == "llamada"
         espera = 4 if en_llamada else 6
+        actuo = False  # ya uso una herramienta que cambia algo
         while True:
             dijo = False
             t_intento, primera = time.perf_counter(), None
@@ -193,6 +217,7 @@ class Respaldo:
                     # decirlo (un 9B confundia nombres: "Hola" con un nombre equivocado)
                     try:
                         async for trozo in self._local_estricto(prov, mensajes, foto, herr):
+                            actuo = actuo or _cambia_algo(trozo)
                             if not dijo and isinstance(trozo, str):
                                 dijo, primera = True, time.perf_counter()
                             yield trozo
@@ -203,18 +228,21 @@ class Respaldo:
                     self._metrica(actual, prov, tipo_m, True, t_intento, primera)
                     return
                 privado = self._entrena(actual)
+                # Claude tiene las herramientas de Halo aunque aqui no se le den: se le pide que avise cuando las usa
+                avisos = self.herramientas if prov["tipo"] == "claude_code" else herr
                 async for trozo in proveedores.responder(prov, self._sin_datos_personales(mensajes) if privado
                                                          else mensajes, None if privado else foto, self._tokens(),
-                                                         float(m["temperatura"]), herramientas=herr):
+                                                         float(m["temperatura"]), herramientas=avisos):
                     if not dijo and isinstance(trozo, str):
                         dijo, primera = True, time.perf_counter()
+                    actuo = actuo or _cambia_algo(trozo)
                     try:
                         yield trozo
                     except (GeneratorExit, asyncio.CancelledError):
                         if dijo:  # quien lee corto antes del final (ya contesto): igual cuenta como acierto
                             self._metrica(actual, prov, tipo_m, True, t_intento, primera)
                         raise
-                if not dijo and prov["tipo"] != "ollama" and (siguientes or locales):
+                if not dijo and (actuo or prov["tipo"] != "ollama" and (siguientes or locales)):
                     # termino sin decir nada (Cloudflare gratis contesto 200 vacio): eso es un fallo, contesta el
                     # siguiente; antes salia "Perdona, se me fue la idea"
                     raise proveedores.ErrorProveedor(f"{prov.get('nombre', actual)}: respuesta vacia")
@@ -228,6 +256,14 @@ class Respaldo:
                 if prov["tipo"] == "claude_code" and self.cuota.limite_del_plan(str(e), prov.get("cuenta") or "claude-pro"):
                     log.warning("[cuota] la cuenta %s de Claude Pro llego al limite del plan: sigo con la siguiente",
                                 prov.get("cuenta") or "claude-pro")
+                if actuo:
+                    # otro modelo, u otro intento de este, empezaria de cero y repetiria la accion
+                    log.warning("[asistente] %s fallo despues de actuar (%s): no se repite", actual, e)
+                    if prov["tipo"] != "ollama":
+                        proveedores.pausar_si_toca(actual, e)
+                    yield {"t": "a_medias"}
+                    yield ("\n\n" if dijo else "") + ACCION_A_MEDIAS
+                    return
                 if (not dijo and prov["tipo"] != "ollama" and f"cambio:{actual}" not in reintentado
                         and (nuevo := catalogo.cambiar_por_agotado(self.cfg, actual, e))):
                     # ese modelo se quedo sin cupo del dia (o lo retiraron): el mismo servicio sigue con el siguiente
@@ -249,7 +285,7 @@ class Respaldo:
                     for k in hermanos if caido else []:
                         proveedores._PAUSA[k] = proveedores._PAUSA[actual]
                     siguientes = [x for x in siguientes if x not in hermanos]
-                if not dijo and not siguientes and locales and actual not in locales:
+                if not siguientes and locales and actual not in locales:
                     # el ultimo de la lista fallo (p. ej. Gemini sin contestar): responde el modelo de la PC, nunca
                     # un mensaje de error en lugar de la respuesta
                     siguientes = [selector.local_preferido(activos, m.get("local_preferido", "local")) or locales[0]]
@@ -262,9 +298,12 @@ class Respaldo:
                     await asyncio.sleep(seg)
                     proveedores._PAUSA.pop(actual, None)
                     continue
-                if dijo or not siguientes:
+                if not siguientes:
                     raise
-                log.warning("[asistente] %s fallo (%s); pruebo %s", actual, e, siguientes[0])
+                log.warning("[asistente] %s fallo%s (%s); pruebo %s", actual, " a media respuesta" if dijo else "", e,
+                            siguientes[0])
+                if dijo:
+                    yield {"t": "reinicia"}
             actual = siguientes.pop(0)
             prov = _tuyo(activos[actual])
             yield {"t": "respaldo", "nombre": actual}
@@ -432,3 +471,12 @@ class Respaldo:
                 log.info("[agente] plan rapido con %s", nombre)
                 return texto
         return ""
+
+
+def _cambia_algo(trozo) -> bool:
+    if not isinstance(trozo, dict) or trozo.get("t") != "herramienta":
+        return False
+    nombre, args = trozo.get("nombre"), trozo.get("args")
+    if nombre in SEGUN_ARGS:
+        return not (isinstance(args, dict) and SEGUN_ARGS[nombre](args))
+    return nombre not in SOLO_MIRAN

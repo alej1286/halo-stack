@@ -110,6 +110,13 @@ late tick, asks the PC again and waits 15 seconds before treating the connection
 - Logs: `HaloStack/voz-local/servicio.log` and `servicio-uv.log`.
 
 
+## The camera stops recognizing things, or a voice note of a group is not heard
+
+- **Camera:** look for `[objetos]` in `logs/cerebro.log`. After a failure of the graphics card (usually no free memory) the recognizer loads again by itself,
+  on the processor for 15 minutes, so it is slower for a while. The first time it may download the processor models.
+- **Voice notes in groups:** `no pude escuchar una nota de voz` says why: the row was not found, it has no play button, the click did not go in, or no audio
+  arrived. The note is not tried again for 6 hours, and the summary says that it could not be heard.
+
 ## WhatsApp voice notes on the phone and watch
 
 - Personal (non-group) WhatsApp voice notes: when the notification arrives, the app reads the file WhatsApp already saved on the phone (no chat is opened, so nothing is marked as read), the PC transcribes it with Whisper and sends back a notification with the text and an "Escuchar" button. Needs "Leer y responder mensajes" and "Notas de voz de WhatsApp" (All files access) in the app settings.

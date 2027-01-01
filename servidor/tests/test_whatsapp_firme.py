@@ -70,7 +70,7 @@ def falso(tmp_path, monkeypatch):
         async def stop(self):
             parados.append(1)
     modulo = types.ModuleType("playwright.async_api")
-    modulo.async_playwright = PW
+    modulo.async_playwright, modulo.Error = PW, type("Error", (Exception,), {})
     monkeypatch.setitem(sys.modules, "playwright.async_api", modulo)
     wa = W.WhatsApp(Config(tmp_path / "config.toml"))
 
@@ -205,17 +205,20 @@ def test_una_pregunta_entra_entre_nota_y_nota(falso):
             abiertos.append(chat)
             wa._abierto = chat
 
-        async def escuchar(_p, i, *__):
+        async def escuchar(_p, ident, *__):
             assert wa._abierto == "Grupo"  # nunca se oye la nota de otro chat
             await asyncio.sleep(.1)
-            oidas.append(i)
+            oidas.append(int(ident[1:]))
+            return b""
+
+        async def transcribir(_):
             return "x"
 
         async def esperar(_):
             pass
         wa.pagina.evaluate, wa.pagina.wait_for_timeout = evaluar, esperar
         wa._abrir_chat, wa._escuchar = abrir, escuchar
-        fondo = asyncio.create_task(wa.no_leidos("Grupo", object()))
+        fondo = asyncio.create_task(wa.no_leidos("Grupo", transcribir))
         await asyncio.sleep(.05)
         await wa.leer("Ana")
         assert len(oidas) < 3

@@ -16,7 +16,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from .. import cuentas
 from ..acceso import ip_permitida, pagina_ajena
-from ..habla import Frases
+from ..habla import Frases, limpiar
 from ..limites import INCOMPLETA, MAX_ARCHIVOS, MAX_AUDIO, VERSION
 from ..subtitulos import es_ingles
 from ..tareas import lanzar
@@ -163,7 +163,17 @@ def montar(estado) -> APIRouter:
                     if ev.get("t") == "fin":  # el chat de los otros dispositivos se actualiza
                         lanzar(estado.avisar("chat", excepto=enviar.enviar, origen=origen))
                     if cola is not None:
-                        if ev.get("t") == "delta":
+                        if ev.get("t") == "reinicia":  # la respuesta se cortó: lo que no se ha dicho ya no se dice
+                            frases = Frases()  # y la nueva empieza a sonar pronto, como una primera
+                            while not cola.empty():
+                                cola.get_nowait()
+                        elif ev.get("t") == "delta" and ev.get("espera"):
+                            # un aviso suelto ("Se me cortó…", "dame un segundo") se dice ya: retenido por corto,
+                            # sonaba pegado a la respuesta
+                            for f in [*frases.resto(), limpiar(ev["texto"])]:
+                                if f:
+                                    cola.put_nowait(f)
+                        elif ev.get("t") == "delta":
                             for f in frases.agregar(ev["texto"]):
                                 cola.put_nowait(f)
                         elif ev.get("t") == "fin":

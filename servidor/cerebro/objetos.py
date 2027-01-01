@@ -27,6 +27,7 @@ import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import tarjeta
 from .base import abrir
 
 log = logging.getLogger("cerebro")
@@ -444,6 +445,7 @@ class Detector:
         if gpu and "CUDAExecutionProvider" in ort.get_available_providers():
             prov = [("CUDAExecutionProvider", {"arena_extend_strategy": "kSameAsRequested", "gpu_mem_limit": 1100 * 2**20}), *prov]
         s = ort.InferenceSession(str(modelo), sess_options=o, providers=prov)
+        s.disable_fallback()  # ver tarjeta.py
         self.en_gpu = "CUDAExecutionProvider" in s.get_providers()
         if gpu and not self.en_gpu:
             raise RuntimeError("la tarjeta de video no está disponible")  # el grande en la CPU seria muy lento
@@ -458,8 +460,7 @@ class Detector:
         from PIL import Image
         im = Image.open(io.BytesIO(jpeg)).convert("RGB").resize((640, 640), Image.BILINEAR)
         x = np.asarray(im, dtype=np.float32).transpose(2, 0, 1)[None] / 255.0
-        salidas = {o.name: s for o, s in zip(self.sesion.get_outputs(),
-                                             self.sesion.run(None, {self.sesion.get_inputs()[0].name: x}))}
+        salidas = _correr(self, lambda s: {o.name: v for o, v in zip(s.get_outputs(), s.run(None, {s.get_inputs()[0].name: x}))})
         cajas, notas = salidas["pred_boxes"][0], salidas["logits"][0]
         p = 1 / (1 + np.exp(-np.clip(notas.astype(np.float32), -50, 50)))
         cual, conf = p.argmax(1), p.max(1)
@@ -526,8 +527,10 @@ class Buscador:
         if gpu and "CUDAExecutionProvider" in ort.get_available_providers():
             prov = [("CUDAExecutionProvider", {"arena_extend_strategy": "kSameAsRequested",
                                                "gpu_mem_limit": 1900 * 2**20}), "CPUExecutionProvider"]
-        self.sesion = ort.InferenceSession(str(modelo), sess_options=o, providers=prov)
-        self.en_gpu = "CUDAExecutionProvider" in self.sesion.get_providers()
+        s = ort.InferenceSession(str(modelo), sess_options=o, providers=prov)
+        s.disable_fallback()  # ver tarjeta.py
+        self.en_gpu = "CUDAExecutionProvider" in s.get_providers()
+        self.sesion = s
 
     def soltar(self):
         self.sesion = None
@@ -542,10 +545,12 @@ class Buscador:
         cuadro.paste(im.resize((max(1, round(W * e)), max(1, round(H * e))), Image.BICUBIC), (0, 0))
         x = (np.asarray(cuadro, np.float32) / 255 - np.array(self.MEDIA, np.float32)) / np.array(self.DESVIO, np.float32)
         x = x.transpose(2, 0, 1)[None]
-        entradas = {i.name: i.type for i in self.sesion.get_inputs()}
-        d = {**self._texto, "pixel_values": x.astype(np.float16) if "float16" in entradas["pixel_values"] else x}
-        nombres = [o.name for o in self.sesion.get_outputs()]
-        s = dict(zip(nombres, self.sesion.run(None, {k: v for k, v in d.items() if k in entradas})))
+        def correr(s):
+            entradas = {i.name: i.type for i in s.get_inputs()}
+            d = {**self._texto, "pixel_values": x.astype(np.float16) if "float16" in entradas["pixel_values"] else x}
+            nombres = [o.name for o in s.get_outputs()]
+            return dict(zip(nombres, s.run(None, {k: v for k, v in d.items() if k in entradas})))
+        s = _correr(self, correr)
         notas, cajas = s["logits"][0].astype(np.float32), s["pred_boxes"][0].astype(np.float32)
         p = 1 / (1 + np.exp(-np.clip(notas, -50, 50)))
         cual, conf = p.argmax(1), p.max(1)
@@ -564,6 +569,23 @@ class Buscador:
                 continue
             salida.append({"n": n, "p": round(float(conf[i]), 2), "caja": [round(v, 4) for v in c]})
         return salida
+
+
+def _correr(modelo, hacer):
+    """hacer(sesion) con la sesion de Detector o Buscador. Se usa por una referencia propia: si otro hilo la suelta
+    mientras tanto, sigue viva hasta terminar. Si se cae, se suelta (no la que otro ya haya cargado)."""
+    s = modelo.sesion
+    if s is None:
+        raise tarjeta.FalloSesion("el reconocedor no está cargado")
+    try:
+        return hacer(s)
+    except Exception as e:
+        if modelo.sesion is s:
+            modelo.sesion = None
+        if modelo.en_gpu:
+            modelo.en_gpu = False
+            tarjeta.fallo()
+        raise tarjeta.FalloSesion(str(e)) from e
 
 
 def _un_nombre_por_cosa(vistos: list[dict]) -> list[dict]:
@@ -607,6 +629,8 @@ class Objetos:
         self.vram_libre = None  # funcion async: MB libres en la tarjeta de video
         self._busco = 0.0
         self._reviso = 0.0
+        self._por_fallo = False  # algo se cargo en el procesador porque la tarjeta fallo
+        self._caidas = 0         # modelos caidos seguidos, sin una imagen bien mirada en medio
         self._gris = None
         self.ultima_pregunta = lambda: 0.0  # cuando le preguntaron algo a Halo (time.monotonic)
         self._halladas: list[dict] = []
@@ -636,7 +660,7 @@ class Objetos:
             self.activa = bool(activa)
         if recordar is not None:
             self.recordar = bool(recordar)
-        self.error, self._fallo_en = "", 0.0
+        self.error, self._fallo_en, self._caidas = "", 0.0, 0
         self._ajustes.write_text(json.dumps({"activa": self.activa, "recordar": self.recordar}), encoding="utf-8")
         if not self.activa:
             self._antes = {}
@@ -656,6 +680,11 @@ class Objetos:
     async def _cabe_ahora(self) -> bool:
         """Si cargo en el procesador porque la tarjeta estaba llena (al arrancar, mientras carga el modelo local), cada dos
         minutos mira si ya hay sitio: en la tarjeta es unas 20 veces mas rapido."""
+        if self._por_fallo and not tarjeta.en_reposo():
+            self._por_fallo = False
+            return True  # paso el reposo: se vuelve a probar la tarjeta
+        if tarjeta.en_reposo():
+            return False  # la tarjeta fallo hace poco: que haya MB libres no basta
         b = self.buscador
         if b is None or b.sesion is None or b.en_gpu or self.vram_libre is None or time.monotonic() - self._reviso < 120:
             return False
@@ -669,6 +698,9 @@ class Objetos:
         self._reviso = time.monotonic()
 
         async def libres() -> int:
+            if tarjeta.en_reposo():
+                self._por_fallo = True
+                return 0  # fallo hace poco: todo al procesador
             try:
                 return int(await self.vram_libre()) if self.vram_libre is not None else 0
             except Exception:  # noqa: BLE001
@@ -681,6 +713,8 @@ class Objetos:
             except Exception as e:  # noqa: BLE001
                 if libre < 2900:
                     raise
+                if tarjeta.es_de_onnx(e):
+                    tarjeta.fallo()
                 log.warning("[objetos] el grande no cargo en la tarjeta (%s): sigo con el mediano", str(e)[:120])
                 await self.detector.preparar()
         if self.buscador is not None and self.buscador.sesion is None:
@@ -690,6 +724,10 @@ class Objetos:
             self.detector.aviso = "Cargando el buscador de tus cosas"
             try:
                 await self.buscador.preparar(self.detector._bajar, libre)
+            except Exception as e:
+                if libre >= 2000 and tarjeta.es_de_onnx(e):
+                    tarjeta.fallo()  # el de la tarjeta no carga: el siguiente intento usa el del procesador
+                raise
             finally:
                 self.detector.aviso = ""
 
@@ -771,7 +809,7 @@ class Objetos:
                 return
             if await self._cabe_ahora():
                 self._soltar()  # se vuelve a cargar aqui abajo, ya en la tarjeta
-            if self.detector.sesion is None or (self.buscador is not None and self.buscador.sesion is None):
+            if self._falta():
                 avisa = asyncio.create_task(self._avisar_mientras())
                 try:
                     await self.preparar()
@@ -791,6 +829,7 @@ class Objetos:
             if self.casa is not None:
                 await asyncio.to_thread(self._en_la_casa, jpeg, vistos)
             ms = int((time.perf_counter() - t0) * 1000)
+            self._caidas = 0
             if not self.activa:
                 return
             if self.papeles is not None:
@@ -809,7 +848,9 @@ class Objetos:
         except Exception as e:  # noqa: BLE001
             self.error = str(e)[:200] or e.__class__.__name__
             self.detector.aviso = ""
-            self._fallo_en = time.monotonic() + 60  # se reintenta al minuto, no en cada imagen
+            # se reintenta al minuto, no en cada imagen; la primera vez que se cae un modelo, pronto: se carga de nuevo
+            self._caidas = self._caidas + 1 if isinstance(e, tarjeta.FalloSesion) else 0
+            self._fallo_en = time.monotonic() + (5 if self._caidas == 1 else 60)
             log.warning("[objetos] %s", self.error)
             await self._avisar()
         finally:
@@ -831,14 +872,12 @@ class Objetos:
 
     async def ensenar_aqui(self, nombre: str, jpeg: bytes, punto=None, caja=None) -> str:
         """ "Esto es el termostato": lo que esta en el centro de la imagen (o donde tocaron) se llama asi desde ahora."""
-        if self.detector.sesion is None:
-            await self.preparar()
         nombre = re.sub(r"^(?:el|la|los|las|un|una|unos|unas) ", "", " ".join(nombre.split()), flags=re.I)
 
         def hacer():
             c = caja or self._caja_en(jpeg, punto or (.5, .5))
             return self.aprender.ensenar_caja(jpeg, c, nombre)
-        await asyncio.to_thread(hacer)
+        await self.con_sesion(hacer)
         await self.aprender._decir()
         return nombre
 
@@ -907,6 +946,21 @@ class Objetos:
             log.warning("[aprender] foto grande: %s", str(e)[:150])
         finally:
             self._ocupado = False
+
+    def _falta(self) -> bool:
+        return self.detector.sesion is None or (self.buscador is not None and self.buscador.sesion is None)
+
+    async def con_sesion(self, hacer, *args):
+        """hacer(*args) en un hilo con los modelos cargados. Si uno se cae, se carga de nuevo y se repite una vez."""
+        for intento in (1, 2):
+            if self._falta():
+                await self.preparar()
+            try:
+                return await asyncio.to_thread(hacer, *args)
+            except tarjeta.FalloSesion as e:
+                if intento == 2:
+                    raise
+                log.warning("[objetos] %s: lo cargo de nuevo", str(e)[:200])
 
     async def _avisar_mientras(self):
         while True:

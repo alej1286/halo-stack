@@ -88,7 +88,7 @@ Steps in detail:
    - for money questions, only the account asked about, and the weekly free budget already calculated
      (`presupuesto.py`), so the model never does its own arithmetic.
 3. **Answer.** The model streams the answer. Models with tools may call them for a few rounds. If a cloud model
-   fails before saying anything, the next one in line answers.
+   fails, the next one in line answers, from the beginning if something was already said.
 4. **Checks.** A fact the answer names that is not in its sources is flagged; progress narration ("let me
    check...") is removed; general advice uses general knowledge instead of "I have nothing on record".
 5. **Learning.** The exchange is saved; lasting facts are extracted later, when you are not talking.
@@ -227,7 +227,8 @@ Videos never say where something is now.
 `objetos.py` looks at the camera with D-FINE trained on Objects365 (ONNX, Apache 2.0, downloaded once to
 `HaloStack/vision`): the extra-large model on the GPU at most every 0.4 s when 2.9 GB are free, otherwise the medium one on
 the CPU every 1.5 s (if it had to load on the CPU, it moves to the GPU when there is room). An image that barely changed is not looked at again for 3 s. OWLv2 (also Apache 2.0) searches by words
-for about 60 everyday things; it runs on the GPU every 0.9 s when at least 2 GB are free, otherwise on the CPU every 9 s. Its
+for about 60 everyday things; it runs on the GPU every 0.9 s when at least 2 GB are free, otherwise on the CPU every 9 s. After a failure of the
+card (`tarjeta.py`) the ONNX models are dropped and loaded again, on the CPU for 15 minutes, the time the local model keeps the card. Its
 result replaces D-FINE's for keys, wallet, glasses, remote, earbuds and watch; for the rest, two boxes on the same spot keep
 one name. The words added to OWLv2 are not stated below 0.6 (it called colorful key rings lighters); training mode collects
 them to be confirmed. Recognition stops for 10 s after each question, so the answer has the GPU. Compare

@@ -112,11 +112,8 @@ class Lector:
     def _renglones(self, im):
         import numpy as np
 
-        from .documentos import _motor_ocr
-        motor = _motor_ocr()
-        if motor is None:
-            return []
-        res, _ = motor(np.array(im), use_cls=False)
+        from .documentos import pasar_ocr
+        res, _ = pasar_ocr(np.array(im), use_cls=False) or (None, None)
         return [(c, str(t).strip(), float(p)) for c, t, p in res or [] if str(t).strip()]
 
     @staticmethod

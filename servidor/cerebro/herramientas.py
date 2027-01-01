@@ -832,7 +832,9 @@ class Herramientas:
             return f"Escribí solo una parte: la página pasó de {host} a {ahora} y ahí no escribo tus datos sin preguntarte."
         if sale.startswith(PERMISO):  # un boton que cambia algo: ese lleva su propia pregunta
             boton = nav.pendiente
-            corte = next((i for i, a in enumerate(faltan) if str(a.get("clic")) == str(boton["ref"])), len(faltan))
+            corte = boton.get("corte")  # en que paso se paro (un clic o un Enter)
+            if corte is None:
+                corte = next((i for i, a in enumerate(faltan) if str(a.get("clic")) == str(boton["ref"])), len(faltan))
             if not (escritos := datos_de(faltan[:corte])):
                 return f"No escribí nada: antes hay que pulsar «{boton['texto']}» en {host}, y eso cambia algo. Dime si lo hago."
             return (f"Listo, escribí {self._nombres_de_datos(escritos)} en {host}. Falta pulsar «{boton['texto']}», "

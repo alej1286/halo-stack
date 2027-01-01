@@ -66,3 +66,19 @@ You can revoke access at any time in the app (**Disconnect**) or at https://myac
 
 - No secrets are committed: the APK signing key (`llave-firma/`, `*.jks`) is ignored by git and cached privately in CI; tokens and API keys live only in the PC's `config.toml`.
 - The repository is public so the phone can download builds; it contains code and documentation only.
+
+## Buttons in web pages
+
+The browser of the PC and the one of the phone follow the same rule (`decidir` in `navegador.py`), with a click or with Enter:
+
+| Button | What Halo does |
+|---|---|
+| Moves money, or the page asks for a card | Never presses it, not even with permission |
+| Sends, signs, deletes, accepts, saves..., or has no name | Asks first, and presses only the one approved |
+| A plain legal notice or cookies ("I accept") | Accepts it and tells the user (can be turned off) |
+| Anything else | Presses it |
+
+Limits: names are recognized in English and Spanish only. Buttons inside frames or closed components are not listed, so they cannot be pressed. A page that
+sends by itself when something is typed or chosen, or whose Enter key does something different from the buttons next to the field, is not detected.
+Enter is not pressed in a field next to a button like "Send" (a web chat), unless it is a search field. A button called only "Submit" is not in the list of
+names, so it is pressed without asking.

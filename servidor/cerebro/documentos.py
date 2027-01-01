@@ -12,10 +12,15 @@ import atexit
 import contextlib
 
 import io
+import logging
 import re
 import time
 import unicodedata
 from pathlib import Path
+
+from . import tarjeta
+
+log = logging.getLogger("cerebro")
 
 MAX_TEXTO = 60_000  # caracteres de un adjunto que se le pasan al modelo
 MAX_PAGINAS_OCR = 20  # paginas escaneadas que se leen con OCR al contestar (rapido)
@@ -70,22 +75,49 @@ def nombre_seguro(nombre: str, maximo: int = 60) -> str:
 
 # ---------------------------------------------------------------------------- leer adjuntos
 _OCR = None
+_OCR_EN_GPU = False
+_OCR_POR_FALLO = False  # cargado en el procesador porque la tarjeta fallo
 
 
 def _motor_ocr():
-    global _OCR
+    global _OCR, _OCR_EN_GPU, _OCR_POR_FALLO
+    if _OCR_POR_FALLO and not tarjeta.en_reposo():
+        _OCR, _OCR_POR_FALLO = None, False  # paso el reposo: de vuelta a la tarjeta
     if _OCR is None:
         try:
             import sys
             from rapidocr_onnxruntime import RapidOCR
+            _OCR_POR_FALLO = sys.platform == "win32" and tarjeta.en_reposo()
+            _OCR_EN_GPU = sys.platform == "win32" and not _OCR_POR_FALLO
             try:  # en la PC con tarjeta NVIDIA, en la GPU (mucho mas rapido con cientos de paginas)
-                _OCR = RapidOCR(det_use_cuda=True, cls_use_cuda=True, rec_use_cuda=True) \
-                    if sys.platform == "win32" else RapidOCR()
+                _OCR = RapidOCR(det_use_cuda=True, cls_use_cuda=True, rec_use_cuda=True) if _OCR_EN_GPU else RapidOCR()
             except Exception:
-                _OCR = RapidOCR()
+                _OCR, _OCR_EN_GPU = RapidOCR(), False
         except Exception:  # sin OCR instalado: se usa solo el modelo que ve
             _OCR = False
     return _OCR or None
+
+
+def pasar_ocr(imagen, **opciones):
+    """motor(imagen) de RapidOCR, o None sin OCR. Si una de sus sesiones se cae (ver tarjeta.py) se suelta el motor
+    entero y se repite con otro."""
+    global _OCR
+    for intento in (1, 2):
+        motor = _motor_ocr()
+        if motor is None:
+            return None
+        try:
+            return motor(imagen, **opciones)
+        except Exception as e:
+            if not (type(e).__name__ == "ONNXRuntimeError" or tarjeta.es_de_onnx(e)):
+                raise
+            if _OCR is motor:
+                _OCR = None
+            if _OCR_EN_GPU:
+                tarjeta.fallo()
+            if intento == 2:
+                raise
+            log.warning("[ocr] %s: lo cargo de nuevo", str(e)[-200:])
 
 
 # numeros de recibo de USCIS y de asilo: 3 letras + 10 digitos (IOE, MSC, EAC, ZMI...). El OCR a veces lee
@@ -146,8 +178,7 @@ def corregir_ocr(texto: str) -> str:
 
 def ocr(imagen) -> str:
     """Texto de una imagen (PIL o bytes) con OCR local. Lineas en orden de lectura (arriba-abajo, izq-der)."""
-    motor = _motor_ocr()
-    if motor is None:
+    if _motor_ocr() is None:
         return ""
     try:
         import numpy as np
@@ -157,7 +188,7 @@ def ocr(imagen) -> str:
         imagen = imagen.convert("RGB")
         if max(imagen.size) > 3000:
             imagen.thumbnail((3000, 3000))
-        res, _ = motor(np.array(imagen))
+        res, _ = pasar_ocr(np.array(imagen)) or (None, None)
     except Exception:
         return ""
     if not res:

@@ -30,7 +30,7 @@ Free-tier note (Gemini): Google states that data sent on the free tier may be us
 flowchart LR
     Q[Question] --> R[selector.py rules, under 1 ms]
     R --> L1[first ready provider of its list]
-    L1 -- fails before answering --> L2[next one]
+    L1 -- fails --> L2[next one]
     L2 -- fails --> LL[local model]
 ```
 
@@ -91,7 +91,7 @@ first and only fall back to them, waiting a few seconds when a free service asks
 
 In calls, speed comes first: normal → groq → gemini_rapido → local; current events → groq → gemini_rapido → gemini → local; complex and heavy → groq → gemini → claude_pro → local.
 
-**Fallback:** if the chosen model fails before producing any text (for example, a free daily quota is used up), the **next provider in the same list** answers, and the local model is always last, so the conversation never breaks. A cloud model that answers "busy" (503) is skipped for 3 minutes, one out of quota (429) for 10 minutes, and one that sends nothing for 12 seconds for 2 minutes (when one Google model is busy, the other Google models are skipped too), so the next questions go straight to a model that works.
+**Fallback:** if the chosen model fails before producing any text (for example, a free daily quota is used up), the **next provider in the same list** answers, and the local model is always last, so the conversation never breaks. If it fails in the middle of the answer, the next one starts it again from the beginning and Halo says "Se me cortó. Va de nuevo, completa."; this is not done when a tool that changes something was already used: Halo says that it may be done and asks the user to check. An answer that ends without its closing mark (`[DONE]`, `finish_reason`, `done`, `message_stop`, `result`) counts as a failure. A cloud model that answers "busy" (503) is skipped for 3 minutes, one out of quota (429) for 10 minutes, and one that sends nothing for 12 seconds for 2 minutes (when one Google model is busy, the other Google models are skipped too), so the next questions go straight to a model that works.
 
 **Per-minute limits:** Groq (and OpenAI) report in every answer how many tokens are left in the current minute. When the next request would not fit, it is not sent at all (no wasted round trip ending in a 429): the brain waits a few seconds if that is enough, otherwise the next provider answers right away. In the middle of a tool round, a short wait (up to 8 s) is taken so the round can finish.
 

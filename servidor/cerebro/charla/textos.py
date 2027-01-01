@@ -357,6 +357,11 @@ Depuralos para que solo quede informacion de valor, actual y coherente:
 Responde solo el JSON: {{"borrar": [0], "corrige": [{{"id": 0, "texto": "..."}}]}}"""
 NOTA_SOLO_MEMORIA = "(Esto ya esta en su memoria, arriba: contesta con eso, sin usar herramientas.)"
 NO_LO_TENGO = "Eso no lo tengo anotado."  # corto y verdadero: antes prometia revisarlo y nunca volvia
+# un modelo fallo a media respuesta y otro la repite entera; los saltos hacen que la voz no lo pegue a la frase cortada
+SE_CORTO = "\n\nSe me cortó. Va de nuevo, completa.\n\n"
+# un modelo fallo despues de usar una herramienta que cambia algo: no se sabe si quedo hecho y no se repite solo
+ACCION_A_MEDIAS = ("Se me cortó antes de terminar. Lo que me pediste hacer pudo quedar hecho o esperando tu sí: "
+                   "revísalo antes de pedírmelo otra vez.")
 REGLA_CONSEJO = ("REGLA PARA ESTA RESPUESTA: pide un consejo o una explicacion general. Contesta con tu conocimiento "
                  "general, con sentido comun: 2 o 3 cosas practicas y concretas, en frases cortas. No inventes datos de "
                  "su vida (nombres, fechas, cifras suyas). Si es de salud: consejos generales, sin medicamentos ni dosis; "
