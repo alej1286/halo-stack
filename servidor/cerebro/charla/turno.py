@@ -199,6 +199,7 @@ class Responder:
         self._memoria_basta = False
         self._vec_pregunta = None  # el vector de la pregunta (lo calcula la cache; la busqueda lo reusa)
         self._nota_oro = ""
+        self._agente_hizo = None  # lo que costo averiguar (planes, consultas, segundos), si el agente trabajo
         self._usadas = []  # herramientas que uso el modelo en esta respuesta
         self._etapas = {}  # ms de cada etapa de esta pregunta (embedding, busqueda, web, bancos, calendario)
         self._t_inicio = time.perf_counter()
@@ -596,6 +597,7 @@ class Responder:
             try:
                 async for ev in agente_mod.Agente(self).investigar(c.pregunta, c.origen, memoria):
                     if ev["t"] == "informe":
+                        self._agente_hizo = ev.get("hizo")
                         if ev["texto"]:
                             c.adjunto = {"nombre": "Lo que averigüé", "origen": "agente", "texto": ev["texto"]}
                         continue
@@ -884,7 +886,7 @@ class Responder:
         espera = (self.herramientas.pendiente or {}) if self.herramientas is not None else {}
         yield {"t": "fin", "texto": c.respuesta, "proveedor": c.nombre, "auto": c.tipo, "ms": ms, "ms_primer": c.primer,
                "ms_contexto": c.ms_contexto, "ms_busqueda": getattr(self, "ms_busqueda", 0), "archivos": c.archivos,
-               "etapas": dict(getattr(self, "_etapas", {}) or {}),
+               "etapas": dict(getattr(self, "_etapas", {}) or {}), "agente": getattr(self, "_agente_hizo", None),
                # algo espera su "si": la app muestra los botones Si / Si, siempre / No
                "confirmar": espera.get("resumen"), "siempre": bool(espera.get("siempre")),
                # la pagina le pidio "no soy un robot" a Halo: el celular puede hacer la consulta con el usuario

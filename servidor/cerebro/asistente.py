@@ -23,6 +23,7 @@ __all__ = ["Asistente"]
 
 
 class Asistente(Responder, ArmarContexto, Modelos, Respaldo, Biblioteca, Ordenar, Investigar, Aprender, Auditar):
+    _agente_hizo = PorPregunta()
     _alternativas = PorPregunta()
     _camara = PorPregunta()
     _con_lentes = PorPregunta()

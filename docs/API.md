@@ -90,7 +90,7 @@ after 60 s; a finished one is kept for 3 minutes. `cancelar` also works from the
 | `{"t":"reinicia","id"}` | The model failed half way: what was said does not count and the answer starts again. `fin` brings only the good one |
 | `{"t":"audio","id","n","tasa":24000,"texto","pcm"}` | One synthesized phrase (base64 16-bit PCM) |
 | `{"t":"audio_fin","id","n"}` | No more audio for this answer |
-| `{"t":"fin","id","texto","proveedor","auto","ms","ms_primer","ms_contexto","ms_busqueda"}` | Answer complete. `auto` = question type when automatic routing was used |
+| `{"t":"fin","id","texto","proveedor","auto","ms","ms_primer","ms_contexto","ms_busqueda","agente"}` | Answer complete. `agente` = what it cost to investigate (counts and seconds), or null. `auto` = question type when automatic routing was used |
 | `{"t":"cancelado","id"}`, `{"t":"error","id","mensaje"}`, `{"t":"pong","id"}` | |
 | `{"t":"sync","que":"chat"\|"memoria"\|"config", ...}` | Something changed on another device. `config` includes the public provider list |
 | `{"t":"emu_boton","tipo"}`, `{"t":"emu_modo","modo"}`, `{"t":"emu_oir","activo"}` | From the emulator page: tap (`1`) or long press (`3`), mode `boton` or `siempre`, stop (`false`) or resume sending the microphone |

@@ -327,7 +327,7 @@ NO_SUPO = re.compile(r"(?i)no lo tengo claro|no lo tengo anotado|no tengo inform
 
 async def medir_rapidez(estado, preguntas: list[str] | None = None, espera: float = 90, fondo: bool = False) -> dict:
     """Cada pregunta como si la hicieras desde el telefono (mismas rutas y modelos), sin guardar nada: primera
-    palabra, total y quien contesto. Una a la vez, como las harias tu. fondo=True (la de cada noche): sin tu
+    palabra de la respuesta (los avisos de espera no cuentan), total, consultas y quien contesto. Una a la vez, como las harias tu. fondo=True (la de cada noche): sin tu
     cuenta personal de Claude."""
     from .memoria import SIN_PERSONAL
     SIN_PERSONAL.set(fondo)
@@ -347,13 +347,18 @@ async def medir_rapidez(estado, preguntas: list[str] | None = None, espera: floa
     filas = []
     for q in preguntas:
         t0 = time.perf_counter()
-        primera, fin = None, {}
+        primera, fin, consultas = None, {}, 0
         try:
             async def correr():
-                nonlocal primera, fin
+                nonlocal primera, fin, consultas
                 async for ev in estado.asistente.responder(q, None, "prueba"):
-                    if ev.get("t") == "delta" and primera is None:
-                        primera = time.perf_counter() - t0
+                    if ev.get("t") == "delta" and not ev.get("espera") and (ev.get("texto") or "").strip():
+                        # "Lo averiguo..." no es una respuesta: contarlo escondia lo que de verdad esperas
+                        primera = primera if primera is not None else time.perf_counter() - t0
+                    elif ev.get("t") == "reinicia":
+                        primera = None  # lo dicho no vale: otro modelo la empieza de nuevo
+                    elif ev.get("t") == "herramienta":
+                        consultas += 1
                     elif ev.get("t") == "fin":
                         fin = ev
             await asyncio.wait_for(correr(), espera)
@@ -362,6 +367,7 @@ async def medir_rapidez(estado, preguntas: list[str] | None = None, espera: floa
         total = time.perf_counter() - t0
         filas.append({"pregunta": q, "primera_s": round(primera if primera is not None else total, 1),
                       "total_s": round(total, 1), "quien": fin.get("proveedor"), "tipo": fin.get("auto"),
+                      "consultas": consultas, "agente": fin.get("agente"),
                       "respuesta": str(fin.get("texto") or "")[:160], "etapas_ms": fin.get("etapas") or {}})
     tot = [f["total_s"] for f in filas]
     # solo las que pasan por un modelo (los atajos dan 0 s y bajarian los percentiles)
@@ -376,6 +382,8 @@ async def medir_rapidez(estado, preguntas: list[str] | None = None, espera: floa
            "p95_total_s": percentil([f["total_s"] for f in con_modelo], 95),
            "p50_primera_s": percentil([f["primera_s"] for f in con_modelo], 50),
            "p95_primera_s": percentil([f["primera_s"] for f in con_modelo], 95),
+           "consultas": sum(f["consultas"] for f in filas),
+           "con_agente": sum(1 for f in filas if f["agente"]),
            "etapas_ms": {k: {"p50": percentil(v, 50), "p95": percentil(v, 95)} for k, v in etapas.items()}}
     with contextlib.suppress(OSError):
         (carpeta / "rapidez_medida.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")

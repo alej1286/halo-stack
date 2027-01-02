@@ -5,6 +5,10 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2027-01-01
 
+- **The speed check measures what you really wait.** It took "Lo averiguo…" as the first answer, so the slowest questions looked fast. Now only the first words of the answer that stays count:
+  notices do not, and if another model starts over, the clock goes on. Numbers from before this line are not comparable for the first word; the total is.
+  - It also writes down how much work an answer took: searches, plans, repeated searches and sources that failed. The log has one line for each question that Halo investigates
+    (`[agente] hizo: …`), with counts only, never what was searched.
 - **In the tour of the house, "El cuarto" said quietly counts.** One or two words with very little sound were dropped as noise, so Halo kept learning the bedroom as if it were the living
   room. During the tour the name of a part of the house alone is not dropped for being short; anything else that short still is.
   - What was stored under the wrong part can be moved without walking the house again: `casa-correcciones.json` in the Halo folder, read at start

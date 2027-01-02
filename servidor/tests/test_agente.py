@@ -57,4 +57,5 @@ def test_en_llamada_una_sola_ronda():
 def test_sin_modelo_local_no_investiga():
     a = _Asist(local=False)
     evs = asyncio.run(_correr(a, "telefono"))
-    assert evs == [{"t": "informe", "texto": ""}]  # contesta como siempre, con su memoria
+    assert [(e["t"], e["texto"]) for e in evs] == [("informe", "")]  # contesta como siempre, con su memoria
+    assert evs[0]["hizo"]["consultas"] == 0

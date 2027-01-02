@@ -167,6 +167,34 @@ def _json(texto: str) -> dict | None:
     return d if isinstance(d, dict) else None
 
 
+def no_sirvio(resultado) -> bool:
+    """La herramienta no pudo revisar (lento, sin conexion, sin permiso). No es lo mismo que revisar y no hallar nada."""
+    return str(resultado).startswith(("[NOTA INTERNA", "(fallo:", "La herramienta "))
+
+
+def _apuntar(hizo: dict, t0: float) -> dict:
+    """Lo que costo, al registro y a la medicion: cuentas, nunca lo que se busco."""
+    hizo = {**hizo, "segundos": round(time.monotonic() - t0, 1)}
+    log.info("[agente] hizo: %s", ", ".join(f"{k} {v}" for k, v in hizo.items()))
+    return hizo
+
+
+def clave_paso(paso: dict) -> str:
+    """Dos busquedas que traen lo mismo tienen la misma clave: sin importar mayusculas, acentos, espacios ni el orden
+    de las palabras ("seguro auto" = "Seguro  Auto" = "auto seguro"). Solo en lo que se busca con palabras: en un id o
+    un enlace una mayuscula es otra cosa, y con comillas, OR o parentesis el orden importa."""
+    def igualar(k, v):
+        if k != "consulta" or not isinstance(v, str):
+            return v
+        if re.search(r'["(){}]|\bOR\b|\bAROUND\b', v):
+            return " ".join(v.split())
+        t = unicodedata.normalize("NFKD", v.lower())
+        return " ".join(sorted("".join(c for c in t if not unicodedata.combining(c)).split()))
+    args = paso.get("args") if isinstance(paso.get("args"), dict) else {}
+    return str(paso.get("herramienta")) + json.dumps({k: igualar(k, v) for k, v in args.items() if v not in (None, "")},
+                                                     sort_keys=True, ensure_ascii=False, default=str)
+
+
 class Agente:
     def __init__(self, asistente):
         self.a = asistente
@@ -213,6 +241,9 @@ class Agente:
         hallazgos: list[str] = []
         hechos_pasos: set[str] = set()
         falta = ""
+        t0 = time.monotonic()
+        hizo = {"planes": 0, "consultas": 0, "repetidas": 0, "fallidas": 0}  # para medir: cuanto trabajo costo
+        claves: set[str] = set()
         ahora = datetime.now()
         dias = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
         for ronda in range(rondas + 1):
@@ -223,6 +254,7 @@ class Agente:
                                    memoria=memoria or "(nada)", herramientas=lista, maximo=maximo,
                                    hallazgos=(("Hechos ya confirmados:\n" + "\n".join(f"- {x}" for x in hechos) + "\n\n")
                                               if hechos else "") + (texto_h or "(nada todavia)"))
+            hizo["planes"] += 1
             try:
                 crudo = ""
                 if ronda == 0 and not hallazgos and not hechos and hasattr(self.a, "completar_rapido"):
@@ -265,16 +297,20 @@ class Agente:
             log.info("[agente] ronda %d: %s%s", ronda, "listo" if d.get("listo") else "sigue",
                      "".join(f" | {p['herramienta']}: {str(p.get('para') or '')[:50]}" for p in pasos))
             if ronda == 0 and d.get("listo") and not pasos:
-                yield {"t": "informe", "texto": ""}  # no hacia falta averiguar nada
+                yield {"t": "informe", "texto": "", "hizo": _apuntar(hizo, t0)}  # no hacia falta averiguar nada
                 return
             if d.get("listo") or not pasos or ronda == rondas or time.monotonic() > limite - 4:
                 break
+            hizo["consultas"] += len(pasos)
             for p in pasos:
+                hizo["repetidas"] += clave_paso(p) in claves
+                claves.add(clave_paso(p))
                 yield {"t": "herramienta", "nombre": p["herramienta"], "para": str(p.get("para") or "")[:80]}
             espera = max(3.0, limite - time.monotonic())
             resultados = await asyncio.gather(*[asyncio.wait_for(self._usar(p["herramienta"], p.get("args") or {}),
                                                                  espera) for p in pasos], return_exceptions=True)
             for p, r in zip(pasos, resultados):
+                hizo["fallidas"] += isinstance(r, BaseException) or no_sirvio(r)
                 r = f"(fallo: {r.__class__.__name__})" if isinstance(r, BaseException) else str(r)
                 hallazgos.append(f"[{p['herramienta']} {json.dumps(p.get('args') or {}, ensure_ascii=False)}] "
                                  f"({p.get('para', '')}):\n{r[:2200]}")
@@ -289,4 +325,4 @@ class Agente:
             crudos = "\n\n".join(hallazgos)
             informe += "\nLo que encontraste (datos crudos, por si hace falta un detalle):\n" + crudos[-7000:]
         # sin plan (modelo local apagado o lento) y sin nada buscado: se contesta como siempre, con su memoria
-        yield {"t": "informe", "texto": informe.strip()}
+        yield {"t": "informe", "texto": informe.strip(), "hizo": _apuntar(hizo, t0)}
