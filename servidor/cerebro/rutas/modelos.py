@@ -10,7 +10,7 @@ import time
 
 from fastapi import APIRouter, Body, HTTPException
 
-from .. import catalogo, cuentas, local_moe, proveedores, uso_modelos
+from .. import agente, catalogo, cuentas, local_moe, proveedores, uso_modelos
 from ..config import GRATIS
 from ..tareas import lanzar
 
@@ -141,6 +141,7 @@ def montar(estado) -> APIRouter:
             usos = json.loads((cfg.carpeta / "cuota_claude.json").read_text(encoding="utf-8")).get("usos", [])
             claude = sum(1 for u in usos if time.time() - float(u) < 30 * 86400)
         return {"modelos": filas, "dia": "UTC", "planificar_consultas": bool(cfg["modelo"].get("agente", True)),
+                "agente_partes": {x: bool(cfg["modelo"].get(f"agente_{x}", True)) for x in agente.PARTES},
                 "estimado": {**est, "referencia": ref.get("nombre", ""), "fuente": ref.get("fuente", ""),
                              "claude_pro_usos_30d": claude}}
 
@@ -152,6 +153,17 @@ def montar(estado) -> APIRouter:
         cfg["modelo"]["agente"] = valor
         cfg.guardar()
         return {"activo": valor}
+
+    @r.put("/funciones/agente/{parte}")
+    async def configurar_agente(parte: str, datos: dict):
+        """Apaga o enciende una mejora del agente sin quitar el resto (para volver atras sin reinstalar)."""
+        if parte not in agente.PARTES:
+            raise HTTPException(404, "Esa parte no existe")
+        if type(datos.get("activo")) is not bool:
+            raise HTTPException(400, "Se requiere un valor booleano")
+        cfg["modelo"][f"agente_{parte}"] = datos["activo"]
+        cfg.guardar()
+        return {"parte": parte, "activo": datos["activo"]}
 
     @r.put("/uso-modelos/{nombre}")
     async def cambiar_uso_modelos(nombre: str, datos: dict = Body(...)):

@@ -5,6 +5,13 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2027-01-01
 
+- **What Halo finds first is no longer lost.** When it investigates in several sources, the model that answers gets a limited amount of text, and the cut was made from the beginning: with
+  four long results, the first search (the most important one) was the one missing. Now every source keeps its share and the short ones go in whole, in the same total size.
+    An opened email or document gets more than a list of results.
+  - The same search is not done again, and it no longer takes the place of a new one. In the email, capitals, accents and word order do not matter; elsewhere the order can change the meaning.
+  - A source that is slow, without connection or without permission is named in the answer as not reviewed, also the web. If it works at a second try, it is not. A wrong name (several chats
+    called the same) is not a failure: Halo sees why and can correct it. "I could not look" is not "there is nothing".
+  - It can be turned off alone, without reinstalling: `PUT /funciones/agente/evidencia` with `{"activo": false}`.
 - **The speed check measures what you really wait.** It took "Lo averiguo…" as the first answer, so the slowest questions looked fast. Now only the first words of the answer that stays count:
   notices do not, and if another model starts over, the clock goes on. Numbers from before this line are not comparable for the first word; the total is.
   - It also writes down how much work an answer took: searches, plans, repeated searches and sources that failed. The log has one line for each question that Halo investigates

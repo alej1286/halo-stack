@@ -23,6 +23,7 @@ Every endpoint requires the access token, either as `Authorization: Bearer <toke
 | `GET /estado` | Version, uptime, main model, providers (without keys), memory stats |
 | `PUT /config/principal` | `{"nombre": "auto" \| "<provider>"}` |
 | `PUT /config/proveedor/{nombre}` | Update `api_key`, `modelo`, `activado`, `url` |
+| `PUT /funciones/agente/{parte}` | `{"activo": true \| false}`. Turns one improvement of the investigator on or off (`evidencia`). Current state: `agente_partes` in `GET /uso-modelos` |
 | `GET /modelos/{nombre}` | List the models a provider offers |
 | `POST /probar/{nombre}` | Send a test question to a provider |
 | `GET /config/voz`, `PUT /config/voz` | PC voice settings; GET also reports the device (GPU/CPU) and recent synthesis times |

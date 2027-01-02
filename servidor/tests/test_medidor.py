@@ -44,6 +44,7 @@ def test_sin_texto_la_primera_es_el_total(tmp_path):
 
 
 @pytest.mark.parametrize("a, b, igual", [
+    ("from: ana to: luis", "from: luis to: ana", False),
     ("seguro auto", "Seguro  Auto", True), ("seguro auto", "auto seguro", True), ("póliza", "poliza", True),
     ("seguro auto", "seguro casa", False), ("from:tienda", "to:tienda", False), ("vence 2026", "vence 2027", False),
     ("a OR b c", "a c OR b", False), ('"seguro del auto"', '"auto del seguro"', False)])
@@ -58,6 +59,14 @@ def test_un_id_no_se_iguala():
     def k(i):
         return agente.clave_paso({"herramienta": "drive_leer", "args": {"id": i}})
     assert k("aBc") != k("abc") and k("aBc") == k("aBc")
+
+
+def test_en_internet_el_orden_cambia_el_sentido():
+    def k(t, h="buscar_web"):
+        return agente.clave_paso({"herramienta": h, "args": {"consulta": t}})
+    assert k("vuelos de Miami a Madrid") != k("vuelos de Madrid a Miami")
+    assert k("contrato casa", "drive_buscar") != k("casa contrato", "drive_buscar")
+    assert k("Contrato  Casa", "drive_buscar") == k("contrato casa", "drive_buscar")
 
 
 def test_apunta_lo_que_costo_sin_decir_que_busco(caplog):

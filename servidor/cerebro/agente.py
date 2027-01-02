@@ -167,9 +167,30 @@ def _json(texto: str) -> dict | None:
     return d if isinstance(d, dict) else None
 
 
+# el pedido estaba mal hecho (un nombre ambiguo, un canal que no existe): la fuente funciona y el plan puede corregirlo
+_MAL_PEDIDO = re.compile(r"faltan datos|hay varios|no encontr[eé] el (canal|chat)|no estas en un servidor|es un foro|"
+                         r"dime que palabras|google 40[04]\b", re.I)
+
+
 def no_sirvio(resultado) -> bool:
     """La herramienta no pudo revisar (lento, sin conexion, sin permiso). No es lo mismo que revisar y no hallar nada."""
-    return str(resultado).startswith(("[NOTA INTERNA", "(fallo:", "La herramienta "))
+    if isinstance(resultado, BaseException):
+        return True
+    t = str(resultado)
+    return t.startswith(("[NOTA INTERNA", "La herramienta ", "No pude ", "Error", "La pagina respondio ")) and not mal_pedido(t)
+
+
+def mal_pedido(resultado) -> bool:
+    t = str(resultado)
+    return t.startswith("[NOTA INTERNA") and bool(_MAL_PEDIDO.search(t))
+
+
+def _mismo_proposito(a: dict, b: dict) -> bool:
+    """El segundo intento busca lo mismo que el primero ("llegada del pedido" y "cuando llega el pedido"), no otra cosa."""
+    if a["herramienta"] != b["herramienta"]:
+        return False
+    x, y = ({w for w in _plano(str(p.get("para") or "")).split() if len(w) >= 4} for p in (a, b))
+    return not x or not y or bool(x & y)
 
 
 def _apuntar(hizo: dict, t0: float) -> dict:
@@ -180,24 +201,75 @@ def _apuntar(hizo: dict, t0: float) -> dict:
 
 
 def clave_paso(paso: dict) -> str:
-    """Dos busquedas que traen lo mismo tienen la misma clave: sin importar mayusculas, acentos, espacios ni el orden
-    de las palabras ("seguro auto" = "Seguro  Auto" = "auto seguro"). Solo en lo que se busca con palabras: en un id o
-    un enlace una mayuscula es otra cosa, y con comillas, OR o parentesis el orden importa."""
+    """Dos busquedas que traen lo mismo tienen la misma clave. En el correo no importan mayusculas, acentos, espacios ni el
+    orden de las palabras ("seguro auto" = "Auto  seguro"). En el resto el orden puede cambiar el sentido ("de Miami a Madrid"):
+    solo se igualan mayusculas y espacios. Un id o un enlace no se toca: ahi una mayuscula es otra cosa."""
+    nombre = str(paso.get("herramienta"))
+
     def igualar(k, v):
         if k != "consulta" or not isinstance(v, str):
             return v
         if re.search(r'["(){}]|\bOR\b|\bAROUND\b', v):
             return " ".join(v.split())
-        t = unicodedata.normalize("NFKD", v.lower())
-        return " ".join(sorted("".join(c for c in t if not unicodedata.combining(c)).split()))
+        palabras = v.lower().split()
+        if nombre != "gmail_buscar" or any(w.endswith(":") for w in palabras):  # "from: ana to: luis": el orden manda
+            return " ".join(palabras)
+        t = unicodedata.normalize("NFKD", " ".join(sorted(palabras)))
+        return "".join(c for c in t if not unicodedata.combining(c))
     args = paso.get("args") if isinstance(paso.get("args"), dict) else {}
-    return str(paso.get("herramienta")) + json.dumps({k: igualar(k, v) for k, v in args.items() if v not in (None, "")},
-                                                     sort_keys=True, ensure_ascii=False, default=str)
+    return nombre + json.dumps({k: igualar(k, v) for k, v in args.items() if v not in (None, "")},
+                               sort_keys=True, ensure_ascii=False, default=str)
+
+
+# lo que se le dice al usuario de una fuente que no se pudo revisar (nunca el nombre de la herramienta)
+FUENTE = {"gmail": "el correo", "calendario": "el calendario", "tareas": "las tareas", "drive": "Drive",
+          "contactos": "los contactos", "discord": "Discord", "whatsapp": "WhatsApp", "mensajes": "los mensajes del celular",
+          "finanzas": "los bancos", "buscar": "internet", "leer": "una página de internet", "memoria": "la memoria",
+          "documentos": "los documentos guardados"}
+PARTES = ("evidencia",)  # mejoras que se pueden apagar por separado
+CRUDOS = 7000  # caracteres de datos crudos que recibe quien contesta
+POR_RESULTADO = 2200
+# las que abren algo entero (un correo, un documento, un chat), frente a las que dan una lista
+ABREN = ("gmail_leer", "gmail_adjuntos", "drive_leer", "whatsapp_leer", "discord_leer", "leer_pagina")
+
+
+def repartir(textos: list[str], total: int, pesos: list[int] | None = None) -> list[str]:
+    """Recorta entre todos hasta `total`: el que necesita poco entra entero y lo que le sobra es para los largos. Antes se
+    cortaba por el principio, y se perdia justo lo primero que se busco, que es lo mas importante. pesos: el correo o el
+    documento que se abrio trae la respuesta con mas detalle que una lista de resultados, y recibe mas."""
+    pesos = pesos or [1] * len(textos)
+    topes, libre = {}, total
+    quedan = sorted(range(len(textos)), key=lambda i: len(textos[i]) / pesos[i])
+    while quedan:
+        reparto = libre * pesos[quedan[0]] // sum(pesos[i] for i in quedan)
+        i = quedan.pop(0)
+        topes[i] = min(len(textos[i]), reparto)
+        libre -= topes[i]
+    return [t if len(t) <= topes[i] else t[:max(0, topes[i] - 6)] + " (...)" for i, t in enumerate(textos)]
+
+
+def sin_revisar(pasos: list[dict]) -> str:
+    """"el correo (fecha del pedido), Drive": lo que no contesto, en palabras normales y sin repetir."""
+    partes = []
+    for p in pasos:
+        nombre = FUENTE.get(str(p.get("herramienta")).split("_")[0], "una fuente")
+        para = str(p.get("para") or "").strip()[:60]
+        partes.append(f"{nombre} ({para})" if para else nombre)
+    return ", ".join(dict.fromkeys(partes))
 
 
 class Agente:
     def __init__(self, asistente):
         self.a = asistente
+        cfg = getattr(asistente, "cfg", None)
+        # PUT /funciones/agente/evidencia la apaga: vuelve al recorte y a las repeticiones de antes
+        self.evidencia = cfg is None or bool(cfg["modelo"].get("agente_evidencia", True))
+
+    def _juntar(self, hallazgos: list[str], total: int) -> str:
+        if self.evidencia:
+            pesos = [3 if h.startswith(tuple(f"[{n} " for n in ABREN)) else 1 for h in hallazgos]
+            return "\n\n".join(repartir(hallazgos, total, pesos))
+        return "\n\n".join(hallazgos)[-total:]
 
     def _disponibles(self) -> dict[str, str]:
         """nombre -> descripcion corta con sus argumentos, solo las que hoy funcionan."""
@@ -241,15 +313,15 @@ class Agente:
         hallazgos: list[str] = []
         hechos_pasos: set[str] = set()
         falta = ""
+        crudos: list[str] = []  # lo mismo que hallazgos, para quien contesta: sin notas internas ni errores tecnicos
+        fallaron: list[dict] = []  # las fuentes que no contestaron: se dice, no se calla
         t0 = time.monotonic()
         hizo = {"planes": 0, "consultas": 0, "repetidas": 0, "fallidas": 0}  # para medir: cuanto trabajo costo
         claves: set[str] = set()
         ahora = datetime.now()
         dias = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
         for ronda in range(rondas + 1):
-            texto_h = "\n\n".join(hallazgos)
-            if len(texto_h) > 16000:  # lo mas viejo, mas corto
-                texto_h = texto_h[-16000:]
+            texto_h = self._juntar(hallazgos, 16000)
             prompt = PROMPT.format(ahora=f"{dias[ahora.weekday()]} {ahora:%Y-%m-%d %H:%M}", pregunta=pregunta,
                                    memoria=memoria or "(nada)", herramientas=lista, maximo=maximo,
                                    hallazgos=(("Hechos ya confirmados:\n" + "\n".join(f"- {x}" for x in hechos) + "\n\n")
@@ -286,11 +358,15 @@ class Agente:
                     log.info("[agente] hecho sin respaldo descartado (%s): %s", ", ".join(raros[:4]), x[:140])
             falta = str(d.get("falta") or "").strip()
             pasos = []
-            for p in (d.get("pasos") or [])[:maximo]:
-                if not isinstance(p, dict) or p.get("herramienta") not in disp:
+            propuestos = d.get("pasos") or []
+            for p in propuestos if self.evidencia else propuestos[:maximo]:
+                if not isinstance(p, dict) or p.get("herramienta") not in disp or len(pasos) >= maximo:
                     continue
-                clave = p["herramienta"] + json.dumps(p.get("args") or {}, sort_keys=True, ensure_ascii=False)
+                # la misma busqueda con otro orden o mayusculas trae lo mismo: no se hace otra vez
+                clave = clave_paso(p) if self.evidencia else \
+                    p["herramienta"] + json.dumps(p.get("args") or {}, sort_keys=True, ensure_ascii=False)
                 if clave in hechos_pasos:
+                    hizo["repetidas"] += not d.get("listo")
                     continue
                 hechos_pasos.add(clave)
                 pasos.append(p)
@@ -303,17 +379,34 @@ class Agente:
                 break
             hizo["consultas"] += len(pasos)
             for p in pasos:
-                hizo["repetidas"] += clave_paso(p) in claves
-                claves.add(clave_paso(p))
+                if not self.evidencia:  # se hacen igual, como antes, pero se cuentan
+                    hizo["repetidas"] += clave_paso(p) in claves
+                    claves.add(clave_paso(p))
                 yield {"t": "herramienta", "nombre": p["herramienta"], "para": str(p.get("para") or "")[:80]}
             espera = max(3.0, limite - time.monotonic())
             resultados = await asyncio.gather(*[asyncio.wait_for(self._usar(p["herramienta"], p.get("args") or {}),
                                                                  espera) for p in pasos], return_exceptions=True)
-            for p, r in zip(pasos, resultados):
-                hizo["fallidas"] += isinstance(r, BaseException) or no_sirvio(r)
+            # la fuente que ahora si contesto ya no cuenta como "no se pudo revisar"
+            bien = [p for p, r in zip(pasos, resultados, strict=True) if not no_sirvio(r) and not mal_pedido(r)]
+            fallaron = [p for p in fallaron if not any(_mismo_proposito(p, b) for b in bien)]
+            for p, r in zip(pasos, resultados, strict=True):
+                mal = no_sirvio(r)
+                hizo["fallidas"] += mal
+                if mal:
+                    fallaron.append(p)
+                    log.info("[agente] %s no contesto: %s", p["herramienta"],
+                             r.__class__.__name__ if isinstance(r, BaseException) else "fallo")
                 r = f"(fallo: {r.__class__.__name__})" if isinstance(r, BaseException) else str(r)
-                hallazgos.append(f"[{p['herramienta']} {json.dumps(p.get('args') or {}, ensure_ascii=False)}] "
-                                 f"({p.get('para', '')}):\n{r[:2200]}")
+                cabeza = (f"[{p['herramienta']} {json.dumps(p.get('args') or {}, ensure_ascii=False)}] "
+                          f"({p.get('para', '')}):\n")
+                hallazgos.append(cabeza + r[:POR_RESULTADO])  # el plan ve el motivo: con el se corrige
+                if self.evidencia and mal:
+                    r = "(no se pudo revisar ahora: no es lo mismo que no haber nada)"
+                elif self.evidencia and mal_pedido(r):
+                    # los nombres parecidos ayudan a contestar; un error de programa o de Google, no
+                    m = re.search(r"no funciono ahora \(((?:hay varios|no encontr|no estas en).*?)\)\. Si hay", r, re.S | re.I)
+                    r = f"(no se hallo con ese nombre: {m.group(1)})" if m else "(esta busqueda no salio bien)"
+                crudos.append(cabeza + r[:POR_RESULTADO])
             if llamada:
                 break  # en llamada contesta ya con lo encontrado
         informe = ""
@@ -321,8 +414,11 @@ class Agente:
             informe += "Hechos confirmados:\n" + "\n".join(f"- {x}" for x in hechos) + "\n"
         if falta:
             informe += f"No se pudo confirmar: {falta}\n"
+        if fallaron and self.evidencia:
+            informe += (f"No se pudo revisar ahora: {sin_revisar(fallaron)}. Si la respuesta depende de eso, dile en una "
+                        "frase que eso no lo pudiste revisar; no digas que no hay nada.\n")
         if hallazgos:
-            crudos = "\n\n".join(hallazgos)
-            informe += "\nLo que encontraste (datos crudos, por si hace falta un detalle):\n" + crudos[-7000:]
+            informe += ("\nLo que encontraste (datos crudos, por si hace falta un detalle):\n"
+                        + self._juntar(crudos, CRUDOS))
         # sin plan (modelo local apagado o lento) y sin nada buscado: se contesta como siempre, con su memoria
         yield {"t": "informe", "texto": informe.strip(), "hizo": _apuntar(hizo, t0)}

@@ -722,7 +722,7 @@ class Herramientas:
                                     for x in r]
                 return DDGS(timeout=5).text(consulta, region="us-es", max_results=5, backend=backend)
             inicio = time.monotonic()
-            encontrados = []
+            encontrados, contesto = [], False  # contesto: algun buscador dijo algo, aunque fuera "no hay nada"
             # Wikipedia arranca a la vez (no bloquea y contesta en ~1 s): si los buscadores tardan mas de 3 s (de noche
             # se iban a 7-8 s esperando a los que bloquean), se usa lo de Wikipedia y no se los sigue esperando
             wiki = None if (fondo or noticias) else asyncio.ensure_future(self._wikipedia(consulta))
@@ -744,7 +744,9 @@ class Herramientas:
                                 break  # los resultados de Wikipedia se toman abajo
                     encontrados = await asyncio.wait_for(asyncio.shield(tarea), timeout=max(
                         0.5, 9 - (time.monotonic() - inicio)))
+                    contesto = True
                 except Exception as e:
+                    contesto = contesto or "No results" in str(e)
                     (log.info if "No results" in str(e) else log.warning)("[web] busqueda %sfallo (%s): %s", "de fondo " if fondo else "", backend, str(e)[:150])
                     encontrados = []
                 if encontrados:
@@ -760,7 +762,8 @@ class Herramientas:
         if not resultados:
             if fondo:
                 self._web_fondo_pausa = time.monotonic() + 600  # los buscadores estan bloqueando: el fondo espera
-            return "No encontre resultados."
+            # sin conexion (o todos bloqueando) no es lo mismo que buscar y no hallar nada
+            return "No encontre resultados." if contesto or fondo else "No pude buscar en internet ahora."
         hoy = datetime.now().strftime("%d/%m/%Y")
         texto = EXTERNO + f"Resultados de internet (hoy es {hoy}):\n" + "\n".join(
             f"{i}. {t}\n   {re.sub(r'<[^>]+>', '', d)[:300]}\n   {u}" for i, (t, d, u) in enumerate(resultados, 1))
