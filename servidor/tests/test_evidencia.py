@@ -242,7 +242,7 @@ def test_el_interruptor_cambia_el_informe(entorno):  # noqa: F811
         return "INICIO-gmail_buscar" in informe(a)["texto"]
     assert llega()
     assert c.put("/funciones/agente/evidencia", json={"activo": False}, headers=h).json()["activo"] is False
-    assert not llega() and c.get("/uso-modelos", headers=h).json()["agente_partes"] == {"evidencia": False}
+    assert not llega() and c.get("/uso-modelos", headers=h).json()["agente_partes"] == {"evidencia": False, "abrir": True}
     assert c.put("/funciones/agente/evidencia", json={"activo": "no"}, headers=h).status_code == 400
     assert c.put("/funciones/agente/otra", json={"activo": True}, headers=h).status_code == 404
     assert c.put("/funciones/agente/evidencia", json={"activo": False}).status_code == 401

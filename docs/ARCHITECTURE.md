@@ -188,7 +188,7 @@ Background work pauses when free RAM is low or you are on a call. Nothing is del
 | Research with several sources | ~1 to 2 min |
 
 Measure your own with `POST /interno/rapidez/medir` (also every night at 5:30; result in `rapidez_medida.json`). The first word is the first one of the answer itself, never a notice like
-"Lo averiguo…". Each question also carries `consultas` (searches) and `agente` (plans, searches, repeated, failed, seconds).
+"Lo averiguo…". Each question also carries `consultas` (searches) and `agente` (plans, searches, repeated, failed, emails opened at once, seconds).
 
 ## 9. Design decisions
 

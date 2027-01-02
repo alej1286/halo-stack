@@ -982,6 +982,8 @@ class Herramientas:
             no_leido = " (sin leer)" if "UNREAD" in m.get("labelIds", []) else ""
             if "SENT" in m.get("labelIds", []):
                 no_leido += " (LO ENVIO EL)"
+            if "CATEGORY_PROMOTIONS" in m.get("labelIds", []):
+                no_leido += " (promocion)"
             lineas.append(f"- id {m['id']}{no_leido}: de {h.get('From', '?')} | {h.get('Subject', '(sin asunto)')} | "
                           f"{h.get('Date', '')[:22]}\n  {m.get('snippet', '')[:160]}")
         return EXTERNO + "\n".join(lineas)

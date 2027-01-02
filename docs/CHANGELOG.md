@@ -5,6 +5,11 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2027-01-02
 
+- **The email that answers is opened at once.** When Halo looked in your email and found it, it stopped to plan again only to decide to open it. Now, if one clearly fits what was searched, it is
+  opened in the same round, two at most, only to read. In a call, where there is a single round, the answer now has the whole email and not only its first words.
+  - It never takes room from what already arrived: what is opened goes apart. If it is not clear which one, or you asked for a list, nothing is opened and everything goes as before.
+  - Results of a search now always say which emails are promotions; those are not opened.
+  - It can be turned off alone: `PUT /funciones/agente/abrir` with `{"activo": false}`.
 - **Zero cost only (optional, off by default).** With it on, no request leaves for a model that is not known to be free: chat, photos, voice, background work, tests and retries go through one
   door. Free by the name of the model: allowed. By your account: you confirm it, for 30 days or until the key, account or model changes. Always paid: blocked, even if it gets balance. The
   next model answers, down to the local one, and Halo tells you why. See [Models](MODELS.md#zero-cost-only-optional).
