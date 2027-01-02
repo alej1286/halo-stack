@@ -10,6 +10,7 @@ import time
 
 from . import local_moe, proveedores, uso_modelos
 from .asistente import Asistente
+from .casa import solo_la_parte
 from .celular_agente import AgenteCelular
 from .config import Config
 from .discord_web import DiscordWeb
@@ -133,6 +134,8 @@ class Estado:
         self.whisper = whisper or Whisper(cfg["voz"], nombres=lambda: self.mem.grafo.nombres_conocidos(),
                                           vocabulario=lambda: self.mem.grafo.vocabulario_voz(),
                                           carpeta=cfg.carpeta)
+        # "El cuarto" dicho bajito se tomaba por ruido, y todo lo del cuarto quedaba como de la sala
+        self.whisper.esperada = lambda t: bool(self.casa.recorrido) and solo_la_parte(t)
         self.herramientas.whisper = self.whisper  # para escuchar notas de voz de WhatsApp
         self.habla = habla or Habla(cfg["voz"], cfg.carpeta)
         # la voz de Gemini usa la misma clave gratis de Gemini (se lee cada vez: si la cambias, vale al instante)

@@ -53,6 +53,7 @@ class Whisper:
         self.nombres = nombres  # funcion que devuelve nombres conocidos (para escribirlos bien)
         self.vocabulario = vocabulario  # funcion: tus palabras (familia, lugares, tramites) que Whisper debe conocer
         self.carpeta = carpeta  # donde guardar las ultimas frases (para comparar motores de voz con tu voz real)
+        self.esperada = lambda texto: False  # frases cortas que ahora si se esperan ("El cuarto", en el recorrido de la casa)
         self._m = None
         self.descripcion = "sin cargar"
         self._lock = asyncio.Lock()
@@ -285,7 +286,8 @@ class Whisper:
         if texto and texto.strip(" .,¿?¡!") == "":
             texto = ""
         palabras = [w for w in re.split(r"[\s,.;:¿?¡!]+", texto) if w]
-        if propia and texto and len(palabras) <= 2 and con_voz < float(self.cfg.get("voz_minima_s", VOZ_MINIMA_S)):
+        if propia and texto and len(palabras) <= 2 and con_voz < float(self.cfg.get("voz_minima_s", VOZ_MINIMA_S)) \
+                and not self.esperada(texto):
             # una o dos palabras con apenas un golpe de sonido: es ruido que Whisper convirtio en palabra
             log.info("[voz] descartado por ruido (%.2f s con voz): %s", con_voz, texto[:40])
             texto = ""

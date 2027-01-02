@@ -5,6 +5,11 @@ What changed in the system, newest first. Every change adds a line here and upda
 
 ## 2027-01-01
 
+- **In the tour of the house, "El cuarto" said quietly counts.** One or two words with very little sound were dropped as noise, so Halo kept learning the bedroom as if it were the living
+  room. During the tour the name of a part of the house alone is not dropped for being short; anything else that short still is.
+  - What was stored under the wrong part can be moved without walking the house again: `casa-correcciones.json` in the Halo folder, read at start
+    (`[{"desde", "hasta", "de", "a", "cosas"}]`, times in seconds). It moves the views, what was learned, what you said and where each thing was seen, after a copy. If one line is wrong,
+    nothing is changed. Things seen several times may belong to both parts: only the ones listed in `cosas` move, and the log names the rest.
 - **A question about you no longer goes to a model that cannot see your data.** With Claude out of quota, a hard question whose answer was in the memory could go to a free model that gets
   the question without your data, and it said "no tengo información". Now those models are skipped, in the first choice and in the fallback.
   - Correcting a memory and the memory audit could also reach one of those models, **with your memories as they are**, if all the others failed. The logs kept (three days) show no case

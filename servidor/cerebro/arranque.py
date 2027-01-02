@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
 from functools import partial
 
@@ -105,6 +106,34 @@ async def calentar(estado):
         print(f"[cerebro] aviso al calentar: {e!r}")
 
 
+def corregir_casa(estado, cambios: list[dict]) -> dict:
+    """Partes de la casa que quedaron con el nombre de otra: [{"desde", "hasta" (hora de reloj), "de", "a", "cosas": [...]}]. Mueve las
+    vistas, lo que se aprendio y donde se vio cada cosa. Se revisa todo antes de tocar nada, y antes de cambiar se hace una copia."""
+    from .casa import es_parte, limpio, plano
+    casa, apr, obj, limpios = estado.casa, estado.aprender, estado.objetos, []
+    for c in cambios:
+        c = {"desde": float(c["desde"]), "hasta": float(c["hasta"]), "de": str(c["de"]), "a": str(c["a"]), "cosas": [str(x) for x in c.get("cosas") or []]}
+        if not casa.parte(c["de"]) or not es_parte(c["a"]) or c["desde"] >= c["hasta"] or plano(limpio(c["de"])) == plano(limpio(c["a"])):
+            raise ValueError(f"no se puede mover de \"{c['de']}\" a \"{c['a']}\": parte que no existe, la misma parte u horas al reves")
+        limpios.append(c)
+    rep = {"vistas": 0, "aprendidas": 0, "cosas": 0, "dudosas": [], "faltan": [], "copia": str(estado.revision.copia())}
+    for c in limpios:
+        m = casa.mover(**c)
+        rep["vistas"] += m["vistas"]
+        rep["dudosas"] += m["dudosas"]
+        rep["faltan"] += m["faltan"]
+        rato = (c["desde"], c["hasta"])
+        with apr._candado:  # ultima: lo que ya conocia y volvio a ver en ese rato tambien cambio de parte
+            rep["aprendidas"] += apr._base().execute(
+                "update grupos set zona=? where zona=? and (primera>=? and primera<? or ultima>=? and ultima<?)", (m["a"], m["de"], *rato, *rato)).rowcount
+            apr._base().commit()
+        de, a = f"en {casa.nombre(m['de'])}", f"en {casa.nombre(m['a'])}"
+        with obj._candado:
+            rep["cosas"] += obj._base().execute("update vistos set cuarto=? where cuarto=? and ultima>=? and ultima<?", (a, de, *rato)).rowcount
+            obj._base().commit()
+    return rep
+
+
 async def _correcciones(estado):
     """Correcciones que el usuario pidio (archivo correcciones.json en la carpeta de Halo, solo en la PC):
     [{"recuerdo": id, "texto": "..."}]. Se aplican como dichas por el y el archivo queda como aplicado.
@@ -120,6 +149,15 @@ async def _correcciones(estado):
             ruta.rename(ruta.with_name(f"correcciones-aplicadas-{int(time.time())}.json"))
         except Exception as e:
             log.warning("[memoria] no pude aplicar correcciones.json: %s", e)
+    ruta = cfg.carpeta / "casa-correcciones.json"
+    if ruta.exists():
+        try:
+            rep = await asyncio.to_thread(corregir_casa, estado, json.loads(ruta.read_text(encoding="utf-8-sig")))
+            log.info("[casa] correcciones: %d vistas, %d aprendidas y %d cosas a su parte; sin mover por duda: %s; no estaban: %s", rep["vistas"],
+                     rep["aprendidas"], rep["cosas"], ", ".join(rep["dudosas"]) or "-", ", ".join(rep["faltan"]) or "-")
+            ruta.rename(ruta.with_name(f"casa-correcciones-aplicadas-{int(time.time())}.json"))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error) as e:
+            log.warning("[casa] no pude aplicar casa-correcciones.json: %s", e)
     try:
         n = await asyncio.to_thread(estado.mem.limpiar_etiquetas)
         rep = await asyncio.to_thread(estado.mem.grafo.reparar_identidades)

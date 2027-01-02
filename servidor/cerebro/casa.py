@@ -134,6 +134,13 @@ def limpio(nombre: str) -> str:
     return ("el " if p in _MASC or not p.endswith(("a", "ion")) else "la ") + n
 
 
+def solo_la_parte(texto: str) -> bool:
+    """ "Baño.", "El cuarto": en el recorrido es una parte de la casa, no un ruido, aunque se haya dicho muy bajito. Con una palabra
+    mas ("Cuarto lugar", "Estudio mucho") ya no: eso sigue pudiendo ser ruido."""
+    p = plano(texto).split()
+    return bool(p) and p[-1] in PARTES and (len(p) == 1 or len(p) == 2 and p[0] in ("el", "la", "mi"))
+
+
 class Casa:
     def __init__(self, carpeta: Path, emulador=None):
         self.raiz = Path(carpeta) / "vision" / "casa"
@@ -172,10 +179,12 @@ class Casa:
     def _conocidas(self):
         import numpy as np
         if self._memo is None:
-            with self._candado:
+            with self._candado:  # tambien al guardarla: si no, podia quedar la de antes de un cambio
                 f = self._base().execute("select zona, huella, ts from huellas").fetchall() if self._hay() else []
-            self._memo = (np.array([x["zona"] for x in f]), np.array([np.frombuffer(x["huella"], np.float32) for x in f], np.float32),
-                          np.array([x["ts"] for x in f]))
+                memo = (np.array([x["zona"] for x in f]), np.array([np.frombuffer(x["huella"], np.float32) for x in f], np.float32),
+                        np.array([x["ts"] for x in f]))
+                self._memo = memo
+            return memo
         return self._memo
 
     def lista_para_usar(self) -> bool:
@@ -422,6 +431,44 @@ class Casa:
                      "cosas": list(dict.fromkeys([c["nombre"] for c in bd.execute("select nombre from cosas where zona=? and veces>=3 order by veces desc limit 25", (z["id"],))]
                                                 + vistas.get(z["id"], [])))[:40]}
                     for z in bd.execute("select * from zonas order by id")]
+
+    def parte(self, nombre: str) -> int:
+        """El id de una parte que ya existe, o 0."""
+        if not self._hay():
+            return 0
+        with self._candado:
+            return next((z["id"] for z in self._base().execute("select * from zonas") if plano(z["nombre"]) == plano(limpio(nombre))), 0)
+
+    def mover(self, desde: float, hasta: float, de: str, a: str, cosas: list[str] | None = None) -> dict:
+        """Lo visto entre esas horas no era de una parte sino de otra (el usuario lo dijo y no se le oyo). De las cosas solo se
+        sabe la ultima hora en que se vieron: pasan las que se vieron una vez y las que diga `cosas`; las demas de ese rato
+        se devuelven en "dudosas", que pueden ser de las dos partes."""
+        z = self.parte(de)
+        if not z or not es_parte(a) or desde >= hasta or plano(limpio(de)) == plano(limpio(a)):
+            return {}
+        nueva, suyas = self.crear(a), {plano(x) for x in cosas or []}
+        with self._candado, self._base() as bd:  # todo o nada
+            rato = (z, desde, hasta)
+            n = bd.execute("update huellas set zona=? where zona=? and ts>=? and ts<?", (nueva, *rato)).rowcount
+            dudosas, movidas = [], set()
+            for c in bd.execute("select nombre, veces, ts from cosas where zona=?", (z,)).fetchall():
+                # la que se nombra pasa aunque se haya vuelto a ver despues: su hora es solo la de la ultima vez
+                if plano(c["nombre"]) not in suyas:
+                    if not desde <= c["ts"] < hasta:
+                        continue
+                    if c["veces"] > 1:
+                        dudosas.append(c["nombre"])
+                        continue
+                bd.execute("delete from cosas where zona=? and nombre=?", (z, c["nombre"]))
+                bd.execute("insert into cosas (zona, nombre, veces, ts) values (?,?,?,?) on conflict(zona, nombre) do update "
+                           "set veces=veces+excluded.veces", (nueva, c["nombre"], c["veces"], c["ts"]))
+                movidas.add(plano(c["nombre"]))
+            for c in bd.execute("select nombre, ts from dichas where zona=? and ts>=? and ts<?", rato).fetchall():
+                bd.execute("insert or replace into dichas values (?,?,?)", (nueva, c["nombre"], c["ts"]))
+                bd.execute("delete from dichas where zona=? and nombre=?", (z, c["nombre"]))
+            self._memo = self._notas = None
+            self._ultimas.clear()
+        return {"vistas": n, "de": z, "a": nueva, "dudosas": dudosas, "faltan": sorted(suyas - movidas)}
 
     def borrar(self, id_: int):
         with self._candado:

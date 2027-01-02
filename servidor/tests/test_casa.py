@@ -255,3 +255,92 @@ def test_senalar_dos_veces_lo_mismo_es_un_perfil(tmp_path):
     a.ensenar_caja(_foto(), LUGARES["b"], "Echo Dot")
     a.ensenar_caja(_foto(), LUGARES["b"], "Echo Dot")
     assert [g["nombre"] for g in a.lista("identificada")] == ["Echo Dot"] and a.lista("pendientes") == []
+
+
+# ---------------------------------------------------------------- lo que dijo bajito y lo que quedo en otra parte
+class _Oido:
+    """Whisper inventado: siempre "oye" lo mismo, con muy poco sonido."""
+    def __init__(self, texto):
+        self.texto = texto
+
+    def transcribe(self, audio, **_):
+        from types import SimpleNamespace as N
+        return [N(avg_logprob=-.2, no_speech_prob=.1, text=self.texto)], None
+
+
+@pytest.mark.parametrize("dijo, en_recorrido, sale", [
+    ("El cuarto.", True, "El cuarto."), ("Baño.", True, "Baño."), ("El cuarto.", False, ""), ("Gracias.", True, ""), ("Cuarto lugar.", True, ""), ("Estudio mucho.", True, ""), ("¿Qué?", True, "")])
+def test_el_nombre_de_una_parte_no_es_ruido_en_el_recorrido(entorno, monkeypatch, dijo, en_recorrido, sale):  # noqa: F811
+    from cerebro import voz
+    est = entorno[1]
+    w = voz.Whisper({"idioma": "es"})
+    w.esperada = est.whisper.esperada  # la que puso el servidor
+    monkeypatch.setattr(w, "_cargar", lambda: _Oido(dijo))
+    monkeypatch.setattr(w, "_espanol_o_ingles", lambda *_: "es")
+    monkeypatch.setattr(voz, "energia", lambda a: (900.0, .1))  # se oyo apenas un golpe de voz
+    if en_recorrido:
+        est.casa.empezar()
+    assert w._transcribir(np.zeros(32000, np.float32), "") == sale
+
+
+def test_mover_lo_de_una_parte_a_la_suya(tmp_path):
+    c = cs.Casa(tmp_path)
+    vista = _llena(c, n=12)
+    bano = [z["id"] for z in c.zonas() if z["nombre"] == "el baño"][0]
+    sala = [z["id"] for z in c.zonas() if z["nombre"] == "la sala"][0]
+    bd = c._base()
+    for i in range(8):  # dijo "el baño" y no se le oyo: quedaron como de la sala
+        bd.execute("insert into huellas (zona, huella, ts) values (?,?,?)", (sala, vista("baño").tobytes(), 5000 + i * 10))
+    for nombre, veces, ts in (("bañera", 1, 5010), ("lavamanos", 7, 9000), ("sofá", 9, 5010), ("mesa", 4, 300)):
+        bd.execute("insert into cosas values (?,?,?,?)", (sala, nombre, veces, ts))
+    bd.execute("insert into dichas values (?,?,5030)", (sala, "toallero"))
+    bd.execute("insert into dichas values (?,?,40)", (sala, "televisor"))
+    bd.commit()
+    c._memo = c._notas = None
+    antes = {z["nombre"]: z["acierto"] for z in c.zonas()}
+    assert c.mover(5000, 5100, "la sala", "el baño", ["lavamanos", "Nevera"]) == {
+        "vistas": 8, "de": sala, "a": bano, "dudosas": ["sofá"], "faltan": ["nevera"]}
+    despues = {z["nombre"]: z for z in c.zonas()}
+    assert despues["la sala"]["vistas"] == 12 and despues["el baño"]["vistas"] == 20
+    assert despues["la sala"]["acierto"] > antes["la sala"]
+    assert {(f["zona"], f["nombre"]) for f in bd.execute("select * from cosas")} == {
+        (bano, "bañera"), (bano, "lavamanos"), (sala, "sofá"), (sala, "mesa")}
+    assert c.responder("¿Dónde está el toallero?") == "Toallero: en el baño." and "sala" in c.responder("¿Dónde está el televisor?")
+    assert c.mover(5000, 5100, "la sala", "el baño")["vistas"] == 0  # otra vez: nada que mover
+    assert c.mover(0, 9999, "la sala", "Sala") == {} and "sala" in c.responder("¿Dónde está el televisor?")  # la misma: no borra
+    assert c.mover(5000, 5100, "el garaje", "el baño") == {} == c.mover(5000, 5100, "la sala", "el termostato")
+    assert len(c.zonas()) == 3  # no crea partes por una orden mala
+
+
+def test_correcciones_de_la_casa_al_arrancar(entorno):  # noqa: F811
+    from cerebro import arranque
+    cfg, est, _, _ = entorno
+    c = est.casa
+    _llena(c)
+    sala = [z["id"] for z in c.zonas() if z["nombre"] == "la sala"][0]
+    c._base().execute("update huellas set ts=7000 where id in (select id from huellas where zona=? limit 5)", (sala,))
+    c._base().commit()
+    est.aprender._base().execute("insert into grupos (estado, nombre, quien, veces, primera, ultima, visto_claude, zona) values ('nueva','','',1,7000,7000,0,?)", (sala,))
+    est.aprender._base().execute("insert into grupos (estado, nombre, quien, veces, primera, ultima, visto_claude, zona) values ('nueva','','',5,10,7001,0,?)", (sala,))
+    est.aprender._base().execute("insert into grupos (estado, nombre, quien, veces, primera, ultima, visto_claude, zona) values ('nueva','','',5,10,20,0,?)", (sala,))
+    est.aprender._base().commit()
+    est.objetos._base().execute("insert into vistos (cosa, sitio, cuarto, cerca, p, primera, ultima, foto) values ('pillow','sobre la cama','en la sala','[]',.9,7000,7000,'')")
+    est.objetos._base().commit()
+    ruta = cfg.carpeta / "casa-correcciones.json"
+    buena = {"desde": 6990, "hasta": 7010, "de": "la sala", "a": "el cuarto"}
+    for mala in ({**buena, "de": "la salita"}, {**buena, "a": "el termostato"}, {**buena, "desde": "ayer"}, {**buena, "a": "Sala"}, {"de": "la sala"}):
+        ruta.write_text(json.dumps([buena, mala]), encoding="utf-8")  # una mala: no se aplica ninguna y el archivo se queda
+        asyncio.run(arranque._correcciones(est))
+        assert ruta.exists() and "el cuarto" not in [z["nombre"] for z in c.zonas()]
+    assert not (cfg.carpeta / "respaldos").exists() or not list((cfg.carpeta / "respaldos").glob("*asa*"))
+    ruta.write_text("\ufeff" + json.dumps([buena]), encoding="utf-8")  # como lo guarda el Bloc de notas
+    copias = []
+    real = est.revision.copia
+    est.revision.copia = lambda: copias.append(c._base().execute("select count(*) from huellas where zona=?", (sala,)).fetchone()[0]) or real()
+    asyncio.run(arranque._correcciones(est))
+    assert not ruta.exists() and list(cfg.carpeta.glob("casa-correcciones-aplicadas-*.json"))
+    assert copias == [15]  # la copia se hizo una vez, con lo de antes
+    cuarto = [z for z in c.zonas() if z["nombre"] == "el cuarto"][0]
+    assert cuarto["vistas"] == 5
+    assert [f[0] for f in est.aprender._base().execute("select zona from grupos order by ultima")] == [sala, cuarto["id"], cuarto["id"]]
+    assert est.objetos._base().execute("select cuarto from vistos where ultima=7000").fetchone()[0] == "en el cuarto"
