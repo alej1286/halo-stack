@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import re
@@ -12,11 +13,12 @@ import shutil
 import sys
 import tempfile
 import time
+from datetime import datetime
 from typing import AsyncIterator
 
 import httpx
 
-from . import uso_modelos
+from . import costo_cero, uso_modelos
 from .tareas import lanzar
 
 _http = httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10))
@@ -113,7 +115,9 @@ def volvio(nombre: str) -> None:
 
 
 class ErrorProveedor(Exception):
-    pass
+    def __init__(self, texto: str = "", codigo: int | None = None):
+        super().__init__(texto)
+        self.codigo = codigo  # el codigo HTTP con el que contesto el servicio, si lo hubo
 
 
 # Cupo por minuto que anuncian las APIs (Groq, OpenAI) en cada respuesta: tokens que quedan y cuando se
@@ -183,6 +187,7 @@ def _tokens_aprox(cuerpo: dict) -> int:
     return int(len(sin_fotos) / 3.5 + len(json.dumps(cuerpo.get("tools", []))) / 3.5) + int(cuerpo.get("max_tokens", 0))
 
 
+TOKENS_POR_FOTO = 3000  # lo que se aparta por una foto (el texto enviado no la cuenta)
 _GEMINI = "generativelanguage.googleapis.com"
 # Firma de razonamiento de reserva que Google documenta para cuando la original no llego
 _FIRMA_RESERVA = {"google": {"thought_signature": "skip_thought_signature_validator"}}
@@ -195,8 +200,13 @@ LIMITE_LINEA = 64 * 1024 * 1024
 async def responder(p: dict, mensajes: list[dict], foto: bytes | None, max_tokens: int,
                     temperatura: float, herramientas=None) -> AsyncIterator[str | dict]:
     """mensajes: [{"role": "system"|"user"|"assistant", "content": str}]
-    Produce texto (str) y, si el modelo usa herramientas, avisos {"t": "herramienta", ...}."""
+    Produce texto (str) y, si el modelo usa herramientas, avisos {"t": "herramienta", ...}.
+    Es la unica puerta de salida hacia un modelo: aqui se aplica «Solo costo cero»."""
     tipo = p["tipo"]
+    try:
+        await costo_cero.exigir_con_plan(p)
+    except costo_cero.NoPermitido as e:
+        raise ErrorProveedor(f"{p.get('nombre', tipo)}: {e}") from e
     if tipo == "ollama" and p.get("motor") == "llamacpp":
         # modelo local servido por llama.cpp (API compatible con OpenAI): se trata como local en todo lo demas
         gen = _openai({**p, "usa_herramientas": True}, mensajes, foto, max_tokens, temperatura, herramientas)
@@ -214,6 +224,9 @@ async def responder(p: dict, mensajes: list[dict], foto: bytes | None, max_token
     try:
         async for trozo in gen:
             yield trozo
+    except ErrorProveedor as e:
+        costo_cero.ver_error(p, str(e), e.codigo)
+        raise
     except httpx.TimeoutException as e:  # la nube no contesto a tiempo: se trata como un fallo normal
         raise ErrorProveedor(f"{p.get('nombre', tipo)}: no contesto a tiempo (timeout)") from e
     except httpx.TransportError as e:  # sin internet, conexion cortada...
@@ -362,6 +375,9 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
                 d = json.loads(linea)
                 if d.get("error"):
                     raise ErrorProveedor(d["error"])
+                if costo_cero.activo() and (d.get("remote_host") or d.get("remote_model")):
+                    costo_cero.ver_ollama(p, True)
+                    raise ErrorProveedor(f"{p.get('nombre', 'Ollama')}: ese modelo corre en la nube de Ollama")
                 terminado = terminado or bool(d.get("done"))
                 msg = d.get("message", {})
                 if msg.get("tool_calls"):
@@ -405,6 +421,17 @@ async def _ollama(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
             yield {"t": "herramienta", "nombre": nombre, "args": args}
             resultado = await herramientas.ejecutar(nombre, args)
             msgs.append({"role": "tool", "content": resultado[:3500], "tool_name": nombre})
+
+
+@contextlib.asynccontextmanager
+async def _mandar(url: str, cuerpo: dict, headers: dict, p: dict, reserva):
+    """El pedido al servicio. Si ni siquiera llego a conectarse, lo apartado para el no se gasto."""
+    try:
+        async with _http.stream("POST", url, json=cuerpo, headers=headers, timeout=_plazo(p)) as r:
+            yield r
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+        uso_modelos.devolver(reserva)
+        raise
 
 
 async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None):
@@ -457,18 +484,22 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
         terminado = False  # llego [DONE] o un finish_reason: sin eso la respuesta esta a medias
         firma_suelta = None  # Gemini a veces manda la firma en el trozo de texto, no en la llamada
         try:
-            uso_modelos.intentar(p["url"], p["modelo"], p.get("tope_tokens_dia"), _tokens_aprox(cuerpo))
-        except uso_modelos.LimiteLocal as e:
+            costo_cero.exigir(p)  # otra vez en cada ronda: pudo bloquearse mientras corria la herramienta
+            reserva = uso_modelos.intentar(p["url"], p["modelo"], p.get("tope_tokens_dia"),
+                                           _tokens_aprox(cuerpo) + (TOKENS_POR_FOTO if foto else 0))
+        except (uso_modelos.LimiteLocal, costo_cero.NoPermitido) as e:
             raise ErrorProveedor(f"{p.get('nombre', 'API')}: {e}") from e
-        async with _http.stream("POST", url, json=cuerpo, headers=headers, timeout=_plazo(p)) as r:
+        async with _mandar(url, cuerpo, headers, p, reserva) as r:
             anotar_cupo(clave, r.headers)
             uso_modelos.observar(p["url"], p["modelo"], r.headers)
             if r.status_code >= 400:
                 error = (await r.aread()).decode()[:300]
+                if r.status_code < 500:
+                    uso_modelos.devolver(reserva)
                 if razonamiento and r.status_code == 400 and "reasoning" in error.lower():
                     razonamiento = None  # ese modelo no acepta el ajuste: se repite sin el
                     continue
-                raise ErrorProveedor(f"{p.get('nombre', 'API')} {r.status_code}: {error}")
+                raise ErrorProveedor(f"{p.get('nombre', 'API')} {r.status_code}: {error}", r.status_code)
             async for linea in r.aiter_lines():
                 if not linea.startswith("data:"):
                     continue
@@ -482,13 +513,16 @@ async def _openai(p, mensajes, foto, max_tokens, temperatura, herramientas=None)
                     continue
                 if d.get("error"):  # fallo a media respuesta (OpenRouter y otros lo mandan como un trozo mas)
                     e = d["error"]
+                    codigo = e.get("code") if isinstance(e, dict) else None
                     raise ErrorProveedor(f"{p.get('nombre', 'API')}: "
-                                         f"{str(e.get('message') if isinstance(e, dict) else e)[:300]}")
+                                         f"{str(e.get('message') if isinstance(e, dict) else e)[:300]}",
+                                         codigo if type(codigo) is int else None)
                 if isinstance(d.get("usage"), dict):  # el proveedor dice cuanto se gasto (llega al final)
                     u = d["usage"]
                     uso_modelos.sumar_tokens(p["url"], p["modelo"], int(u.get("total_tokens") or 0) or
                                              int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0),
-                                             int(u.get("completion_tokens") or 0))
+                                             int(u.get("completion_tokens") or 0), reserva)
+                    reserva = None
                 for ch in d.get("choices") or []:
                     if ch.get("finish_reason") == "error":
                         raise ErrorProveedor(f"{p.get('nombre', 'API')}: error a media respuesta")
@@ -684,7 +718,7 @@ async def perfil_claude(cuenta: str) -> dict:
             out["plan"] = (cta.get("has_claude_pro") and "pro") or (cta.get("has_claude_max") and "max") or ""
         else:
             out["uso"] = {k: v for k, v in d.items() if isinstance(v, dict) and "utilization" in v}
-    if True:
+    if not costo_cero.activo():  # con «Solo costo cero» no se manda ni este pedido
         # un pedido minimo: su respuesta dice la organizacion (cada cuenta Pro tiene la suya) y el limite.
         # Sirve tambien con los tokens de setup-token, que no pueden leer el perfil
         try:
@@ -875,6 +909,38 @@ def caliente_de(cuenta: str) -> _ClaudeCaliente:
     if cuenta not in _CALIENTES:
         _CALIENTES[cuenta] = _ClaudeCaliente(cuenta)
     return _CALIENTES[cuenta]
+
+
+async def ollama_remoto(p: dict) -> bool | None:
+    """¿Ese modelo de Ollama corre en su nube? Lo dice el propio Ollama, sin cargarlo. None: no contesto."""
+    try:
+        base = p["url"].rstrip("/").removesuffix("/v1")  # por su direccion compatible con OpenAI termina en /v1
+        r = await _http.post(f"{base}/api/show", json={"model": p["modelo"]}, timeout=5)
+        d = r.json() if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        return None
+    return bool(d.get("remote_host") or d.get("remote_model")) if isinstance(d, dict) else None
+
+
+async def leer_plan_claude(cuenta: str, espera: float) -> dict | None:
+    """El % usado del plan y si tiene creditos extra encendidos, sin gastar nada, con la forma de rate_limit_event.
+    None si no se puede (sin sesion, sesion vencida, o una cuenta conectada con token, que no puede leerlo)."""
+    llave = _acceso_claude(cuenta)
+    if not llave:
+        return None
+    try:
+        r = await _http.get("https://api.anthropic.com/api/oauth/usage", timeout=espera, headers={
+            "Authorization": f"Bearer {llave}", "anthropic-beta": "oauth-2025-04-20"})
+        if r.status_code != 200:
+            return None
+        d = r.json()
+        ventanas = {k: {"utilization": min(1.0, max(0.0, float(d[k]["utilization"]) / 100)),  # aqui viene de 0 a 100
+                        "resetsAt": datetime.fromisoformat(d[k]["resets_at"]).timestamp() if d[k].get("resets_at") else 0}
+                    for k in ("five_hour", "seven_day") if (d.get(k) or {}).get("utilization") is not None}
+        extra = (d.get("extra_usage") or {}).get("is_enabled") is True
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError, KeyError):
+        return None
+    return {"unifiedWindows": ventanas, **({"overageStatus": "allowed"} if extra else {})}
 
 
 # Lo que Claude Code informa de tu plan en cada respuesta (rate_limit_event): el % usado de la ventana de 5 horas

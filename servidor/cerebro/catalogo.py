@@ -30,6 +30,8 @@ from pathlib import Path
 
 import httpx
 
+from . import costo_cero
+
 log = logging.getLogger("cerebro")
 
 CADA = 12 * 3600          # cada cuanto se revisa el catalogo
@@ -378,7 +380,7 @@ async def actualizar(cfg, forzar: bool = False, solo: set[str] | None = None) ->
             if solo and nombre not in solo:
                 continue
             p = _perfil_listo(cfg, nombre)
-            if p is None:
+            if p is None or not costo_cero.puede_cambiar_solo(p, cfg):
                 continue
             cuenta = _cuenta(servicio, p)
             if cuenta not in listas:
@@ -471,7 +473,7 @@ def cambiar_por_agotado(cfg, nombre: str, error) -> str | None:
     if prov.get("modelo_auto") is False:
         return None
     listo = _perfil_listo(cfg, nombre)
-    if listo is None:
+    if listo is None or not costo_cero.puede_cambiar_solo(listo, cfg):
         return None
     servicio = _cuenta(PERFILES[nombre][0], listo)
     actual = _sin_prefijo(prov.get("modelo") or "")

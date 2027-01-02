@@ -24,6 +24,9 @@ Every endpoint requires the access token, either as `Authorization: Bearer <toke
 | `PUT /config/principal` | `{"nombre": "auto" \| "<provider>"}` |
 | `PUT /config/proveedor/{nombre}` | Update `api_key`, `modelo`, `activado`, `url` |
 | `PUT /funciones/agente/{parte}` | `{"activo": true \| false}`. Turns one improvement of the investigator on or off (`evidencia`). Current state: `agente_partes` in `GET /uso-modelos` |
+| `GET /costo-cero` | [Zero cost only](MODELS.md#zero-cost-only-optional): `activo` and, for each model, `estado` (`permitido`, `sin_confirmar`, `bloqueado`), `motivo`, `vence` and, for Claude, `ahora_no` (why it would not be used right now) |
+| `PUT /costo-cero` | `{"activo": true \| false}`. Turns it on or off (off by default). Returns the same as `GET` |
+| `PUT /costo-cero/{nombre}` | `{"confirmo": true \| false}`. You reviewed that this account does not charge (30 days, all its models in use), or say that it must not be used. `400` for a service that is always paid |
 | `GET /modelos/{nombre}` | List the models a provider offers |
 | `POST /probar/{nombre}` | Send a test question to a provider |
 | `GET /config/voz`, `PUT /config/voz` | PC voice settings; GET also reports the device (GPU/CPU) and recent synthesis times |

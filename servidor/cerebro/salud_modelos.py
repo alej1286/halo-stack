@@ -111,8 +111,12 @@ async def revisar(cfg, avisar=None, solo: set[str] | None = None) -> dict:
         resultados = {**(leer(cfg.carpeta).get("modelos") or {}), **resultados}
         resultados = {n: r for n, r in resultados.items() if n in cfg.proveedores_activos()}
     previo = leer(cfg.carpeta)
-    malos = sorted(n for n, r in resultados.items() if not r.get("ok") or r.get("estado") == "contesto_mal")
+    # los que ya no se usan (los apagaste, o «Solo costo cero» los bloqueo ahora mismo) no "vuelven solos"
+    en_uso = cfg.proveedores_activos()
+    malos = sorted(n for n, r in resultados.items() if n in en_uso and (not r.get("ok") or r.get("estado") == "contesto_mal"))
     d = {"cuando": time.time(), "modelos": resultados, "avisado": previo.get("avisado") or []}
+    # y tampoco "volvieron a funcionar": se olvidan sin avisar
+    d["avisado"] = [n for n in d["avisado"] if n in en_uso]
     if malos != sorted(d["avisado"]) and avisar is not None:
         if malos:
             lineas = [f"- {resultados[n]['nombre_visible']}: {QUE_ES.get(resultados[n].get('estado'), 'falló')}"

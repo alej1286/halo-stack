@@ -12,7 +12,7 @@ from typing import Any, AsyncIterator
 
 from .. import agente as agente_mod
 from .. import boveda as boveda_mod
-from .. import calculo, documentos, por_pregunta, selector
+from .. import calculo, costo_cero, documentos, por_pregunta, selector
 from .. import conocimiento as conocimiento_mod
 from .. import papeles as papeles_mod
 from ..celular_agente import PIDE_CELULAR
@@ -617,6 +617,8 @@ class Responder:
 
     async def _elegir_y_preparar(self, c: Turno) -> AsyncIterator[dict]:
         """El modelo para esta pregunta, la busqueda en internet y el contexto."""
+        if costo_cero.elegido_no_sale(self.cfg, c.proveedor if c.proveedor not in (None, "") else self.cfg["modelo"]["principal"]):
+            c.proveedor = "auto"  # el que fijaste no puede salir: el siguiente de la lista, no el primero que haya
         if c.proveedor in (None, "", "auto") and (c.proveedor == "auto" or self.cfg["modelo"]["principal"] == "auto"):
             # modo automatico: el modelo mas rapido y eficiente para esta pregunta
             google = self.herramientas is not None and self.herramientas.google.conectada
@@ -652,7 +654,10 @@ class Responder:
             if modelo:
                 c.p = {**c.p, "modelo": modelo}
         # si este falla antes de responder (cuota gratis agotada...), los siguientes mejores en orden
-        self._alternativas = ([k for k in self._orden_con_cuota(c.tipo, c.origen, bool(c.sobre_ti)) if k != c.nombre] if c.tipo else [])
+        # (con «Solo costo cero», tambien si fijaste el modelo a mano: puede que al ir a usarlo no pueda salir)
+        self._fijado = not c.tipo
+        tipo = c.tipo or (self._tipo_actual if costo_cero.activo(self.cfg) else None)
+        self._alternativas = ([k for k in self._orden_con_cuota(tipo, c.origen, bool(c.sobre_ti)) if k != c.nombre] if tipo else [])
         if self.herramientas is not None:
             self.herramientas.pregunta = c.pregunta  # por si un modelo olvida decir que buscar
         sabe_herr = c.p["tipo"] == "ollama" or bool(c.p.get("usa_herramientas"))

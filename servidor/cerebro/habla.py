@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import numeros, tarjeta
+from . import costo_cero, numeros, tarjeta, uso_modelos
 from .tareas import lanzar
 
 log = logging.getLogger("cerebro")
@@ -453,7 +453,11 @@ class Habla:
     def gemini(self) -> bool:
         """Gemini elegida (o de respaldo de la local), con clave y sin pausa por cuota o fallos."""
         return (bool(self.voz_gemini) and time.monotonic() >= self._g_pausa
-                and bool(self.clave_gemini and self.clave_gemini()))
+                and bool(self.clave_gemini and self.clave_gemini()) and costo_cero.permitido(self._perfil_gemini()))
+
+    def _perfil_gemini(self) -> dict:
+        return costo_cero.voz(self.clave_gemini() if self.clave_gemini else "",
+                              str(self.cfg.get("gemini_modelo") or GEMINI_TTS))
 
     @property
     def voz_kokoro(self) -> str:
@@ -477,12 +481,15 @@ class Habla:
         import httpx
 
         clave = self.clave_gemini() if self.clave_gemini else ""
-        modelo = str(self.cfg.get("gemini_modelo") or GEMINI_TTS)
+        perfil = self._perfil_gemini()
+        modelo = perfil["modelo"]
+        costo_cero.exigir(perfil)
         url = f"{GEMINI_URL}/models/{modelo}:streamGenerateContent?alt=sse"
         t0 = time.perf_counter()
         primero, total, buf = None, 0, bytearray()
         async with httpx.AsyncClient(timeout=httpx.Timeout(15, connect=5)) as cli:
             for intento in range(2):
+                uso_modelos.intentar(GEMINI_URL, modelo)
                 async with cli.stream("POST", url, json=self._gemini_cuerpo(texto),
                                       headers={"x-goog-api-key": clave}) as r:
                     if r.status_code == 400 and intento == 0 and self._g_voz_campo == "voice":
@@ -493,6 +500,7 @@ class Habla:
                         raise RuntimeError(f"Gemini 400: {detalle[:200]}")
                     if r.status_code != 200:
                         detalle = (await r.aread()).decode(errors="ignore")[:200]
+                        costo_cero.ver_error(perfil, detalle, r.status_code)
                         if r.status_code == 429:
                             self._g_pausa = time.monotonic() + 900  # cuota gratis: Microsoft por 15 min
                         raise RuntimeError(f"Gemini {r.status_code}: {detalle}")

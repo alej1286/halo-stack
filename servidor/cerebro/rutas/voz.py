@@ -15,6 +15,7 @@ import httpx
 import numpy as np
 from fastapi import APIRouter, Body, HTTPException
 
+from .. import costo_cero
 from ..habla import Habla
 from ..limites import CODIGO
 from ..tareas import lanzar
@@ -44,6 +45,8 @@ def montar(estado) -> APIRouter:
         clave = estado.habla.clave_gemini() if estado.habla.clave_gemini else ""
         if not clave:
             raise HTTPException(400, "falta la clave de Gemini")
+        if not costo_cero.permitido(costo_cero.voz(clave, estado.habla._perfil_gemini()["modelo"])):
+            raise HTTPException(409, "Con «Solo costo cero» la voz de Gemini espera tu revisión")
         voces, pagina = [], ""
         async with httpx.AsyncClient(timeout=20) as cli:
             for _ in range(10):
@@ -70,9 +73,12 @@ def montar(estado) -> APIRouter:
         clave = estado.habla.clave_gemini() if estado.habla.clave_gemini else ""
         if not clave:
             raise HTTPException(400, "falta la clave de Gemini")
+        if not costo_cero.permitido(costo_cero.voz(clave, estado.habla._perfil_gemini()["modelo"])):
+            raise HTTPException(409, "Con «Solo costo cero» la voz de Gemini espera tu revisión")
         async with httpx.AsyncClient(timeout=60) as cli:
             r = await cli.post(f"{GEMINI_URL}/voices", json=datos.get("cuerpo") or {}, headers={"x-goog-api-key": clave})
         if r.status_code != 200:
+            costo_cero.ver_error(costo_cero.voz(clave, ""), r.text, r.status_code)
             raise HTTPException(r.status_code, r.text[:600])
         d = r.json()
         muestras = _guardar_audios(d, str(datos.get("nombre") or "voz"))

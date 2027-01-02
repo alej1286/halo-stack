@@ -8,7 +8,7 @@ import logging
 import re
 import time
 
-from . import local_moe, proveedores, uso_modelos
+from . import costo_cero, local_moe, proveedores, uso_modelos
 from .asistente import Asistente
 from .casa import solo_la_parte
 from .celular_agente import AgenteCelular
@@ -34,6 +34,7 @@ class Estado:
     def __init__(self, cfg: Config, emb: Embeddings | None = None, whisper=None, habla=None):
         self.cfg = cfg
         uso_modelos.configurar(cfg.carpeta)
+        costo_cero.configurar(cfg)
         self.emb = emb or Embeddings(cfg["memoria"]["embeddings"])
         self.mem = Memoria(cfg.carpeta, self.emb, int(cfg["memoria"].get("lado_foto", 1024)))
         self.google = CuentaGoogle(cfg.carpeta)

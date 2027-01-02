@@ -152,7 +152,7 @@ class Respaldo:
                 mensajes, self.herramientas if usa_herr else None))
             def movible(k):
                 return k in activos and activos[k].get("tipo") not in ("claude_code", "ollama")
-            if movible(nombre):
+            if movible(nombre) and not getattr(self, "_fijado", False):
                 orden = automejora.ordenar(self.mem, [nombre, *siguientes], tipo_m, movible)
                 if orden[0] != nombre:
                     log.info("[metricas] %s antes que %s (%s, ultimas 24 h)", orden[0], nombre, tipo_m)

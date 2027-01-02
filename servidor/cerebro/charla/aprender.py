@@ -67,7 +67,7 @@ class Aprender:
         if PERSONAL.search(p):
             return True
         ahora = time.monotonic()
-        if ahora - getattr(self, "_nombres_ts", 0) > 60:
+        if ahora - getattr(self, "_nombres_ts", float("-inf")) > 60:
             try:
                 self._nombres = [plano(n).lower() for n in self.mem.grafo.nombres_conocidos(80) if len(n) > 2]
             except Exception:

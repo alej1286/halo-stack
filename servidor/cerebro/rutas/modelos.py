@@ -10,7 +10,7 @@ import time
 
 from fastapi import APIRouter, Body, HTTPException
 
-from .. import agente, catalogo, cuentas, local_moe, proveedores, uso_modelos
+from .. import agente, catalogo, costo_cero, cuentas, local_moe, proveedores, uso_modelos
 from ..config import GRATIS
 from ..tareas import lanzar
 
@@ -164,6 +164,35 @@ def montar(estado) -> APIRouter:
         cfg["modelo"][f"agente_{parte}"] = datos["activo"]
         cfg.guardar()
         return {"parte": parte, "activo": datos["activo"]}
+
+    @r.get("/costo-cero")
+    async def ver_costo_cero():
+        """«Solo costo cero»: si esta encendido y que modelos pueden salir, cuales esperan tu revision y cuales no."""
+        return costo_cero.estado(cfg)
+
+    @r.put("/costo-cero")
+    async def encender_costo_cero(datos: dict):
+        if type(datos.get("activo")) is not bool:
+            raise HTTPException(400, "Se requiere un valor booleano")
+        try:
+            costo_cero.encender(cfg, datos["activo"])
+        except OSError as e:
+            raise HTTPException(500, "No se pudo guardar") from e
+        return costo_cero.estado(cfg)
+
+    @r.put("/costo-cero/{nombre}")
+    async def confirmar_costo_cero(nombre: str, datos: dict):
+        """Tu revision de que esa cuenta no cobra (vale 30 dias), o quitarla."""
+        if type(datos.get("confirmo")) is not bool:
+            raise HTTPException(400, "Se requiere un valor booleano")
+        try:
+            if not costo_cero.confirmar(cfg, nombre, datos["confirmo"]):
+                raise HTTPException(404, "Ese modelo no existe o no tiene clave")
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except OSError as e:
+            raise HTTPException(500, "No se pudo guardar") from e
+        return costo_cero.estado(cfg)
 
     @r.put("/uso-modelos/{nombre}")
     async def cambiar_uso_modelos(nombre: str, datos: dict = Body(...)):

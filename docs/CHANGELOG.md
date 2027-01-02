@@ -3,6 +3,18 @@
 What changed in the system, newest first. Every change adds a line here and updates the guides it affects
 (see [Development > Conventions](DEVELOPMENT.md#conventions)).
 
+## 2027-01-02
+
+- **Zero cost only (optional, off by default).** With it on, no request leaves for a model that is not known to be free: chat, photos, voice, background work, tests and retries go through one
+  door. Free by the name of the model: allowed. By your account: you confirm it, for 30 days or until the key, account or model changes. Always paid: blocked, even if it gets balance. The
+  next model answers, down to the local one, and Halo tells you why. See [Models](MODELS.md#zero-cost-only-optional).
+  - A service that answers that you have to pay is blocked until you review it. A used-up free quota is not.
+  - Your Claude accounts stay as the main ones: a subscription has a fixed price. They stop at their reserve, and are blocked if extra credits are on.
+- **The daily token cap holds with several questions at once.** Each one only saw what was already spent, so five together could pass it. Now the estimate is set aside before sending, and stays
+  counted if the answer is cut. The voice of Gemini is counted too.
+- **The notice about models no longer says that "all work again"** when the ones that failed were turned off.
+- **A question in the first minute after turning on the PC no longer fails.**
+
 ## 2027-01-01
 
 - **What Halo finds first is no longer lost.** When it investigates in several sources, the model that answers gets a limited amount of text, and the cut was made from the beginning: with

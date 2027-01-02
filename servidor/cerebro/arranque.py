@@ -185,6 +185,21 @@ async def _vigilar_sesiones(estado):
         await asyncio.sleep(300)
 
 
+async def _avisos_costo_cero(estado):
+    """Cuando un modelo deja de usarse por «Solo costo cero», se te dice por que."""
+    from . import costo_cero
+    n = 0
+    while True:
+        await asyncio.sleep(30)
+        for texto in costo_cero.avisos():
+            n += 1
+            try:  # cada uno con su clave: un segundo cobro el mismo dia tambien se dice
+                await estado.proactivo.avisar(texto, "💵 Solo costo cero", sin_filtro=True, clave=f"costo cero {time.time()} {n}")
+            except Exception as e:  # noqa: BLE001
+                log.warning("[costo cero] no pude avisar: %s", str(e)[:120])
+                costo_cero.repetir_aviso(texto)
+
+
 async def _revisar_modelos(estado):
     """Cada 6 h: que modelos de la nube funcionan; los que no, en pausa hasta la proxima (ver
     salud_modelos). Los que fallaron antes del reinicio siguen en pausa."""
@@ -419,6 +434,7 @@ def ciclo_de(estado, tareas_fondo: bool):
                       asyncio.create_task(_vigilar_sesiones(estado)),
                       asyncio.create_task(_precalentar_recursos(estado)),
                       asyncio.create_task(_revisar_modelos(estado)),
+                      asyncio.create_task(_avisos_costo_cero(estado)),
                       asyncio.create_task(_armonia_nocturna(estado)),
                       asyncio.create_task(chequeo.programar(estado)),  # tras cada version y cada dia: ¿de verdad funciona?
                       asyncio.create_task(_calentar_vision(estado)),

@@ -27,6 +27,7 @@ from email.message import EmailMessage
 
 import httpx
 
+from . import costo_cero
 from .por_pregunta import PorPregunta
 from .discord_web import plano as plano_simple
 from .google_cuenta import CuentaGoogle, ErrorGoogle
@@ -686,6 +687,8 @@ class Herramientas:
         if fondo and ahora < self.__dict__.get("_web_fondo_pausa", 0):
             return "No encontre resultados."
         clave = self.cfg.datos.get("herramientas", {}).get("brave_api_key", "")
+        if costo_cero.activo(self.cfg):
+            clave = ""  # Brave cobra al pasar su cupo
         resultados = []
         if clave:
             r = await self._http.get("https://api.search.brave.com/res/v1/web/search",

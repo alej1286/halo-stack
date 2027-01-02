@@ -5,7 +5,7 @@ import contextlib
 import json
 import time
 
-from .. import proveedores, selector
+from .. import costo_cero, proveedores, selector
 from ..config import entrena_con_datos
 from ..memoria import SIN_PERSONAL
 from .cupos import cuentas_claude_en_orden
@@ -181,5 +181,7 @@ class Modelos:
         if nombre not in activos:
             if not activos:
                 raise proveedores.ErrorProveedor("No hay ningun modelo configurado.")
+            if costo_cero.activo(self.cfg) and (otro := selector.elegir("", activos)[0]) in activos:
+                return otro, activos[otro]
             nombre = self.cfg["modelo"]["principal"] if self.cfg["modelo"]["principal"] in activos else next(iter(activos))
         return nombre, activos[nombre]

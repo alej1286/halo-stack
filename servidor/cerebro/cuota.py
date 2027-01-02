@@ -125,6 +125,11 @@ class Cuota:
     def _fresca(self, p: dict | None) -> bool:
         return bool(p) and self.reloj() - float(p.get("visto") or 0) < LECTURA_FRESCA
 
+    def lectura_reciente(self, cuenta: str) -> bool:
+        """Se leyo hace poco el % real de esa cuenta, con sus dos ventanas."""
+        p = (self.datos.get("planes") or {}).get(cuenta) or {}
+        return all(self._fresca(p.get(k)) for k in ("five_hour", "seven_day"))  # cada ventana con su hora: a veces llega una
+
     def _mas_reciente(self) -> dict | None:
         """El % de la cuenta leida hace menos tiempo (la que Halo esta usando)."""
         planes = [p for p in self.planes().values() if p]
@@ -206,6 +211,8 @@ class Cuota:
             self.datos["plan_visto"] = True
         planes = self.datos.setdefault("planes", {})
         if ventanas:
+            for v in ventanas.values():
+                v["visto"] = self.reloj()
             planes[cuenta] = {**(planes.get(cuenta) or {}), **ventanas, "visto": self.reloj()}
             if cuenta == "claude-pro":
                 self.datos["plan"] = planes[cuenta]

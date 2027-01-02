@@ -261,6 +261,8 @@ async def restaurar_paquete(estado, zip_ruta: Path) -> dict:
             for seccion, clave in NO_CONFIG:
                 if isinstance(viejo.get(seccion), dict):
                     viejo[seccion].pop(clave, None)
+            # «Solo costo cero»: una copia de antes no puede apagarlo
+            costo_actual = bool(cfg["modelo"].get("solo_costo_cero", False))
             servidor_actual = copy.deepcopy(cfg.datos.get("servidor", {}))
             for k, v in viejo.items():
                 if isinstance(v, dict) and isinstance(cfg.datos.get(k), dict):
@@ -269,6 +271,7 @@ async def restaurar_paquete(estado, zip_ruta: Path) -> dict:
                     cfg.datos[k] = v
             cfg.datos["servidor"] = {**cfg.datos.get("servidor", {}), **{k: servidor_actual[k] for k in
                                                                          ("puerto", "acceso") if k in servidor_actual}}
+            cfg.datos["modelo"]["solo_costo_cero"] = costo_actual
             cfg.guardar()
         rep["restaurado"] = True
         return rep

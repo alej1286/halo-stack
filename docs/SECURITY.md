@@ -46,6 +46,8 @@ ask an outside assistant to look at them and mark them. Apps for the glasses mad
 | Search engine (DuckDuckGo / Brave) | Web searches | The search query |
 | Google APIs | When you use Gmail/Calendar/Drive/Tasks/Contacts tools | API calls on your behalf |
 
+With [Zero cost only](MODELS.md#zero-cost-only-optional) on, the cloud models that are not known to be free receive nothing (your Claude subscription goes on as always). Its file (`costo_cero.json`) holds fingerprints of accounts, never keys, and does not travel in the backups. To know how much of the Claude plan is left, Halo then asks Anthropic (`/api/oauth/usage`) with the session of the account.
+
 In automatic mode, small talk, short and personal questions are answered by the **local** model, so they stay on the PC (a cloud model is used only if the local one is unavailable).
 
 ## Google permissions

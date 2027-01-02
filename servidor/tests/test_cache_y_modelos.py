@@ -165,3 +165,15 @@ def test_regla_estricta_al_final_en_el_modelo_grande(monkeypatch):
     enviados = vistos[0]
     assert [m["role"] for m in enviados] == ["system", "user"]  # sin un segundo mensaje de sistema
     assert enviados[0] == msgs[0] and enviados[-1]["content"].endswith(textos.REGLA_LOCAL)
+
+
+def test_se_puede_preguntar_en_el_primer_minuto_de_la_pc(monkeypatch):
+    """time.monotonic() cuenta desde que se encendio la PC: con menos de 60 s fallaba la primera pregunta."""
+    import types
+
+    from cerebro.asistente import Asistente
+    from cerebro.charla import aprender
+    a = Asistente.__new__(Asistente)
+    a.mem = types.SimpleNamespace(grafo=types.SimpleNamespace(nombres_conocidos=lambda n: ["Fulano"]))
+    monkeypatch.setattr(aprender.time, "monotonic", lambda: 5.0)
+    assert a._vale_aprender("que sabes de fulano")

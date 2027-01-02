@@ -33,6 +33,11 @@ class OllamaFalso(BaseHTTPRequestHandler):
 
     def do_POST(self):
         cuerpo = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/show":  # los datos de un modelo de la PC
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+            return
         PEDIDOS.append(cuerpo)
         ultimo = cuerpo["messages"][-1]["content"]
         llamadas = None

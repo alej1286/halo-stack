@@ -58,12 +58,46 @@ def _guardar():
     tmp.replace(_ruta)
 
 
+def _reservado(dia, k):
+    return int(_datos.setdefault("reservas", {}).get(dia, {}).get(k, 0))
+
+
+def _soltar(reserva):
+    """Deja de contar lo apartado para un pedido (ya se sabe lo que gasto, o no lo atendieron)."""
+    if not reserva:
+        return
+    dia, k, n = reserva
+    dias = _datos.setdefault("reservas", {})
+    if k in dias.get(dia, {}):
+        dias[dia][k] = max(0, int(dias[dia][k]) - n)
+
+
+def devolver(reserva):
+    """El servicio rechazo el pedido sin atenderlo: lo apartado no se gasto."""
+    if reserva:
+        with _lock:
+            _soltar(reserva)
+            try:
+                _guardar()
+            except OSError:
+                log.warning("No se pudo guardar el contador local")
+
+
+def comprometidos(url, modelo):
+    """Tokens de hoy: los que dijo el servicio mas los apartados para pedidos de los que no se sabe cuanto gastaron."""
+    k = clave(url, modelo)
+    with _lock:
+        return int(_datos["tokens"].get(_dia(), {}).get(k, 0)) + _reservado(_dia(), k)
+
+
 def intentar(url, modelo, tope_tokens=None, estimados=0):
     """Cuenta intentos antes de enviarlos, incluso si luego fallan.
     tope_tokens: tokens por dia (UTC) que no se pasan nunca; se cuenta lo ya usado mas lo que este pedido puede
-    gastar (`estimados`: lo que se manda + el maximo de respuesta), asi el ultimo pedido tampoco se pasa."""
+    gastar (`estimados`: lo que se manda + el maximo de respuesta), asi el ultimo pedido tampoco se pasa.
+    Con tope, eso queda apartado desde antes de mandar (varios a la vez no se pasan juntos) y devuelve la reserva para
+    `sumar_tokens` o `devolver`. Si nunca se sabe cuanto gasto (respuesta cortada), lo apartado se queda contado."""
     if _ruta is None or not nube(url):
-        return
+        return None
     k = clave(url, modelo)
     with _lock:
         dia = _dia()
@@ -74,30 +108,36 @@ def intentar(url, modelo, tope_tokens=None, estimados=0):
         if limite is not None and n >= limite:
             raise LimiteLocal("Se alcanzó el límite diario local")
         if tope_tokens:
-            hoy = int(_datos["tokens"].get(dia, {}).get(k, 0))
+            hoy = comprometidos(url, modelo)
             if hoy + int(estimados) > int(tope_tokens):
                 raise LimiteLocal(f"tope diario de tokens gratis alcanzado ({hoy} de {tope_tokens})")
         usados[k] = n + 1
-        for grupo in (dias, _datos["tokens"]):
+        reserva = (dia, k, int(estimados)) if tope_tokens else None
+        if reserva:
+            _datos.setdefault("reservas", {}).setdefault(dia, {})[k] = _reservado(dia, k) + int(estimados)
+        for grupo in (dias, _datos["tokens"], _datos.setdefault("reservas", {})):
             for viejo in list(grupo):
                 if viejo < dia:
                     del grupo[viejo]
         try:
             _guardar()
         except OSError:
-            if limite is not None:
+            if limite is not None or reserva:
                 usados[k] = n
+                _soltar(reserva)
                 raise LimiteLocal("No se pudo guardar el contador local")
             log.warning("No se pudo guardar el contador local")
+        return reserva
 
 
-def sumar_tokens(url, modelo, n, salida=0):
+def sumar_tokens(url, modelo, n, salida=0, reserva=None):
     """Tokens que el proveedor dijo haber usado en un pedido (entrada + salida; `salida`: los de la respuesta).
     Tambien suma al historial de 31 dias (todos los modelos de nube juntos) para estimar lo que costaria pagar."""
     if _ruta is None or not nube(url) or not n:
         return
     k = clave(url, modelo)
     with _lock:
+        _soltar(reserva)
         hoy = _datos["tokens"].setdefault(_dia(), {})
         hoy[k] = int(hoy.get(k, 0)) + int(n)
         hist = _datos.setdefault("historial", {})

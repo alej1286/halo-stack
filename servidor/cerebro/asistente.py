@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 
-from . import proveedores
+from . import costo_cero, proveedores
 from .charla.aprender import Aprender
 from .charla.auditar import Auditar
 from .charla.biblioteca import Biblioteca
@@ -25,6 +25,7 @@ __all__ = ["Asistente"]
 class Asistente(Responder, ArmarContexto, Modelos, Respaldo, Biblioteca, Ordenar, Investigar, Aprender, Auditar):
     _agente_hizo = PorPregunta()
     _alternativas = PorPregunta()
+    _fijado = PorPregunta()  # el modelo lo eligio el usuario a mano: va primero aunque otro rinda mas
     _camara = PorPregunta()
     _con_lentes = PorPregunta()
     _doc = PorPregunta()
@@ -56,7 +57,12 @@ class Asistente(Responder, ArmarContexto, Modelos, Respaldo, Biblioteca, Ordenar
         self._aprendiendo: asyncio.Task | None = None
         self._vigilante: asyncio.Task | None = None
         self.cuota = Cuota(cfg)  # cuanto de tu Claude Pro usa Halo (te deja reserva)
-        proveedores.AL_LIMITE_DEL_PLAN = self.cuota.anotar_plan  # el % real de tu plan, en cada respuesta
+        costo_cero.configurar(cfg, self.cuota)
+
+        def al_plan(info, cuenta="claude-pro"):  # el % real de tu plan, en cada respuesta
+            self.cuota.anotar_plan(info, cuenta)
+            costo_cero.ver_plan(info, cuenta)
+        proveedores.AL_LIMITE_DEL_PLAN = al_plan
         with contextlib.suppress(Exception):
             proveedores.cargar_fallos(self.mem.carpeta / "fallos_modelos.json")
 

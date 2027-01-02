@@ -80,7 +80,7 @@ async def credito(nombre: str, p: dict, cuota=None) -> tuple[float, str]:
         tope = _pedido_cloudflare(modelo)
         return (max(0, tope - usados), f"quedan ~{max(0, tope - usados)} de ~{tope} hoy (estimado por neuronas)")
     if "api.openai.com" in url and p.get("tope_tokens_dia"):
-        restan = int(p["tope_tokens_dia"]) - int(uso_modelos.estado(url, modelo)["tokens_hoy"] or 0)
+        restan = int(p["tope_tokens_dia"]) - uso_modelos.comprometidos(url, modelo)
         return (max(0, restan // 3000), f"quedan ~{max(0, restan // 1000)} mil tokens hoy (tu tope)")
     return (SIN_DATO - min(usados, SIN_DATO - 1), f"usado {usados} veces hoy (el servicio no publica su limite)")
 

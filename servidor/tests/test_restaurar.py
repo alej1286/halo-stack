@@ -82,6 +82,15 @@ def test_restaurar_guarda_antes_todo_lo_que_cambia(pc, tmp_path):
     assert _zonas(tmp_path / "vision/casa/casa.db") == 1
 
 
+def test_restaurar_no_apaga_solo_costo_cero(pc, tmp_path):
+    m = pc.cfg["modelo"]
+    m.update(solo_costo_cero=False)
+    copias.armar_paquete(pc, tmp_path / "c.zip")
+    m.update(solo_costo_cero=True)
+    asyncio.run(copias.restaurar_paquete(pc, tmp_path / "c.zip"))
+    assert pc.cfg["modelo"]["solo_costo_cero"] is True
+
+
 def test_un_fallo_al_importar_no_deja_la_memoria_cerrada(pc, tmp_path, monkeypatch):
     asyncio.run(pc.mem.agregar("El usuario vive en Springfield", "usuario"))
     copia = pc.mem.exportar(tmp_path / "m.zip")

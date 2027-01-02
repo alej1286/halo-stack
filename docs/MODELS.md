@@ -77,6 +77,34 @@ reports that the plan limit was reached, Halo stops using it until it resets (or
 and carries on with the other models. `GET /claude/cuota` shows usage; `PUT /claude/cuota {"modo": ...}` changes
 the mode.
 
+### Zero cost only (optional)
+
+Off by default. When it is on, no request goes to a model that is not known to be free, wherever it comes from: chat, photos, voice, background work, tests and retries all leave through the same
+door (`cerebro/costo_cero.py`, called by `proveedores.responder` and by the Gemini voice). It does not change your models or their order: the ones that cannot be used are skipped and the next one
+answers, down to the local model.
+
+| State | Which | What happens |
+|---|---|---|
+| Allowed | Your Claude accounts (a subscription has a fixed price); local models; OpenRouter `:free`; Z.ai Flash | Used as always, in the same place: Claude stays the main one |
+| Allowed while your review lasts | Gemini (and its voice), Groq, Cloudflare, a model on another machine | You check in the service's own page that the account cannot charge, and confirm it. 30 days; a new key, account or model needs a new review |
+| Blocked | OpenAI, Mistral, the Anthropic API, any paid model; a Gemini key with billing confirmed in Settings; an account you said not to use | Never used, even if the account gets balance |
+
+- **A service that answers "you have to pay"** (HTTP 402, no credits) is blocked with its whole account until you review it. A used-up free quota is not that: it comes back by itself.
+- **Claude** stops at the reserve of the [quota guard](#claude-pro-quota-guard), as always. If it ever reports that extra credits are on (they are charged apart), that account is blocked until you
+  turn them off and review it. When there is no recent reading of the plan, Halo asks for it, which is free; an account connected with a token cannot give it, and is used all the same: there, Halo only learns
+  that extra credits are on from an answer, so check once in Claude's settings that they are off.
+- **Ollama** can also serve models that run in its own cloud. Halo asks Ollama (once an hour for each model) and those need your review; if it does not say, only a model that it already called local is used. Any other program on the PC counts as local: if it forwards to a
+  paid service, Halo cannot know.
+- **Automatic model choice** only goes on where the name of the model says that it is free. In the rest it would cancel your review.
+- **If you fixed a model by hand** and it cannot be used, the question is answered as in automatic mode.
+- **Brave search** is not used; Tavily stays, with Halo's own monthly cap below its free quota. Listing the models of a service or the name of an account costs nothing and still works.
+- Cloudflare confirmed in Settings counts from the first time you turn this on. Turning it off and on does not extend a review.
+- Halo tells you which models stay out when you turn it on, and later when one stops being used. There is no screen for this in the app yet: it is turned on and reviewed through the API. `GET /costo-cero` shows all of them, also before turning it on ([API](API.md#status-and-configuration)).
+- If its file is damaged, nothing from the cloud is used until you review it again. It does not travel in the backups, and restoring one does not turn this off.
+- It knows what the services say and what you confirmed, not your bills: a review that is wrong can still cost money.
+
+The daily token cap of a profile (`tope_tokens_dia`) is set aside before sending, always, so several questions at once cannot pass it together. An answer that is cut stays counted with the estimate; one that never left (no internet) does not.
+
 ### Claude Pro with Halo's tools (MCP)
 
 Claude Code gets the same tools as every other model (Gmail, Calendar, Drive, tasks, WhatsApp, Discord, the phone,

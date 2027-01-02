@@ -11,6 +11,8 @@ from pathlib import Path
 
 import tomli_w
 
+from . import costo_cero
+
 INSTRUCCIONES = (
     "Eres un asistente personal. Hablas espanol natural, con calidez y sin rodeos. "
     "Responde directo y breve a menos que te pidan detalle. Sin markdown cuando la respuesta "
@@ -400,6 +402,8 @@ class Config:
 
                 if not shutil.which("claude") or not claude_pro_con_sesion(p.get("cuenta") or "claude-pro"):
                     continue
+            if not costo_cero.permitido(p, self):
+                continue  # «Solo costo cero»: no se sabe gratis, contesta otro
             out[nombre] = p
         return out
 
